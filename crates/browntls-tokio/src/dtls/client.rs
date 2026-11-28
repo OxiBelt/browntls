@@ -33,6 +33,14 @@ use super::{IO_BURST, MAX_DATAGRAM, Recv, io_error, poll_send_datagram};
 /// sending that same ciphertext before doing other I/O. Do not blindly
 /// retry the plaintext, since that would enqueue another application
 /// datagram. Dropping the client discards all of this state.
+///
+/// A client whose configuration offers post-handshake authentication
+/// (`ClientConfig::enable_post_handshake_auth` and client credentials)
+/// answers the server's CertificateRequests (RFC 9147 §5.8.4) by itself:
+/// a receive sends the answer before it returns, and operations retransmit
+/// it until the server acknowledges it. Keep a receive running while the
+/// server may ask; `ClientConnection::post_handshake_auth_responses`
+/// counts the answers.
 pub struct UdpClient {
     conn: ClientConnection,
     socket: UdpSocket,

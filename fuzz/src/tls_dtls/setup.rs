@@ -14,7 +14,7 @@ use browntls_core::pki_types::{
 use browntls_core::revocation::{
     PeerEvidence, RevocationCheck, RevocationResponse, RevocationStatus,
 };
-use browntls_core::server::ProducesTickets;
+use browntls_core::server::{ProducesTickets, WebPkiClientVerifier};
 use browntls_core::{
     CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, Error, RootCertStore,
     ServerConfig, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion, version,
@@ -246,6 +246,34 @@ pub(crate) fn configs(choice: &Choice) -> Configs {
         server_usable,
         cookies: choice.cookies,
     }
+}
+
+/// Configurations for post-handshake client authentication on one
+/// provider: a client with the `tls_conn` client certificate that offers it
+/// when `offer` is set, and a cookie-sealing server that verifies it after
+/// the handshake.
+pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let provider = Arc::new(provider(rustcrypto).clone());
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_client_auth_cert(pki.client_chain.clone(), pki.client_key())
+        .expect("client credentials");
+    client.enable_post_handshake_auth = offer;
+    let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots.clone(), provider.clone())
+        .build()
+        .expect("client verifier");
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    server.request_client_auth_after_handshake = true;
+    server.hello_retry_cookies = Some(sealers().0.clone());
+    (Arc::new(client), Arc::new(server))
 }
 
 pub(crate) fn localhost() -> ServerName<'static> {

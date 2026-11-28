@@ -15,6 +15,7 @@ use browntls_core::dtls::{
     Accepted, Acceptor, CidDemux, ServerConnection, Settings, UdpPathValidation, Versions,
     rrc::Selection,
 };
+use browntls_core::server::PostHandshakeAuthStatus;
 use browntls_core::{Error, ServerConfig};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
@@ -43,6 +44,12 @@ pub enum ServerEvent {
     Failed(SocketAddr, Error),
     /// The validated physical address changed for this stable handle.
     PeerAddressChanged(SocketAddr, SocketAddr),
+    /// An established peer completed its answer to a post-handshake
+    /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
+    /// once per request: `Authenticated` (its certificate is now the
+    /// connection's `peer_certificates`) or `Declined`. An answer that
+    /// fails the checks ends the association with [`Self::Failed`].
+    ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
 }
 
 /// Many DTLS 1.3 associations on a caller-created, unconnected UDP socket.
@@ -64,7 +71,12 @@ pub enum ServerEvent {
 /// one UDP datagram;
 /// its events are consumed before another receive. Events from timers are
 /// bounded by the peer slots. Unauthenticated input cannot grow a queue
-/// across receives. Live OCSP queries are unsupported and fail that peer.
+/// across receives. Live OCSP queries are unsupported and fail that peer,
+/// during the handshake or a post-handshake client authentication.
+///
+/// [`Self::request_client_auth`] asks an established peer for a
+/// certificate after the handshake (RFC 9147 §5.8.4);
+/// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
 pub struct UdpServer {
     socket: UdpSocket,
     acceptor: Acceptor,
@@ -92,6 +104,9 @@ struct Peer {
     expires: Duration,
     connected: bool,
     retiring: bool,
+    // A post-handshake client authentication is under way whose outcome
+    // has not been reported yet.
+    client_auth: bool,
     // Core leaves an expired delayed-ACK timer due until output can be
     // written. Service that timer once, then wait for send readiness rather
     // than repeatedly waking on the same expired deadline.
@@ -258,6 +273,31 @@ impl UdpServer {
             self.fail(peer, err.clone());
             return Err(io_error(err));
         }
+        poll_fn(|cx| self.poll_flushed(cx, peer, false)).await
+    }
+
+    /// Asks an established peer for a certificate after the handshake
+    /// (post-handshake client authentication, RFC 9147 §5.8.4) and sends
+    /// the request; see `ServerConnection::request_client_auth` for what
+    /// it needs.
+    ///
+    /// [`Self::next_event`] retransmits the request and reads the answer,
+    /// then reports [`ServerEvent::ClientAuthCompleted`]; an answer that
+    /// fails the checks ends the association with [`ServerEvent::Failed`].
+    /// An unknown or not yet established peer returns `NotConnected`; a
+    /// request the connection refuses (the client did not offer
+    /// post-handshake authentication, or a request is still unanswered)
+    /// returns `InvalidData` and leaves the association as it was. Once
+    /// accepted, the request survives cancellation and is sent by the next
+    /// operation.
+    pub async fn request_client_auth(&mut self, peer: SocketAddr) -> io::Result<()> {
+        let entry = self
+            .peers
+            .get_mut(&peer)
+            .filter(|entry| entry.connected && !entry.retiring)
+            .ok_or_else(not_connected)?;
+        entry.conn.request_client_auth().map_err(io_error)?;
+        entry.client_auth = true;
         poll_fn(|cx| self.poll_flushed(cx, peer, false)).await
     }
 
@@ -535,6 +575,7 @@ impl UdpServer {
                         expires: now.saturating_add(self.handshake_timeout),
                         connected: false,
                         retiring: false,
+                        client_auth: false,
                         serviced_timeout: None,
                         out: Vec::new(),
                         active: peer,
@@ -567,7 +608,7 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        if !entry.connected && entry.conn.pending_revocation().is_some() {
+        if entry.conn.pending_revocation().is_some() {
             return self.fail(
                 peer,
                 Error::General("live OCSP queries are unsupported by UdpServer".into()),
@@ -584,6 +625,16 @@ impl UdpServer {
             self.events
                 .push_back(ServerEvent::Received(peer, self.buf[range].to_vec()));
         }
+        if entry.client_auth
+            && let Some(status) = entry
+                .conn
+                .post_handshake_auth_status()
+                .filter(|status| *status != PostHandshakeAuthStatus::Requested)
+        {
+            entry.client_auth = false;
+            self.events
+                .push_back(ServerEvent::ClientAuthCompleted(peer, status));
+        }
         if entry.conn.peer_has_closed() {
             if entry.connected {
                 self.events.push_back(ServerEvent::Closed(peer));
@@ -595,6 +646,10 @@ impl UdpServer {
 
     fn refresh_peer(&mut self, peer: SocketAddr) {
         if let Some(entry) = self.peers.get_mut(&peer) {
+            // A request made through `connection_mut` is reported too.
+            if entry.conn.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Requested) {
+                entry.client_auth = true;
+            }
             self.cids.replace(peer, entry.conn.local_connection_ids());
             if let Some(paths) = &entry.paths {
                 let active = paths.active();

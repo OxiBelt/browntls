@@ -1,0 +1,372 @@
+// Shared cases, included by `tests/dtls_udp.rs` (RustCrypto provider) and
+// `tests/dtls_udp_native.rs` (native provider) after `cases/dtls_udp.rs`,
+// whose helpers they use.
+//
+// Post-handshake client authentication (RFC 9147 §5.8.4) through the
+// blocking `dtls::UdpServer` and `dtls::UdpClient`.
+
+use browntls_core::client::ResolvesClientCert;
+use browntls_core::client::danger::HandshakeSignatureValid;
+use browntls_core::pki_types::{CertificateDer, UnixTime};
+use browntls_core::revocation::{PeerEvidence, RevocationCheck};
+use browntls_core::server::PostHandshakeAuthStatus;
+use browntls_core::server::danger::{ClientCertVerified, ClientCertVerifier};
+use browntls_core::sign::CertifiedKey;
+use browntls_core::{
+    ClientConfig, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme,
+};
+
+/// A client that offers post-handshake authentication with `client`'s
+/// credentials when `offer` is set.
+fn pha_client(server: &Chain, client: &Chain, offer: bool) -> Arc<ClientConfig> {
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedServerVerifier::new(server))
+        .with_client_auth_cert(client.cert_chain(), client.private_key())
+        .unwrap();
+    config.enable_post_handshake_auth = offer;
+    Arc::new(config)
+}
+
+/// A server that authenticates clients with `verifier` after the
+/// handshake.
+fn pha_server(server: &Chain, verifier: Arc<dyn ClientCertVerifier>) -> UdpServer {
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(server.cert_chain(), server.private_key())
+        .unwrap();
+    config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
+    config.ticketer = prov::Ticketer::new().unwrap();
+    config.request_client_auth_after_handshake = true;
+    let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(20)));
+    server
+}
+
+/// Waits for `peer`'s Connected event; the handshake did not
+/// authenticate the client.
+fn connected(server: &mut UdpServer) -> SocketAddr {
+    let ServerEvent::Connected(peer) = server.next_event().unwrap() else {
+        panic!("expected a handshake");
+    };
+    let conn = server.connection(peer).unwrap();
+    assert!(
+        conn.peer_certificates().is_none(),
+        "authentication deferred"
+    );
+    peer
+}
+
+/// The server's next event, which must be the outcome for `peer`.
+fn outcome(server: &mut UdpServer, peer: SocketAddr) -> PostHandshakeAuthStatus {
+    match server.next_event().unwrap() {
+        ServerEvent::ClientAuthCompleted(addr, status) => {
+            assert_eq!(addr, peer);
+            status
+        }
+        other => panic!("expected the outcome, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_blocking_server_authenticates_a_client_after_the_handshake() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let mut server = pha_server(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, true),
+    );
+    let addr = server.socket().local_addr().unwrap();
+    let unknown = loopback().local_addr().unwrap();
+    let expected = client_chain.cert_chain();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        let err = server.request_client_auth(unknown).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::NotConnected);
+
+        server.request_client_auth(peer).unwrap();
+        // One request at a time: a second one is refused, and the
+        // connection carries on.
+        let err = server.request_client_auth(peer).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            outcome(&mut server, peer),
+            PostHandshakeAuthStatus::Authenticated
+        );
+        let conn = server.connection(peer).unwrap();
+        assert_eq!(conn.peer_certificates().unwrap(), expected);
+        server.send_to(b"authenticated", peer).unwrap();
+
+        // A request made through the connection is reported too, once.
+        server
+            .connection_mut(peer)
+            .unwrap()
+            .request_client_auth()
+            .unwrap();
+        assert_eq!(
+            outcome(&mut server, peer),
+            PostHandshakeAuthStatus::Authenticated
+        );
+        server.send_to(b"again", peer).unwrap();
+        match server.next_event().unwrap() {
+            ServerEvent::Closed(addr) => assert_eq!(addr, peer),
+            other => panic!("expected the close, got {other:?}"),
+        }
+    });
+
+    let config = pha_client(&server_chain, &client_chain, true);
+    let mut client = UdpClient::connect(config, server_name(), client_socket(addr)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(20)));
+    let mut buf = [0; 64];
+    // Reading answers the request.
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"authenticated");
+    assert_eq!(client.connection().post_handshake_auth_responses(), 1);
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"again");
+    assert_eq!(client.connection().post_handshake_auth_responses(), 2);
+    client.close().unwrap();
+    task.join().unwrap();
+}
+
+/// Offers post-handshake authentication but never finds a certificate.
+#[derive(Debug)]
+struct DeclinesEveryRequest;
+
+impl ResolvesClientCert for DeclinesEveryRequest {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_blocking_server_reports_a_declined_request() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    // Optional authentication: a client without a suitable certificate
+    // declines.
+    let mut server = pha_server(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, false),
+    );
+    let addr = server.socket().local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        server.request_client_auth(peer).unwrap();
+        assert_eq!(
+            outcome(&mut server, peer),
+            PostHandshakeAuthStatus::Declined
+        );
+        assert!(
+            server
+                .connection(peer)
+                .unwrap()
+                .peer_certificates()
+                .is_none()
+        );
+        server.send_to(b"declined", peer).unwrap();
+    });
+    let mut config = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedServerVerifier::new(&server_chain))
+        .with_client_cert_resolver(Arc::new(DeclinesEveryRequest));
+    config.enable_post_handshake_auth = true;
+    let mut client =
+        UdpClient::connect(Arc::new(config), server_name(), client_socket(addr)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(20)));
+    let mut buf = [0; 64];
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"declined");
+    assert_eq!(client.connection().post_handshake_auth_responses(), 1);
+    task.join().unwrap();
+}
+
+#[test]
+fn a_blocking_server_refuses_requests_the_client_cannot_answer() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    // A client that does not offer post-handshake authentication is asked
+    // during the handshake, where it declines.
+    let mut server = pha_server(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, false),
+    );
+
+    // A handshake under way is not a connected client.
+    let socket = client_socket(server.socket().local_addr().unwrap());
+    let peer = socket.local_addr().unwrap();
+    let mut client = client_before_finished(&mut server, &server_chain, &socket);
+    assert_eq!(
+        server.request_client_auth(peer).unwrap_err().kind(),
+        std::io::ErrorKind::NotConnected
+    );
+
+    // A client that did not offer post-handshake authentication.
+    send_all(&mut client, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(20)));
+    assert!(matches!(
+        server.next_event().unwrap(),
+        ServerEvent::Connected(addr) if addr == peer
+    ));
+    assert!(
+        !server
+            .connection(peer)
+            .unwrap()
+            .post_handshake_auth_offered()
+    );
+    assert_eq!(
+        server.request_client_auth(peer).unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(
+        server
+            .connection(peer)
+            .unwrap()
+            .post_handshake_auth_status(),
+        None
+    );
+    // The connection carries on.
+    let mut datagram = Vec::new();
+    client.send(b"still here", &mut datagram).unwrap();
+    socket.send(&datagram).unwrap();
+    assert!(matches!(
+        server.next_event().unwrap(),
+        ServerEvent::Received(addr, data) if addr == peer && data == b"still here"
+    ));
+}
+
+#[test]
+fn a_refused_client_certificate_fails_the_peer() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let other_chain = client_chain_for_another_client();
+    let mut server = pha_server(&server_chain, PinnedClientVerifier::new(&other_chain, true));
+    let addr = server.socket().local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        server.request_client_auth(peer).unwrap();
+        match server.next_event().unwrap() {
+            ServerEvent::Failed(addr, _) => assert_eq!(addr, peer),
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(server.connection(peer).is_none());
+        assert_eq!(server.peers().count(), 0);
+    });
+    let config = pha_client(&server_chain, &client_chain, true);
+    let mut client = UdpClient::connect(config, server_name(), client_socket(addr)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(20)));
+    // The server's alert ends the client's connection.
+    let err = client.recv(&mut [0; 64]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    task.join().unwrap();
+}
+
+fn client_chain_for_another_client() -> Chain {
+    gen_chain(
+        KeyType::EcdsaP256,
+        &["other.example"],
+        rcgen::ExtendedKeyUsagePurpose::ClientAuth,
+    )
+}
+
+/// Accepts the pinned client certificate, then asks for a live OCSP
+/// lookup, which `UdpServer` does not support.
+#[derive(Debug)]
+struct DeferringClientVerifier(Arc<PinnedClientVerifier>);
+
+impl ClientCertVerifier for DeferringClientVerifier {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.0.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.0.verify_client_cert(end_entity, intermediates, now)
+    }
+
+    fn verify_client_cert_with_evidence(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _evidence: PeerEvidence<'_>,
+        now: UnixTime,
+    ) -> Result<RevocationCheck, Error> {
+        self.verify_client_cert(end_entity, intermediates, now)?;
+        Ok(RevocationCheck::pending(
+            [0; 32],
+            vec![],
+            vec![0x30, 0],
+            |_| Ok(RevocationCheck::Complete(None)),
+        ))
+    }
+
+    fn revocation_enabled(&self) -> bool {
+        true
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
+#[test]
+fn a_live_ocsp_lookup_fails_the_peer_instead_of_waiting() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let verifier = DeferringClientVerifier(PinnedClientVerifier::new(&client_chain, true));
+    let mut server = pha_server(&server_chain, Arc::new(verifier));
+    let addr = server.socket().local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        server.request_client_auth(peer).unwrap();
+        match server.next_event().unwrap() {
+            ServerEvent::Failed(addr, err) => {
+                assert_eq!(addr, peer);
+                assert!(err.to_string().contains("OCSP"), "{err}");
+            }
+            other => panic!("expected a failure, got {other:?}"),
+        }
+        assert!(server.connection(peer).is_none());
+    });
+    let config = pha_client(&server_chain, &client_chain, true);
+    let mut client = UdpClient::connect(config, server_name(), client_socket(addr)).unwrap();
+    // The server forgets the client without an alert: the client's read
+    // times out.
+    client.set_read_timeout(Some(Duration::from_millis(500)));
+    let err = client.recv(&mut [0; 64]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
+    assert_eq!(client.connection().post_handshake_auth_responses(), 1);
+    task.join().unwrap();
+}

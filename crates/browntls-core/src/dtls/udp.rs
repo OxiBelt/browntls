@@ -43,6 +43,15 @@ const LAST_LOOKS: usize = 64;
 /// the connection asks. Each [`Self::send`] is one datagram, and each
 /// [`Self::recv`] returns one: DTLS keeps datagram boundaries and, like
 /// UDP, does not deliver lost or replayed application data.
+///
+/// A client whose configuration offers post-handshake authentication
+/// (`ClientConfig::enable_post_handshake_auth` and client credentials)
+/// answers the server's CertificateRequests (RFC 9147 §5.8.4) by itself as
+/// it reads them: the answer is sent by the same call, or by the next one
+/// that does I/O when that call returns first with data read alongside the
+/// request, and retransmitted while calls block until the server
+/// acknowledges it. Keep calling [`Self::recv`] while the server may ask.
+/// [`ClientConnection::post_handshake_auth_responses`] counts the answers.
 pub struct UdpClient {
     conn: ClientConnection,
     socket: UdpSocket,

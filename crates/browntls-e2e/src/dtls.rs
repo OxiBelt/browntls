@@ -5,13 +5,15 @@ use std::time::{Duration, Instant};
 use browntls::client::{Resumption, Tls12Resumption};
 use browntls::crypto::native::ticketer::AeadTicketProducer;
 use browntls::dtls::{self, ServerEvent, UdpClient, UdpServer};
-use browntls::server::{NoServerSessionStorage, ServerSessionMemoryCache};
+use browntls::server::{NoServerSessionStorage, PostHandshakeAuthStatus, ServerSessionMemoryCache};
 use browntls::ticketer::TicketRotator;
 use browntls::{ClientConfig, ClientServerIdentity, CommonState, HandshakeKind, ServiceIdentity};
 
 use super::{IO_TIMEOUT, Options, Result, ServerName, emit, negotiated, required, roots};
 
 const MESSAGE: &str = "hello from browntls";
+/// The `max_early_data_size` of a server with `--early-data`.
+const EARLY_DATA_LIMIT: u32 = 16384;
 
 pub(super) fn client(options: &Options) -> Result<()> {
     #[cfg(feature = "zstd")]
@@ -22,6 +24,7 @@ pub(super) fn client(options: &Options) -> Result<()> {
     if options.async_io && options.dtls_rebind.is_some() {
         return Err("--async does not support --dtls-rebind".into());
     }
+    check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.connections)?;
     let address = required(options.connect.as_ref(), "--connect")?;
     let name = required(options.server_name.as_ref(), "--server-name")?;
@@ -49,6 +52,10 @@ pub(super) fn client(options: &Options) -> Result<()> {
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    // The client answers each post-handshake CertificateRequest itself.
+    config.enable_post_handshake_auth = options.post_handshake_auth;
+    config.enable_early_data = options.early_data;
+    config.ech_mode = options.ech_client(None)?;
     if let Some(mechanism) = options.dtls12_resumption.as_deref() {
         config.resumption =
             Resumption::in_memory_sessions(4).tls12_resumption(if mechanism == "session-id" {
@@ -95,6 +102,15 @@ pub(super) fn client(options: &Options) -> Result<()> {
             socket.try_clone().map_err(|error| error.to_string())?,
         );
         client.set_read_timeout(Some(IO_TIMEOUT));
+        let message = options.message.as_deref().unwrap_or(MESSAGE);
+        // With --early-data, the resumed connection sends its request as
+        // 0-RTT data, and again after the handshake only if rejected.
+        let early = options.early_data && index > 0;
+        if early {
+            client
+                .send_early_data(message.as_bytes())
+                .map_err(|error| format!("early data: {error}"))?;
+        }
         client
             .complete_handshake()
             .map_err(|error| format!("handshake: {error}"))?;
@@ -103,14 +119,15 @@ pub(super) fn client(options: &Options) -> Result<()> {
             return rebind_client(client, bind, peer, mode);
         }
 
-        let message = options.message.as_deref().unwrap_or(MESSAGE);
         let expected = options
             .expect_reply
             .clone()
             .unwrap_or_else(|| reverse(message));
-        client
-            .send(message.as_bytes())
-            .map_err(|error| format!("send: {error}"))?;
+        if !early || !client.is_early_data_accepted() {
+            client
+                .send(message.as_bytes())
+                .map_err(|error| format!("send: {error}"))?;
+        }
         let mut reply = [0u8; 1200];
         let len = client
             .recv(&mut reply)
@@ -126,15 +143,30 @@ pub(super) fn client(options: &Options) -> Result<()> {
             return Err("expected the server's close_notify".into());
         }
         client.close().map_err(|error| format!("close: {error}"))?;
-        check_handshake(client.connection(), index, options)?;
-        emit(&exchange_fields(
-            client.connection(),
-            "client",
-            &expected,
-            message,
-            index,
-            options,
-        ));
+        let conn = client.connection();
+        check_handshake(conn, index, options)?;
+        let mut fields = exchange_fields(conn, "client", &expected, message, index, options);
+        fields.push(("ech", format!("{:?}", conn.ech_status()).into()));
+        if options.early_data {
+            fields.extend([
+                (
+                    "early_data_sent",
+                    super::Value::Num(client.early_data_sent()),
+                ),
+                (
+                    "early_data_accepted",
+                    super::Value::Bool(client.is_early_data_accepted()),
+                ),
+            ]);
+        }
+        if options.post_handshake_auth {
+            let answered = usize::try_from(conn.post_handshake_auth_responses());
+            fields.push((
+                "post_handshake_auth_responses",
+                super::Value::Num(answered.map_err(|error| error.to_string())?),
+            ));
+        }
+        emit(&fields);
     }
     Ok(())
 }
@@ -229,8 +261,9 @@ pub(super) fn server(options: &Options) -> Result<()> {
     if options.async_io && options.dtls_rebind.is_some() {
         return Err("--async does not support --dtls-rebind".into());
     }
+    check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.accept)?;
-    let mut config = super::server_config(options, None)?;
+    let mut config = super::server_config(options, options.ech_server()?)?;
     let cookies = TicketRotator::new(6 * 60 * 60, || Ok(Box::new(AeadTicketProducer::new()?)))
         .map_err(|error| error.to_string())?;
     let owned = Arc::get_mut(&mut config).ok_or("expected an owned DTLS server configuration")?;
@@ -242,6 +275,13 @@ pub(super) fn server(options: &Options) -> Result<()> {
         }
     }
     owned.hello_retry_cookies = Some(Arc::new(cookies));
+    // Leave client authentication to the request after the handshake.
+    owned.request_client_auth_after_handshake = options.post_handshake_auth;
+    if options.early_data {
+        // Single-use tickets from the default session cache (no ticketer)
+        // carry this allowance.
+        owned.max_early_data_size = EARLY_DATA_LIMIT;
+    }
     if let Some(mechanism) = options.dtls12_resumption.as_deref() {
         if mechanism == "ticket" {
             // Give tickets separate keys from TLS tickets and DTLS cookies;
@@ -278,27 +318,53 @@ pub(super) fn server(options: &Options) -> Result<()> {
     emit(&[("event", "listening".into())]);
 
     let mut exchange = None;
+    // With --post-handshake-auth, the request waiting for the client's
+    // certificate before its reply.
+    let mut pending: Option<(std::net::SocketAddr, String)> = None;
+    // With --early-data, the 0-RTT request answered once the handshake
+    // completes.
+    let mut early: Option<(std::net::SocketAddr, Vec<u8>)> = None;
     let mut index = 0;
     loop {
         match server
             .next_event()
             .map_err(|error| format!("DTLS event: {error}"))?
         {
-            ServerEvent::Received(peer, data) if exchange.is_none() => {
+            ServerEvent::Received(peer, data) if exchange.is_none() && pending.is_none() => {
                 let message = std::str::from_utf8(&data).map_err(|error| error.to_string())?;
-                let reply = reverse(message);
-                server
-                    .send_to(reply.as_bytes(), peer)
-                    .map_err(|error| format!("send: {error}"))?;
-                let connection = server
-                    .connection_mut(peer)
-                    .ok_or("missing DTLS connection")?;
-                check_handshake(connection, index, options)?;
-                connection.send_close_notify();
-                exchange = Some((
-                    peer,
-                    exchange_fields(connection, "server", message, &reply, index, options),
-                ));
+                if options.post_handshake_auth {
+                    request_client_auth(&mut server, peer)?;
+                    pending = Some((peer, message.to_owned()));
+                } else {
+                    exchange = Some(answer(&mut server, peer, message, index, options)?);
+                }
+            }
+            ServerEvent::EarlyData(peer, data) if exchange.is_none() => match &mut early {
+                Some((from, held)) if *from == peer => held.extend(data),
+                Some(_) => return Err("early data from two clients".into()),
+                None => early = Some((peer, data)),
+            },
+            ServerEvent::Connected(peer) if early.as_ref().is_some_and(|(p, _)| *p == peer) => {
+                let (_, data) = early.take().ok_or("missing early data")?;
+                let message = String::from_utf8(data).map_err(|error| error.to_string())?;
+                let (peer, mut fields) = answer(&mut server, peer, &message, index, options)?;
+                let accepted = server
+                    .connection(peer)
+                    .is_some_and(|conn| conn.is_early_data_accepted());
+                fields.extend([
+                    ("early_data", message.into()),
+                    ("early_data_accepted", super::Value::Bool(accepted)),
+                ]);
+                exchange = Some((peer, fields));
+            }
+            ServerEvent::ClientAuthCompleted(peer, status) => {
+                let (expected, message) = pending.take().ok_or("unrequested client auth")?;
+                if peer != expected || status != PostHandshakeAuthStatus::Authenticated {
+                    return Err(format!("post-handshake client authentication: {status:?}"));
+                }
+                let (peer, mut fields) = answer(&mut server, peer, &message, index, options)?;
+                fields.push(("post_handshake_auth", format!("{status:?}").into()));
+                exchange = Some((peer, fields));
             }
             ServerEvent::Closed(peer) => {
                 let (expected, fields) = exchange
@@ -317,6 +383,71 @@ pub(super) fn server(options: &Options) -> Result<()> {
             _ => {}
         }
     }
+}
+
+/// Answers `message` from `peer` with the reversed text and `close_notify`,
+/// and returns the fields to report once the client's own alert arrives.
+fn answer(
+    server: &mut UdpServer,
+    peer: std::net::SocketAddr,
+    message: &str,
+    index: usize,
+    options: &Options,
+) -> Result<(std::net::SocketAddr, Vec<(&'static str, super::Value)>)> {
+    let reply = reverse(message);
+    server
+        .send_to(reply.as_bytes(), peer)
+        .map_err(|error| format!("send: {error}"))?;
+    let connection = server
+        .connection_mut(peer)
+        .ok_or("missing DTLS connection")?;
+    check_handshake(connection, index, options)?;
+    connection.send_close_notify();
+    let mut fields = exchange_fields(connection, "server", message, &reply, index, options);
+    fields.extend([
+        ("ech", format!("{:?}", connection.ech_status()).into()),
+        (
+            "server_name",
+            connection.server_name().unwrap_or("none").to_owned().into(),
+        ),
+    ]);
+    Ok((peer, fields))
+}
+
+/// Asks `peer`, which completed its handshake without a certificate, for
+/// one (RFC 9147 §5.8.4).
+fn request_client_auth(server: &mut UdpServer, peer: std::net::SocketAddr) -> Result<()> {
+    let connection = server.connection(peer).ok_or("missing DTLS connection")?;
+    if !connection.post_handshake_auth_offered()
+        || connection
+            .peer_certificates()
+            .is_some_and(|chain| !chain.is_empty())
+    {
+        return Err("expected a deferred client certificate".into());
+    }
+    server
+        .request_client_auth(peer)
+        .map_err(|error| format!("request client auth: {error}"))
+}
+
+/// `--post-handshake-auth` and `--early-data` drive the blocking UDP
+/// adapters, one feature at a time.
+fn check_post_handshake_auth(options: &Options) -> Result<()> {
+    let blocking_only = options.async_io
+        || options.dtls_rebind.is_some()
+        || options.dtls12_resumption.is_some()
+        || !options.reference_ids.is_empty();
+    if options.post_handshake_auth && (blocking_only || options.early_data || !dtls13_only(options))
+    {
+        return Err(
+            "--post-handshake-auth needs --tls 1.3 alone, the blocking adapter and one exchange"
+                .into(),
+        );
+    }
+    if options.early_data && (blocking_only || options.dtls_cid) {
+        return Err("--early-data needs the blocking adapter without CIDs".into());
+    }
+    Ok(())
 }
 
 fn tokio_server(options: &Options, config: Arc<browntls::ServerConfig>) -> Result<()> {
@@ -389,7 +520,23 @@ fn reverse(message: &str) -> String {
     message.chars().rev().collect()
 }
 
+/// Whether `--tls 1.3` is the only version permitted.
+fn dtls13_only(options: &Options) -> bool {
+    !options.versions.is_empty()
+        && options
+            .versions
+            .iter()
+            .all(|v| v.version == browntls::version::TLS13.version)
+}
+
 fn exchange_count(options: &Options, count: usize) -> Result<usize> {
+    if options.early_data {
+        return if count == 2 && dtls13_only(options) && options.dtls12_resumption.is_none() {
+            Ok(2)
+        } else {
+            Err("--early-data needs --tls 1.3 alone and two connections".into())
+        };
+    }
     match options.dtls12_resumption.as_deref() {
         None => Ok(1),
         Some("session-id" | "ticket")
@@ -438,6 +585,8 @@ fn exchange_fields(
             ("index", super::Value::Num(index)),
             ("mechanism", mechanism.into()),
         ]);
+    } else if options.early_data {
+        fields.push(("index", super::Value::Num(index)));
     }
     fields
 }
@@ -484,6 +633,9 @@ fn settings(options: &Options) -> Result<dtls::Settings> {
         settings = settings
             .with_record_size_limit(limit)
             .map_err(|error| error.to_string())?;
+    }
+    if options.early_data {
+        settings = settings.with_early_data_without_cookie();
     }
     if options.dtls_rebind.is_some() || options.dtls_cid {
         let policy = dtls::ConnectionIdPolicy::new(8, true).map_err(|e| e.to_string())?;

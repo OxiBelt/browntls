@@ -1552,7 +1552,9 @@ and a `ServerEvent::ClientAuthCompleted` per completed request; a Tokio
 `UdpSession` has `request_client_auth`, `client_auth_completed` and
 `client_auth_status`. Their clients answer while they read (see
 [DTLS 1.3](#dtls-13-rfc-9147) and
-[Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp)).
+[Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp)). The
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks
+both directions against wolfSSL 5.9.4 with the blocking adapters.
 The datagram engine adds the reliability
 rules of §7.1. The CertificateRequest is retransmitted until the client's
 answer arrives: the server drops it once the answer's Certificate is read,
@@ -3270,7 +3272,12 @@ match) when it would not fit one datagram, and a rejecting DTLS client
 sends `ech_required` under its handshake keys without its last flight,
 which a DTLS fatal alert would stop anyway. Tests:
 `crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
-`tls_dtls` fuzz target's ECH programs.
+`tls_dtls` fuzz target's ECH programs. Against wolfSSL 5.9.4 the
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks
+GREASE offers in both roles, with the server's ECH key rejecting them (retry
+configurations are not checked). wolfSSL cannot complete an accepted offer over
+DTLS 1.3, even with itself, so no independent peer checks the DTLS encodings
+of an accepted offer yet.
 
 Such a kept connection is the one exception to stateless DTLS admission, so the
 blocking `dtls::UdpServer` and the Tokio `dtls::UdpServer` (and with it
@@ -3588,7 +3595,12 @@ ClientHello, and `is_early_data_accepted` reports the outcome; rejected early
 data is not sent again automatically. Tests:
 `crates/browntls-core/tests/cases/dtls_udp_early.rs`,
 `crates/browntls-tokio/tests/dtls_early_data.rs`, and the `tls_dtls_udp` and
-`tls_dtls_tokio` fuzz programs.
+`tls_dtls_tokio` fuzz programs. The
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks 0-RTT
+with the blocking adapters against wolfSSL 5.9.4 in both roles: a browntls
+client's early data accepted by a wolfSSL server that skips its resumption
+HelloRetryRequest, and a wolfSSL client's early data accepted by a browntls
+server with `with_early_data_without_cookie`.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call
@@ -3697,7 +3709,9 @@ broader loss recovery is exercised by the simulated network of the
 sans-I/O tests. The
 [Docker DTLS suite](../tests/e2e/README.md#dtls-13-interoperability)
 covers mutually authenticated full DTLS 1.3 handshakes against wolfSSL in
-both roles, with ECDSA P-256, application data and `close_notify`.
+both roles, with ECDSA P-256, application data and `close_notify`, and with
+post-handshake client authentication, ECH GREASE offers and 0-RTT data on a
+resumed connection.
 The opt-in Pion suite checks RFC 9853 rebind after mutual authentication and
 an application exchange on one association. The simulated network checks
 ACK loss and ordering, timeout, epoch rollover and replay independently

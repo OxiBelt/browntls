@@ -296,6 +296,66 @@ The suite does not exercise CID rotation, migration, or packet loss. It is
 not included in `--suite all`. The browntls `--dtls-cid` switch selects an
 eight-byte receiving ID and allows sending the peer's ID.
 
+The `wolfssl-features` suite checks DTLS 1.3 features against wolfSSL in
+both browntls roles, with mutual authentication, a full or retried
+handshake, both payloads and both close alerts. The CI job runs it; it is not
+included in `--suite all`.
+
+- Post-handshake client authentication (RFC 9147 §5.8.4): the client offers
+  `post_handshake_auth` and the server completes the handshake without
+  asking for a certificate. After the first datagram the server requests
+  one, verifies it, and only then replies. A browntls server must report
+  `Authenticated`. A browntls client must report one answered request; the
+  wolfSSL server must find no client certificate before its request, and
+  before replying a verified certificate and a new verified client Finished
+  message (`wolfSSL_get_peer_finished`, which the image enables with
+  `WOLFSSL_HAVE_TLS_UNIQUE`). wolfSSL keeps the certificate as soon as it
+  reads it, before CertificateVerify and Finished.
+- Encrypted Client Hello GREASE (RFC 9849 §6.2): the client sends a GREASE
+  offer, and the server, which holds an ECH key of its own, rejects it. A
+  browntls server must report `Rejected` and the client's server name. A
+  browntls client must report `Grease`, and wolfSSL must report its own
+  GREASE or rejected status. Retry configurations are not checked: a GREASE
+  client ignores them by design (RFC 9849 §6.2.1), and wolfSSL discards
+  them without reporting them.
+- 0-RTT data (RFC 9147 §5.6): two connections over one client socket. The
+  first is a full handshake that hands the client a session ticket; the
+  second resumes it and sends the request as early data. The wolfSSL server
+  skips its resumption HelloRetryRequest
+  (`wolfSSL_dtls13_no_hrr_on_resume`), and the browntls server uses
+  `with_early_data_without_cookie`, a session cache ticket and a nonzero
+  `max_early_data_size`. browntls must report a full first connection and a
+  `Resumed` second one with the early data accepted; as a server it must
+  also report the `EarlyData` event's request. wolfSSL must report the
+  resumption, the request read as early data, or its early data accepted.
+
+wolfSSL v5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, not
+even with itself. Its client copies the inner ClientHello at TLS header
+offsets (`src/tls13.c`, `SendTls13ClientHello`), and its ECH code parses
+ClientHellos without the DTLS `legacy_cookie` (`src/tls.c`,
+`TLSX_ECH_CheckInnerPadding`, `TLSX_ECH_FindOuterExtension` and
+`TLSX_ECH_ExpandOuterExtensions`).
+Accepted, rejected and retried ECH offers over DTLS are therefore only
+tested between browntls endpoints (see [ECH][dtls-ech] in the architecture
+notes).
+
+[dtls-ech]: ../../docs/Architecture.md#encrypted-client-hello-rfc-9849
+
+The peer image builds wolfSSL with post-handshake authentication, SNI, HPKE,
+ECH, session tickets, early data and `WOLFSSL_DTLS13_NO_HRR_ON_RESUME`. Its
+other cases disable the GREASE offer that an ECH-enabled wolfSSL client
+sends by default, so they are unchanged. With session tickets a wolfSSL
+client parses every NewSessionTicket, and by default it accepts ticket
+nonces of at most 8 bytes (`TLS13_TICKET_NONCE_STATIC_SZ` in
+`wolfssl/internal.h`, checked in `DoTls13NewSessionTicket` in
+`src/tls13.c`). browntls sends 32-byte nonces, which RFC 8446 §4.6.1
+allows, so the image also enables `WOLFSSL_TICKET_NONCE_MALLOC`; without it
+the wolfSSL client fails every handshake with an `illegal_parameter` alert.
+
+```sh
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite wolfssl-features
+```
+
 The opt-in `pion` suite uses the pinned Pion DTLS v4.0.2 implementation
 with its RFC 9853 path validation enabled. It checks the following
 mutually authenticated exchanges over one association per case.
@@ -420,7 +480,8 @@ DTLS 1.3/UDP. It requires browntls to report the negotiated
 checks both application payloads, and requires wolfSSL to complete with an
 external PSK and verify the server certificate. TCP runs through
 `browntls::tokio`. wolfSSL v5.9.4 is checksum-pinned and built with PSK,
-TLS/DTLS 1.3, and certificate-with-external-PSK support.
+TLS/DTLS 1.3, and certificate-with-external-PSK support (and the DTLS
+features above; its client's default ECH GREASE offer is disabled).
 
 The runner creates a uniquely named Docker network and volume and removes
 those resources and its exact named containers on exit. A fresh random PSK is

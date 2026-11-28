@@ -209,6 +209,8 @@ int main(int argc, char **argv)
     check(wolfSSL_set_fd(ssl, fd) == WOLFSSL_SUCCESS, "set socket");
     check(wolfSSL_set_cert_with_extern_psk(ssl, 1) == WOLFSSL_SUCCESS,
           "enable connection certificate with external PSK");
+    /* The image's wolfSSL has ECH, whose clients send GREASE by default. */
+    wolfSSL_SetEchEnable(ssl, 0);
     if (!server)
         check(wolfSSL_check_domain_name(ssl, host) == WOLFSSL_SUCCESS,
               "set certificate DNS name");

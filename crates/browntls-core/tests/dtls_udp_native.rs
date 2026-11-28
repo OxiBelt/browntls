@@ -2,7 +2,9 @@
 //!
 //! This target runs the cases in `cases/dtls_udp.rs` and
 //! `cases/dtls_udp_pha.rs` with the native provider;
-//! `dtls_udp.rs` runs them with the RustCrypto provider.
+//! `dtls_udp.rs` runs them with the RustCrypto provider. The Encrypted
+//! Client Hello cases in `cases/dtls_udp_ech.rs` need the native HPKE and
+//! run here only.
 
 #![cfg(all(feature = "native", feature = "std"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -14,3 +16,4 @@ mod common;
 
 include!("cases/dtls_udp.rs");
 include!("cases/dtls_udp_pha.rs");
+include!("cases/dtls_udp_ech.rs");

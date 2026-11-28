@@ -7,7 +7,11 @@ use browntls_core::client::WebPkiServerVerifier;
 use browntls_core::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
+use browntls_core::crypto::native::hpke::{
+    ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
+};
 use browntls_core::crypto::{CryptoProvider, SupportedKxGroup};
+use browntls_core::ech::{EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey};
 use browntls_core::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
 };
@@ -273,6 +277,76 @@ pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, 
         .expect("server credentials");
     server.request_client_auth_after_handshake = true;
     server.hello_retry_cookies = Some(sealers().0.clone());
+    (Arc::new(client), Arc::new(server))
+}
+
+/// What an Encrypted Client Hello client offers in [`ech_configs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EchOffer {
+    /// No ECH extension.
+    None,
+    /// The server's current keys: accepted.
+    Current,
+    /// Keys the server does not have: rejected.
+    Stale,
+    /// A GREASE extension.
+    Grease,
+}
+
+impl EchOffer {
+    pub(crate) const ALL: [Self; 4] = [Self::None, Self::Current, Self::Stale, Self::Grease];
+}
+
+/// The server's ECH keys and keys it does not have, made once per process.
+/// The public name is `localhost`, so that a client whose offer is
+/// rejected verifies the server's certificate and reports `RejectedEch`.
+fn ech_keys() -> &'static [Arc<EchServerConfig>; 2] {
+    static KEYS: OnceLock<[Arc<EchServerConfig>; 2]> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        [1, 2].map(|config_id| {
+            let key = EchServerKey::generate(config_id, "localhost", 32, ALL_SUPPORTED_SUITES)
+                .expect("ECH key");
+            Arc::new(EchServerConfig::new(vec![key]).expect("ECH keys"))
+        })
+    })
+}
+
+/// Configurations for Encrypted Client Hello over DTLS 1.3 on one provider
+/// (HPKE is the native one's): a client making `offer` and a
+/// cookie-sealing server with the ECH keys, which presents the `tls_conn`
+/// `localhost` certificate.
+pub(crate) fn ech_configs(
+    rustcrypto: bool,
+    offer: EchOffer,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let provider = Arc::new(provider(rustcrypto).clone());
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_no_client_auth();
+    let [current, stale] = ech_keys();
+    let enable = |keys: &EchServerConfig| {
+        EchMode::Enable(EchConfig::new(keys.ech_config_list(), ALL_SUPPORTED_SUITES).expect("ECH"))
+    };
+    client.ech_mode = match offer {
+        EchOffer::None => None,
+        EchOffer::Current => Some(enable(current)),
+        EchOffer::Stale => Some(enable(stale)),
+        EchOffer::Grease => Some(EchMode::Grease(
+            EchGreaseConfig::generate(DH_KEM_X25519_HKDF_SHA256_AES_128).expect("GREASE"),
+        )),
+    };
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    server.ech = Some(current.clone());
+    server.hello_retry_cookies = Some(sealers().0.clone());
+    server.send_tls13_tickets = 0;
     (Arc::new(client), Arc::new(server))
 }
 

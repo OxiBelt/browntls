@@ -60,6 +60,16 @@ fn seeds_reach_every_operation() {
         "migration",
         "client auth",
         "client auth refused",
+        "ech flood",
+        "ech retransmitted",
+        "ech handshake evicted",
+        "ech rejected",
+        "ech accepted",
+        "ech grease",
+        "ech not offered",
+        "ech ordinary handshake kept",
+        "ech retry evicted",
+        "ech retry expired",
     ] {
         assert!(reached.contains(what), "{what} not reached: {reached:?}");
     }

@@ -118,3 +118,28 @@ fn pha_seeds_reach_client_authentication() {
         );
     }
 }
+
+#[test]
+fn ech_seeds_reach_ech_retries() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::ech_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "ech flood",
+        "ech retransmitted",
+        "ech rejected",
+        "ech handshake",
+        "ech pending handshake kept",
+        "ech retry evicted",
+        "ech limit lowered",
+        "ech retry expired",
+        "ech session",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}

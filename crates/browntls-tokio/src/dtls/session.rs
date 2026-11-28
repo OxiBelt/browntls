@@ -15,6 +15,7 @@ use std::task::Poll;
 
 use browntls_core::ServerConfig;
 use browntls_core::dtls::{Settings, Versions, rrc::Selection};
+use browntls_core::ech::EchStatus;
 use browntls_core::server::PostHandshakeAuthStatus;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -239,6 +240,7 @@ pub struct UdpSession {
     terminal: watch::Receiver<Option<Terminal>>,
     current_address: watch::Receiver<SocketAddr>,
     client_auth: watch::Receiver<Option<PostHandshakeAuthStatus>>,
+    ech_status: EchStatus,
     commands: mpsc::Sender<Command>,
     wake: Arc<Notify>,
     slot: Option<OwnedSemaphorePermit>,
@@ -253,6 +255,13 @@ impl UdpSession {
     /// The stable address that identified this association at admission.
     pub fn original_peer_addr(&self) -> SocketAddr {
         self.peer
+    }
+
+    /// What the server made of the client's Encrypted Client Hello (RFC
+    /// 9849) in the handshake that admitted this session: `Accepted` when
+    /// the server used the encrypted, inner ClientHello.
+    pub fn ech_status(&self) -> EchStatus {
+        self.ech_status
     }
 
     /// Waits for a validated address change. Changes are coalesced and
@@ -557,6 +566,10 @@ impl SessionDriver {
         let identity = Arc::new(Identity);
         let (current_address_tx, current_address) = watch::channel(address);
         let (client_auth_tx, client_auth) = watch::channel(None);
+        let ech_status = self
+            .server
+            .connection(address)
+            .map_or(EchStatus::NotOffered, |conn| conn.ech_status());
         let session = UdpSession {
             peer: address,
             identity: identity.clone(),
@@ -564,6 +577,7 @@ impl SessionDriver {
             terminal,
             current_address,
             client_auth,
+            ech_status,
             commands: self.commands_tx.clone(),
             wake: self.wake.clone(),
             slot: Some(slot),

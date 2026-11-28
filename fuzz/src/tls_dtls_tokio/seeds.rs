@@ -49,6 +49,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(vec![constructor, 0x40, 2]);
     }
     seeds.extend(pha_seeds());
+    seeds.extend(ech_seeds());
     seeds
 }
 
@@ -95,4 +96,28 @@ pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
         .into_iter()
         .map(|(constructor, flags)| vec![constructor, flags, 0])
         .collect()
+}
+
+/// Encrypted Client Hello (see `ech.rs`): the offer (none, accepted,
+/// stale, GREASE) as the constructor, then the ECH retry limit, the
+/// handshake limit, flooding clients and flags (a pending handshake, a
+/// retransmitted first ClientHello, a lowered retry limit, an expiring
+/// retry). Accepted offers flood past the retry limit next to a pending
+/// handshake, also on RustCrypto; one replaces the pending handshake at
+/// the handshake limit; stale keys, GREASE and no offer keep nothing.
+pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
+    [
+        (1, 0xa0, [2, 1, 4, 0x0f]),
+        (1, 0xa1, [3, 0, 2, 0x03]),
+        (2, 0xa0, [1, 2, 0, 0x02]),
+        (3, 0xa1, [4, 1, 1, 0x01]),
+        (0, 0xa0, [0, 0, 0, 0x00]),
+    ]
+    .into_iter()
+    .map(|(offer, flags, ech)| {
+        let mut seed = vec![offer, flags, 0];
+        seed.extend_from_slice(&ech);
+        seed
+    })
+    .collect()
 }

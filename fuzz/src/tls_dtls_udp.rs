@@ -20,7 +20,9 @@
 //! `UdpClient` refuses, and a server configuration without a cookie
 //! sealer is refused by `UdpServer::new`. Header bit 7 selects a bounded
 //! migration program (`migration.rs`); bits 7 and 6 together a
-//! post-handshake client authentication program (`pha.rs`).
+//! post-handshake client authentication program (`pha.rs`); bits 7 and 5
+//! (without 6) an Encrypted Client Hello program (`ech.rs`) with unverified
+//! ECH retries next to ordinary handshakes.
 //!
 //! Checked properties: nothing panics; the server reports events only for
 //! clients that completed a handshake (`Connected` once, for one of the
@@ -61,6 +63,7 @@ use crate::tls_dtls::setup;
 
 mod client;
 mod client_ops;
+mod ech;
 mod migration;
 mod pha;
 mod seeds;
@@ -199,6 +202,9 @@ pub fn run(data: &[u8]) {
     crate::init();
     match data.first() {
         Some(&header) if header & 0xc0 == 0xc0 => return pha::exercise(header),
+        Some(&header) if header & 0xe0 == 0xa0 => {
+            return ech::exercise(header, &mut Input::new(&data[1..]));
+        }
         Some(&header) if header & 0x80 != 0 => return migration::exercise(header),
         _ => {}
     }

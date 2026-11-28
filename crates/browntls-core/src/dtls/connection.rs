@@ -690,8 +690,14 @@ impl ServerConnection {
         dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry();
     }
 
-    /// Whether all this server has to say is a HelloRetryRequest.
-    pub(crate) fn answered_with_retry(&self) -> bool {
+    /// Whether all this server has sent is a hello-retry flight (a DTLS 1.3
+    /// HelloRetryRequest or a DTLS 1.2 HelloVerifyRequest), so that it
+    /// waits for the ClientHello that answers it. With the cookie exchange
+    /// that ClientHello returns the cookie, which verifies the client's
+    /// address: a connection from [`crate::dtls::Accepted::EchRetry`]
+    /// keeps an unverified address until this turns false (it then has
+    /// sent its ServerHello flight).
+    pub fn answered_with_retry(&self) -> bool {
         self.inner.dtls().is_hrr_only()
     }
 

@@ -134,6 +134,24 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for pha in [0, 1 | 8, 16 | 12, 2] {
         seeds.push(vec![0xc0 | pha]);
     }
+    // Encrypted Client Hello (see `ech.rs`): ECH retry limit, handshake
+    // limit, flooding clients, offer (none, accepted, stale, GREASE) and
+    // flags (a pending ordinary handshake, a retransmitted first
+    // ClientHello, an expiring retry). Accepted offers flood past the
+    // retry limit next to an ordinary handshake, with a retransmission and
+    // an expiry, also on RustCrypto; one replaces the ordinary handshake at
+    // the handshake limit; stale keys, GREASE and no offer keep nothing.
+    for (header, ech) in [
+        (0, [2, 1, 4, 1, 7]),
+        (1, [3, 0, 2, 1, 3]),
+        (0, [1, 2, 0, 2, 3]),
+        (1, [4, 1, 1, 3, 1]),
+        (0, [0, 0, 0, 0, 0]),
+    ] {
+        let mut seed = vec![0xa0 | header];
+        seed.extend_from_slice(&ech);
+        seeds.push(seed);
+    }
 
     // A blocking connect on each provider and key type: traffic, key
     // updates on both sides, read timeouts, a split client, accessors,

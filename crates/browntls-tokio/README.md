@@ -181,6 +181,20 @@ address. The server requires a cookie sealer. It bounds pending handshakes,
 established peers, and queued datagrams. Poll an operation to drive both
 socket I/O and retransmission timers.
 
+Encrypted Client Hello (RFC 9849, shared mode) works with a server
+configuration that sets `ech` and a client configuration that sets
+`ech_mode`. An accepted offer is the one exception to stateless cookie
+admission: the connection that answered the first ClientHello holds the HPKE
+context of the second, so the event server keeps it before the address is
+verified. These unverified ECH retries have their own small bound
+(`set_max_ech_retries`, 16 by default, counted by `ech_retries`; a new one
+evicts the oldest) and expire after 10 seconds or the handshake timeout, if
+shorter. They never count against or evict pending handshakes. The second
+ClientHello verifies the address and makes the retry a pending handshake.
+Rejected and GREASE offers keep no state. `connection(peer).ech_status()`, the
+client's `connection().ech_status()` and `UdpSession::ech_status` report the
+outcome.
+
 For individually owned peers, `dtls::UdpListener::new` returns a listener
 and a `SessionDriver`. Run the driver in a task owned by the application.
 Each accepted `UdpSession` receives whole datagrams and can send and close

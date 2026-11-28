@@ -699,10 +699,9 @@ impl CompleteClientHelloHandling {
         // RFC 9846 §4.3.6: the client is willing to authenticate later.
         // RFC 9001 §4.4: QUIC has no post-handshake client authentication,
         // so an offer over QUIC is ignored and client auth stays in the
-        // handshake. Nor is it supported over DTLS yet.
-        cx.data.post_handshake_auth_offered = client_hello.extensions.post_handshake_auth.is_some()
-            && !cx.common.is_quic()
-            && !cx.common.is_dtls();
+        // handshake. DTLS 1.3 has it (RFC 9147 §5.8.4).
+        cx.data.post_handshake_auth_offered =
+            client_hello.extensions.post_handshake_auth.is_some() && !cx.common.is_quic();
         let defer_client_auth =
             self.config.request_client_auth_after_handshake && cx.data.post_handshake_auth_offered;
 

@@ -120,6 +120,8 @@ sources = [
   "crates/browntls-core/src/msgs/handshake/**",
   "crates/browntls-core/src/server/cookie.rs",
   "crates/browntls-core/src/server/hs/retry.rs",
+  "crates/browntls-core/src/server/tls13/traffic.rs",
+  "crates/browntls-core/src/client/tls13/finished.rs",
 ]
 
 [targets.tls_dtls_udp]

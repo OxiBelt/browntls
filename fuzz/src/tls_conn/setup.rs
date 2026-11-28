@@ -93,7 +93,7 @@ impl Pki {
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key.clone()))
     }
 
-    fn client_key(&self) -> PrivateKeyDer<'static> {
+    pub(crate) fn client_key(&self) -> PrivateKeyDer<'static> {
         PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.client_key.clone()))
     }
 }

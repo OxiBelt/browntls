@@ -512,9 +512,8 @@ impl ClientConnection {
     ///
     /// The configuration must allow TLS 1.3 and contain a cipher suite
     /// usable with DTLS 1.3 (every TLS 1.3 suite but
-    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT, Encrypted
-    /// Client Hello and post-handshake client authentication are not
-    /// supported over DTLS.
+    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT and
+    /// Encrypted Client Hello are not supported over DTLS.
     pub fn new(config: Arc<crate::ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
         Self::new_with_versions(config, name, super::Versions::default())
     }
@@ -572,6 +571,16 @@ impl ClientConnection {
     /// How many TLS 1.3 tickets the server has sent so far.
     pub fn tls13_tickets_received(&self) -> u32 {
         self.inner.core.data.tls13_tickets_received
+    }
+
+    /// How many post-handshake CertificateRequests this client answered
+    /// (RFC 9147 §5.8.4), with a certificate or declining.
+    ///
+    /// The client offers post-handshake authentication when its
+    /// configuration sets `enable_post_handshake_auth` and has client
+    /// credentials, and answers each request as it is processed.
+    pub fn post_handshake_auth_responses(&self) -> u32 {
+        self.inner.core.data.post_handshake_auth_responses
     }
 }
 
@@ -693,6 +702,59 @@ impl ServerConnection {
     /// Call before the handshake completes.
     pub fn set_resumption_data(&mut self, data: &[u8]) {
         self.inner.core.data.set_resumption_data(data);
+    }
+
+    /// Whether the client offered post-handshake authentication
+    /// (`post_handshake_auth`, RFC 9846 §4.3.6), once its ClientHello has
+    /// been processed.
+    pub fn post_handshake_auth_offered(&self) -> bool {
+        self.inner.core.data.post_handshake_auth_offered
+    }
+
+    /// Asks the client for a certificate after the handshake (RFC 9846
+    /// §4.7.2, RFC 9147 §5.8.4): queues a CertificateRequest with a fresh,
+    /// unpredictable `certificate_request_context` for
+    /// [`ConnectionCommon::write_datagram`].
+    ///
+    /// It needs a completed DTLS 1.3 handshake with a client that offered
+    /// `post_handshake_auth`, a client certificate verifier that offers
+    /// client authentication, no request still unanswered and no
+    /// close_notify sent or received. The request is retransmitted until
+    /// the client's answer (or an ACK) arrives; the answer is checked with
+    /// the configured verifier and acknowledged. Follow it with
+    /// [`Self::post_handshake_auth_status`]; once it is
+    /// [`Authenticated`](crate::server::PostHandshakeAuthStatus::Authenticated),
+    /// `peer_certificates` returns the client's chain. A refused
+    /// certificate, a bad signature or Finished, or a missing certificate
+    /// when the verifier makes it mandatory ends the connection with the
+    /// corresponding alert.
+    ///
+    /// Application data and KeyUpdates may arrive while the answer is under
+    /// way, and DTLS reorders datagrams: data read while the status is
+    /// `Requested`, or soon after it became `Authenticated`, may have been
+    /// sent on either side of the answer. While a live revocation lookup
+    /// of the answer's certificate is pending (see
+    /// [`CommonState::pending_revocation`](crate::CommonState::pending_revocation)),
+    /// handshake messages that arrive are acknowledged but wait for it: a
+    /// close_notify read meanwhile ends the authentication unfinished, and
+    /// data under the keys of a client KeyUpdate read meanwhile is lost.
+    /// Resolve such lookups promptly, or fail the connection.
+    pub fn request_client_auth(&mut self) -> Result<(), Error> {
+        self.inner.core.request_client_auth()
+    }
+
+    /// The state of the most recent [`Self::request_client_auth`], or
+    /// `None` if none was made.
+    pub fn post_handshake_auth_status(&self) -> Option<crate::server::PostHandshakeAuthStatus> {
+        self.inner.core.data.post_handshake_auth
+    }
+
+    /// The delegated credential (RFC 9345 §4.1.2) the client
+    /// authenticated with, during or after the handshake.
+    pub fn client_delegated_credential(
+        &self,
+    ) -> Option<&crate::delegated_credential::DelegatedCredential> {
+        self.inner.core.data.client_delegated_credential.as_ref()
     }
 }
 

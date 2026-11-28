@@ -1542,6 +1542,36 @@ must request and check it. RFC 8740 forbids post-handshake authentication
 over HTTP/2; the library does not tie either setting to ALPN, the
 application chooses.
 
+DTLS 1.3 (RFC 9147 §5.8.4) uses the same offer, state and checks through
+`dtls::ServerConnection::{post_handshake_auth_offered, request_client_auth,
+post_handshake_auth_status, client_delegated_credential}` and
+`dtls::ClientConnection::post_handshake_auth_responses`; DTLS 1.2 has no
+post-handshake authentication. The datagram engine adds the reliability
+rules of §7.1. The CertificateRequest is retransmitted until the client's
+answer arrives: the server drops it once the answer's Certificate is read,
+an implicit acknowledgement. An explicit ACK of it also counts. The client
+does not ACK a record that held only CertificateRequest fragments when it
+answers it at once. A request that arrives again, because the answer is
+still on its way, is acknowledged, so the server stops repeating it. The
+answer is a post-handshake flight that the server ACKs and the client
+retransmits until then. Each category of post-handshake message has its
+own state machine (§5.8.4), and datagrams are reordered, so over DTLS
+application data and KeyUpdates that arrive in the middle of an answer are
+processed as usual instead of failing it. A KeyUpdate and the answer's
+Finished take the same order on both sides, from their message sequence
+numbers: the Finished uses the application secret current at that point.
+One request at a time remains the rule, although §5.8.4 allows several.
+`ServerConfig::request_client_auth_after_handshake` applies to DTLS 1.3 as
+to TLS 1.3: a configuration shared by TLS and DTLS servers defers client
+authentication on both, so a DTLS handshake with a client that offered
+`post_handshake_auth` completes without a client certificate even when
+the verifier makes it mandatory. While a live revocation lookup of an
+answer is pending, the DTLS engine acknowledges handshake records that it
+cannot process yet: a close_notify read meanwhile leaves the
+authentication unfinished, and data under the keys of a client KeyUpdate
+read meanwhile is lost, so lookups should be resolved promptly or the
+connection failed.
+
 ### Stateless HelloRetryRequest cookies (RFC 9846 §4.3.2)
 
 `ServerConfig::hello_retry_cookies` (default `None`) holds a
@@ -3446,8 +3476,9 @@ record and handshake details describe DTLS 1.3.
   A server handle stays bound to the originally admitted address and its
   current validated address is reported separately. See
   [Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp).
-- DTLS currently omits 0-RTT, Encrypted Client Hello, and post-handshake
-  client authentication.
+- Post-handshake client authentication works over DTLS 1.3 (see
+  [its section](#post-handshake-client-authentication-rfc-9846-472)).
+  DTLS currently omits 0-RTT and Encrypted Client Hello.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call

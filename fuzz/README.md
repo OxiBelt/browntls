@@ -85,6 +85,15 @@ the connection. The blocking server constructor is exercised when a loopback
 socket can be bound. These programs use a fixed address and do not model path
 migration or return routability checks.
 
+The `tls_dtls` post-handshake authentication programs (RFC 9147 §5.8.4) pick
+either provider, the cookie exchange, no cookie exchange or the `Acceptor`, and
+whether the client offers `post_handshake_auth`. They then interleave
+requests, fuzz-driven network runs, client data, key updates on either side and
+a closing client. A request must succeed exactly when it was offered and none
+is unanswered; a run that loses at most three datagrams must complete every
+request with the client's certificate, one answer per request and no timer
+left, and data sent meanwhile must arrive.
+
 The protocol targets generate certificates and keys once per process and
 handshake randomness comes from the operating system, as in the connection
 targets below.

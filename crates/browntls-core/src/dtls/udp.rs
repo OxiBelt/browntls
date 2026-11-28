@@ -52,6 +52,36 @@ const LAST_LOOKS: usize = 64;
 /// request, and retransmitted while calls block until the server
 /// acknowledges it. Keep calling [`Self::recv`] while the server may ask.
 /// [`ClientConnection::post_handshake_auth_responses`] counts the answers.
+///
+/// A client resuming a session whose ticket allows it can send 0-RTT
+/// ("early") data before the handshake completes: create it with
+/// [`Self::from_connection`], call [`Self::send_early_data`], then
+/// [`Self::complete_handshake`], and check
+/// [`Self::is_early_data_accepted`]. Early data the server did not accept
+/// is not sent again by itself: send it with [`Self::send`] if it still
+/// matters.
+///
+/// ```no_run
+/// # fn run(
+/// #     config: std::sync::Arc<browntls_core::ClientConfig>,
+/// #     name: browntls_core::pki_types::ServerName<'static>,
+/// #     socket: std::net::UdpSocket,
+/// # ) -> std::io::Result<()> {
+/// use browntls_core::dtls::{ClientConnection, UdpClient};
+///
+/// let conn = ClientConnection::new(config, name)
+///     .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+/// let mut client = UdpClient::from_connection(conn, socket);
+/// // Only a request that is safe to repeat: early data can be replayed.
+/// let request = b"GET /time";
+/// let early = client.send_early_data(request).is_ok();
+/// client.complete_handshake()?;
+/// if !early || !client.is_early_data_accepted() {
+///     client.send(request)?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub struct UdpClient {
     conn: ClientConnection,
     socket: UdpSocket,
@@ -61,6 +91,8 @@ pub struct UdpClient {
     buf: Vec<u8>,
     out: Vec<u8>,
     paths: Option<UdpPathValidation>,
+    /// Bytes sent as 0-RTT data.
+    early_sent: usize,
 }
 
 impl UdpClient {
@@ -174,6 +206,7 @@ impl UdpClient {
             buf: alloc::vec![0; MAX_DATAGRAM],
             out: Vec::new(),
             paths: None,
+            early_sent: 0,
         }
     }
 
@@ -270,6 +303,78 @@ impl UdpClient {
                 }
             }
         }
+    }
+
+    /// Sends `data` as one datagram of 0-RTT ("early") data, before the
+    /// handshake completes, after the ClientHello (which this sends first
+    /// if it is still queued).
+    ///
+    /// Early data is possible when the configuration sets
+    /// `enable_early_data` and the client resumes with a ticket that
+    /// allows it (`max_early_data_size`), until the server's answer to the
+    /// ClientHello arrives: in practice, right after
+    /// [`Self::from_connection`] and before [`Self::complete_handshake`].
+    /// Fails with [`io::ErrorKind::Unsupported`] when early data is not
+    /// possible (now), and with [`io::ErrorKind::InvalidInput`] when
+    /// `data` does not fit one datagram
+    /// ([`ClientConnection::max_early_data`]) or what the server allows
+    /// ([`ClientConnection::early_data_bytes_left`]), and with
+    /// [`io::ErrorKind::BrokenPipe`] after [`Self::close`]; nothing is
+    /// sent then.
+    ///
+    /// Early data can be replayed by an attacker: send only requests that
+    /// are safe to repeat. Like other datagrams it is never retransmitted
+    /// and may be lost. Nothing is sent again by itself when the server
+    /// rejects it: check [`Self::is_early_data_accepted`] once the
+    /// handshake completes, and send again with [`Self::send`] what
+    /// still matters.
+    pub fn send_early_data(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.conn.local_close_notify_queued() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DTLS client is closed",
+            ));
+        }
+        // The ClientHello goes first: early data ahead of it is dropped.
+        self.flush()?;
+        let Some(max) = self.conn.max_early_data() else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "DTLS early data is not possible now",
+            ));
+        };
+        if data.len() > max.min(self.conn.early_data_bytes_left()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "DTLS early data does not fit one datagram or the server's allowance",
+            ));
+        }
+        let mut datagram = Vec::new();
+        self.conn
+            .send_early_data(data, &mut datagram)
+            .map_err(io_error)?;
+        // Sealed and charged against the server's allowance: counted even
+        // if the socket then fails.
+        self.early_sent += data.len();
+        self.socket.send(&datagram)?;
+        Ok(())
+    }
+
+    /// How many bytes [`Self::send_early_data`] sealed as early data
+    /// (charged against the server's allowance), whether or not their
+    /// datagrams then left the socket.
+    pub fn early_data_sent(&self) -> usize {
+        self.early_sent
+    }
+
+    /// Whether the server accepted our early data, once the handshake
+    /// completed (see [`ClientConnection::is_early_data_accepted`]).
+    /// `false` after [`Self::send_early_data`] means that the server
+    /// ignored that data: send it again with [`Self::send`] if it still
+    /// matters. Accepted early data may still have been lost, like any
+    /// datagram.
+    pub fn is_early_data_accepted(&self) -> bool {
+        self.conn.is_early_data_accepted()
     }
 
     /// Sends `close_notify`. The server is not obliged to answer it, and

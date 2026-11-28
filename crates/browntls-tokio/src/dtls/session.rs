@@ -39,9 +39,14 @@ const COMMAND_BYTES: usize = 4 * 1024 * 1024;
 /// These are payload limits, excluding channel bookkeeping, the event
 /// server's bounded protocol state, and datagrams returned to the caller.
 /// Accepted, unaccepted and closed-but-retained handles all consume a
-/// session slot until dropped. The accept queue holds handles, without
-/// another payload copy. Pending send callers allocate no payload copy
-/// until they acquire a command slot.
+/// session slot until dropped, and so does a handshake in progress that
+/// delivered 0-RTT data: its early datagrams count against the same
+/// `receive_queue`, before and after the session is accepted. Such
+/// handshakes hold at most half of `max_sessions` slots (at least one),
+/// so that clients holding tickets cannot starve other admissions by
+/// sending early data and never finishing their handshakes. The accept
+/// queue holds handles, without another payload copy. Pending send callers
+/// allocate no payload copy until they acquire a command slot.
 #[derive(Clone, Copy, Debug)]
 pub struct SessionLimits {
     /// Maximum number of retained handles, also bounding live peers.
@@ -137,6 +142,22 @@ struct Command {
 /// Dropping the listener stops admissions while existing handles continue
 /// to work. A full accept queue rejects the newly connected association;
 /// it does not evict an existing handle or block other peers.
+///
+/// With settings that carry `Settings::with_early_data_without_cookie`
+/// ([`Self::new_with_settings`]), a resuming client may send 0-RTT data
+/// that the event server accepts (see [`UdpServer`] for when). The
+/// driver keeps it, under a session slot, until the handshake completes,
+/// and the accepted session hands it over apart from 1-RTT data
+/// ([`UdpSession::recv_early_data`]): a session never delivers early data
+/// before the client's Finished, which a replay cannot produce. To act
+/// on early data as it arrives, use [`UdpServer`] and its
+/// [`ServerEvent::EarlyData`] instead. At most `receive_queue` early
+/// datagrams are kept per handshake, and none when every slot is taken,
+/// when handshakes with early data already hold half of the slots (see
+/// [`SessionLimits`]), or when the listener is gone: the rest is dropped
+/// like lost datagrams, although the client sees its early data accepted.
+/// Early data can be replayed: act on it only for requests that are safe
+/// to repeat.
 pub struct UdpListener {
     accepted: mpsc::Receiver<UdpSession>,
     terminal: watch::Receiver<Option<Terminal>>,
@@ -201,6 +222,7 @@ impl UdpListener {
             wake,
             slots: Arc::new(Semaphore::new(limits.max_sessions)),
             peers: BTreeMap::new(),
+            early: BTreeMap::new(),
             limits,
             event_first: true,
         };
@@ -241,6 +263,9 @@ pub struct UdpSession {
     current_address: watch::Receiver<SocketAddr>,
     client_auth: watch::Receiver<Option<PostHandshakeAuthStatus>>,
     ech_status: EchStatus,
+    // Early datagrams at the front of `received`, not yet taken.
+    early_left: usize,
+    early_accepted: bool,
     commands: mpsc::Sender<Command>,
     wake: Arc<Notify>,
     slot: Option<OwnedSemaphorePermit>,
@@ -264,6 +289,33 @@ impl UdpSession {
         self.ech_status
     }
 
+    /// Whether the handshake that admitted this session accepted the
+    /// client's 0-RTT data (see [`UdpListener`]).
+    pub fn is_early_data_accepted(&self) -> bool {
+        self.early_accepted
+    }
+
+    /// Takes the next datagram of 0-RTT ("early") data the client sent
+    /// before the handshake completed, in order (with a gap where one was
+    /// dropped because no slot was free then, see [`UdpListener`]), apart
+    /// from the 1-RTT data of [`Self::recv`]; `None` once every one was
+    /// taken. They were all received before the session was accepted, so
+    /// this never waits. The first [`Self::recv`] drops those not taken
+    /// yet.
+    ///
+    /// Early data can be replayed by an attacker: although the handshake
+    /// has completed, the same request may also have arrived over another
+    /// association, for example when the client sent it again after an
+    /// attacker kept its first attempt from completing. Act on it only for
+    /// requests that are safe to repeat.
+    pub fn recv_early_data(&mut self) -> Option<Vec<u8>> {
+        if self.early_left == 0 {
+            return None;
+        }
+        self.early_left -= 1;
+        self.received.as_mut()?.try_recv().ok()
+    }
+
     /// Waits for a validated address change. Changes are coalesced and
     /// cancellation does not consume a notification.
     pub async fn peer_addr_changed(&mut self) -> io::Result<SocketAddr> {
@@ -282,6 +334,11 @@ impl UdpSession {
     /// caller and is outside the layer's retained-payload budget.
     pub async fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         let received = self.received.as_mut().ok_or_else(driver_gone)?;
+        // Early data not taken by now is dropped, never returned here.
+        while self.early_left > 0 {
+            self.early_left -= 1;
+            let _ = received.try_recv();
+        }
         if let Some(data) = received.recv().await {
             return Ok(Some(data));
         }
@@ -433,8 +490,17 @@ pub struct SessionDriver {
     wake: Arc<Notify>,
     slots: Arc<Semaphore>,
     peers: BTreeMap<SocketAddr, Peer>,
+    // 0-RTT data of handshakes in progress, each under a session slot.
+    early: BTreeMap<SocketAddr, PendingEarly>,
     limits: SessionLimits,
     event_first: bool,
+}
+
+/// The early datagrams a handshake in progress delivered, and the session
+/// slot that bounds them.
+struct PendingEarly {
+    slot: OwnedSemaphorePermit,
+    data: Vec<Vec<u8>>,
 }
 
 enum Work {
@@ -464,6 +530,10 @@ impl SessionDriver {
     async fn run_inner(&mut self) -> io::Result<()> {
         loop {
             self.prune();
+            if self.accepted.is_closed() {
+                // No session will hand this early data over.
+                self.early.clear();
+            }
             if self.accepted.is_closed()
                 && self.slots.available_permits() == self.limits.max_sessions
             {
@@ -544,32 +614,88 @@ impl SessionDriver {
                     peer.client_auth.send_replace(Some(status));
                 }
             }
-            ServerEvent::Closed(address) => self.retire(address, Terminal::Closed),
-            ServerEvent::Failed(address, error) => self.retire(
-                address,
-                Terminal::Failed(Arc::new(io::Error::new(io::ErrorKind::InvalidData, error))),
-            ),
+            ServerEvent::EarlyData(address, data) => self.keep_early(address, data),
+            ServerEvent::Closed(address) => {
+                self.early.remove(&address);
+                self.retire(address, Terminal::Closed);
+            }
+            ServerEvent::Failed(address, error) => {
+                self.early.remove(&address);
+                self.retire(
+                    address,
+                    Terminal::Failed(Arc::new(io::Error::new(io::ErrorKind::InvalidData, error))),
+                );
+            }
         }
     }
 
+    /// Keeps a datagram of early data until the handshake completes, under
+    /// a session slot and at most `receive_queue` datagrams; otherwise it
+    /// is dropped like a lost datagram. Handshakes in progress hold at most
+    /// [`Self::early_slots`] slots.
+    fn keep_early(&mut self, address: SocketAddr, data: Vec<u8>) {
+        if self.accepted.is_closed() || data.len() > MAX_DATAGRAM {
+            return;
+        }
+        if let Some(pending) = self.early.get_mut(&address) {
+            if pending.data.len() < self.limits.receive_queue {
+                pending.data.push(data);
+            }
+            return;
+        }
+        if self.early.len() >= self.early_slots() {
+            return;
+        }
+        if let Ok(slot) = self.slots.clone().try_acquire_owned() {
+            self.early.insert(
+                address,
+                PendingEarly {
+                    slot,
+                    data: vec![data],
+                },
+            );
+        }
+    }
+
+    /// How many session slots handshakes in progress may hold for their
+    /// early data: half of them, at least one. The rest stay for
+    /// completed handshakes and retained handles.
+    fn early_slots(&self) -> usize {
+        (self.limits.max_sessions / 2).max(1)
+    }
+
     fn admit(&mut self, address: SocketAddr) {
+        let early = self.early.remove(&address);
         if self.accepted.is_closed() || self.accepted.capacity() == 0 {
             self.server.remove(address);
             return;
         }
-        let Ok(slot) = self.slots.clone().try_acquire_owned() else {
-            self.server.remove(address);
-            return;
+        let (slot, early) = match early {
+            Some(PendingEarly { slot, data }) => (slot, data),
+            None => match self.slots.clone().try_acquire_owned() {
+                Ok(slot) => (slot, Vec::new()),
+                Err(_) => {
+                    self.server.remove(address);
+                    return;
+                }
+            },
         };
         let (received_tx, received) = mpsc::channel(self.limits.receive_queue);
+        // At most `receive_queue` early datagrams were kept: they all fit,
+        // ahead of any 1-RTT data.
+        let mut early_left = 0;
+        for data in early {
+            if received_tx.try_send(data).is_ok() {
+                early_left += 1;
+            }
+        }
         let (terminal_tx, terminal) = watch::channel(None);
         let identity = Arc::new(Identity);
         let (current_address_tx, current_address) = watch::channel(address);
         let (client_auth_tx, client_auth) = watch::channel(None);
-        let ech_status = self
-            .server
-            .connection(address)
-            .map_or(EchStatus::NotOffered, |conn| conn.ech_status());
+        let conn = self.server.connection(address);
+        let ech_status = conn.map_or(EchStatus::NotOffered, |conn| conn.ech_status());
+        let early_accepted = conn.is_some_and(|conn| conn.is_early_data_accepted());
         let session = UdpSession {
             peer: address,
             identity: identity.clone(),
@@ -578,6 +704,8 @@ impl SessionDriver {
             current_address,
             client_auth,
             ech_status,
+            early_left,
+            early_accepted,
             commands: self.commands_tx.clone(),
             wake: self.wake.clone(),
             slot: Some(slot),
@@ -647,6 +775,7 @@ impl SessionDriver {
     }
 
     fn finish(&mut self, terminal: Terminal) {
+        self.early.clear();
         self.terminal.send_replace(Some(terminal.clone()));
         for (_, peer) in std::mem::take(&mut self.peers) {
             peer.terminal.send_replace(Some(terminal.clone()));

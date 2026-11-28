@@ -22,11 +22,10 @@
 
 use std::sync::Arc;
 
-use browntls_core::{ClientConfig, NamedGroup, ServerConfig, dtls};
+use browntls_core::{ServerConfig, dtls};
 
 use super::{Net, OTHER, PEER, START, drain, settled, setup};
 use crate::input::Input;
-use crate::tls_conn::setup::Pki;
 
 pub(super) const PREFIX: &[u8] = b"\xffDTLS-0RTT\0";
 
@@ -64,37 +63,6 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
     seeds
 }
 
-/// A client offering 0-RTT with an X25519 key share, which fits its first
-/// ClientHello, and a server allowing it on single-use tickets, or issuing
-/// stateless ones.
-fn configs(rustcrypto: bool, stateless: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
-    let pki = Pki::get();
-    let mut provider = setup::provider(rustcrypto).clone();
-    provider
-        .kx_groups
-        .retain(|group| group.name() == NamedGroup::X25519);
-    let provider = Arc::new(provider);
-    let mut client = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_root_certificates(pki.roots.clone())
-        .with_no_client_auth();
-    client.enable_early_data = true;
-    let mut server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_no_client_auth()
-        .with_single_cert(pki.server_chain.clone(), pki.server_key())
-        .expect("server credentials");
-    let (cookies, ticketer) = setup::sealers();
-    server.hello_retry_cookies = Some(cookies.clone());
-    server.max_early_data_size = EARLY_LIMIT;
-    if stateless {
-        server.ticketer = ticketer.clone();
-    }
-    (Arc::new(client), Arc::new(server))
-}
-
 /// Program: provider, mode (modulo 5: 0 no cookie exchange, 1 the cookie
 /// skipped for the ticket's address, 2 the same setting from another
 /// address, 3 the cookie exchange without that setting, 4 the `Acceptor`
@@ -112,7 +80,7 @@ pub(super) fn run(data: &[u8]) {
     let clock = input.short_field();
     let stateless = flags & 1 != 0;
     let replayed = flags & 2 != 0;
-    let (client_config, server_config) = configs(rustcrypto, stateless);
+    let (client_config, server_config) = setup::early_configs(rustcrypto, stateless, EARLY_LIMIT);
     let settings = match mode {
         1 | 2 | 4 => dtls::Settings::default().with_early_data_without_cookie(),
         _ => dtls::Settings::default(),

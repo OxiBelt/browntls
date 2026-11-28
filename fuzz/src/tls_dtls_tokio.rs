@@ -8,7 +8,8 @@
 //! the migration program there, and bit 7 the post-handshake client
 //! authentication program in `pha.rs`; bits 7 and 5 together select the
 //! Encrypted Client Hello program in `ech.rs` (unverified ECH retries next
-//! to pending handshakes).
+//! to pending handshakes), and bits 7 and 6 without 5 the 0-RTT program in
+//! `early.rs` (early data through the event server and the sessions).
 //!
 //! One current-thread runtime drives both endpoints, with no endpoint tasks.
 //! Every wait has an outer two-second bound, and the input has a ten-second
@@ -33,6 +34,7 @@ use tokio::time::timeout;
 use crate::input::Input;
 use crate::tls_dtls::setup::{self, Choice, Side};
 
+mod early;
 mod ech;
 mod ops;
 mod pha;
@@ -127,6 +129,10 @@ async fn exercise(data: &[u8]) {
     let mtu = [256, 512, 1200][input.choose(3)];
     if flags & 0xa0 == 0xa0 {
         ech::exercise(constructor, flags, input).await;
+        return;
+    }
+    if flags & 0xe0 == 0xc0 {
+        early::exercise(constructor, flags, input).await;
         return;
     }
     let side = |bit| Side {

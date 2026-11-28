@@ -143,3 +143,27 @@ fn ech_seeds_reach_ech_retries() {
         );
     }
 }
+
+#[test]
+fn early_seeds_reach_early_data() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::early_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "early accepted",
+        "early without the setting",
+        "early from another address",
+        "early stateless",
+        "early session",
+        "early amplification limit",
+        "early abandoned",
+        "early in the hello datagram",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}

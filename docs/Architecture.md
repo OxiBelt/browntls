@@ -3569,13 +3569,26 @@ the bytes it received, retransmissions and half-RTT data included; meanwhile
 writes wait, and the retransmission timer backs off rather than spinning.
 Half-RTT data waits for the handshake flight: `send` refuses it while the flight
 or a retransmission of it is still to be written, so it cannot use up the
-allowance first. The blocking and Tokio UDP adapters do not deliver early data
-yet. Tests: `crates/browntls-core/tests/cases/dtls_early_data.rs` (loss,
-duplication and reordering, replayed and stateless tickets, another address, a
-selected connection ID, the amplification limit with half-RTT data, the
-`Acceptor`), a unit test pinning that a stateless ticket gets neither early data
-nor the cookie skip, and the `tls_dtls` fuzz target's early data program, whose
-network model checks the three-times limit.
+allowance first. Tests: `crates/browntls-core/tests/cases/dtls_early_data.rs`
+(loss, duplication and reordering, replayed and stateless tickets, another
+address, a selected connection ID, the amplification limit with half-RTT data,
+the `Acceptor`), a unit test pinning that a stateless ticket gets neither early
+data nor the cookie skip, and the `tls_dtls` fuzz target's early data program,
+whose network model checks the three-times limit. With that setting, the
+blocking and Tokio UDP adapters deliver early data (without it every 0-RTT offer
+gets a HelloRetryRequest, as before): `dtls::UdpServer` and the Tokio
+`UdpServer` report each accepted record as `ServerEvent::EarlyData` as it
+arrives, records that shared the ClientHello's datagram first, before
+`Connected` and apart from `Received`; they count such a connection as a pending
+handshake (the single-use, address-bound ticket bounds how many an attacker can
+open) and report `Failed` if its handshake ends before `Connected`.
+`UdpSession::recv_early_data` hands early data over once the handshake
+completes. `UdpClient::send_early_data` (blocking and Tokio) sends it after the
+ClientHello, and `is_early_data_accepted` reports the outcome; rejected early
+data is not sent again automatically. Tests:
+`crates/browntls-core/tests/cases/dtls_udp_early.rs`,
+`crates/browntls-tokio/tests/dtls_early_data.rs`, and the `tls_dtls_udp` and
+`tls_dtls_tokio` fuzz programs.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call

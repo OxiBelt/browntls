@@ -364,3 +364,68 @@ async fn blocked_output_is_interruptible_for_lifecycle_cleanup() {
     );
     assert!(started);
 }
+
+#[tokio::test]
+async fn a_failed_early_handshake_frees_its_slot() {
+    let limits = SessionLimits {
+        max_sessions: 1,
+        accept_queue: 1,
+        ..SessionLimits::default()
+    };
+    let (mut listener, mut driver) = fixture(limits).await;
+    driver.event(ServerEvent::EarlyData(address(1), vec![1]));
+    assert_eq!(driver.slots.available_permits(), 0);
+    // While it holds the only slot, a completed handshake finds none.
+    driver.event(ServerEvent::Connected(address(2)));
+    assert!(listener.accepted.try_recv().is_err());
+    // Its handshake times out: the slot is free again.
+    driver.event(ServerEvent::Failed(
+        address(1),
+        browntls_core::Error::General("the DTLS handshake timed out".into()),
+    ));
+    assert!(driver.early.is_empty());
+    assert_eq!(driver.slots.available_permits(), 1);
+    driver.event(ServerEvent::Connected(address(2)));
+    let mut session = listener.accept().await.unwrap();
+    assert_eq!(session.peer_addr(), address(2));
+    assert_eq!(session.recv_early_data(), None);
+}
+
+#[tokio::test]
+async fn early_data_holds_at_most_half_the_slots_and_receive_queue_datagrams() {
+    let limits = SessionLimits {
+        max_sessions: 4,
+        accept_queue: 4,
+        receive_queue: 2,
+        ..SessionLimits::default()
+    };
+    let (mut listener, mut driver) = fixture(limits).await;
+    for port in 1..=3 {
+        driver.event(ServerEvent::EarlyData(address(port), vec![port as u8]));
+    }
+    // Two of the four slots at most: the third handshake's early data is
+    // dropped.
+    assert_eq!(driver.early.len(), 2);
+    assert!(!driver.early.contains_key(&address(3)));
+    assert_eq!(driver.slots.available_permits(), 2);
+    // At most `receive_queue` datagrams per handshake.
+    driver.event(ServerEvent::EarlyData(address(1), vec![11]));
+    driver.event(ServerEvent::EarlyData(address(1), vec![12]));
+    assert_eq!(driver.early[&address(1)].data, [vec![1], vec![11]]);
+    // Completed handshakes find the other slots.
+    let mut sessions = Vec::new();
+    for port in [3, 4] {
+        driver.event(ServerEvent::Connected(address(port)));
+        let mut session = listener.accept().await.unwrap();
+        assert_eq!(session.peer_addr(), address(port));
+        assert_eq!(session.recv_early_data(), None);
+        sessions.push(session);
+    }
+    assert_eq!(driver.slots.available_permits(), 0);
+    // The handshake that kept early data completes under its own slot.
+    driver.event(ServerEvent::Connected(address(1)));
+    let mut session = listener.accept().await.unwrap();
+    assert_eq!(session.recv_early_data(), Some(vec![1]));
+    assert_eq!(session.recv_early_data(), Some(vec![11]));
+    assert_eq!(session.recv_early_data(), None);
+}

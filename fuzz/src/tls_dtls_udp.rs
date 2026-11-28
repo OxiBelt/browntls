@@ -22,7 +22,8 @@
 //! migration program (`migration.rs`); bits 7 and 6 together a
 //! post-handshake client authentication program (`pha.rs`); bits 7 and 5
 //! (without 6) an Encrypted Client Hello program (`ech.rs`) with unverified
-//! ECH retries next to ordinary handshakes.
+//! ECH retries next to ordinary handshakes; bits 7 and 4 (without 6 and 5)
+//! a 0-RTT program (`early.rs`) with early data through both adapters.
 //!
 //! Checked properties: nothing panics; the server reports events only for
 //! clients that completed a handshake (`Connected` once, for one of the
@@ -63,6 +64,7 @@ use crate::tls_dtls::setup;
 
 mod client;
 mod client_ops;
+mod early;
 mod ech;
 mod migration;
 mod pha;
@@ -204,6 +206,9 @@ pub fn run(data: &[u8]) {
         Some(&header) if header & 0xc0 == 0xc0 => return pha::exercise(header),
         Some(&header) if header & 0xe0 == 0xa0 => {
             return ech::exercise(header, &mut Input::new(&data[1..]));
+        }
+        Some(&header) if header & 0xf0 == 0x90 => {
+            return early::exercise(header, &mut Input::new(&data[1..]));
         }
         Some(&header) if header & 0x80 != 0 => return migration::exercise(header),
         _ => {}

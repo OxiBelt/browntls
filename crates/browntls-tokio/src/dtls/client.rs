@@ -41,6 +41,15 @@ use super::{IO_BURST, MAX_DATAGRAM, Recv, io_error, poll_send_datagram};
 /// it until the server acknowledges it. Keep a receive running while the
 /// server may ask; `ClientConnection::post_handshake_auth_responses`
 /// counts the answers.
+///
+/// A client resuming a session whose ticket allows it can send 0-RTT
+/// ("early") data before the handshake completes: create it with
+/// [`Self::new`] (or another constructor that does no I/O), call
+/// [`Self::send_early_data`], then [`Self::complete_handshake`], and check
+/// [`Self::is_early_data_accepted`]. Early data the server did not accept
+/// is not sent again by itself (as with the default
+/// `RejectedEarlyDataPolicy` of the TLS connector): send it with
+/// [`Self::send`] if it still matters.
 pub struct UdpClient {
     conn: ClientConnection,
     socket: UdpSocket,
@@ -56,6 +65,8 @@ pub struct UdpClient {
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
+    // Bytes sealed as 0-RTT data.
+    early_sealed: usize,
 }
 
 impl UdpClient {
@@ -171,6 +182,7 @@ impl UdpClient {
             probes: VecDeque::new(),
             closing: false,
             failure: None,
+            early_sealed: 0,
         })
     }
 
@@ -226,6 +238,75 @@ impl UdpClient {
         // before the cancellable flush, into state owned by the client.
         self.conn.send(data, &mut self.out).map_err(io_error)?;
         self.flush_until(&mut wait).await
+    }
+
+    /// Sends `data` as one datagram of 0-RTT ("early") data, before the
+    /// handshake completes, after the ClientHello (which this sends first
+    /// if it is still pending).
+    ///
+    /// Early data is possible when the configuration sets
+    /// `enable_early_data` and the client resumes with a ticket that
+    /// allows it (`max_early_data_size`), until the server's answer to the
+    /// ClientHello arrives: in practice, after a constructor that does no
+    /// I/O and before [`Self::complete_handshake`]. Returns `Unsupported`
+    /// when early data is not possible (now), and `InvalidInput` when
+    /// `data` does not fit one datagram
+    /// (`ClientConnection::max_early_data`) or what the server allows
+    /// (`ClientConnection::early_data_bytes_left`), and `BrokenPipe` after
+    /// [`Self::close`]; nothing is sealed then.
+    ///
+    /// Early data can be replayed by an attacker: send only requests that
+    /// are safe to repeat. Like other datagrams it is never retransmitted
+    /// and may be lost. Nothing is sent again by itself when the server
+    /// rejects it: check [`Self::is_early_data_accepted`] once the
+    /// handshake completes, and send again with [`Self::send`] what still
+    /// matters. Cancellation after sealing leaves the ciphertext pending
+    /// for the next operation, as for [`Self::send`].
+    pub async fn send_early_data(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.closing {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DTLS client is closed",
+            ));
+        }
+        let mut wait = self.wait();
+        // The ClientHello goes first: early data ahead of it is dropped.
+        self.flush_until(&mut wait).await?;
+        let Some(max) = self.conn.max_early_data() else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "DTLS early data is not possible now",
+            ));
+        };
+        if data.len() > max.min(self.conn.early_data_bytes_left()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "DTLS early data does not fit one datagram or the server's allowance",
+            ));
+        }
+        // flush_until drained `out`; seal once, before the cancellable
+        // flush, into state owned by the client.
+        self.conn
+            .send_early_data(data, &mut self.out)
+            .map_err(io_error)?;
+        self.early_sealed += data.len();
+        self.flush_until(&mut wait).await
+    }
+
+    /// How many bytes [`Self::send_early_data`] sealed as early data
+    /// (charged against the server's allowance), whether or not their
+    /// datagrams then left the socket.
+    pub fn early_data_sent(&self) -> usize {
+        self.early_sealed
+    }
+
+    /// Whether the server accepted our early data, once the handshake
+    /// completed (`ClientConnection::is_early_data_accepted`). `false`
+    /// after [`Self::send_early_data`] means that the server ignored that
+    /// data: send it again with [`Self::send`] if it still matters.
+    /// Accepted early data may still have been lost, like any datagram.
+    pub fn is_early_data_accepted(&self) -> bool {
+        self.conn.is_early_data_accepted()
     }
 
     /// Receives one whole application datagram or the peer's close notice.
@@ -435,8 +516,8 @@ impl UdpClient {
             budget -= 1;
             let now = self.now();
             wait.check(now)?;
-            // Application data cannot precede handshake completion (DTLS
-            // has no 0-RTT here); the goal check above then stops reading
+            // Application data cannot precede handshake completion (0-RTT
+            // flows only to the server); the goal check above stops reading
             // while any plaintext ranges remain in this input buffer.
             let mut input = ReadBuf::new(&mut self.input);
             match self.socket.poll_recv(cx, &mut input) {

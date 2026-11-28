@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use browntls_core::dtls::ServerConnection;
 
-use super::{Peer, UdpServer};
+use super::{Input, Peer, ServerEvent, UdpServer, handshake_ended};
 
 /// How long an unverified ECH retry waits for the second ClientHello by
 /// default (never longer than the handshake timeout). A client
@@ -47,6 +47,7 @@ impl UdpServer {
                 ech_retry,
                 retiring: false,
                 client_auth: false,
+                early: false,
                 serviced_timeout: None,
                 out: Vec::new(),
                 active: peer,
@@ -55,7 +56,7 @@ impl UdpServer {
             },
         );
         self.physical.insert(peer, peer);
-        self.after_input(peer, Ok(Vec::new()));
+        self.after_input(peer, Ok(Input::default()));
         self.refresh_peer(peer);
     }
 
@@ -84,6 +85,14 @@ impl UdpServer {
             .min_by_key(|(_, entry)| entry.started)
             .map(|(peer, _)| *peer);
         if let Some(peer) = oldest {
+            if self
+                .peers
+                .get(&peer)
+                .is_some_and(|e| e.early && !e.retiring)
+            {
+                self.events
+                    .push_back(ServerEvent::Failed(peer, handshake_ended("was evicted")));
+            }
             self.remove(peer);
         }
     }

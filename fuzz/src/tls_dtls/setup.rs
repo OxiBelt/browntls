@@ -96,6 +96,42 @@ pub(super) fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesT
     })
 }
 
+/// A client offering 0-RTT with an X25519 key share, which fits its first
+/// ClientHello, and a cookie-sealing server allowing up to `early_limit`
+/// bytes of early data on single-use tickets, or issuing stateless ones
+/// (which allow none).
+pub(crate) fn early_configs(
+    rustcrypto: bool,
+    stateless: bool,
+    early_limit: u32,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let mut provider = provider(rustcrypto).clone();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == browntls_core::NamedGroup::X25519);
+    let provider = Arc::new(provider);
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_no_client_auth();
+    client.enable_early_data = true;
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    let (cookies, ticketer) = sealers();
+    server.hello_retry_cookies = Some(cookies.clone());
+    server.max_early_data_size = early_limit;
+    if stateless {
+        server.ticketer = ticketer.clone();
+    }
+    (Arc::new(client), Arc::new(server))
+}
+
 /// Whether DTLS 1.3 can use `suite`: every TLS 1.3 suite but CCM_8
 /// (RFC 9147 §4.5.3).
 fn dtls_suite(suite: &SupportedCipherSuite) -> bool {

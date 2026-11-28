@@ -22,6 +22,8 @@ use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
 use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram};
+use event::Input;
+pub use event::ServerEvent;
 
 const DEFAULT_MAX_HANDSHAKES: usize = 256;
 const DEFAULT_MAX_PEERS: usize = 1024;
@@ -30,28 +32,6 @@ const DEFAULT_MAX_ECH_RETRIES: usize = 16;
 // A cancelled close or a failed peer must not retain a slot forever if
 // the socket never becomes writable again.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-
-/// An association event from [`UdpServer::next_event`].
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum ServerEvent {
-    /// A peer completed its authenticated handshake.
-    Connected(SocketAddr),
-    /// One whole application record, including an empty record.
-    Received(SocketAddr, Vec<u8>),
-    /// An established peer sent authenticated `close_notify`.
-    Closed(SocketAddr),
-    /// An established peer failed; other associations remain usable.
-    Failed(SocketAddr, Error),
-    /// The validated physical address changed for this stable handle.
-    PeerAddressChanged(SocketAddr, SocketAddr),
-    /// An established peer completed its answer to a post-handshake
-    /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
-    /// once per request: `Authenticated` (its certificate is now the
-    /// connection's `peer_certificates`) or `Declined`. An answer that
-    /// fails the checks ends the association with [`Self::Failed`].
-    ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
-}
 
 /// Many DTLS 1.3 associations on a caller-created, unconnected UDP socket.
 ///
@@ -87,6 +67,28 @@ pub enum ServerEvent {
 /// nor evict pending handshakes. The second ClientHello verifies the
 /// address and turns the retry into a pending handshake under the
 /// handshake limit and timeout. Rejected and GREASE offers stay stateless.
+///
+/// 0-RTT is the other exception, and only with settings that carry
+/// [`Settings::with_early_data_without_cookie`] ([`Self::new_with_settings`])
+/// and a configuration that allows early data (a nonzero
+/// `max_early_data_size`, and `ticketer` disabled so that tickets are
+/// single-use): a resuming client's first ClientHello that offers early
+/// data with a ticket issued to its address is answered without the
+/// cookie exchange. Its connection is kept as a pending handshake, under
+/// the handshake limit and lifetime ([`Self::handshakes`] counts it),
+/// before the address is validated: each such connection uses up a ticket
+/// from the session storage that only the client holding its resumption
+/// secret can present, and that names this very address, so they are
+/// bounded like the handshakes of verified addresses. Until a record under
+/// the client's handshake keys validates the address, the connection sends
+/// at most three times the bytes it received (RFC 9147 §5.1); its
+/// retransmission timer keeps running meanwhile, and it sends again once
+/// the address is validated. Such a pending connection never migrates: a
+/// datagram for it from another address is dropped. The early data it
+/// accepted is reported as [`ServerEvent::EarlyData`], as it arrives and
+/// before [`ServerEvent::Connected`]; read the replay warning there.
+/// Without the setting every 0-RTT offer gets a HelloRetryRequest, which
+/// rejects its early data, and nothing changes.
 ///
 /// [`Self::request_client_auth`] asks an established peer for a
 /// certificate after the handshake (RFC 9147 §5.8.4);
@@ -126,6 +128,8 @@ struct Peer {
     // A post-handshake client authentication is under way whose outcome
     // has not been reported yet.
     client_auth: bool,
+    // EarlyData was reported: the end of its handshake is reported too.
+    early: bool,
     // Core leaves an expired delayed-ACK timer due until output can be
     // written. Service that timer once, then wait for send readiness rather
     // than repeatedly waking on the same expired deadline.
@@ -369,11 +373,12 @@ impl UdpServer {
         Some(entry.conn)
     }
 
-    /// The established connection for an address.
+    /// The established connection for an address, or the connection of a
+    /// handshake in progress that reported [`ServerEvent::EarlyData`].
     pub fn connection(&self, peer: SocketAddr) -> Option<&ServerConnection> {
         self.peers
             .get(&peer)
-            .filter(|entry| entry.connected && !entry.retiring)
+            .filter(|entry| (entry.connected || entry.early) && !entry.retiring)
             .map(|entry| &entry.conn)
     }
 
@@ -589,7 +594,10 @@ impl UdpServer {
                             self.path_selection,
                         )?);
                     }
-                    if let Some(paths) = &mut entry.paths {
+                    // 0-RTT data comes from the admission address only:
+                    // a handshake does not migrate.
+                    let early = received.early_data().to_vec();
+                    let app = if let Some(paths) = &mut entry.paths {
                         paths.input(
                             &mut entry.conn,
                             &received,
@@ -599,10 +607,11 @@ impl UdpServer {
                             &mut |data, destination| {
                                 self.replies.push_back((peer, destination, data.to_vec()));
                             },
-                        )
+                        )?
                     } else {
-                        Ok(received.app_data().to_vec())
-                    }
+                        received.app_data().to_vec()
+                    };
+                    Ok(Input { early, app })
                 });
             if result.is_ok() {
                 self.refresh_peer(peer);
@@ -634,14 +643,10 @@ impl UdpServer {
         }
     }
 
-    fn after_input(
-        &mut self,
-        peer: SocketAddr,
-        result: Result<Vec<std::ops::Range<usize>>, Error>,
-    ) {
+    fn after_input(&mut self, peer: SocketAddr, result: Result<Input, Error>) {
         let now = self.now();
-        let ranges = match result {
-            Ok(ranges) => ranges,
+        let input = match result {
+            Ok(input) => input,
             Err(err) => return self.fail(peer, err),
         };
         if self.peers.get(&peer).is_some_and(|entry| {
@@ -661,6 +666,18 @@ impl UdpServer {
                 Error::General("live OCSP queries are unsupported by UdpServer".into()),
             );
         }
+        // Early data precedes the client's Finished, even within one
+        // datagram: report it first. That which shared the ClientHello's
+        // datagram was kept by the acceptor, and comes before the rest.
+        let held = entry.conn.take_acceptor_early_data();
+        let read = input
+            .early
+            .into_iter()
+            .map(|range| self.buf[range].to_vec());
+        for data in held.into_iter().chain(read) {
+            entry.early = true;
+            self.events.push_back(ServerEvent::EarlyData(peer, data));
+        }
         if !entry.connected && !entry.conn.is_handshaking() {
             if established >= self.max_peers {
                 return self.fail(peer, Error::General("DTLS peer limit reached".into()));
@@ -669,7 +686,7 @@ impl UdpServer {
             entry.ech_retry = false;
             self.events.push_back(ServerEvent::Connected(peer));
         }
-        for range in ranges {
+        for range in input.app {
             self.events
                 .push_back(ServerEvent::Received(peer, self.buf[range].to_vec()));
         }
@@ -686,6 +703,9 @@ impl UdpServer {
         if entry.conn.peer_has_closed() {
             if entry.connected {
                 self.events.push_back(ServerEvent::Closed(peer));
+            } else if entry.early {
+                self.events
+                    .push_back(ServerEvent::Failed(peer, handshake_ended("closed")));
             }
             entry.retiring = true;
             entry.expires = now.saturating_add(DRAIN_TIMEOUT);
@@ -718,7 +738,7 @@ impl UdpServer {
             if entry.retiring {
                 return;
             }
-            if entry.connected {
+            if entry.connected || entry.early {
                 self.events.push_back(ServerEvent::Failed(peer, err));
             }
             entry.retiring = true;
@@ -739,6 +759,10 @@ impl UdpServer {
                 continue;
             };
             if (!entry.connected || entry.retiring) && entry.expires <= now {
+                if !entry.retiring && entry.early {
+                    self.events
+                        .push_back(ServerEvent::Failed(peer, handshake_ended("timed out")));
+                }
                 self.remove(peer);
             } else {
                 if let Some(paths) = &mut entry.paths
@@ -911,6 +935,11 @@ fn address_bytes(peer: SocketAddr) -> Vec<u8> {
     bytes
 }
 
+/// Why a handshake that reported early data ended before completing.
+fn handshake_ended(how: &str) -> Error {
+    Error::General(format!("the DTLS handshake {how} before completing"))
+}
+
 fn not_connected() -> io::Error {
     io::Error::new(
         io::ErrorKind::NotConnected,
@@ -934,5 +963,6 @@ impl fmt::Debug for UdpServer {
 }
 
 mod admission;
+mod event;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

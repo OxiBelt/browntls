@@ -36,7 +36,9 @@
 //! requires cookies answers 0-RTT without one only when
 //! [`Settings::with_early_data_without_cookie`] allows it, for a single-use
 //! ticket issued to the same address, and then limits what it sends until
-//! that address is validated (§5.1).
+//! that address is validated (§5.1); with it, [`UdpServer`] reports the
+//! early data as [`ServerEvent::EarlyData`], and [`UdpClient::send_early_data`]
+//! sends it.
 //! Connection IDs are opt-in through [`Settings::with_connection_ids`].
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine

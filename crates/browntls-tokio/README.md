@@ -176,7 +176,7 @@ state.
 
 `dtls::UdpServer` serves multiple peers on one unconnected Tokio UDP
 socket. Call `next_event` to receive `Connected`, `Received`, `Closed`,
-and `Failed` events. `send_to` and `close` address a peer by its socket
+`Failed` and other events. `send_to` and `close` address a peer by its socket
 address. The server requires a cookie sealer. It bounds pending handshakes,
 established peers, and queued datagrams. Poll an operation to drive both
 socket I/O and retransmission timers.
@@ -234,6 +234,29 @@ its request through the command queue with `request_client_auth`, then
 returns the latest one; a refused certificate ends the session with an error.
 The client answers by itself while a receive runs, so keep one running while
 the server may ask. A verifier that needs a live OCSP lookup fails the peer.
+
+DTLS 1.3 0-RTT (RFC 9147 §5.6) works with tickets. A client whose
+configuration sets `enable_early_data` and that resumes with a ticket allowing
+it calls `send_early_data` after `new` (or another constructor that does no
+I/O) and before `complete_handshake`; each call is one datagram, sent after
+the ClientHello. `is_early_data_accepted` tells after the handshake whether
+the server took it; nothing is sent again by itself, so send with `send` what
+was rejected and still matters. The servers require cookies, and a
+HelloRetryRequest rejects early data, so they accept it only with
+`Settings::with_early_data_without_cookie` (settings-based constructors), a
+nonzero `max_early_data_size` and single-use tickets (no `ticketer`): a
+ClientHello whose ticket was issued to the same address then skips the cookie
+exchange. Its connection counts as a pending handshake, and until the
+client's handshake keys validate the address it sends at most three times
+what it received (RFC 9147 §5.1) and does not migrate. The event server
+reports the early data as `ServerEvent::EarlyData` as it arrives, before
+`Connected` and apart from `Received`; `connection(peer)` shows the pending
+handshake, and `Failed` reports one that ends before `Connected`. A
+`UdpSession` hands it over after the handshake, through `recv_early_data`
+(and `is_early_data_accepted`), never through `recv`; the driver keeps it
+under a session slot, within `receive_queue` datagrams. Early data can be
+replayed by an attacker: act on it only for requests that are safe to repeat.
+Without the setting nothing changes: every 0-RTT offer is rejected.
 
 ## Choosing the configuration per ClientHello
 

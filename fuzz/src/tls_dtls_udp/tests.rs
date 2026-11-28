@@ -70,6 +70,15 @@ fn seeds_reach_every_operation() {
         "ech ordinary handshake kept",
         "ech retry evicted",
         "ech retry expired",
+        "early accepted",
+        "early without the setting",
+        "early from another address",
+        "early stateless",
+        "early amplification limit",
+        "early replay refused",
+        "early abandoned",
+        "early abandoned quietly",
+        "early in the hello datagram",
     ] {
         assert!(reached.contains(what), "{what} not reached: {reached:?}");
     }

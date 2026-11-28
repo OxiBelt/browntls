@@ -53,7 +53,10 @@ pub enum ServerEvent {
     Received(SocketAddr, Vec<u8>),
     /// A connected client sent `close_notify`; its connection is gone.
     Closed(SocketAddr),
-    /// The connection of a connected client failed, and is gone.
+    /// The connection of a connected client failed, and is gone. Also
+    /// reported for a client whose [`Self::EarlyData`] was reported when
+    /// its handshake fails, times out or is dropped before
+    /// [`Self::Connected`].
     Failed(SocketAddr, Error),
     /// A connected client completed its answer to a post-handshake
     /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
@@ -62,6 +65,37 @@ pub enum ServerEvent {
     /// [`PostHandshakeAuthStatus::Declined`]. An answer that fails the
     /// checks ends the connection with [`Self::Failed`] instead.
     ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
+    /// A record of 0-RTT ("early") data, possibly empty, that the
+    /// connection with this client accepted (RFC 9147 §5.6, §6.1),
+    /// reported as it arrives, before [`Self::Connected`] and apart from
+    /// [`Self::Received`]. Only a server whose settings carry
+    /// [`Settings::with_early_data_without_cookie`] accepts early data:
+    /// see [`UdpServer`] for when.
+    ///
+    /// The handshake has not completed yet: [`UdpServer::connection`]
+    /// shows its parameters (server name, ALPN, resumption data), and
+    /// [`Self::Connected`] follows once the client's Finished arrives. If
+    /// the handshake fails, times out or is dropped instead,
+    /// [`Self::Failed`] reports it.
+    ///
+    /// # Replay
+    ///
+    /// Early data is **replayable**. Until [`Self::Connected`], nothing
+    /// shows that the client takes part in this connection now, rather
+    /// than an attacker sending again a ClientHello and early data it
+    /// recorded, from the client's address. The single-use ticket (taken
+    /// out of the session storage) makes each ticket good for one
+    /// connection on servers that share that storage, but an attacker who
+    /// keeps the client's datagrams from the server can deliver them
+    /// itself, and the client, seeing its handshake fail or its early
+    /// data rejected, sends the request again. Act on early data only for
+    /// requests that are safe to repeat (RFC 9846 §2.3 and §8; for HTTP,
+    /// RFC 8470); wait for [`Self::Connected`] before acting on others.
+    /// Early data also lacks forward secrecy with respect to the
+    /// resumption secret.
+    ///
+    /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
+    EarlyData(SocketAddr, Vec<u8>),
 }
 
 /// A DTLS 1.3 server for many clients over one UDP socket.
@@ -107,6 +141,28 @@ pub enum ServerEvent {
 /// verifies the address, the retry becomes an ordinary handshake under the
 /// handshake limit and timeout. A rejected or GREASE offer keeps nothing.
 ///
+/// 0-RTT is the other exception, and only with settings that carry
+/// [`Settings::with_early_data_without_cookie`] ([`Self::new_with_settings`])
+/// and a configuration that allows early data (a nonzero
+/// `max_early_data_size`, and `ticketer` disabled so that tickets are
+/// single-use): a resuming client's first ClientHello that offers early
+/// data with a ticket issued to its address is answered without the
+/// cookie exchange. Its connection is kept as an ordinary handshake, under
+/// the handshake limit and timeout ([`Self::handshakes`] counts it),
+/// before the address is validated: each such connection uses up a ticket
+/// from the session storage that only the client holding its resumption
+/// secret can present, and that names this very address, so they are
+/// bounded like the handshakes of verified addresses. Until a record under
+/// the client's handshake keys validates the address, the connection sends
+/// at most three times the bytes it received (RFC 9147 §5.1); its
+/// retransmission timer keeps running meanwhile, and it sends again once
+/// the address is validated. Such a pending connection never migrates: a
+/// datagram for it from another address is dropped. The early data it
+/// accepted is reported as [`ServerEvent::EarlyData`], as it arrives and
+/// before [`ServerEvent::Connected`]; read the replay warning there.
+/// Without the setting every 0-RTT offer gets a HelloRetryRequest, which
+/// rejects its early data, and nothing changes.
+///
 /// [`Self::request_client_auth`] asks a connected client for a
 /// certificate after the handshake (RFC 9147 §5.8.4), and
 /// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
@@ -118,6 +174,8 @@ pub enum ServerEvent {
 /// While a client's connection exists, a new ClientHello from its address
 /// (a client restarted on the same port) is ignored: remove the old
 /// connection to let it connect again.
+///
+/// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 pub struct UdpServer {
     socket: UdpSocket,
     acceptor: Acceptor,
@@ -162,6 +220,9 @@ struct Peer {
     /// Whether a post-handshake client authentication is under way whose
     /// outcome [`ServerEvent::ClientAuthCompleted`] has yet to report.
     client_auth: bool,
+    /// Whether [`ServerEvent::EarlyData`] was reported for it: its end is
+    /// reported even before it connected.
+    early: bool,
     active: SocketAddr,
     paths: Option<Paths>,
 }
@@ -395,7 +456,8 @@ impl UdpServer {
             | ServerEvent::Received(addr, _)
             | ServerEvent::Closed(addr)
             | ServerEvent::Failed(addr, _)
-            | ServerEvent::ClientAuthCompleted(addr, _) => *addr != peer,
+            | ServerEvent::ClientAuthCompleted(addr, _)
+            | ServerEvent::EarlyData(addr, _) => *addr != peer,
         });
         self.touched.retain(|addr| *addr != peer);
         let entry = self.peers.remove(&peer)?;
@@ -409,11 +471,12 @@ impl UdpServer {
         Some(entry.conn)
     }
 
-    /// The connection with `peer`, once it connected.
+    /// The connection with `peer`, once it connected, or once it reported
+    /// [`ServerEvent::EarlyData`] (while its handshake is in progress).
     pub fn connection(&self, peer: SocketAddr) -> Option<&ServerConnection> {
         self.peers
             .get(&peer)
-            .filter(|entry| entry.connected)
+            .filter(|entry| entry.connected || entry.early)
             .map(|entry| &entry.conn)
     }
 
@@ -522,7 +585,10 @@ impl UdpServer {
                         entry.paths =
                             Some(Paths::new(&entry.conn, entry.active, self.path_selection)?);
                     }
-                    if let Some(paths) = &mut entry.paths {
+                    // 0-RTT data comes from the admission address only:
+                    // a handshake does not migrate.
+                    let early = received.early_data().to_vec();
+                    let app = if let Some(paths) = &mut entry.paths {
                         paths.input(
                             &mut entry.conn,
                             &received,
@@ -534,10 +600,11 @@ impl UdpServer {
                                     debug!("DTLS: could not send an RRC reply: {err}");
                                 }
                             },
-                        )
+                        )?
                     } else {
-                        Ok(received.app_data().to_vec())
-                    }
+                        received.app_data().to_vec()
+                    };
+                    Ok(Input { early, app })
                 });
             self.after_input(peer, result);
             return;
@@ -604,28 +671,25 @@ impl UdpServer {
                 ech_retry,
                 scheduled: None,
                 client_auth: false,
+                early: false,
                 active: peer,
                 paths: None,
             },
         );
         self.physical.insert(peer, peer);
-        // The acceptor processed the datagram, which cannot hold
-        // application data yet.
-        self.after_input(peer, Ok(Vec::new()));
+        // The acceptor processed the datagram, which cannot hold 1-RTT
+        // data yet; early data in it waits in the connection.
+        self.after_input(peer, Ok(Input::default()));
     }
 
     /// Reports what reading a datagram from `peer` did, and sends what its
     /// connection queued in response.
-    fn after_input(
-        &mut self,
-        peer: SocketAddr,
-        result: Result<Vec<core::ops::Range<usize>>, Error>,
-    ) {
+    fn after_input(&mut self, peer: SocketAddr, result: Result<Input, Error>) {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        let app_data = match result {
-            Ok(app_data) => app_data,
+        let input = match result {
+            Ok(input) => input,
             Err(err) => {
                 self.fail(peer, err);
                 return;
@@ -651,6 +715,18 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
+        // Early data precedes the client's Finished, even within one
+        // datagram: report it first. That which shared the ClientHello's
+        // datagram was kept by the acceptor, and comes before the rest.
+        let held = entry.conn.take_acceptor_early_data();
+        let read = input
+            .early
+            .into_iter()
+            .map(|range| self.buf[range].to_vec());
+        for data in held.into_iter().chain(read) {
+            entry.early = true;
+            self.events.push_back(ServerEvent::EarlyData(peer, data));
+        }
         if !entry.connected && !entry.conn.is_handshaking() {
             entry.connected = true;
             if core::mem::take(&mut entry.ech_retry) {
@@ -660,7 +736,7 @@ impl UdpServer {
             }
             self.events.push_back(ServerEvent::Connected(peer));
         }
-        for range in app_data {
+        for range in input.app {
             self.events
                 .push_back(ServerEvent::Received(peer, self.buf[range].to_vec()));
         }
@@ -680,7 +756,7 @@ impl UdpServer {
                 // connection. pop_event removes it when returning Closed.
                 self.events.push_back(ServerEvent::Closed(peer));
             } else {
-                self.remove(peer);
+                self.forget_handshake(peer, "the client closed during the handshake");
             }
         }
     }
@@ -693,9 +769,9 @@ impl UdpServer {
         }
         self.flush_peer(peer);
         if let Some(entry) = self.peers.get(&peer) {
-            let connected = entry.connected;
+            let reported = entry.connected || entry.early;
             self.remove(peer);
-            if connected {
+            if reported {
                 self.events.push_back(ServerEvent::Failed(peer, err));
             } else {
                 debug!("DTLS: handshake with a client failed: {err}");
@@ -751,9 +827,9 @@ impl UdpServer {
         if let Err(err) = result {
             // Only a connection that cannot seal fails here.
             debug!("DTLS: connection failed while sending: {err}");
-            let connected = entry.connected;
+            let reported = entry.connected || entry.early;
             self.remove(peer);
-            if connected {
+            if reported {
                 self.events.push_back(ServerEvent::Failed(
                     peer,
                     Error::General(alloc::format!("{err}")),
@@ -784,7 +860,7 @@ impl UdpServer {
             entry.scheduled = None;
             if !entry.connected && entry.expires <= now {
                 debug!("DTLS: handshake timed out");
-                self.remove(peer);
+                self.forget_handshake(peer, "the DTLS handshake timed out");
                 continue;
             }
             match entry.conn.handle_timeout(now) {
@@ -842,9 +918,28 @@ impl UdpServer {
             return false;
         };
         debug!("DTLS: too many handshakes or ECH retries, dropping the oldest");
-        self.remove(peer);
+        self.forget_handshake(peer, "too many DTLS handshakes: dropped the oldest");
         true
     }
+
+    /// Forgets the handshake with `peer`, reporting it as failed when it
+    /// reported early data.
+    fn forget_handshake(&mut self, peer: SocketAddr, why: &str) {
+        let early = self.peers.get(&peer).is_some_and(|entry| entry.early);
+        self.remove(peer);
+        if early {
+            self.events
+                .push_back(ServerEvent::Failed(peer, Error::General(why.into())));
+        }
+    }
+}
+
+/// What a datagram read by a connection holds for the application: the
+/// ranges of its 0-RTT data and of its 1-RTT data in the receive buffer.
+#[derive(Default)]
+struct Input {
+    early: Vec<core::ops::Range<usize>>,
+    app: Vec<core::ops::Range<usize>>,
 }
 
 fn not_connected() -> io::Error {
@@ -864,3 +959,6 @@ impl fmt::Debug for UdpServer {
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(all(test, feature = "native"))]
+mod tests;

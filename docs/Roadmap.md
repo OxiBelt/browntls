@@ -72,7 +72,7 @@ track the prerequisites for follow-on work.
 | DTLS path validation and connection migration (RFC 9853) | both versions, basic and enhanced selection, blocking and Tokio UDP, retained sessions, and minikube UDP Service rebind checks. The [Pion Docker suite](../tests/e2e/README.md#dtls-13-interoperability) checks browntls-initiated rebind in both versions and Pion-initiated rebind in DTLS 1.3. |
 | Post-handshake client authentication over DTLS 1.3 (RFC 9147 §5.8.4, §7.1) | in progress: the low-level `dtls::ServerConnection::request_client_auth` and the client's answer, with the request acknowledged by the answer, application data and KeyUpdates allowed during it, tests over a lossy, duplicating and reordering simulated network on both providers, and `tls_dtls` fuzz programs. The blocking `dtls::UdpServer` and the Tokio `UdpServer` send a request with `request_client_auth(peer)` and report its outcome with `ServerEvent::ClientAuthCompleted`; a Tokio `UdpSession` has `request_client_auth`, `client_auth_completed` and `client_auth_status`; both clients answer while they read. Loopback tests on both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`, `crates/browntls-tokio/tests/dtls_post_handshake_auth.rs`) and `tls_dtls_udp` and `tls_dtls_tokio` fuzz programs; a peer whose check needs a live OCSP lookup fails. Interoperability with other implementations to follow |
 | Encrypted Client Hello over DTLS 1.3 (RFC 9849, shared mode) | in progress: DTLS encodings of the inner ClientHello and the outer AAD, the `dtls13` label for the acceptance confirmations, a stateful HelloRetryRequest for an accepted offer (`dtls::Accepted::EchRetry`) and a stateless one for a rejected or GREASE offer, tests over the simulated network with the native provider (`crates/browntls-core/tests/cases/dtls_ech.rs`) and `tls_dtls` fuzz programs. Split mode is not offered over DTLS. Adapter bounds and interoperability with other implementations to follow (see [Architecture](Architecture.md#encrypted-client-hello-rfc-9849)) |
-| 0-RTT over DTLS 1.3 | planned |
+| 0-RTT over DTLS 1.3 (RFC 9147 §5.1, §5.6, §6.1) | in progress: the low-level `dtls::ClientConnection::send_early_data` and `dtls::Received::early_data`, epoch 1 records under the TLS 1.3 acceptance rules with single-use stateful tickets only, tickets bound to the peer address, the opt-in `Settings::with_early_data_without_cookie` that skips the cookie exchange for such a ticket from the same address and limits the server to three times the bytes received (half-RTT data included, after the handshake flight) until the address is validated, early data sharing the ClientHello's datagram kept by `dtls::Acceptor` connections, tests over the simulated lossy network (`crates/browntls-core/tests/cases/dtls_early_data.rs`) and a `tls_dtls` fuzz program. UDP and Tokio adapters and interoperability with other implementations to follow (see [Architecture](Architecture.md#dtls-13-rfc-9147)) |
 | Blocking `std` API for DTLS 1.3: `dtls::UdpClient` (one server) and `dtls::UdpServer` (many clients on one socket) over `std::net::UdpSocket`; stateless cookies through the `dtls::Acceptor`, at most 256 handshakes at once with the oldest replaced, a handshake timeout, read timeouts that still take what has arrived, `ServerEvent`s for connected clients only, clients told apart by address only, no live OCSP. Loopback tests (`crates/browntls-core/tests/cases/dtls_udp.rs`) and the `tls_dtls_udp` fuzz target and [wolfSSL Docker interoperability](../tests/e2e/README.md#dtls-13-interoperability) (see [Architecture](Architecture.md#dtls-13-rfc-9147)) | done |
 | Tokio API for DTLS | client, event server, and bounded, independently owned session handles |
 | Fuzzing targets for codecs, PKI and handshake state | done: eight cargo-fuzz targets in `fuzz/` (handshake messages, deframer, certificate decompression, X.509 path validation, PEM, CRLs, client and server connections with a genuine in-process peer and identity TLS 1.3 record protection); built and run over generated seeds in CI on the stable toolchain. The first manual campaign ran each target for 60 seconds from the generated seeds when the targets were added (nightly 1.102, libFuzzer with AddressSanitizer, x86-64; between 3.5 thousand executions for the connection targets and 4.5 million for `pki_crl`) and found no crash, which is evidence of little beyond the harnesses working |
@@ -236,20 +236,19 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
   none of the code points, and GnuTLS and wolfSSL were not examined. A key in
   a token or key store is used through the application's own `SigningKey`:
   browntls has no hardware interface, and no such key has been tried.
-- DTLS 1.3 interoperability covers full handshakes against wolfSSL as
-  both client and server in Docker. Resumption and loss recovery are tested
-  between browntls endpoints. The opt-in
-  [DTLS 1.2 certificate handshake layer](DTLS12.md) is tested on both
-  providers and against OpenSSL in Docker. DTLS 1.2 session ID and RFC 5077
-  ticket resumption are opt-in and exercised between browntls peers.
-  CID and return routability checks are opt-in. Deferred DTLS features include
-  0-RTT, Encrypted Client Hello or post-handshake client authentication,
-  through the low-level, blocking or Tokio APIs. A cookie is bound to
-  whatever address bytes the caller
-  passes; `UdpServer` passes the client's socket address and tells clients
-  apart by it alone, and supports no live OCSP checks. Unprotected hellos
-  can be forged by anyone who knows the addresses: a forged one that wins
-  the race against the real one can stall a handshake until it times out.
+- DTLS 1.3 interoperability covers full handshakes against wolfSSL as both
+  client and server in Docker. Resumption and loss recovery are tested between
+  browntls endpoints. The opt-in [DTLS 1.2 certificate handshake
+  layer](DTLS12.md) is tested on both providers and against OpenSSL in Docker.
+  DTLS 1.2 session ID and RFC 5077 ticket resumption are opt-in and exercised
+  between browntls peers. CID and return routability checks are opt-in.
+  Post-handshake client authentication and Encrypted Client Hello work over DTLS
+  1.3 through the low-level, blocking and Tokio APIs; 0-RTT through the
+  low-level API only. A cookie is bound to whatever address bytes the caller
+  passes; `UdpServer` passes the client's socket address and tells clients apart
+  by it alone, and supports no live OCSP checks. Unprotected hellos can be
+  forged by anyone who knows the addresses: a forged one that wins the race
+  against the real one can stall a handshake until it times out.
 - The facade crate `browntls` and the crates behind it are unpublished
   (`publish = false`), so `browntls = "..."` from a registry does not exist
   yet; an application depends on the Git repository or a path. The manifests

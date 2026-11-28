@@ -3,6 +3,9 @@
 mod client_auth;
 mod early_data;
 mod flight;
+mod retry;
+#[cfg(test)]
+mod tests;
 mod ticket;
 mod traffic;
 
@@ -12,21 +15,20 @@ use alloc::vec::Vec;
 
 use client_auth::ExpectCertificate;
 use early_data::{
-    EarlyDataDecision, ExpectAndSkipRejectedEarlyData, ExpectEarlyData,
-    decide_if_early_data_allowed, decide_if_external_early_data_allowed, max_early_data_size,
+    EarlyDataDecision, ExpectEarlyData, decide_if_early_data_allowed,
+    decide_if_external_early_data_allowed, max_early_data_size,
 };
 pub(super) use flight::hello_retry_request_message;
 use flight::{
-    HrrEch, choose_delegated_credential, emit_certificate_req_tls13, emit_certificate_tls13,
+    choose_delegated_credential, emit_certificate_req_tls13, emit_certificate_tls13,
     emit_certificate_verify_tls13, emit_encrypted_extensions, emit_fake_ccs, emit_finished_tls13,
-    emit_hello_retry_request, emit_server_hello, hello_retry_request,
+    emit_server_hello,
 };
 use ticket::tls13_ticket_lifetime;
 use traffic::ExpectFinished;
 
 use super::common::{ActiveCertifiedKey, client_revocation_enabled};
-use super::cookie::{DtlsRetry, RetryCookie};
-use super::hs::{self, HandshakeHashOrBuffer, NextStateOrError, ServerContext};
+use super::hs::{self, NextStateOrError, ServerContext};
 use super::server_conn::ServerConfig;
 use crate::common_state::{ConnectionRandoms, HandshakeKind};
 use crate::crypto::SupportedKxGroup;
@@ -39,7 +41,7 @@ use crate::hash_hs::HandshakeHash;
 use crate::log::debug;
 use crate::msgs::codec::Codec;
 use crate::msgs::enums::PskKeyExchangeMode;
-use crate::msgs::handshake::{ClientHelloPayload, KeyShareEntry, SessionId};
+use crate::msgs::handshake::{ClientHelloPayload, KeyShareEntry};
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::ServerSessionValue;
 use crate::psk::{ExternalPskCandidate, MAX_PSK_IDENTITIES_CONSIDERED, PskSecret};
@@ -106,6 +108,42 @@ impl CompleteClientHelloHandling {
         ServerSessionValue::read_bytes(&plain).ok()
     }
 
+    /// RFC 9147 §5.1: whether a DTLS server that requires cookies may
+    /// answer this ClientHello without one, for 0-RTT
+    /// (`Settings::with_early_data_without_cookie`): its first PSK names a
+    /// single-use ticket in our session cache, issued over DTLS 1.3 to the
+    /// client's current address. Only looked at, not taken.
+    fn may_skip_cookie(&self, cx: &ServerContext<'_>, client_hello: &ClientHelloPayload) -> bool {
+        let Some(dtls) = cx.common.dtls.as_deref() else {
+            return false;
+        };
+        if !dtls.early_data_without_cookie()
+            || self.config.ticketer.enabled()
+            || self.config.max_early_data_size == 0
+            || self.config.external_binding.is_some()
+            || self.external_psks.iter().any(|c| c.index == 0)
+        {
+            return false;
+        }
+        let Some(first) = client_hello
+            .extensions
+            .preshared_key
+            .as_ref()
+            .and_then(|offer| offer.identities.first())
+        else {
+            return false;
+        };
+        let Some(mut plain) = self.config.session_storage.get(&first.identity.0) else {
+            return false;
+        };
+        let bound = ServerSessionValue::read_bytes(&plain).is_ok_and(|value| {
+            value.version == ProtocolVersion::DTLSv1_3
+                && value.peer_address.as_deref() == Some(dtls.peer_address())
+        });
+        crate::crypto::zeroize_vec(&mut plain);
+        bound
+    }
+
     pub(super) fn handle_client_hello(
         mut self,
         cx: &mut ServerContext<'_>,
@@ -170,143 +208,25 @@ impl CompleteClientHelloHandling {
         let share_for_group = shares_ext
             .iter()
             .find(|share| share.group == selected_kxg.name());
-        let Some(chosen_share) = share_for_group.filter(|_| !cookie_required) else {
+        // RFC 9147 §5.1: a PSK handshake from the address its ticket was
+        // issued to may go without the cookie exchange, for 0-RTT; this is
+        // confirmed once the ticket is taken below.
+        let skip_cookie = cookie_required
+            && share_for_group.is_some()
+            && early_data_requested
+            && self.may_skip_cookie(cx, client_hello);
+        let Some(chosen_share) = share_for_group.filter(|_| !cookie_required || skip_cookie) else {
             // RFC 8446 §4.1.4: ask for a share in the group we want, unless
             // the client sent one (and only the cookie is missing).
-            let group_named = share_for_group.is_none();
-            if self.done_retry {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::IllegalParameter,
-                    PeerMisbehaved::RefusedToFollowHelloRetryRequest,
-                ));
-            }
-            self.transcript.add_message(chm);
-            let client_hello_hash = self.transcript.current_hash();
-            self.transcript.rollup_for_hrr();
-            let rng = self.config.provider.secure_random;
-            let ech = match &cx.data.ech {
-                ServerEch::Accepted(_) | ServerEch::Backend => {
-                    HrrEch::Confirm(client_hello.random.0)
-                }
-                ServerEch::Rejected => {
-                    let mut random = [0u8; 8];
-                    rng.fill(&mut random)?;
-                    HrrEch::Random(random)
-                }
-                ServerEch::NotOffered => HrrEch::None,
-            };
-            // RFC 9846 §4.3.2: with a cookie sealer configured the retry is
-            // stateless. Not when 0-RTT data follows the first ClientHello:
-            // its records would reach a fresh connection ahead of the second
-            // ClientHello, so that handshake stays with this connection. Nor
-            // when the client offered ECH (RFC 9849), except for a DTLS
-            // cookie after a rejection, which records the HelloRetryRequest's
-            // random ECH extension: the HPKE context of an accepted offer
-            // cannot be rebuilt from a cookie (§7.1), and a TLS server keeps
-            // the connection anyway. Over DTLS 0-RTT records are never read
-            // (no 0-RTT in this version), so they do not stand in the way.
-            let dtls_retry = cx.common.dtls.as_deref().map(|d| DtlsRetry {
-                peer_address: d.peer_address().to_vec(),
-                group_named,
-                ech_rejected: match ech {
-                    HrrEch::Random(random) => Some(random),
-                    _ => None,
-                },
-            });
-            let stateless_ech = match ech {
-                HrrEch::None => true,
-                HrrEch::Random(_) => dtls_retry.is_some(),
-                HrrEch::Confirm(_) => false,
-            };
-            let cookie = match &self.config.hello_retry_cookies {
-                Some(sealer)
-                    if (!early_data_requested || dtls_retry.is_some()) && stateless_ech =>
-                {
-                    RetryCookie {
-                        issued_at: match self.config.current_time() {
-                            Ok(now) => now.as_secs(),
-                            Err(err) => {
-                                return Err(cx
-                                    .common
-                                    .send_fatal_alert(AlertDescription::InternalError, err));
-                            }
-                        },
-                        suite: self.suite.common.suite,
-                        group: selected_kxg.name(),
-                        client_hello_hash: client_hello_hash.as_ref().to_vec(),
-                        session_id: client_hello.session_id,
-                        server_name: cx
-                            .data
-                            .sni
-                            .as_ref()
-                            .map(|name| name.as_ref().as_bytes().to_vec())
-                            .unwrap_or_default(),
-                        cert_with_extern_psk: client_hello
-                            .extensions
-                            .cert_with_extern_psk
-                            .is_some(),
-                        dtls: dtls_retry,
-                    }
-                    .seal(&**sealer)
-                }
-                // RFC 9849 §7.1: an accepted offer keeps its HPKE context,
-                // so this connection answers the second ClientHello. A DTLS
-                // client still has to come back with a cookie (RFC 9147
-                // §5.1), which only this connection checks.
-                _ if cookie_required && matches!(ech, HrrEch::Confirm(_)) => {
-                    let mut cookie = vec![0u8; STATEFUL_COOKIE_LEN];
-                    rng.fill(&mut cookie)?;
-                    Some(cookie)
-                }
-                _ => None,
-            };
-            if cookie_required && cookie.is_none() {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::InternalError,
-                    Error::General("could not seal a DTLS HelloRetryRequest cookie".into()),
-                ));
-            }
-            emit_hello_retry_request(
-                &mut self.transcript,
-                hello_retry_request(
-                    self.suite,
-                    client_hello.session_id,
-                    group_named.then(|| selected_kxg.name()),
-                    cookie.clone(),
-                    cx.common.is_dtls(),
-                ),
-                self.suite,
-                ech,
-                cx.common,
-            )?;
-            emit_fake_ccs(cx.common);
-            cx.common.handshake_kind = Some(HandshakeKind::FullWithHelloRetryRequest);
-            let skip_data_left = max_early_data_size(self.config.max_early_data_size);
-            let next = Box::new(hs::ExpectClientHello {
-                config: self.config,
-                transcript: HandshakeHashOrBuffer::Hash(self.transcript),
-                session_id: SessionId::empty(),
-                done_retry: true,
-                retry_cert_with_extern_psk: client_hello.extensions.cert_with_extern_psk.is_some(),
-                retry_choice: Some(hs::RetryChoice {
-                    suite: self.suite,
-                    group: selected_kxg,
-                    group_named,
-                }),
-                sent_cookie: cookie,
-                send_tickets: self.send_tickets,
-            });
-            // Early data sent behind that first ClientHello is unreadable
-            // (no PSK was taken); skip it up to the announced limit. A DTLS
-            // record layer drops such records itself.
-            return Ok(if early_data_requested && !cx.common.is_dtls() {
-                Box::new(ExpectAndSkipRejectedEarlyData {
-                    skip_data_left,
-                    next,
-                })
-            } else {
-                next
-            });
+            return self.retry(
+                cx,
+                chm,
+                client_hello,
+                selected_kxg,
+                share_for_group.is_none(),
+                early_data_requested,
+                cookie_required,
+            );
         };
 
         // PSK selection (RFC 9846 §4.3.11): the first of the first
@@ -481,6 +401,36 @@ impl CompleteClientHelloHandling {
             }
         }
 
+        if skip_cookie {
+            // The ticket we took must be the first PSK and bound to this
+            // address; otherwise the cookie exchange takes place after all
+            // (the ticket stays used up).
+            let peer_address = cx.common.dtls.as_deref().map(|d| d.peer_address());
+            let bound = external.is_none()
+                && chosen_psk_index == Some(0)
+                && resumedata
+                    .as_ref()
+                    .is_some_and(|resume| resume.peer_address.as_deref() == peer_address);
+            if !bound {
+                cx.common.external_psk = None;
+                cx.data.delegated_credential_expiry = None;
+                cx.data.client_delegated_credential_expiry = None;
+                return self.retry(
+                    cx,
+                    chm,
+                    client_hello,
+                    selected_kxg,
+                    false,
+                    early_data_requested,
+                    cookie_required,
+                );
+            }
+            debug!("DTLS cookie exchange skipped for an address-bound ticket");
+            if let Some(dtls) = cx.common.dtls.as_deref_mut() {
+                dtls.skip_cookie();
+            }
+        }
+
         if resumedata.is_some() {
             cx.common.handshake_kind = Some(HandshakeKind::Resumed);
         } else if cx.common.handshake_kind.is_none() {
@@ -559,6 +509,11 @@ impl CompleteClientHelloHandling {
             })?;
         cx.common.kx_state.complete();
 
+        if let Some(dtls) = cx.common.dtls.as_deref_mut() {
+            dtls.cid
+                .select(client_hello.extensions.connection_id.as_ref(), true)?;
+            dtls.select_rrc(client_hello.extensions.return_routability_check.is_some());
+        }
         let early_data = match &external {
             Some((candidate, _)) => decide_if_external_early_data_allowed(
                 cx,
@@ -582,11 +537,17 @@ impl CompleteClientHelloHandling {
                 &self.config,
             ),
         };
-        // No 0-RTT over DTLS in this version: an offer is rejected, and the
-        // DTLS record layer, which never gets an early key, drops its
-        // records (RFC 9147 §5.6 has no EndOfEarlyData to wait for).
+        // DTLS early data records, sent before our ServerHello, cannot
+        // carry a connection ID we select: reject them then. A DTLS record
+        // layer drops the records of rejected 0-RTT itself (no early key).
         let early_data = match early_data {
-            EarlyDataDecision::Accepted if cx.common.is_dtls() => {
+            EarlyDataDecision::Accepted
+                if cx
+                    .common
+                    .dtls
+                    .as_deref()
+                    .is_some_and(|d| !d.may_read_early_data()) =>
+            {
                 EarlyDataDecision::RequestedButRejected
             }
             other => other,
@@ -617,8 +578,11 @@ impl CompleteClientHelloHandling {
                 let early = KeyScheduleEarly::new(self.suite, psk, Protocol::of(cx.common));
                 // Start reading under the early traffic key: it carries any
                 // 0-RTT data, and is replaced below when we do not accept it.
-                // DTLS has no 0-RTT here, so no early key either.
-                if !cx.common.is_dtls() && !cert_with_extern_psk {
+                // Over DTLS it is installed only to read accepted 0-RTT
+                // data (epoch 1, RFC 9147 §6.1).
+                if (!cx.common.is_dtls() || early_data == EarlyDataDecision::Accepted)
+                    && !cert_with_extern_psk
+                {
                     // RFC 9850 §2.1: trial decryption may use this key
                     // even when the server must omit it from the key log.
                     let sink: &dyn crate::KeyLog = if early_data == EarlyDataDecision::Accepted {
@@ -650,11 +614,6 @@ impl CompleteClientHelloHandling {
         let key_schedule = key_schedule_pre.into_handshake_with_shared_secret(&kx.secret);
 
         let ech_accepted = cx.data.ech.is_accepted();
-        if let Some(dtls) = cx.common.dtls.as_deref_mut() {
-            dtls.cid
-                .select(client_hello.extensions.connection_id.as_ref(), true)?;
-            dtls.select_rrc(client_hello.extensions.return_routability_check.is_some());
-        }
         emit_server_hello(
             &mut self.transcript,
             &mut self.randoms,
@@ -702,6 +661,16 @@ impl CompleteClientHelloHandling {
             // QUIC carries 0-RTT data in its own packets (RFC 9001 §4.6.1);
             // nothing arrives through TLS.
             EarlyDataDecision::Accepted if cx.common.is_quic() => {
+                cx.data.early_data.accept(0);
+            }
+            // RFC 9147 §5.6: no EndOfEarlyData over DTLS. Epoch 1 (early
+            // data, delivered by the DTLS engine) and epoch 2 are read side
+            // by side until the client's Finished.
+            EarlyDataDecision::Accepted if cx.common.is_dtls() => {
+                key_schedule.set_handshake_decrypter(None, cx.common);
+                if let Some(dtls) = cx.common.dtls.as_deref_mut() {
+                    dtls.accept_early_data(early_data_limit as usize);
+                }
                 cx.data.early_data.accept(0);
             }
             EarlyDataDecision::Accepted => {
@@ -830,9 +799,13 @@ impl CompleteClientHelloHandling {
                 send_tickets: self.send_tickets,
                 offer,
             }))
-        } else if early_data == EarlyDataDecision::Accepted && !cx.common.is_quic() {
-            // RFC 9001 §8.3: on QUIC no EndOfEarlyData ends the early data;
-            // the client's Finished follows directly.
+        } else if early_data == EarlyDataDecision::Accepted
+            && !cx.common.is_quic()
+            && !cx.common.is_dtls()
+        {
+            // RFC 9001 §8.3 and RFC 9147 §5.6: on QUIC and DTLS no
+            // EndOfEarlyData ends the early data; the client's Finished
+            // follows directly.
             Ok(Box::new(ExpectEarlyData {
                 config: self.config,
                 transcript: self.transcript,

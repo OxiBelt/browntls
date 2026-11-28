@@ -15,6 +15,7 @@ use core::ops::Range;
 use core::time::Duration;
 
 use super::cid::{AuthenticatedRecord, Cids, ConnectionIdPolicy};
+use super::early_data::{EARLY_EPOCH, EarlyData};
 use super::flight::Outgoing;
 use super::keys::RecordKeys;
 use super::reassembly::{Fragment, Reassembler};
@@ -56,9 +57,9 @@ pub(super) const MAX_ACKS: usize = 32;
 /// the largest messages.
 const MAX_REASSEMBLY_BUFFER: usize = 2 * MAX_HANDSHAKE_SIZE as usize;
 
-/// The first epoch of protected records in a connection without 0-RTT
-/// (RFC 9147 §6.1).
-const HANDSHAKE_EPOCH: u64 = 2;
+/// The epoch of the handshake traffic keys, the first protected epoch
+/// in a connection without 0-RTT (RFC 9147 §6.1).
+pub(super) const HANDSHAKE_EPOCH: u64 = 2;
 
 /// The epoch of the first application traffic keys (RFC 9147 §6.1).
 pub(super) const APPLICATION_EPOCH: u64 = 3;
@@ -72,12 +73,12 @@ pub(super) struct WriteEpoch {
 }
 
 /// The keys and replay state of one receiving epoch.
-struct ReadEpoch {
-    epoch: u64,
-    keys: RecordKeys,
-    window: ReplayWindow,
+pub(super) struct ReadEpoch {
+    pub(super) epoch: u64,
+    pub(super) keys: RecordKeys,
+    pub(super) window: ReplayWindow,
     /// Records that failed to authenticate under these keys.
-    failures: u64,
+    pub(super) failures: u64,
 }
 
 /// DTLS settings chosen when a low-level connection is created.
@@ -95,6 +96,7 @@ pub struct Settings {
     pub(crate) require_cookie: bool,
     pub(crate) connection_ids: Option<ConnectionIdPolicy>,
     pub(super) return_routability_check: bool,
+    pub(super) early_data_without_cookie: bool,
 }
 
 impl Default for Settings {
@@ -108,6 +110,7 @@ impl Default for Settings {
             require_cookie: true,
             connection_ids: None,
             return_routability_check: false,
+            early_data_without_cookie: false,
         }
     }
 }
@@ -125,6 +128,8 @@ pub(crate) enum Incoming {
     /// Application data: its plaintext, decrypted in place, within the
     /// datagram.
     ApplicationData(Range<usize>),
+    /// Accepted 0-RTT data (epoch 1), likewise.
+    EarlyData(Range<usize>),
     #[cfg(feature = "tls12")]
     ChangeCipherSpec,
 }
@@ -155,7 +160,9 @@ pub(crate) struct Dtls {
     /// queued before them is acknowledged (RFC 9147 §8).
     pub(super) pending_write: Option<WriteEpoch>,
     /// Keyed receiving epochs, oldest first; the last is the current one.
-    read: Vec<ReadEpoch>,
+    pub(super) read: Vec<ReadEpoch>,
+    /// 0-RTT keys and a server's amplification limit (`early_data`).
+    pub(super) early: EarlyData,
     /// Whether a record from the peer authenticated: from then on,
     /// unprotected alerts and acknowledgements are ignored.
     pub(super) peer_authenticated: bool,
@@ -213,6 +220,7 @@ impl Dtls {
             }],
             pending_write: None,
             read: Vec::new(),
+            early: EarlyData::default(),
             peer_authenticated: false,
             client_hello_seq: None,
             peer_triggered_retransmission: None,
@@ -335,6 +343,7 @@ impl Dtls {
             None if current == 0 => HANDSHAKE_EPOCH,
             None => current + 1,
         };
+        self.end_early_write(epoch);
         let next = WriteEpoch {
             epoch,
             keys: Some(keys),
@@ -363,6 +372,7 @@ impl Dtls {
             Some(last) => last.epoch + 1,
             None => HANDSHAKE_EPOCH,
         };
+        self.end_early_read(epoch);
         self.read.push(ReadEpoch {
             epoch,
             keys,
@@ -586,6 +596,10 @@ impl Dtls {
             seq: opened.seq,
         };
         self.peer_authenticated = true;
+        if number.epoch >= HANDSHAKE_EPOCH {
+            // Keys that derive from our ServerHello: the client got it.
+            self.early.address_validated();
+        }
         self.authenticated_record = Some(AuthenticatedRecord::new(
             base..base + record.len(),
             number,
@@ -595,6 +609,9 @@ impl Dtls {
         let content = opened.content;
         trace!("DTLS read {:?} {:?}", number, opened.typ);
         match opened.typ {
+            typ if number.epoch == EARLY_EPOCH => {
+                self.read_early_record(typ, base + content.start..base + content.end)
+            }
             ContentType::ReturnRoutabilityCheck
                 if self.rrc_negotiated && !handshaking && number.epoch >= APPLICATION_EPOCH =>
             {

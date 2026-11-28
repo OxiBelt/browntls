@@ -26,14 +26,26 @@ use crate::sync::Arc;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Received {
     app_data: Vec<Range<usize>>,
+    early_data: Vec<Range<usize>>,
     authenticated_records: Vec<AuthenticatedRecord>,
 }
 
 impl Received {
     /// The application data the datagram carried: one range of the
-    /// datagram buffer per record, where it was decrypted, in order.
+    /// datagram buffer per record, where it was decrypted, in order. Only
+    /// 1-RTT data (epoch 3 and later), never 0-RTT data.
     pub fn app_data(&self) -> &[Range<usize>] {
         &self.app_data
+    }
+
+    /// The 0-RTT data the datagram carried (RFC 9147 §6.1, epoch 1), on a
+    /// server that accepted early data: one range of the datagram buffer
+    /// per record, in order, as for [`Self::app_data`]. Early data can be
+    /// replayed by an attacker: act on it only where that is safe. It is
+    /// read until the client's Finished, within the server's
+    /// `max_early_data_size`, and never acknowledged.
+    pub fn early_data(&self) -> &[Range<usize>] {
+        &self.early_data
     }
 
     /// Records checked for this association, traffic-key authentication
@@ -88,6 +100,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     pub fn read_datagram(&mut self, datagram: &mut [u8], now: Duration) -> Result<Received, Error> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
+        self.dtls_mut().note_received_datagram(datagram.len());
         self.dtls_mut().begin_input();
         let mut at = 0;
         loop {
@@ -122,6 +135,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
                     version: ProtocolVersion::TLSv1_3,
                     payload: MessagePayload::Alert(AlertMessagePayload { level, description }),
                 }),
+                Incoming::EarlyData(range) => {
+                    received.early_data.push(range);
+                    None
+                }
                 Incoming::ApplicationData(range) => {
                     let message = Message {
                         version: ProtocolVersion::TLSv1_3,
@@ -317,7 +334,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
 
     /// Seals `data` as one application data record, appended to `out` as
     /// a datagram of its own. Application data is never fragmented: it
-    /// must fit one datagram ([`Self::max_application_data`]).
+    /// must fit one datagram ([`Self::max_application_data`]). Until the
+    /// client's address is validated, a server that skipped the cookie
+    /// exchange refuses (half-RTT) data while its handshake flight or a
+    /// retransmission of it waits for [`Self::write_datagram`], and data
+    /// beyond its amplification limit (see
+    /// [`Settings::with_early_data_without_cookie`]).
     pub fn send(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
         if let Err(err) = &self.core.state {
             return Err(err.clone());
@@ -326,7 +348,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
         if !common.may_send_application_data || common.has_sent_close_notify() {
             return Err(Error::HandshakeNotComplete);
         }
-        if dtls_of(common).seal_application_data(out, data)? {
+        let dtls = dtls_of(common);
+        dtls.check_application_allowance(data.len())?;
+        let start = out.len();
+        let refresh = dtls.seal_application_data(out, data)?;
+        dtls.note_sent_datagram(out.len() - start);
+        if refresh {
             common.refresh_traffic_keys_pending = true;
         }
         Ok(())
@@ -503,7 +530,7 @@ impl<Data> fmt::Debug for ConnectionCommon<Data> {
 
 /// A DTLS client connection, using DTLS 1.3 by default.
 pub struct ClientConnection {
-    inner: ConnectionCommon<crate::client::ClientConnectionData>,
+    pub(super) inner: ConnectionCommon<crate::client::ClientConnectionData>,
 }
 
 impl ClientConnection {
@@ -512,9 +539,10 @@ impl ClientConnection {
     ///
     /// The configuration must allow TLS 1.3 and contain a cipher suite
     /// usable with DTLS 1.3 (every TLS 1.3 suite but
-    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT is not
-    /// supported over DTLS; Encrypted Client Hello is (RFC 9849), in
-    /// shared mode.
+    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT works as
+    /// in TLS when the configuration enables it and a ticket allows it
+    /// ([`Self::send_early_data`]); Encrypted Client Hello is supported
+    /// (RFC 9849), in shared mode.
     pub fn new(config: Arc<crate::ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
         Self::new_with_versions(config, name, super::Versions::default())
     }
@@ -615,7 +643,7 @@ impl fmt::Debug for ClientConnection {
 
 /// A DTLS server connection, using DTLS 1.3 by default.
 pub struct ServerConnection {
-    inner: ConnectionCommon<crate::server::ServerConnectionData>,
+    pub(super) inner: ConnectionCommon<crate::server::ServerConnectionData>,
 }
 
 impl ServerConnection {

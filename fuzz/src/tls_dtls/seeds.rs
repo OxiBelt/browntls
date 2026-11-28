@@ -280,5 +280,6 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(super::cid_api::seeds());
     seeds.extend(super::pha::seeds());
     seeds.extend(super::ech::seeds());
+    seeds.extend(super::early::seeds());
     seeds
 }

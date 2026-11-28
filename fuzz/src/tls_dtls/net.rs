@@ -70,6 +70,13 @@ pub(super) struct Net<'a> {
     pub(super) dropped: usize,
     pub(super) client_received: Vec<Vec<u8>>,
     pub(super) server_received: Vec<Vec<u8>>,
+    /// 0-RTT data the server reported (`Received::early_data`).
+    pub(super) server_early: Vec<Vec<u8>>,
+    /// UDP payload bytes the server received and sent through this
+    /// network: before the client's address is validated the server sends
+    /// at most three times what it received (RFC 9147 §5.1).
+    pub(super) server_in: usize,
+    pub(super) server_out: usize,
     /// Delivered datagrams as they arrived, and whether to the server.
     pub(super) log: VecDeque<(bool, Vec<u8>)>,
 }
@@ -89,6 +96,9 @@ impl<'a> Net<'a> {
             dropped: 0,
             client_received: Vec::new(),
             server_received: Vec::new(),
+            server_early: Vec::new(),
+            server_in: 0,
+            server_out: 0,
             log: VecDeque::new(),
         }
     }
@@ -183,6 +193,9 @@ impl<'a> Net<'a> {
                 out.len(),
                 conn.mtu()
             );
+            if !to_server {
+                self.server_out += out.len();
+            }
             self.send(to_server, std::mem::take(&mut out));
             moved = true;
         }
@@ -211,7 +224,18 @@ impl<'a> Net<'a> {
             };
             moved = true;
             self.remember(to_server, &datagram);
+            if to_server {
+                self.server_in += datagram.len();
+            }
             let received = conn.read_datagram(&mut datagram, self.now)?;
+            if to_server {
+                self.server_early.extend(
+                    received
+                        .early_data()
+                        .iter()
+                        .map(|range| datagram[range.clone()].to_vec()),
+                );
+            }
             let data = received
                 .app_data()
                 .iter()
@@ -267,7 +291,14 @@ impl<'a> Net<'a> {
         let mut early = false;
         for _ in 0..MAX_STEPS {
             let mut moved = self.flush(client, true).map_err(Failure::Client)?;
+            let validated = server.is_address_validated();
             moved |= self.flush(server, false).map_err(Failure::Server)?;
+            assert!(
+                validated || self.server_out <= 3 * self.server_in,
+                "amplification: {} bytes sent for {} received",
+                self.server_out,
+                self.server_in
+            );
             moved |= self.deliver(server, true).map_err(Failure::Server)?;
             moved |= self.deliver(client, false).map_err(Failure::Client)?;
             moved |= self.revocation(client).map_err(Failure::Client)?;

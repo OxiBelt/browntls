@@ -398,6 +398,14 @@ impl KeyScheduleEarly {
             quic.set_early_secret(secret, self.ks.suite);
             return;
         }
+        if let Some(dtls) = &mut common.dtls {
+            // RFC 9147 §6.1: epoch 1, beside the handshake epochs.
+            match common.side {
+                Side::Client => dtls.set_early_write_secret(self.ks.suite, &secret),
+                Side::Server => dtls.set_early_read_secret(self.ks.suite, &secret),
+            }
+            return;
+        }
         match common.side {
             Side::Client => {
                 self.ks.set_encrypter(&secret, common);
@@ -559,7 +567,8 @@ impl KeyScheduleHandshake {
             return;
         }
         if let Some(dtls) = &mut common.dtls {
-            // No 0-RTT over DTLS: there is nothing to skip.
+            // DTLS records name their epoch: rejected 0-RTT records are
+            // dropped, without trial decryption (RFC 9147 §5.6).
             dtls.set_read_secret(self.ks.suite, &self.client_handshake_traffic_secret);
             return;
         }

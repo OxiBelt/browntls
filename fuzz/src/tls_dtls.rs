@@ -18,7 +18,8 @@
 //! servers and the `Acceptor`. Inputs with the `pha` prefix run
 //! post-handshake client authentication programs instead (see [`pha`]),
 //! those with the `ech` prefix Encrypted Client Hello handshakes (see
-//! [`ech`]), and those with the `cid_api` prefix connection ID programs.
+//! [`ech`]), those with the `0rtt` prefix 0-RTT resumptions (see
+//! [`early`]), and those with the `cid_api` prefix connection ID programs.
 //!
 //! Checked properties: nothing panics; a connection is refused exactly
 //! when its configuration cannot do DTLS 1.3 (no TLS 1.3, only CCM_8, a
@@ -49,6 +50,7 @@ use browntls_core::{CipherSuite, Error, HandshakeKind, PeerMisbehaved, ProtocolV
 use crate::input::Input;
 
 mod cid_api;
+mod early;
 mod ech;
 mod migration;
 mod net;
@@ -145,6 +147,10 @@ pub fn run(data: &[u8]) {
     }
     if let Some(program) = data.strip_prefix(ech::PREFIX) {
         ech::run(program);
+        return;
+    }
+    if let Some(program) = data.strip_prefix(early::PREFIX) {
+        early::run(program);
         return;
     }
     let mut input = Input::new(data);

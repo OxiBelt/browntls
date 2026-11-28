@@ -27,6 +27,7 @@ use crate::msgs::handshake::{
     PresharedKeyOffer, Random, ServerNamePayload, SessionId,
 };
 use crate::tls13::Tls13CipherSuite;
+use crate::tls13::key_schedule::Protocol;
 
 const ECH: u16 = 0xfe0d;
 const OUTER_EXTENSIONS: u16 = 0xfd00;
@@ -213,6 +214,23 @@ impl ClientEch {
         matches!(self, Self::Offer(_) | Self::RejectedAtRetry { .. })
     }
 
+    /// Shortens a GREASE payload sized for a ClientHello (`exts`) that has
+    /// since lost `removed` bytes of key shares, to within 32 bytes of what
+    /// [`grease_extension`] would have made without them (the padded
+    /// length is all it keeps): a DTLS first ClientHello does so to fit one
+    /// datagram (RFC 9147 §5.1).
+    pub(crate) fn shrink_grease(&mut self, exts: &mut ClientExtensions, removed: usize) {
+        let Self::Grease(EchClientHello::Outer(outer)) = self else {
+            return;
+        };
+        let tag_len = outer.cipher_suite.aead_id.tag_len().unwrap_or(16);
+        let len = outer.payload.0.len().saturating_sub(tag_len);
+        // Still a multiple of 32 (§6.1.3), and not empty.
+        let len = len.saturating_sub(removed).max(1).div_ceil(32) * 32;
+        outer.payload.0.truncate(len + tag_len);
+        exts.encrypted_client_hello = Some(EchClientHello::Outer(outer.clone()));
+    }
+
     /// Adds this state's extensions to a ClientHello about to be built.
     /// `other_len` is the length of everything but the extensions, for
     /// sizing a GREASE payload.
@@ -255,6 +273,50 @@ impl EchOffer {
         padding: impl FnOnce(usize) -> Option<usize>,
         rng: &dyn SecureRandom,
     ) -> Result<ClientHelloPayload, Error> {
+        let (mut outer, encoded_inner, mut ech) =
+            self.unsealed_outer(inner, retry, padding, rng)?;
+        let payload_len = ech.payload.0.len();
+        let aad = outer.get_encoding();
+        let payload = self.sealer.seal(&aad, &encoded_inner)?;
+        if payload.len() != payload_len {
+            return Err(Error::general("ECH ciphertext has an unexpected length"));
+        }
+        ech.payload = PayloadU16::new(payload);
+        let ext = EchClientHello::Outer(ech);
+        if !retry {
+            self.first_outer_ext = Some(ext.clone());
+        }
+        outer.extensions.encrypted_client_hello = Some(ext);
+        self.outer_sent_extensions = outer.extensions.present_types();
+        Ok(outer)
+    }
+
+    /// The encoded length of the outer ClientHello that [`Self::seal_outer`]
+    /// would build for `inner`, without sealing anything.
+    pub(crate) fn outer_len(
+        &self,
+        inner: &ClientHelloPayload,
+        retry: bool,
+        padding: impl FnOnce(usize) -> Option<usize>,
+        rng: &dyn SecureRandom,
+    ) -> Result<usize, Error> {
+        Ok(self
+            .unsealed_outer(inner, retry, padding, rng)?
+            .0
+            .get_encoding()
+            .len())
+    }
+
+    /// The outer ClientHello for `inner` with a zeroed ECH payload (its
+    /// AAD), the EncodedClientHelloInner to seal into it, and its ECH
+    /// extension.
+    fn unsealed_outer(
+        &self,
+        inner: &ClientHelloPayload,
+        retry: bool,
+        padding: impl FnOnce(usize) -> Option<usize>,
+        rng: &dyn SecureRandom,
+    ) -> Result<(ClientHelloPayload, Vec<u8>, EchOuter), Error> {
         let mut outer = inner.clone();
         outer.random = self.outer_random;
         let exts = &mut outer.extensions;
@@ -288,7 +350,7 @@ impl EchOffer {
             .ok_or_else(|| Error::general("ECH AEAD has no known tag length"))?;
         let payload_len = encoded_inner.len() + tag_len;
         let enc = if retry { Vec::new() } else { self.enc.clone() };
-        let mut ech = EchOuter {
+        let ech = EchOuter {
             cipher_suite: self.config.cipher_suite,
             config_id: self.config_id,
             enc: PayloadU16::new(enc),
@@ -299,32 +361,25 @@ impl EchOffer {
         // is part of the AAD, so it is decided before sealing.
         outer.extensions.padding = None;
         outer.extensions.padding = padding(outer.get_encoding().len());
-        let aad = outer.get_encoding();
-        let payload = self.sealer.seal(&aad, &encoded_inner)?;
-        if payload.len() != payload_len {
-            return Err(Error::general("ECH ciphertext has an unexpected length"));
-        }
-        ech.payload = PayloadU16::new(payload);
-        let ext = EchClientHello::Outer(ech);
-        if !retry {
-            self.first_outer_ext = Some(ext.clone());
-        }
-        outer.extensions.encrypted_client_hello = Some(ext);
-        self.outer_sent_extensions = outer.extensions.present_types();
-        Ok(outer)
+        Ok((outer, encoded_inner, ech))
     }
 }
 
 /// `EncodedClientHelloInner` (§5.1): `inner` with an empty session ID, the
 /// longest run of extensions identical in `outer` replaced by
-/// `ech_outer_extensions`, and padding (§6.1.3).
+/// `ech_outer_extensions`, and padding (§6.1.3). A DTLS `inner` is
+/// encoded as a DTLS 1.3 ClientHello, with its (empty) `legacy_cookie`
+/// and the DTLS encoding of its extensions (RFC 9849 §5.1).
 pub(super) fn encode_inner(
     inner: &ClientHelloPayload,
     outer: &ClientExtensions,
     maximum_name_length: u8,
 ) -> Vec<u8> {
-    let inner_block = inner.extensions.get_encoding();
-    let outer_block = outer.get_encoding();
+    let dtls = inner.is_dtls();
+    let mut inner_block = Vec::new();
+    inner.extensions.encode_with(&mut inner_block, dtls);
+    let mut outer_block = Vec::new();
+    outer.encode_with(&mut outer_block, dtls);
     let inner_exts = raw_extensions(&inner_block).unwrap_or_default();
     let outer_exts = raw_extensions(&outer_block).unwrap_or_default();
 
@@ -362,9 +417,12 @@ pub(super) fn encode_inner(
     }
 
     let mut out = Vec::new();
-    inner.client_version.encode(&mut out);
+    inner.wire_version().encode(&mut out);
     inner.random.encode(&mut out);
     SessionId::empty().encode(&mut out);
+    if let Some(cookie) = &inner.legacy_cookie {
+        cookie.encode(&mut out);
+    }
     encode_vec_u16(&mut out, &inner.cipher_suites);
     encode_vec_u8(&mut out, &inner.compression_methods);
     let mut block = Vec::new();
@@ -471,6 +529,7 @@ pub(crate) fn server_hello_accepts(
     suite: &'static Tls13CipherSuite,
     inner_random: &Random,
     server_hello: &[u8],
+    protocol: Protocol,
 ) -> bool {
     // Handshake header (4), legacy_version (2), random (32).
     const CONF: core::ops::Range<usize> = 4 + 2 + 24..4 + 2 + 32;
@@ -485,6 +544,7 @@ pub(crate) fn server_hello_accepts(
         &inner_random.0,
         ACCEPT_LABEL,
         hash.as_ref(),
+        protocol,
     );
     constant_time_eq(&expected, received)
 }
@@ -497,6 +557,7 @@ pub(crate) fn retry_request_accepts(
     suite: &'static Tls13CipherSuite,
     inner_random: &Random,
     hrr: &[u8],
+    protocol: Protocol,
 ) -> bool {
     let Some(body) = hrr.get(4..) else {
         return false;
@@ -516,6 +577,7 @@ pub(crate) fn retry_request_accepts(
         &inner_random.0,
         HRR_ACCEPT_LABEL,
         hash.as_ref(),
+        protocol,
     );
     constant_time_eq(&expected, &hrr[range])
 }

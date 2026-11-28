@@ -760,9 +760,11 @@ impl ConnectionCore<ServerConnectionData> {
                     .into(),
             ));
         }
-        if config.ech.is_some() || config.ech_backend {
+        // RFC 9849 over DTLS 1.3 in shared mode only: split mode forwards
+        // ClientHellos over a stream.
+        if config.ech_backend {
             return Err(Error::General(
-                "Encrypted Client Hello is not supported over DTLS".into(),
+                "the back-end server of split-mode ECH is not supported over DTLS".into(),
             ));
         }
         if dtls.require_cookie() && config.hello_retry_cookies.is_none() {

@@ -138,7 +138,7 @@ impl Protocol {
         }
     }
 
-    fn label_prefix(self) -> &'static [u8] {
+    pub(crate) fn label_prefix(self) -> &'static [u8] {
         match self {
             Self::Tls13 => TLS13_LABEL_PREFIX,
             Self::Dtls13 => crate::dtls::LABEL_PREFIX,

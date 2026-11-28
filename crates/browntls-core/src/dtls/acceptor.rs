@@ -28,6 +28,13 @@ use crate::sync::Arc;
 /// must hold the cookie, must arrive first. Clients that complete no
 /// handshake still cost a connection each: bound how many a server keeps,
 /// and drop those that make no progress.
+///
+/// The exception is a first ClientHello whose Encrypted Client Hello offer
+/// the configuration accepts ([`Accepted::EchRetry`]): the second
+/// ClientHello can only be decrypted with the HPKE context of the first
+/// (RFC 9849 §7.1), so the connection that sent the HelloRetryRequest is
+/// kept before the address is verified. A rejected offer, or a GREASE one,
+/// keeps nothing.
 pub struct Acceptor {
     config: Arc<crate::ServerConfig>,
     settings: Settings,
@@ -44,6 +51,13 @@ pub enum Accepted {
     /// A ClientHello that answers our HelloRetryRequest: its connection,
     /// which has processed the datagram. Keep it for this address.
     Connection(Box<ServerConnection>),
+    /// A first ClientHello whose Encrypted Client Hello offer was accepted,
+    /// answered by the HelloRetryRequest datagram in `out`: its connection,
+    /// which holds the HPKE context the second ClientHello needs (RFC 9849
+    /// §7.1) and checks its cookie. Give it this address's next datagrams.
+    /// The address is not verified yet: keep few of these, apart from
+    /// verified connections, and drop them soon.
+    EchRetry(Box<ServerConnection>),
 }
 
 impl Acceptor {
@@ -174,6 +188,9 @@ impl Acceptor {
             return Ok(Accepted::Ignored);
         }
         conn.write_datagram(out, now)?;
+        if conn.retry_keeps_state() {
+            return Ok(Accepted::EchRetry(Box::new(conn)));
+        }
         Ok(Accepted::Retry)
     }
 }

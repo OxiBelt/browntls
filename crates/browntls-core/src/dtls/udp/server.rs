@@ -492,7 +492,15 @@ impl UdpServer {
                     debug!("DTLS: could not send a HelloRetryRequest: {err}");
                 }
             }
-            Ok(Accepted::Connection(conn)) => {
+            // An accepted ECH offer's connection keeps the HPKE context for
+            // the second ClientHello (RFC 9849 §7.1): it runs as a
+            // handshake, after its HelloRetryRequest.
+            Ok(Accepted::Connection(conn) | Accepted::EchRetry(conn)) => {
+                if !self.out.is_empty()
+                    && let Err(err) = self.socket.send_to(&self.out, peer)
+                {
+                    debug!("DTLS: could not send a HelloRetryRequest: {err}");
+                }
                 while self.handshakes >= self.max_handshakes {
                     if !self.drop_oldest_handshake() {
                         break;

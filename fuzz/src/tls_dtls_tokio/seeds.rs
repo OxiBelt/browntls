@@ -50,6 +50,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     }
     seeds.extend(pha_seeds());
     seeds.extend(ech_seeds());
+    seeds.extend(early_seeds());
     seeds
 }
 
@@ -117,6 +118,38 @@ pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
     .map(|(offer, flags, ech)| {
         let mut seed = vec![offer, flags, 0];
         seed.extend_from_slice(&ech);
+        seed
+    })
+    .collect()
+}
+
+/// 0-RTT (see `early.rs`): the mode (the setting and the ticket's address,
+/// no setting, another address, stateless tickets) as the constructor,
+/// then early datagrams and flags (the session listener, an abandoned
+/// low-level handshake, its early data in the ClientHello's datagram).
+/// Each mode through the event server and the sessions, on both providers,
+/// and abandoned handshakes with and without early data, also sharing the
+/// ClientHello's datagram.
+pub(super) fn early_seeds() -> Vec<Vec<u8>> {
+    [
+        (0, 0xc0, [2, 0]),
+        (0, 0xc1, [1, 1]),
+        (1, 0xc0, [1, 0]),
+        (1, 0xc1, [2, 1]),
+        (2, 0xc1, [1, 0]),
+        (2, 0xc0, [1, 1]),
+        (3, 0xc0, [1, 0]),
+        (3, 0xc1, [1, 1]),
+        (0, 0xc1, [2, 2]),
+        (0, 0xc0, [0, 2]),
+        (1, 0xc0, [1, 2]),
+        (0, 0xc0, [2, 6]),
+        (1, 0xc1, [2, 6]),
+    ]
+    .into_iter()
+    .map(|(mode, flags, early)| {
+        let mut seed = vec![mode, flags, 0];
+        seed.extend_from_slice(&early);
         seed
     })
     .collect()

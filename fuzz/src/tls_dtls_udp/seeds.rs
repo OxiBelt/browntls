@@ -153,6 +153,34 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(seed);
     }
 
+    // 0-RTT (see `early.rs`): mode (the setting and the ticket's address,
+    // no setting, another address, stateless tickets), early datagrams and
+    // flags (low-level datagrams replayed afterwards, an abandoned
+    // handshake, early data in the ClientHello's datagram). Each mode
+    // through `UdpClient::send_early_data` and as replayed datagrams, on
+    // both providers, abandoned handshakes with and without early data,
+    // and early data sharing the ClientHello's datagram.
+    for (header, early) in [
+        (0x90, [0, 2, 0]),
+        (0x91, [0, 3, 1]),
+        (0x90, [1, 1, 0]),
+        (0x91, [1, 2, 1]),
+        (0x90, [2, 1, 1]),
+        (0x91, [2, 2, 0]),
+        (0x90, [3, 1, 0]),
+        (0x91, [3, 1, 1]),
+        (0x90, [0, 1, 2]),
+        (0x91, [0, 0, 2]),
+        (0x90, [1, 1, 2]),
+        (0x91, [0, 2, 5]),
+        (0x90, [0, 1, 6]),
+        (0x90, [1, 2, 5]),
+    ] {
+        let mut seed = vec![header];
+        seed.extend_from_slice(&early);
+        seeds.push(seed);
+    }
+
     // A blocking connect on each provider and key type: traffic, key
     // updates on both sides, read timeouts, a split client, accessors,
     // and the client's close_notify.

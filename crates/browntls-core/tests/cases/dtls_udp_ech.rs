@@ -1,6 +1,7 @@
 // Cases for the native provider (HPKE), included by
-// `tests/dtls_udp_native.rs` after `cases/dtls_udp.rs` and
-// `cases/dtls_udp_pha.rs`, whose helpers they use.
+// `tests/dtls_udp_native.rs` after `cases/dtls_udp.rs`,
+// `cases/dtls_udp_pha.rs` and `cases/dtls_udp_early.rs`, whose helpers
+// they use.
 //
 // Encrypted Client Hello (RFC 9849) through the blocking `dtls::UdpServer`:
 // an accepted offer's connection is kept from the first ClientHello on,

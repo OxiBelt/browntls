@@ -106,9 +106,15 @@ impl Settings {
     /// [`ServerConnection::take_acceptor_early_data`]. This setting has no
     /// effect on clients or on servers without the cookie exchange.
     ///
-    /// The UDP adapters (`UdpServer` and those of `browntls-tokio`) do not
-    /// deliver early data yet: early data they accept is dropped, so this
-    /// setting is for the low-level API only.
+    /// The UDP adapters require cookies, so this setting is what lets them
+    /// accept early data at all: without it a HelloRetryRequest rejects
+    /// every 0-RTT offer. With it, the blocking `UdpServer` (with the `std`
+    /// feature) reports accepted early data as `ServerEvent::EarlyData`
+    /// before the handshake completes, and so do the server and the
+    /// sessions of `browntls-tokio`; they keep such a connection as a
+    /// pending handshake, under the amplification limit until the address
+    /// is validated. Early data can be replayed: act on it only for
+    /// requests that are safe to repeat.
     pub fn with_early_data_without_cookie(mut self) -> Self {
         self.early_data_without_cookie = true;
         self

@@ -203,6 +203,24 @@ a validated address change through `ServerEvent::PeerAddressChanged`. An
 existing `UdpSession` stays usable and exposes its latest validated address
 through `peer_addr` and `peer_addr_changed`.
 
+DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
+client that offers it (`ClientConfig::enable_post_handshake_auth` and client
+credentials) and a server with a client certificate verifier; with
+`request_client_auth_after_handshake` the server leaves client
+authentication out of the handshake for such clients. The event server's
+`request_client_auth(peer)` sends a CertificateRequest to an established peer
+and `ServerEvent::ClientAuthCompleted` reports the outcome (`Authenticated`,
+after which `connection(peer)` returns the client's certificate, or
+`Declined`) once per request; a certificate the verifier refuses ends the
+association with `Failed`. An unknown or not yet established peer returns
+`NotConnected`, and a request the connection refuses (no offer from the
+client, or one still unanswered) returns `InvalidData`. A `UdpSession` sends
+its request through the command queue with `request_client_auth`, then
+`client_auth_completed` waits for the outcome and `client_auth_status`
+returns the latest one; a refused certificate ends the session with an error.
+The client answers by itself while a receive runs, so keep one running while
+the server may ask. A verifier that needs a live OCSP lookup fails the peer.
+
 ## Choosing the configuration per ClientHello
 
 `LazyConfigAcceptor` reads the ClientHello before the server picks a

@@ -18,6 +18,7 @@ use super::{
 use crate::dtls::{Accepted, Acceptor, ServerConnection};
 use crate::error::Error;
 use crate::log::debug;
+use crate::server::PostHandshakeAuthStatus;
 use crate::sync::Arc;
 
 /// How many handshakes [`UdpServer`] runs at once by default.
@@ -41,6 +42,13 @@ pub enum ServerEvent {
     Closed(SocketAddr),
     /// The connection of a connected client failed, and is gone.
     Failed(SocketAddr, Error),
+    /// A connected client completed its answer to a post-handshake
+    /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
+    /// once per request: [`PostHandshakeAuthStatus::Authenticated`] (its
+    /// certificate is now the connection's `peer_certificates`) or
+    /// [`PostHandshakeAuthStatus::Declined`]. An answer that fails the
+    /// checks ends the connection with [`Self::Failed`] instead.
+    ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
 }
 
 /// A DTLS 1.3 server for many clients over one UDP socket.
@@ -72,8 +80,13 @@ pub enum ServerEvent {
 /// using many ports can take the place of others' handshakes; filter
 /// such hosts before the server if that matters.
 ///
+/// [`Self::request_client_auth`] asks a connected client for a
+/// certificate after the handshake (RFC 9147 §5.8.4), and
+/// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
+///
 /// Live OCSP checks ([`crate::revocation`]) are not supported: a
-/// handshake that would wait for one fails.
+/// handshake, or a post-handshake client authentication, that would wait
+/// for one fails.
 ///
 /// While a client's connection exists, a new ClientHello from its address
 /// (a client restarted on the same port) is ignored: remove the old
@@ -110,6 +123,9 @@ struct Peer {
     connected: bool,
     /// The due time of its entry in the timer queue, if it has one.
     scheduled: Option<Duration>,
+    /// Whether a post-handshake client authentication is under way whose
+    /// outcome [`ServerEvent::ClientAuthCompleted`] has yet to report.
+    client_auth: bool,
     active: SocketAddr,
     paths: Option<Paths>,
 }
@@ -267,17 +283,40 @@ impl UdpServer {
     pub fn send_to(&mut self, data: &[u8], peer: SocketAddr) -> io::Result<()> {
         let entry = match self.peers.get_mut(&peer) {
             Some(entry) if entry.connected => entry,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "no DTLS connection with this address",
-                ));
-            }
+            _ => return Err(not_connected()),
         };
         let mut datagram = Vec::new();
         entry.conn.send(data, &mut datagram).map_err(io_error)?;
         self.socket.send_to(&datagram, entry.active)?;
         // The confidentiality limit may have queued a KeyUpdate.
+        self.flush_peer(peer);
+        Ok(())
+    }
+
+    /// Asks the connected client `peer` for a certificate after the
+    /// handshake (post-handshake client authentication, RFC 9147 §5.8.4)
+    /// and sends the request at once; see
+    /// [`ServerConnection::request_client_auth`] for what it needs.
+    ///
+    /// [`Self::next_event`] retransmits the request and reads the answer,
+    /// then reports [`ServerEvent::ClientAuthCompleted`]; an answer that
+    /// fails the checks ends the connection with [`ServerEvent::Failed`].
+    /// Fails with [`io::ErrorKind::NotConnected`] when `peer` is not a
+    /// connected client, and with [`io::ErrorKind::InvalidData`] when the
+    /// connection refuses the request (for example when the client did not
+    /// offer post-handshake authentication, or a request is still
+    /// unanswered), which leaves the connection as it was.
+    pub fn request_client_auth(&mut self, peer: SocketAddr) -> io::Result<()> {
+        let entry = match self.peers.get_mut(&peer) {
+            Some(entry) if entry.connected => entry,
+            _ => return Err(not_connected()),
+        };
+        // A refused request leaves the connection as it was.
+        entry
+            .conn
+            .request_client_auth()
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        entry.client_auth = true;
         self.flush_peer(peer);
         Ok(())
     }
@@ -298,7 +337,8 @@ impl UdpServer {
             ServerEvent::Connected(addr)
             | ServerEvent::Received(addr, _)
             | ServerEvent::Closed(addr)
-            | ServerEvent::Failed(addr, _) => *addr != peer,
+            | ServerEvent::Failed(addr, _)
+            | ServerEvent::ClientAuthCompleted(addr, _) => *addr != peer,
         });
         self.touched.retain(|addr| *addr != peer);
         let entry = self.peers.remove(&peer)?;
@@ -467,6 +507,7 @@ impl UdpServer {
                         expires: now.saturating_add(self.handshake_timeout),
                         connected: false,
                         scheduled: None,
+                        client_auth: false,
                         active: peer,
                         paths: None,
                     },
@@ -498,8 +539,9 @@ impl UdpServer {
                 return;
             }
         };
-        if !entry.connected && entry.conn.pending_revocation().is_some() {
-            // Nothing here would answer the query.
+        if entry.conn.pending_revocation().is_some() {
+            // Nothing here would answer the query, whether a handshake or
+            // a post-handshake client authentication waits for it.
             self.fail(
                 peer,
                 Error::General("live OCSP checks are not supported by UdpServer".into()),
@@ -520,6 +562,16 @@ impl UdpServer {
         for range in app_data {
             self.events
                 .push_back(ServerEvent::Received(peer, self.buf[range].to_vec()));
+        }
+        if entry.client_auth
+            && let Some(status) = entry
+                .conn
+                .post_handshake_auth_status()
+                .filter(|status| *status != PostHandshakeAuthStatus::Requested)
+        {
+            entry.client_auth = false;
+            self.events
+                .push_back(ServerEvent::ClientAuthCompleted(peer, status));
         }
         if entry.conn.peer_has_closed() {
             if entry.connected {
@@ -557,6 +609,10 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
+        // A request made through `connection_mut` is reported too.
+        if entry.conn.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Requested) {
+            entry.client_auth = true;
+        }
         let socket = &self.socket;
         let result = (|| {
             if let Some(paths) = &mut entry.paths {
@@ -667,6 +723,13 @@ impl UdpServer {
         self.remove(peer);
         true
     }
+}
+
+fn not_connected() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "no DTLS connection with this address",
+    )
 }
 
 impl fmt::Debug for UdpServer {

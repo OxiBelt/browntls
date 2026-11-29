@@ -11,10 +11,8 @@
 //! client's certificate and nothing waits on a timer; the client counts one
 //! answer per request; data sent during an answer arrives.
 
-use std::sync::Arc;
-
-use browntls_core::server::{PostHandshakeAuthStatus, WebPkiClientVerifier};
-use browntls_core::{ClientConfig, ServerConfig, dtls};
+use browntls_core::dtls;
+use browntls_core::server::PostHandshakeAuthStatus;
 
 use super::{Net, PEER, START, accept, settled, setup};
 use crate::input::Input;
@@ -42,30 +40,6 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
     seeds
 }
 
-fn configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
-    let pki = Pki::get();
-    let provider = Arc::new(setup::provider(rustcrypto).clone());
-    let mut client = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_root_certificates(pki.roots.clone())
-        .with_client_auth_cert(pki.client_chain.clone(), pki.client_key())
-        .expect("client credentials");
-    client.enable_post_handshake_auth = offer;
-    let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots.clone(), provider.clone())
-        .build()
-        .expect("client verifier");
-    let mut server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
-        .expect("versions")
-        .with_client_cert_verifier(verifier)
-        .with_single_cert(pki.server_chain.clone(), pki.server_key())
-        .expect("server credentials");
-    server.request_client_auth_after_handshake = true;
-    server.hello_retry_cookies = Some(setup::sealers().0.clone());
-    (Arc::new(client), Arc::new(server))
-}
-
 /// Program: provider, mode (0: cookie, 1: no cookie, 2: `Acceptor`), the
 /// client's offer, then operations (modulo 6): 0 request, 1 run (8-bit
 /// prefixed fates and clock), 2 client data, 3 client key update, 4 server
@@ -75,7 +49,7 @@ pub(super) fn run(data: &[u8]) {
     let rustcrypto = input.bool();
     let mode = input.choose(3);
     let offer = input.bool();
-    let (client_config, server_config) = configs(rustcrypto, offer);
+    let (client_config, server_config) = setup::pha_configs(rustcrypto, offer);
     let mut client = dtls::ClientConnection::new(client_config, setup::localhost()).unwrap();
     let mut server = match mode {
         0 => dtls::ServerConnection::new(server_config, PEER).unwrap(),

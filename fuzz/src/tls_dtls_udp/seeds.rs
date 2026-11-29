@@ -128,6 +128,12 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for mode in 0..4 {
         seeds.push(vec![0x80 | mode]);
     }
+    // Post-handshake client authentication: one request on the native
+    // provider, two on RustCrypto, three with the first through
+    // `connection_mut`, and a client that does not offer.
+    for pha in [0, 1 | 8, 16 | 12, 2] {
+        seeds.push(vec![0xc0 | pha]);
+    }
 
     // A blocking connect on each provider and key type: traffic, key
     // updates on both sides, read timeouts, a split client, accessors,

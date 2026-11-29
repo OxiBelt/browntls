@@ -48,6 +48,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for constructor in 0..4 {
         seeds.push(vec![constructor, 0x40, 2]);
     }
+    seeds.extend(pha_seeds());
     seeds
 }
 
@@ -85,4 +86,13 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
         seed
     })
     .collect()
+}
+
+/// Post-handshake client authentication: one to three requests on either
+/// provider, and a client that does not offer.
+pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
+    [(0, 0x80), (1, 0x81), (2, 0x80), (0, 0x91)]
+        .into_iter()
+        .map(|(constructor, flags)| vec![constructor, flags, 0])
+        .collect()
 }

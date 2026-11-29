@@ -58,6 +58,8 @@ fn seeds_reach_every_operation() {
         "live OCSP refused",
         "wait",
         "migration",
+        "client auth",
+        "client auth refused",
     ] {
         assert!(reached.contains(what), "{what} not reached: {reached:?}");
     }

@@ -4,7 +4,9 @@
 //! handshake), provider bits 0/1 and key type in bits 2/3, then MTU modulo
 //! three (256, 512, 1200; from_connection only). Up to 24 actions follow;
 //! see `ops.rs`. Payloads use Input::short_field, never stream framing.
-//! Flag bit 5 selects the listener/session program in `sessions.rs`.
+//! Flag bit 5 selects the listener/session program in `sessions.rs`, bit 6
+//! the migration program there, and bit 7 the post-handshake client
+//! authentication program in `pha.rs`.
 //!
 //! One current-thread runtime drives both endpoints, with no endpoint tasks.
 //! Every wait has an outer two-second bound, and the input has a ten-second
@@ -30,6 +32,7 @@ use crate::input::Input;
 use crate::tls_dtls::setup::{self, Choice, Side};
 
 mod ops;
+mod pha;
 mod seeds;
 mod sessions;
 #[cfg(test)]
@@ -138,6 +141,11 @@ async fn exercise(data: &[u8]) {
     // Keep idle checks about application records rather than ticket timers.
     server_config.send_tls13_tickets = 0;
     let server_config = Arc::new(server_config);
+
+    if flags & 0x80 != 0 {
+        pha::exercise(constructor, flags).await;
+        return;
+    }
 
     if flags & 0x40 != 0 {
         sessions::migration(config, server_config, constructor, flags).await;

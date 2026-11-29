@@ -71,8 +71,8 @@ and re-encoding stability.
 | `tls_binding` | tls-extensions | RFC 8844 external identity and session binding: decoding and building the hash and session identifier against a model of their lengths, assertion hashes on both providers against an independent SHA-256, and handshakes (TLS 1.2 and 1.3) with fuzzed bindings, whose outcome and reported peer values must match a model of what each side sends and accepts |
 | `tls_quic` | tls-extensions | QUIC-TLS (RFC 9001): Initial keys, packet and header protection, key updates, Retry tags and CRYPTO_ERROR codes against their properties; in-process QUIC handshakes on both providers with fuzzed suites, groups, ALPN, transport parameters, resumption, 0-RTT, split and damaged CRYPTO data, and post-handshake bytes |
 | `tls_dtls` | tls-extensions | DTLS 1.3 (RFC 9147): in-process handshakes on both providers with fuzz-chosen versions, suites (CCM_8 refused), key types, groups and datagram sizes, the cookie exchange on or off, the stateless `Acceptor` (also with a cookie from another address), a deferred revocation check and resumption, over a network that drops, duplicates, reorders, damages and forges datagrams with a fuzz-driven clock; then data both ways, key updates, close_notify, exporters, MTU changes, and datagrams shaped like DTLS records (plaintext and unified headers, ACKs, handshake fragments) and replays fed to established connections, and to fresh clients, servers and the `Acceptor`. An undamaged handshake must complete with matching exporters and DTLS 1.3, data must arrive exactly once, datagrams must fit the MTU, and nothing forged or replayed may fail an established connection |
-| `tls_dtls_udp` | tls-extensions | The blocking DTLS 1.3 API, `dtls::UdpClient` and `dtls::UdpServer`, over loopback sockets: a server run with short read timeouts in the harness's thread, clients connected with `connect` (the server then on a scoped thread) or with `from_connection` and handshake rounds (also with small MTUs), then data both ways (short buffers, oversized data), close_notify from either side, key updates through `connection_mut`, `remove`, the handshake limit and timeout, read timeouts down to zero, `into_parts` and `from_connection`, a verifier asking for live OCSP, and datagrams shaped like DTLS records sent to the server from other sockets and from clients' sockets, and to clients from the server's socket. The server must report events only for connected clients and never `Failed`, data must arrive intact and once, `handshakes()` must keep to the limit, blocking calls must keep to their read timeout (also under a flood of junk), and junk must never fail a connection |
-| `tls_dtls_tokio` | tls-extensions | The real `browntls_tokio::dtls::{UdpClient, UdpServer, UdpListener, SessionLimits, SessionDriver, UdpSession}` public APIs over ephemeral loopback sockets on a bounded current-thread runtime: constructors, authenticated cookie handshakes, separate and empty datagrams, short-buffer retention, oversized rejection, operation deadlines, cancellation and resumption, traffic key updates, close from either side, removal, limits, session isolation, driver lifecycle and accessors; deterministic seed replay checks meaningful paths |
+| `tls_dtls_udp` | tls-extensions | The blocking DTLS 1.3 API, `dtls::UdpClient` and `dtls::UdpServer`, over loopback sockets: a server run with short read timeouts in the harness's thread, clients connected with `connect` (the server then on a scoped thread) or with `from_connection` and handshake rounds (also with small MTUs), then data both ways (short buffers, oversized data), close_notify from either side, key updates through `connection_mut`, `remove`, the handshake limit and timeout, read timeouts down to zero, `into_parts` and `from_connection`, a verifier asking for live OCSP, post-handshake client authentication (`request_client_auth`, `ClientAuthCompleted`), and datagrams shaped like DTLS records sent to the server from other sockets and from clients' sockets, and to clients from the server's socket. The server must report events only for connected clients and never `Failed`, data must arrive intact and once, `handshakes()` must keep to the limit, blocking calls must keep to their read timeout (also under a flood of junk), and junk must never fail a connection |
+| `tls_dtls_tokio` | tls-extensions | The real `browntls_tokio::dtls::{UdpClient, UdpServer, UdpListener, SessionLimits, SessionDriver, UdpSession}` public APIs over ephemeral loopback sockets on a bounded current-thread runtime: constructors, authenticated cookie handshakes, separate and empty datagrams, short-buffer retention, oversized rejection, operation deadlines, cancellation and resumption, traffic key updates, close from either side, removal, limits, session isolation, driver lifecycle, accessors and post-handshake client authentication through the event server and a session; deterministic seed replay checks meaningful paths |
 | `tls_auth` | tls-extensions | Delegated credentials (decoding, issuing, validity windows, `validate` against an independent validation, handshakes with a server's credential, and client authentication with a client's credential in or after the handshake, against a buffered or unbuffered server that asks for one or not, with fuzz-chosen schemes, sides and clocks, and resumption) and exported authenticators between connected peers, and client certificate URLs (RFC 6066 §5): PkiPath decoding and encoding, URL entries and lists against a model, TLS 1.2 handshakes whose server pauses for the chain (buffered, unbuffered and the six Tokio acceptors with a fetcher) with fuzz-chosen policies, URLs and answers; a query surfaces exactly when the policy allows every URL, a paused server reads nothing and refuses a wrong id |
 | `tls_codec` | tls-codec | The doc-hidden codec re-exports, record payload types, distinguished names and stored session values |
 
@@ -93,6 +93,20 @@ a closing client. A request must succeed exactly when it was offered and none
 is unanswered; a run that loses at most three datagrams must complete every
 request with the client's certificate, one answer per request and no timer
 left, and data sent meanwhile must arrive.
+
+`tls_dtls_udp` header bits 7 and 6 together select a post-handshake
+authentication program over loopback (bit 0: RustCrypto, bit 1: a client that
+does not offer, bits 2-3: one to three requests, bit 4: the first through
+`connection_mut`): `UdpServer::request_client_auth` on a thread while a
+blocking `UdpClient` reads. `tls_dtls_tokio` flag bit 7 selects the same for
+the Tokio event server and a `UdpSession` (flag bit 0: RustCrypto, bit 4: a
+client that does not offer, the constructor selector: one to three requests),
+with `client_auth_completed` also cancelled before any outcome. Both check
+that a request for an address that is not a connected client fails with
+`NotConnected`, that one succeeds exactly when the client offered and none is
+unanswered (a refused one leaving the association usable), and that each is
+reported once as `Authenticated`, with the client's certificate, and answered
+once. A session's outcome wait fails with `NotConnected` after its close.
 
 The protocol targets generate certificates and keys once per process and
 handshake randomness comes from the operating system, as in the connection
@@ -145,11 +159,15 @@ these cooperative Tokio timers cannot preempt a synchronous poll that hangs.
 The positive API timeout checks elapsed time and the outer bound detects
 stalls. No paused-time auto-advance races real socket readiness.
 
-Four fixed seeds cover every selector and all 25 public functions in
-`crates/browntls-tokio/src/dtls/{client,server}.rs` by intended call paths.
+Four fixed seeds cover every selector and the public functions in
+`crates/browntls-tokio/src/dtls/{client,server}.rs` by intended call paths,
+except `UdpServer::request_client_auth`, which four post-handshake
+authentication seeds reach.
 `tls_dtls_tokio::tests::seeds_reach_public_api_sequences` asserts the
 constructor, authenticated handshake, data, cancellation, deadline and close
-milestones without depending on mutations. The shared seed smoke test also
+milestones without depending on mutations;
+`tls_dtls_tokio::tests::pha_seeds_reach_client_authentication` asserts the
+authentication milestones. The shared seed smoke test also
 runs their truncations and mutations. Actual public-function coverage is
 established by the LLVM coverage command below, after execution.
 

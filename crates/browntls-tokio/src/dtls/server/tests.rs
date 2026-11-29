@@ -62,6 +62,7 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
             expires: Duration::from_secs(10),
             connected: true,
             retiring: false,
+            client_auth: false,
             serviced_timeout: None,
             out: Vec::new(),
             active: owner,

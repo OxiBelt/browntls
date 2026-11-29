@@ -1546,7 +1546,14 @@ DTLS 1.3 (RFC 9147 §5.8.4) uses the same offer, state and checks through
 `dtls::ServerConnection::{post_handshake_auth_offered, request_client_auth,
 post_handshake_auth_status, client_delegated_credential}` and
 `dtls::ClientConnection::post_handshake_auth_responses`; DTLS 1.2 has no
-post-handshake authentication. The datagram engine adds the reliability
+post-handshake authentication. The blocking `dtls::UdpServer` and the Tokio
+`UdpServer` add `request_client_auth(peer)`, which sends the request at once,
+and a `ServerEvent::ClientAuthCompleted` per completed request; a Tokio
+`UdpSession` has `request_client_auth`, `client_auth_completed` and
+`client_auth_status`. Their clients answer while they read (see
+[DTLS 1.3](#dtls-13-rfc-9147) and
+[Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp)).
+The datagram engine adds the reliability
 rules of §7.1. The CertificateRequest is retransmitted until the client's
 answer arrives: the server drops it once the answer's Certificate is read,
 an implicit acknowledgement. An explicit ACK of it also counts. The client
@@ -3500,14 +3507,28 @@ clock origin.
   the original `Instant`, so retained retransmission and acknowledgement
   deadlines include time spent outside the wrapper. Low-level I/O between
   wrappers must use durations measured as `start.elapsed()`. Neither parts
-  method transfers the read timeout or buffered application data.
+  method transfers the read timeout or buffered application data. A client
+  that offers post-handshake authentication answers the server's
+  CertificateRequest as it reads it: the call that read it sends the answer,
+  or the next call doing I/O when the first returns with data from the same
+  datagram, and calls retransmit it until the server acknowledges it.
 - `UdpServer` holds many clients on one socket and tells them apart by their
   address only. `next_event` returns the next `ServerEvent`, and only for
   clients that completed a handshake: `Connected`, `Received` (one datagram of
   application data, empty ones included), `Closed` (the client's close_notify;
-  the connection is gone) or `Failed` (likewise). `send_to`, `close`
-  (close_notify, then the connection is forgotten), `remove` (forgotten without
-  a word) and `connection_mut` act on a connected client. A ClientHello from the
+  the connection is gone), `Failed` (likewise) or `ClientAuthCompleted`.
+  `send_to`, `request_client_auth`, `close` (close_notify, then the connection
+  is forgotten), `remove` (forgotten without a word) and `connection_mut` act on
+  a connected client. For any other peer `send_to` and `request_client_auth`
+  fail with `io::ErrorKind::NotConnected`, `close` does nothing, and `remove`
+  and `connection_mut` return `None`.
+  `request_client_auth` sends a post-handshake CertificateRequest at once, and
+  `ClientAuthCompleted` reports, once per request, when the connection's status
+  leaves `Requested` (`Authenticated` or `Declined`), also for a request made
+  through `connection_mut`; a refused answer ends the connection with `Failed`.
+  A request the connection refuses (no offer from the client, or one still
+  unanswered) fails with `io::ErrorKind::InvalidData` and changes nothing.
+  A ClientHello from the
   address of an existing connection, such as a client restarted on the same
   port, is ignored until that connection is removed. Queued events precede
   further socket or timer work. If Finished, data and close_notify arrive
@@ -3543,7 +3564,9 @@ clock origin.
   call.
 - Live OCSP checks (`browntls_core::revocation`) are not supported: a
   client's handshake that would wait for one fails with
-  `io::ErrorKind::Unsupported`, and a server's is dropped.
+  `io::ErrorKind::Unsupported`, and a server's is dropped. A connected client
+  whose post-handshake authentication would wait for one fails with `Failed`
+  and is forgotten without an alert.
 
 Evidence: in-memory handshakes between browntls endpoints over a simulated
 network with loss, duplication, reordering, corruption and small datagrams
@@ -3561,6 +3584,11 @@ calls and junk datagrams. Targeted blocking regressions
 cover combined Finished/data/close events, explicit peer removal and a
 retained overdue retransmission after client rewrapping; the IPv6 test
 asserts the cookie contains the source address, scope ID and port.
+Post-handshake authentication through both blocking adapters is tested on
+both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
+requests, one made through `connection_mut`, a declined request, requests
+refused for an unknown address, a handshake under way and a client that did
+not offer, a refused certificate and a live OCSP lookup failing the peer.
 Loopback neither loses nor reorders datagrams;
 broader loss recovery is exercised by the simulated network of the
 sans-I/O tests. The

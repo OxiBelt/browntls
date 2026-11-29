@@ -15,6 +15,7 @@ use std::task::Poll;
 
 use browntls_core::ServerConfig;
 use browntls_core::dtls::{Settings, Versions, rrc::Selection};
+use browntls_core::server::PostHandshakeAuthStatus;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 
@@ -48,7 +49,8 @@ pub struct SessionLimits {
     pub accept_queue: usize,
     /// Whole received application datagrams per handle.
     pub receive_queue: usize,
-    /// Send/close requests waiting for the driver, plus one active request.
+    /// Send, close and client authentication requests waiting for the
+    /// driver, plus one active request.
     pub command_queue: usize,
 }
 
@@ -113,11 +115,13 @@ struct Peer {
     received: mpsc::Sender<Vec<u8>>,
     terminal: watch::Sender<Option<Terminal>>,
     current_address: watch::Sender<SocketAddr>,
+    client_auth: watch::Sender<Option<PostHandshakeAuthStatus>>,
 }
 
 enum Request {
     Send(Vec<u8>),
     Close,
+    ClientAuth,
 }
 
 struct Command {
@@ -234,6 +238,7 @@ pub struct UdpSession {
     received: Option<mpsc::Receiver<Vec<u8>>>,
     terminal: watch::Receiver<Option<Terminal>>,
     current_address: watch::Receiver<SocketAddr>,
+    client_auth: watch::Receiver<Option<PostHandshakeAuthStatus>>,
     commands: mpsc::Sender<Command>,
     wake: Arc<Notify>,
     slot: Option<OwnedSemaphorePermit>,
@@ -310,6 +315,45 @@ impl UdpSession {
             return Ok(());
         }
         self.submit(|| Request::Close).await
+    }
+
+    /// Asks the client for a certificate after the handshake
+    /// (post-handshake client authentication, RFC 9147 §5.8.4), through
+    /// the command queue like [`Self::send`]; it returns once the request
+    /// is sent. [`Self::client_auth_completed`] reports the outcome; an
+    /// answer that fails the server's checks ends the session with an
+    /// error from every operation.
+    ///
+    /// A request the connection refuses (the client did not offer
+    /// post-handshake authentication, or a request is still unanswered)
+    /// returns `InvalidData` and leaves the session open. Cancellation
+    /// before execution submits nothing; once started, the request stays
+    /// with the event server, which sends it while the driver runs.
+    pub async fn request_client_auth(&self) -> io::Result<()> {
+        self.submit(|| Request::ClientAuth).await
+    }
+
+    /// The outcome of the latest completed post-handshake client
+    /// authentication, `Authenticated` or `Declined`, or `None` before the
+    /// first one completed.
+    pub fn client_auth_status(&self) -> Option<PostHandshakeAuthStatus> {
+        *self.client_auth.borrow()
+    }
+
+    /// Waits for a post-handshake client authentication to complete and
+    /// returns its outcome. Outcomes are coalesced: one that completed
+    /// since the last call, and was not yet returned, is returned at once.
+    /// Cancellation does not consume a notification. Once the session has
+    /// ended this returns its terminal error (`NotConnected` after a close).
+    pub async fn client_auth_completed(&mut self) -> io::Result<PostHandshakeAuthStatus> {
+        if self.client_auth.changed().await.is_err() {
+            return Err(self
+                .terminal
+                .borrow()
+                .as_ref()
+                .map_or_else(driver_gone, Terminal::error));
+        }
+        (*self.client_auth.borrow_and_update()).ok_or_else(disconnected)
     }
 
     async fn submit(&self, request: impl FnOnce() -> Request) -> io::Result<()> {
@@ -486,6 +530,11 @@ impl SessionDriver {
                     }
                 }
             }
+            ServerEvent::ClientAuthCompleted(address, status) => {
+                if let Some(peer) = self.peers.get(&address) {
+                    peer.client_auth.send_replace(Some(status));
+                }
+            }
             ServerEvent::Closed(address) => self.retire(address, Terminal::Closed),
             ServerEvent::Failed(address, error) => self.retire(
                 address,
@@ -507,12 +556,14 @@ impl SessionDriver {
         let (terminal_tx, terminal) = watch::channel(None);
         let identity = Arc::new(Identity);
         let (current_address_tx, current_address) = watch::channel(address);
+        let (client_auth_tx, client_auth) = watch::channel(None);
         let session = UdpSession {
             peer: address,
             identity: identity.clone(),
             received: Some(received),
             terminal,
             current_address,
+            client_auth,
             commands: self.commands_tx.clone(),
             wake: self.wake.clone(),
             slot: Some(slot),
@@ -526,6 +577,7 @@ impl SessionDriver {
                 received: received_tx,
                 terminal: terminal_tx,
                 current_address: current_address_tx,
+                client_auth: client_auth_tx,
             },
         );
         if self.accepted.try_send(session).is_err() {
@@ -548,6 +600,13 @@ impl SessionDriver {
         let result = match command.request {
             Request::Send(data) => {
                 interruptible(self.server.send_to(&data, command.peer), self.wake.as_ref()).await
+            }
+            Request::ClientAuth => {
+                interruptible(
+                    self.server.request_client_auth(command.peer),
+                    self.wake.as_ref(),
+                )
+                .await
             }
             Request::Close => {
                 let result = interruptible(self.server.close(command.peer), &self.wake).await;

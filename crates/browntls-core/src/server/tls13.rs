@@ -49,6 +49,11 @@ use crate::tls13::key_schedule::{
     BinderLabel, KeyScheduleEarly, KeySchedulePreHandshake, Protocol,
 };
 
+/// The length of the cookie of a HelloRetryRequest that keeps its state
+/// (an accepted ECH offer over DTLS): random bytes the second ClientHello
+/// must repeat.
+const STATEFUL_COOKIE_LEN: usize = 32;
+
 pub(super) struct CompleteClientHelloHandling {
     pub(super) config: Arc<ServerConfig>,
     pub(super) transcript: HandshakeHash,
@@ -178,29 +183,44 @@ impl CompleteClientHelloHandling {
             self.transcript.add_message(chm);
             let client_hello_hash = self.transcript.current_hash();
             self.transcript.rollup_for_hrr();
+            let rng = self.config.provider.secure_random;
             let ech = match &cx.data.ech {
                 ServerEch::Accepted(_) | ServerEch::Backend => {
                     HrrEch::Confirm(client_hello.random.0)
                 }
-                ServerEch::Rejected => HrrEch::Random,
+                ServerEch::Rejected => {
+                    let mut random = [0u8; 8];
+                    rng.fill(&mut random)?;
+                    HrrEch::Random(random)
+                }
                 ServerEch::NotOffered => HrrEch::None,
             };
             // RFC 9846 §4.3.2: with a cookie sealer configured the retry is
             // stateless. Not when 0-RTT data follows the first ClientHello:
             // its records would reach a fresh connection ahead of the second
             // ClientHello, so that handshake stays with this connection. Nor
-            // when the client offered ECH (RFC 9849): the HPKE context and
-            // the HelloRetryRequest's ECH extension cannot be rebuilt from a
-            // cookie. Over DTLS 0-RTT records are never read (no 0-RTT in
-            // this version), so they do not stand in the way.
+            // when the client offered ECH (RFC 9849), except for a DTLS
+            // cookie after a rejection, which records the HelloRetryRequest's
+            // random ECH extension: the HPKE context of an accepted offer
+            // cannot be rebuilt from a cookie (§7.1), and a TLS server keeps
+            // the connection anyway. Over DTLS 0-RTT records are never read
+            // (no 0-RTT in this version), so they do not stand in the way.
             let dtls_retry = cx.common.dtls.as_deref().map(|d| DtlsRetry {
                 peer_address: d.peer_address().to_vec(),
                 group_named,
+                ech_rejected: match ech {
+                    HrrEch::Random(random) => Some(random),
+                    _ => None,
+                },
             });
+            let stateless_ech = match ech {
+                HrrEch::None => true,
+                HrrEch::Random(_) => dtls_retry.is_some(),
+                HrrEch::Confirm(_) => false,
+            };
             let cookie = match &self.config.hello_retry_cookies {
                 Some(sealer)
-                    if (!early_data_requested || dtls_retry.is_some())
-                        && matches!(ech, HrrEch::None) =>
+                    if (!early_data_requested || dtls_retry.is_some()) && stateless_ech =>
                 {
                     RetryCookie {
                         issued_at: match self.config.current_time() {
@@ -229,6 +249,15 @@ impl CompleteClientHelloHandling {
                     }
                     .seal(&**sealer)
                 }
+                // RFC 9849 §7.1: an accepted offer keeps its HPKE context,
+                // so this connection answers the second ClientHello. A DTLS
+                // client still has to come back with a cookie (RFC 9147
+                // §5.1), which only this connection checks.
+                _ if cookie_required && matches!(ech, HrrEch::Confirm(_)) => {
+                    let mut cookie = vec![0u8; STATEFUL_COOKIE_LEN];
+                    rng.fill(&mut cookie)?;
+                    Some(cookie)
+                }
                 _ => None,
             };
             if cookie_required && cookie.is_none() {
@@ -249,7 +278,6 @@ impl CompleteClientHelloHandling {
                 self.suite,
                 ech,
                 cx.common,
-                self.config.provider.secure_random,
             )?;
             emit_fake_ccs(cx.common);
             cx.common.handshake_kind = Some(HandshakeKind::FullWithHelloRetryRequest);

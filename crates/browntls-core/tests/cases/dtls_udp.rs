@@ -580,7 +580,8 @@ fn rewrapping_a_client_keeps_its_clock_and_services_an_overdue_retransmission() 
 
 /// Checks the normal cookie-sealing path without altering its encryption
 /// or sending a cookie from a different source. The encoded source is the
-/// last length-prefixed field, followed by the group_named flag.
+/// last length-prefixed field, followed by the group_named flag and the
+/// ECH rejection flag (0 without an ECH offer).
 #[derive(Debug)]
 struct SourceBoundCookies {
     inner: Arc<dyn ProducesTickets>,
@@ -598,7 +599,9 @@ impl ProducesTickets for SourceBoundCookies {
     }
 
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let (flag, body) = plain.split_last().unwrap();
+        let (ech_rejected, rest) = plain.split_last().unwrap();
+        assert_eq!(*ech_rejected, 0);
+        let (flag, body) = rest.split_last().unwrap();
         assert!(*flag <= 1);
         assert!(body.ends_with(&self.address));
         self.sealed.fetch_add(1, Ordering::Relaxed);

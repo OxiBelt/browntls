@@ -94,6 +94,15 @@ is unanswered; a run that loses at most three datagrams must complete every
 request with the client's certificate, one answer per request and no timer
 left, and data sent meanwhile must arrive.
 
+The `tls_dtls` Encrypted Client Hello programs (RFC 9849 over DTLS 1.3) pick
+the cookie exchange, no cookie exchange or the `Acceptor`, and an accepted,
+rejected (stale keys) or GREASE offer, then run the handshake over the
+fuzz-driven network. The `Acceptor` must keep the connection of an accepted
+offer and nothing for the others. An undamaged handshake must complete with
+the inner hello for an accepted offer and complete for a GREASE one, then
+carry data both ways; a rejection must fail the client with the server's
+retry configurations.
+
 `tls_dtls_udp` header bits 7 and 6 together select a post-handshake
 authentication program over loopback (bit 0: RustCrypto, bit 1: a client that
 does not offer, bits 2-3: one to three requests, bit 4: the first through

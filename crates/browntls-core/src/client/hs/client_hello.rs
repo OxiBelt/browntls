@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use browntls_pki::ServerName;
 
+use self::grease::add_grease;
 use super::super::common::ClientHelloDetails;
 use super::super::{ClientConfig, ClientHelloPadding, ClientSessionStore, tls13};
 use super::{
@@ -16,7 +17,7 @@ use super::{
 use crate::common_state::KxState;
 use crate::crypto::ActiveKeyExchange;
 use crate::ech::client::{ClientEch, OfferKeyLogRecords};
-use crate::enums::{CertificateType, CipherSuite, ProtocolVersion, SignatureScheme};
+use crate::enums::{CertificateType, CipherSuite, ProtocolVersion};
 use crate::error::Error;
 use crate::hash_hs::HandshakeHashBuffer;
 use crate::log::{debug, trace};
@@ -820,7 +821,13 @@ pub(super) fn emit_client_hello_for_retry(
     // server answer it without keeping state. If our key shares make it
     // too large, it goes without any: the server's HelloRetryRequest
     // (which a DTLS server sends for its cookie anyway) then names the
-    // group it wants.
+    // group it wants. With an ECH offer, what is sent is the outer hello.
+    let sent_len = |chp: &ClientHelloPayload| match &input.ech {
+        Some(ClientEch::Offer(offer)) => offer
+            .outer_len(chp, false, |_| None, config.provider.secure_random)
+            .unwrap_or(usize::MAX),
+        _ => chp.get_encoding().len(),
+    };
     if retryreq.is_none()
         && let Some(engine) = cx.common.dtls.as_deref()
         && chp
@@ -828,10 +835,15 @@ pub(super) fn emit_client_hello_for_retry(
             .key_shares
             .as_ref()
             .is_some_and(|shares| !shares.is_empty())
-        && HANDSHAKE_HEADER_LEN + chp.get_encoding().len() > engine.max_unfragmented_handshake()
+        && HANDSHAKE_HEADER_LEN + sent_len(&chp) > engine.max_unfragmented_handshake()
     {
         debug!("ClientHello too large for one datagram: offering no key share");
+        let before = chp.get_encoding().len();
         chp.extensions.key_shares = Some(Vec::new());
+        let removed = before - chp.get_encoding().len();
+        if let Some(ech) = &mut input.ech {
+            ech.shrink_grease(&mut chp.extensions, removed);
+        }
         key_share = None;
         cx.common.kx_state = KxState::Start;
     }
@@ -878,7 +890,11 @@ pub(super) fn emit_client_hello_for_retry(
             let outer = offer.seal_outer(
                 inner,
                 retryreq.is_some(),
-                |len| padding_len(config.client_hello_padding, HANDSHAKE_HEADER_LEN + len),
+                // No middlebox workaround in DTLS, as above.
+                |len| match dtls {
+                    true => None,
+                    false => padding_len(config.client_hello_padding, HANDSHAKE_HEADER_LEN + len),
+                },
                 config.provider.secure_random,
             )?;
             let outer = Message {
@@ -931,43 +947,6 @@ pub(super) fn emit_client_hello_for_retry(
 /// The four-byte handshake message header: type and 24-bit length.
 const HANDSHAKE_HEADER_LEN: usize = 4;
 
-/// Puts the GREASE values (RFC 8701 §3) into the ClientHello, each first in
-/// its list. After a HelloRetryRequest that names a group, the key share
-/// list must hold exactly one share for that group (RFC 9846 §4.2.2), so no
-/// GREASE share goes into that second ClientHello.
-fn add_grease(
-    grease: &GreaseValues,
-    retryreq: Option<&HelloRetryRequest>,
-    cipher_suites: &mut Vec<CipherSuite>,
-    exts: &mut ClientExtensions,
-) {
-    cipher_suites.insert(0, CipherSuite::Unknown(grease.cipher_suite));
-    if let Some(groups) = &mut exts.named_groups {
-        groups.insert(0, NamedGroup::Unknown(grease.group));
-    }
-    let hrr_named_group = retryreq.is_some_and(|rr| rr.extensions.key_share.is_some());
-    if let Some(shares) = &mut exts.key_shares
-        && !hrr_named_group
-    {
-        // RFC 8701 §3: a GREASE key share carries a single byte.
-        shares.insert(
-            0,
-            KeyShareEntry::new(NamedGroup::Unknown(grease.group), &[0]),
-        );
-    }
-    if let Some(schemes) = &mut exts.signature_schemes {
-        schemes.insert(0, SignatureScheme::Unknown(grease.signature_scheme));
-    }
-    if let Some(versions) = &mut exts.supported_versions {
-        versions.insert(0, ProtocolVersion::Unknown(grease.version));
-    }
-    if let Some(modes) = &mut exts.psk_modes {
-        modes.insert(0, PskKeyExchangeMode::Unknown(grease.psk_mode));
-    }
-    exts.grease_first = Some(grease.first_extension);
-    exts.grease_last = Some(grease.last_extension);
-}
-
 /// The length of the `padding` extension body (RFC 7685) for a ClientHello
 /// handshake message of `unpadded` bytes, or `None` for no extension.
 ///
@@ -994,5 +973,6 @@ fn padding_len(policy: ClientHelloPadding, unpadded: usize) -> Option<usize> {
     body
 }
 
+mod grease;
 #[cfg(test)]
 mod tests;

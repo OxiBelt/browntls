@@ -115,10 +115,26 @@ pub(crate) fn raw_extensions(block: &[u8]) -> Option<Vec<RawExtension>> {
 /// The offset of the extension block in an encoded ClientHello body
 /// (without the handshake header), or `None` if there is none.
 pub(crate) fn client_hello_extensions_offset(body: &[u8]) -> Option<usize> {
+    extensions_offset(body, false)
+}
+
+/// [`client_hello_extensions_offset`] for the DTLS 1.3 encoding, which has
+/// a `legacy_cookie` after the session ID (RFC 9147 §5.3).
+pub(crate) fn dtls_client_hello_extensions_offset(body: &[u8]) -> Option<usize> {
+    extensions_offset(body, true)
+}
+
+/// The offset of a ClientHello's extension block, in the DTLS 1.3 encoding
+/// when `dtls`.
+fn extensions_offset(body: &[u8], dtls: bool) -> Option<usize> {
     // legacy_version, random
     let mut at = 2 + 32;
     // legacy_session_id<0..32>
     at += 1 + usize::from(*body.get(at)?);
+    if dtls {
+        // legacy_cookie<0..2^8-1>
+        at += 1 + usize::from(*body.get(at)?);
+    }
     // cipher_suites<2..2^16-2>
     at += 2 + usize::from(u16::from_be_bytes([*body.get(at)?, *body.get(at + 1)?]));
     // legacy_compression_methods<1..2^8-1>

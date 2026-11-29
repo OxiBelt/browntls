@@ -94,17 +94,25 @@ pub(crate) const ACCEPT_LABEL: &[u8] = b"ech accept confirmation";
 pub(crate) const HRR_ACCEPT_LABEL: &[u8] = b"hrr ech accept confirmation";
 
 /// `HKDF-Expand-Label(HKDF-Extract(0, inner_random), label,
-/// transcript_hash, 8)`.
+/// transcript_hash, 8)`, with the label prefix of `protocol`.
 pub(crate) fn accept_confirmation(
     hkdf: &dyn Hkdf,
     inner_random: &[u8; 32],
     label: &[u8],
     transcript_hash: &[u8],
+    protocol: crate::tls13::key_schedule::Protocol,
 ) -> [u8; 8] {
     // An empty salt is a string of Hash.length zeros (RFC 5869 §2.2).
     let expander = hkdf.extract_from_secret(None, inner_random);
     let mut out = [0u8; 8];
-    crate::tls13::key_schedule::hkdf_expand_label(&*expander, label, transcript_hash, &mut out);
+    // DTLS 1.3 uses its own label prefix here too (RFC 9849 §7.2).
+    crate::tls13::key_schedule::hkdf_expand_label_with_prefix(
+        &*expander,
+        protocol.label_prefix(),
+        label,
+        transcript_hash,
+        &mut out,
+    );
     out
 }
 

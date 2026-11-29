@@ -119,6 +119,11 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   ACKed, and its messages may be reordered with application data and
   KeyUpdates. See
   [Architecture](Architecture.md#post-handshake-client-authentication-rfc-9846-472).
+  ECH over DTLS follows §§5.1-5.2 (DTLS ClientHello structure, AAD
+  without the 12-byte handshake header), §7.2 (the `dtls13` label for
+  both confirmations) and §7.1 (an accepted offer keeps its HPKE context
+  across the HelloRetryRequest). See
+  [Architecture](Architecture.md#encrypted-client-hello-rfc-9849).
 - **Phase 8.** Audit whole-RRset handling separately from extracting
   an `ech` value. Check AliasMode and ServiceMode, priority, mandatory
   keys, ALPN, port, duplicate/truncated input and fallback. RFC 9848

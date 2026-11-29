@@ -512,8 +512,9 @@ impl ClientConnection {
     ///
     /// The configuration must allow TLS 1.3 and contain a cipher suite
     /// usable with DTLS 1.3 (every TLS 1.3 suite but
-    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT and
-    /// Encrypted Client Hello are not supported over DTLS.
+    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT is not
+    /// supported over DTLS; Encrypted Client Hello is (RFC 9849), in
+    /// shared mode.
     pub fn new(config: Arc<crate::ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
         Self::new_with_versions(config, name, super::Versions::default())
     }
@@ -581,6 +582,13 @@ impl ClientConnection {
     /// credentials, and answers each request as it is processed.
     pub fn post_handshake_auth_responses(&self) -> u32 {
         self.inner.core.data.post_handshake_auth_responses
+    }
+
+    /// Where Encrypted Client Hello (RFC 9849) stands. A rejection also
+    /// ends the handshake with [`Error::RejectedEch`], which holds the
+    /// server's retry configurations.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech_status
     }
 }
 
@@ -687,10 +695,24 @@ impl ServerConnection {
         self.inner.dtls().is_hrr_only()
     }
 
+    /// Whether that HelloRetryRequest needs this connection for the second
+    /// ClientHello: it confirmed an Encrypted Client Hello offer, whose
+    /// HPKE context a cookie cannot carry (RFC 9849 §7.1).
+    pub(crate) fn retry_keeps_state(&self) -> bool {
+        self.answered_with_retry() && self.inner.core.data.ech.is_accepted()
+    }
+
     /// The server name the client indicated, once its ClientHello was
-    /// processed.
+    /// processed: with an accepted Encrypted Client Hello, the name in the
+    /// encrypted one.
     pub fn server_name(&self) -> Option<&str> {
         self.inner.core.data.server_name()
+    }
+
+    /// What the server made of the client's Encrypted Client Hello (RFC
+    /// 9849), once its ClientHello was processed.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech.status()
     }
 
     /// Application data stored with a resumed session, once resumed.

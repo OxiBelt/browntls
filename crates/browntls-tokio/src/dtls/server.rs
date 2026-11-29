@@ -563,7 +563,13 @@ impl UdpServer {
             .accept(&mut self.buf[..len], &address_bytes(peer), &mut out, now)
         {
             Ok(Accepted::Retry) if self.retry.is_none() => self.retry = Some((peer, out)),
-            Ok(Accepted::Connection(conn)) => {
+            // An accepted ECH offer's connection keeps the HPKE context for
+            // the second ClientHello (RFC 9849 §7.1): it runs as a
+            // handshake, after its HelloRetryRequest.
+            Ok(Accepted::Connection(conn) | Accepted::EchRetry(conn)) => {
+                if !out.is_empty() {
+                    self.replies.push_back((peer, peer, out));
+                }
                 while self.handshakes() >= self.max_handshakes {
                     self.drop_oldest_handshake();
                 }

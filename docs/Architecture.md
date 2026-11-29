@@ -3247,9 +3247,35 @@ target (split mode in fuzz-chosen pieces), and the Docker E2E matrix (`ech-*`
 scenarios: browntls in every role, and Go crypto/tls 1.27 as client and
 shared-mode server, also as the client of the browntls split-mode servers).
 
-Not implemented: ECH with DTLS or QUIC, and a client-facing server that
-inspects anything after the back-end server's ServerHello (by design: it
-relays the encrypted handshake unmodified).
+Over DTLS 1.3 (RFC 9849 §§5.1-5.2, §7.2) shared mode works with the same
+configuration: the encoded inner ClientHello is a DTLS 1.3 ClientHello, with
+its empty `legacy_cookie` and DTLS versions, the outer AAD is the DTLS
+ClientHello body without the 12-byte DTLS handshake header, and both
+acceptance confirmations use the `dtls13` label prefix. A server that asks
+for a cookie (RFC 9147 §5.1) cannot put an accepted offer's HPKE context in
+the cookie (§7.1), so the connection that confirmed the offer in its
+HelloRetryRequest keeps it and checks a random cookie of its own;
+`dtls::Acceptor::accept` hands that connection back as `Accepted::EchRetry`
+before the address is verified. A rejected or GREASE offer stays stateless:
+the DTLS cookie records the rejection and the HelloRetryRequest's random
+ECH extension. The connection that continues from the second ClientHello
+does not decrypt its offer (§7.1.1) but takes it as rejected, which the
+cookie must confirm, rebuilds the transcript exactly and sends the retry
+configurations in its encrypted extensions. The cookie format changed with
+this (its label too), so servers sharing a cookie sealer should not mix
+versions across an upgrade: a cookie from the other version is refused and
+that client times out. A DTLS client that offers ECH sizes its first ClientHello
+by the outer one, dropping key shares (and shortening a GREASE payload to
+match) when it would not fit one datagram, and a rejecting DTLS client
+sends `ech_required` under its handshake keys without its last flight,
+which a DTLS fatal alert would stop anyway. Tests:
+`crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
+`tls_dtls` fuzz target's ECH programs.
+
+Not implemented: ECH with QUIC, split mode over DTLS (the back-end server
+of split mode refuses DTLS), and a client-facing server that inspects
+anything after the back-end server's ServerHello (by design: it relays the
+encrypted handshake unmodified).
 
 ### ECH configuration files (RFC 9934)
 
@@ -3484,8 +3510,10 @@ record and handshake details describe DTLS 1.3.
   current validated address is reported separately. See
   [Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp).
 - Post-handshake client authentication works over DTLS 1.3 (see
-  [its section](#post-handshake-client-authentication-rfc-9846-472)).
-  DTLS currently omits 0-RTT and Encrypted Client Hello.
+  [its section](#post-handshake-client-authentication-rfc-9846-472)), and
+  so does Encrypted Client Hello in shared mode (see
+  [its section](#encrypted-client-hello-rfc-9849)). DTLS currently omits
+  0-RTT.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call

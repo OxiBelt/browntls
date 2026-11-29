@@ -35,6 +35,15 @@ use crate::sync::Arc;
 /// (RFC 9849 §7.1), so the connection that sent the HelloRetryRequest is
 /// kept before the address is verified. A rejected offer, or a GREASE one,
 /// keeps nothing.
+///
+/// Another is a first ClientHello answered without the cookie exchange
+/// under [`Settings::with_early_data_without_cookie`]: 0-RTT with a
+/// single-use ticket issued to this very address (RFC 9147 §5.1). Its
+/// connection is returned as [`Accepted::Connection`] before the address is
+/// validated; the ticket, taken from the session cache, bounds such
+/// connections to one per ticket, and until the client's handshake keys
+/// validate the address the connection sends at most three times what it
+/// received.
 pub struct Acceptor {
     config: Arc<crate::ServerConfig>,
     settings: Settings,
@@ -50,6 +59,15 @@ pub enum Accepted {
     Retry,
     /// A ClientHello that answers our HelloRetryRequest: its connection,
     /// which has processed the datagram. Keep it for this address.
+    ///
+    /// With [`Settings::with_early_data_without_cookie`], also a first
+    /// ClientHello answered without the cookie exchange
+    /// ([`ServerConnection::skipped_cookie_exchange`]): nothing was written
+    /// to `out`, and its first flight is to be sent through the connection
+    /// as usual. Its address is not validated yet: its sending is limited
+    /// (RFC 9147 §5.1). Early data that shares the ClientHello's datagram
+    /// is kept for [`ServerConnection::take_acceptor_early_data`] (browntls
+    /// clients send it in datagrams of its own).
     Connection(Box<ServerConnection>),
     /// A first ClientHello whose Encrypted Client Hello offer was accepted,
     /// answered by the HelloRetryRequest datagram in `out`: its connection,
@@ -176,13 +194,22 @@ impl Acceptor {
         }
         // A broken ClientHello fails the connection; its alert is not
         // worth sending to an address nobody verified.
-        if conn.read_datagram(datagram, now).is_err() {
+        let Ok(received) = conn.read_datagram(datagram, now) else {
             return Ok(Accepted::Ignored);
-        }
+        };
+        // 0-RTT data after the ClientHello in its datagram: kept for
+        // `ServerConnection::take_acceptor_early_data`.
+        conn.inner
+            .dtls_mut()
+            .hold_early_data(datagram, received.early_data());
         if retried {
             return Ok(Accepted::Connection(Box::new(conn)));
         }
         if !conn.answered_with_retry() {
+            if conn.skipped_cookie_exchange() {
+                // RFC 9147 §5.1: 0-RTT with an address-bound ticket.
+                return Ok(Accepted::Connection(Box::new(conn)));
+            }
             // Part of a first ClientHello, or a cookie exchange turned off
             // in a configuration it cannot be (`new` requires cookies).
             return Ok(Accepted::Ignored);

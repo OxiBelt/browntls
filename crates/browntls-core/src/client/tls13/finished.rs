@@ -208,6 +208,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         if cx.common.early_traffic && (cx.common.is_quic() || cx.common.is_dtls()) {
             cx.common.early_traffic = false;
             cx.data.early_data.finished();
+            super::discard_dtls_early_keys(cx.common);
         } else if cx.common.early_traffic {
             emit_end_of_early_data_tls13(&mut st.transcript, cx.common);
             cx.common.early_traffic = false;

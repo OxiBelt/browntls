@@ -3535,8 +3535,47 @@ record and handshake details describe DTLS 1.3.
 - Post-handshake client authentication works over DTLS 1.3 (see
   [its section](#post-handshake-client-authentication-rfc-9846-472)), and
   so does Encrypted Client Hello in shared mode (see
-  [its section](#encrypted-client-hello-rfc-9849)). DTLS currently omits
-  0-RTT.
+  [its section](#encrypted-client-hello-rfc-9849)), and so does 0-RTT.
+
+DTLS 1.3 supports 0-RTT through the low-level API (RFC 9147 §5.6, §6.1: no
+EndOfEarlyData, early data in epoch 1): `ClientConnection::send_early_data`,
+`max_early_data`, `early_data_bytes_left` and `is_early_data_accepted`, and
+`Received::early_data` on the server, apart from the 1-RTT `app_data`. A server
+accepts early data under the TLS 1.3 rules: the first PSK, a fresh ticket from
+the stateful single-use cache (stateless tickets and external PSKs never
+qualify, which is the anti-replay protection across connections, apart from the
+per-epoch record replay window), the same version, suite and ALPN, and a nonzero
+`max_early_data_size`. Early records carry an empty connection ID, so early data
+is refused when the server selects a nonempty receiving CID. Early data is
+limited to `max_early_data_size`, never acknowledged, and dropped once the
+client's Finished is processed. The client never retransmits early data and
+discards its epoch 1 keys on rejection, on a HelloRetryRequest, or after the
+server's Finished; the client early traffic secret is key-logged. Each ticket
+records the peer address it was issued to. With the opt-in
+`Settings::with_early_data_without_cookie` (RFC 9147 §5.1), a server that
+otherwise requires a cookie skips the HelloRetryRequest for a ClientHello that
+offers early data with a first PSK from the cache bound to the current address,
+and `dtls::Acceptor::accept` returns that connection at once
+(`Accepted::Connection`), keeping early data that shared the ClientHello's
+datagram for `ServerConnection::take_acceptor_early_data`; if the ticket taken
+turns out not to qualify, the cookie exchange takes place after all and the
+ticket stays used up. The cookie is skipped on these conditions alone, before
+the early data decision: a qualifying offer whose early data is then rejected (a
+connection ID the server selects, a stale ticket age, another suite or ALPN
+protocol) still resumes without the cookie exchange, under the same limit. Until
+the client's address is validated, by its first authenticated record in epoch 2
+or later or by the handshake completing, such a server sends at most three times
+the bytes it received, retransmissions and half-RTT data included; meanwhile
+writes wait, and the retransmission timer backs off rather than spinning.
+Half-RTT data waits for the handshake flight: `send` refuses it while the flight
+or a retransmission of it is still to be written, so it cannot use up the
+allowance first. The blocking and Tokio UDP adapters do not deliver early data
+yet. Tests: `crates/browntls-core/tests/cases/dtls_early_data.rs` (loss,
+duplication and reordering, replayed and stateless tickets, another address, a
+selected connection ID, the amplification limit with half-RTT data, the
+`Acceptor`), a unit test pinning that a stateless ticket gets neither early data
+nor the cookie skip, and the `tls_dtls` fuzz target's early data program, whose
+network model checks the three-times limit.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call

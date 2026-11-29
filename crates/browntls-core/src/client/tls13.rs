@@ -109,6 +109,13 @@ pub(super) fn derive_early_traffic_secret(
     trace!("Starting early data traffic");
 }
 
+/// Over DTLS, no more early data is sent (RFC 9147 §6.1: epoch 1).
+pub(super) fn discard_dtls_early_keys(common: &mut CommonState) {
+    if let Some(dtls) = common.dtls.as_deref_mut() {
+        dtls.discard_early_write();
+    }
+}
+
 /// Sends the middlebox-compatibility ChangeCipherSpec once (RFC 8446
 /// appendix D.4).
 ///
@@ -247,6 +254,7 @@ pub(super) fn handle_server_hello(
                     // the server did not take: it cannot have read it.
                     cx.data.early_data.rejected();
                     cx.common.early_traffic = false;
+                    discard_dtls_early_keys(cx.common);
                 } else if offered.suite.common.suite != suite.common.suite {
                     // Early data was encrypted with the PSK's suite; the
                     // server may not switch suites and still read it.
@@ -302,6 +310,7 @@ pub(super) fn handle_server_hello(
             if let Some(quic) = cx.common.quic.as_mut() {
                 quic.clear_early_secret();
             }
+            discard_dtls_early_keys(cx.common);
             cx.common.early_exporter = None;
             resuming_session = None;
             KeySchedulePreHandshake::new(suite, Protocol::of(cx.common))
@@ -350,8 +359,10 @@ pub(super) fn handle_server_hello(
             cx.common.record_layer.start_record_size_limit_observation();
         }
     }
+    // Over DTLS early data has an epoch of its own (RFC 9147 §6.1) and no
+    // EndOfEarlyData: our handshake messages use the handshake key at once.
     let key_schedule = key_schedule.derive_client_handshake_secrets(
-        cx.data.early_data.is_enabled(),
+        cx.data.early_data.is_enabled() && !cx.common.is_dtls(),
         hash_at_server_hello.as_ref(),
         &*config.key_log,
         &randoms.client,
@@ -547,7 +558,11 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                         quic.clear_early_secret();
                     }
                     cx.common.early_exporter = None;
-                    self.key_schedule.set_handshake_encrypter(cx.common);
+                    if cx.common.is_dtls() {
+                        discard_dtls_early_keys(cx.common);
+                    } else {
+                        self.key_schedule.set_handshake_encrypter(cx.common);
+                    }
                 }
             }
         }

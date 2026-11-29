@@ -103,6 +103,21 @@ the inner hello for an accepted offer and complete for a GREASE one, then
 carry data both ways; a rejection must fail the client with the server's
 retry configurations.
 
+The `tls_dtls` 0-RTT programs (RFC 9147 §5.6, §6.1) pick either provider,
+single-use or stateless tickets, and a server without the cookie exchange,
+with it (with or without `Settings::with_early_data_without_cookie`, from
+the ticket's address or another one) or an `Acceptor` with that setting.
+After a first handshake leaves tickets, the resuming ClientHello and up to
+three early data datagrams may first be replayed to another connection, then
+go over the fuzz-driven network. An undamaged handshake must complete and
+accept early data exactly when a single-use ticket is used once without the
+cookie exchange, or with it skipped for the ticket's address. Early data must
+arrive at most once over the replay and the real connection together, as sent,
+only through `Received::early_data` (or `take_acceptor_early_data`), and the
+server must never send more than three times what it received before the
+client's address is validated (RFC 9147 §5.1); seeds that lose the server's
+flight for a while drive its retransmissions into that limit.
+
 `tls_dtls_udp` header bits 7 and 6 together select a post-handshake
 authentication program over loopback (bit 0: RustCrypto, bit 1: a client that
 does not offer, bits 2-3: one to three requests, bit 4: the first through

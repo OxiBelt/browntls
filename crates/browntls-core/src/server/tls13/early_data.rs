@@ -61,12 +61,17 @@ pub(super) fn decide_if_early_data_allowed(
     };
 
     let early_data_configured = config.max_early_data_size > 0 && !config.ticketer.enabled();
+    // A DTLS session records DTLS 1.3 (`ticket::ticket_version`), and its
+    // early data records are bounded by the datagram size instead of a
+    // remembered record size limit.
     let early_data_possible = early_data_requested
         && psk_index == 0
         && resume.is_fresh()
-        && Some(resume.version) == cx.common.negotiated_version
+        && resume.version == super::ticket::ticket_version(cx.common)
         && resume.cipher_suite == suite.common.suite
-        && (cx.common.is_quic() || resume.early_data_record_size_limit.is_some())
+        && (cx.common.is_quic()
+            || cx.common.is_dtls()
+            || resume.early_data_record_size_limit.is_some())
         && resume.alpn.as_ref().map(|p| p.0.as_slice()) == cx.common.alpn_protocol.as_deref();
 
     if early_data_configured && early_data_possible && !cx.data.early_data.was_rejected() {

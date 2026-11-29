@@ -124,6 +124,12 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   both confirmations) and §7.1 (an accepted offer keeps its HPKE context
   across the HelloRetryRequest). See
   [Architecture](Architecture.md#encrypted-client-hello-rfc-9849).
+  0-RTT over DTLS follows §5.6 (no EndOfEarlyData), §6.1 (epoch 1) and
+  §5.1 (the cookie exchange skipped only for a single-use ticket bound to
+  the same address, opt-in, with the three-times limit until the address
+  is validated). Cross-connection replay is prevented by accepting only
+  single-use stateful tickets. See
+  [Architecture](Architecture.md#dtls-13-rfc-9147).
 - **Phase 8.** Audit whole-RRset handling separately from extracting
   an `ech` value. Check AliasMode and ServiceMode, priority, mandatory
   keys, ALPN, port, duplicate/truncated input and fallback. RFC 9848

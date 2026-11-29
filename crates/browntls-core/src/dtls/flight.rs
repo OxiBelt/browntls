@@ -195,7 +195,9 @@ impl Outgoing {
         self.abandoned || self.closing || self.sending_last
     }
 
-    fn has_pending(&self) -> bool {
+    /// Whether handshake fragments wait to be written: a new flight or
+    /// one due for retransmission.
+    pub(super) fn has_pending(&self) -> bool {
         self.messages.iter().any(|m| !m.pending.is_empty())
     }
 }
@@ -278,8 +280,18 @@ impl Dtls {
             return Err(Error::EncryptError);
         }
         self.check_cid_mtu(self.settings.mtu)?;
+        if self.amplification_blocked() {
+            // RFC 9147 §5.1: nothing more until the client sends more or
+            // its address is validated. The retransmission timer keeps
+            // running, so that an absent client is eventually given up.
+            if self.out.has_pending() && self.out.deadline.is_none() && !self.out.stopped() {
+                self.out.deadline = Some(now + self.out.timeout);
+            }
+            return Ok(false);
+        }
         let start = out.len();
-        let mtu = self.settings.mtu;
+        let mtu = self.datagram_limit();
+        let limited = mtu < self.settings.mtu;
         let space = |out: &Vec<u8>| mtu.saturating_sub(out.len() - start);
 
         if self.ack_due.is_some_and(|due| due <= now) {
@@ -306,7 +318,7 @@ impl Dtls {
             let fits = self
                 .record_len(epoch, 2)
                 .is_some_and(|len| len <= space(out));
-            if !fits && out.len() > start {
+            if !fits && (out.len() > start || limited) {
                 break;
             }
             if description == AlertDescription::CloseNotify
@@ -327,6 +339,7 @@ impl Dtls {
                 self.close_sent();
             }
         }
+        self.note_sent_datagram(out.len() - start);
         Ok(out.len() > start)
     }
 
@@ -395,7 +408,7 @@ impl Dtls {
         let split = self.has_negotiated_record_size_limits();
         let mut remaining = numbers.as_slice();
         while !remaining.is_empty() {
-            let space = self.settings.mtu.saturating_sub(out.len() - start);
+            let space = self.datagram_limit().saturating_sub(out.len() - start);
             let Some(room) = self.record_room(epoch, space) else {
                 break;
             };
@@ -426,7 +439,7 @@ impl Dtls {
     /// Writes pending handshake fragments, one per record, until the
     /// datagram is full. Returns whether any was written.
     fn write_fragments(&mut self, out: &mut Vec<u8>, start: usize) -> Result<bool, Error> {
-        let mtu = self.settings.mtu;
+        let mtu = self.datagram_limit();
         let mut wrote = false;
         let mut index = 0;
         while index < self.out.messages.len() {
@@ -575,7 +588,9 @@ impl Dtls {
 
     /// When the engine next needs [`Self::handle_timeout`].
     pub(crate) fn next_timeout(&self) -> Option<Duration> {
-        let ack = self.ack_due.filter(|_| !self.acks.is_empty());
+        let ack = self
+            .ack_due
+            .filter(|_| !self.acks.is_empty() && !self.amplification_blocked());
         match (self.out.deadline, ack) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -615,6 +630,9 @@ impl Dtls {
 
     /// Whether something is waiting to be sent now.
     pub(crate) fn wants_write(&self, now: Duration) -> bool {
+        if self.amplification_blocked() {
+            return false;
+        }
         !self.alerts.is_empty()
             || self.out.has_pending()
             || (self.ack_due.is_some_and(|due| due <= now) && !self.acks.is_empty())

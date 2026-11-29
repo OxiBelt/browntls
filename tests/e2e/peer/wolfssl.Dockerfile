@@ -12,12 +12,16 @@ RUN curl -fsSL https://codeload.github.com/wolfSSL/wolfssl/tar.gz/3c5eead44904df
         -DWOLFSSL_DTLS_CH_FRAG=yes -DWOLFSSL_DTLS_MTU=yes \
         -DWOLFSSL_PSK=yes -DWOLFSSL_CERT_WITH_EXTERN_PSK=yes \
         -DWOLFSSL_SECURE_RENEGOTIATION=yes \
-        -DCMAKE_C_FLAGS=-DWOLFSSL_COOKIE_LEN=128 \
+        -DWOLFSSL_POSTAUTH=yes -DWOLFSSL_SNI=yes -DWOLFSSL_HPKE=yes -DWOLFSSL_ECH=yes \
+        -DWOLFSSL_SESSION_TICKET=yes -DWOLFSSL_EARLYDATA=yes \
+        -DWOLFSSL_TICKET_NONCE_MALLOC=yes \
+        "-DCMAKE_C_FLAGS=-DWOLFSSL_COOKIE_LEN=128 -DWOLFSSL_DTLS13_NO_HRR_ON_RESUME -DWOLFSSL_HAVE_TLS_UNIQUE" \
         -DWOLFSSL_CRYPT_TESTS=no -DWOLFSSL_OPENSSLEXTRA=yes \
     && cmake --build out --parallel 4
 COPY wolfssl-dtls.c .
 COPY wolfssl-extern-psk.c .
-RUN cc -std=c11 -Wall -Wextra -Werror -Iout -Isource wolfssl-dtls.c \
+RUN cc -std=c11 -Wall -Wextra -Werror -DWOLFSSL_DTLS13_NO_HRR_ON_RESUME \
+    -DWOLFSSL_HAVE_TLS_UNIQUE -Iout -Isource wolfssl-dtls.c \
     out/libwolfssl.a -pthread -lm -o wolfssl-dtls \
     && cc -std=c11 -Wall -Wextra -Werror -Iout -Isource wolfssl-extern-psk.c \
     out/libwolfssl.a -pthread -lm -o wolfssl-extern-psk

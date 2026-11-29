@@ -1,11 +1,14 @@
 /* A one-connection mutual-authentication oracle for the Docker DTLS test. */
 #define _POSIX_C_SOURCE 200809L
+#include <fcntl.h>
 #include <netdb.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include <wolfssl/options.h>
 #include <wolfssl/ssl.h>
@@ -13,6 +16,14 @@
 static const char request[] = "hello from browntls";
 static const char reply[] = "sltnworb morf olleh";
 static const char path[] = "/pki/ecdsa-p256/";
+/* The public name of the ECH configuration of a wolfSSL server. */
+static const char ech_public_name[] = "ech-public.test";
+static const char usage[] = "usage: wolfssl-dtls server|client HOST PORT "
+    "[--cid 1.2|1.3 | --group NAME | --post-handshake-auth | --ech-grease | --early-data]";
+
+/* The optional DTLS 1.3 feature of one case. A new case adds its own value,
+ * option and branches next to these. */
+enum feature { PLAIN, POST_HANDSHAKE_AUTH, ECH_GREASE, EARLY_DATA };
 static const unsigned short pqc_groups[] = {
     WOLFSSL_X25519MLKEM768,
     WOLFSSL_SECP256R1MLKEM768,
@@ -37,7 +48,10 @@ static void check(WOLFSSL *ssl, int result, const char *stage)
     exit(1);
 }
 
-static int peer_socket(WOLFSSL *ssl, int server, const char *host, const char *port)
+/* Opens the UDP socket of either side. A server binds it and announces that
+ * it listens; a client keeps the server's address in `remote`. */
+static int open_socket(int server, const char *host, const char *port,
+                       struct sockaddr_storage *remote, socklen_t *remote_len)
 {
     struct addrinfo hints = {0};
     struct addrinfo *addresses;
@@ -53,13 +67,26 @@ static int peer_socket(WOLFSSL *ssl, int server, const char *host, const char *p
     struct timeval timeout = { .tv_sec = 30 };
     if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0)
         fail("cannot set receive timeout");
-    check(ssl, wolfSSL_set_fd(ssl, fd), "set DTLS socket");
-
     if (server) {
         if (bind(fd, addresses->ai_addr, addresses->ai_addrlen) != 0)
             fail("cannot bind UDP socket");
         puts("listening");
         fflush(stdout);
+    } else {
+        memcpy(remote, addresses->ai_addr, addresses->ai_addrlen);
+        *remote_len = addresses->ai_addrlen;
+    }
+    freeaddrinfo(addresses);
+    return fd;
+}
+
+/* Gives a connection the socket and its peer: a server waits for the
+ * client's next datagram, so that a later connection can reuse the socket. */
+static void attach(WOLFSSL *ssl, int fd, int server, const char *host,
+                   const struct sockaddr_storage *remote, socklen_t remote_len)
+{
+    check(ssl, wolfSSL_set_fd(ssl, fd), "set DTLS socket");
+    if (server) {
         char byte;
         struct sockaddr_storage peer;
         socklen_t peer_len = sizeof(peer);
@@ -68,11 +95,18 @@ static int peer_socket(WOLFSSL *ssl, int server, const char *host, const char *p
             fail("waiting for DTLS client");
         check(ssl, wolfSSL_dtls_set_peer(ssl, &peer, peer_len), "set client address");
     } else {
-        check(ssl, wolfSSL_dtls_set_peer(ssl, addresses->ai_addr, addresses->ai_addrlen),
+        check(ssl, wolfSSL_dtls_set_peer(ssl, (void *)remote, remote_len),
               "set server address");
         check(ssl, wolfSSL_check_domain_name(ssl, host), "set certificate DNS name");
     }
-    freeaddrinfo(addresses);
+}
+
+static int peer_socket(WOLFSSL *ssl, int server, const char *host, const char *port)
+{
+    struct sockaddr_storage remote;
+    socklen_t remote_len = 0;
+    int fd = open_socket(server, host, port, &remote, &remote_len);
+    attach(ssl, fd, server, host, &remote, remote_len);
     return fd;
 }
 
@@ -106,25 +140,217 @@ static void send_close(WOLFSSL *ssl)
         check(ssl, result, "send close_notify");
 }
 
+static int has_peer_certificate(WOLFSSL *ssl)
+{
+    WOLFSSL_X509 *cert = wolfSSL_get_peer_certificate(ssl);
+    int present = cert != NULL;
+    wolfSSL_X509_free(cert);
+    return present;
+}
+
+/* The client's latest verified Finished message, or 0 bytes before any. */
+static size_t peer_finished(WOLFSSL *ssl, unsigned char *out, size_t size)
+{
+    size_t len = wolfSSL_get_peer_finished(ssl, out, size);
+    if (len == 0 || len > size)
+        fail("no client Finished message");
+    return len;
+}
+
+/* Requests the client's certificate after the handshake (RFC 9147 §5.8.4)
+ * and processes records until the client's answer is complete. wolfSSL
+ * keeps the certificate as soon as it reads the Certificate message, so
+ * the answer counts as complete only once a new Finished has been verified
+ * too (WOLFSSL_HAVE_TLS_UNIQUE keeps the last one; an unverified one is a
+ * fatal error). A blocking read would wait for application data, which the
+ * client sends only after our reply. */
+static void authenticate_client(WOLFSSL *ssl, int fd)
+{
+    unsigned char before[64], after[64]; /* a SHA-512 Finished at most */
+    size_t before_len = peer_finished(ssl, before, sizeof(before));
+    if (has_peer_certificate(ssl))
+        fail("client certificate before the post-handshake request");
+    check(ssl, wolfSSL_request_certificate(ssl), "request client certificate");
+    int flags = fcntl(fd, F_GETFL);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) != 0)
+        fail("cannot make the UDP socket non-blocking");
+    wolfSSL_dtls_set_using_nonblock(ssl, 1);
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    while (!has_peer_certificate(ssl) ||
+           (peer_finished(ssl, after, sizeof(after)) == before_len &&
+            memcmp(before, after, before_len) == 0)) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        if (now.tv_sec - start.tv_sec > 20)
+            fail("no post-handshake client certificate");
+        struct pollfd ready = { .fd = fd, .events = POLLIN };
+        int waited = poll(&ready, 1, wolfSSL_dtls_get_current_timeout(ssl) * 1000);
+        if (waited < 0)
+            fail("cannot wait for the client certificate");
+        if (waited == 0) {
+            /* Retransmits the CertificateRequest. */
+            if (wolfSSL_dtls_got_timeout(ssl) != WOLFSSL_SUCCESS)
+                fail("DTLS retransmission timeout");
+            continue;
+        }
+        char byte;
+        int result = wolfSSL_read(ssl, &byte, sizeof(byte));
+        int error = wolfSSL_get_error(ssl, result);
+        if (result > 0 || (error != WOLFSSL_ERROR_WANT_READ &&
+                           error != WOLFSSL_ERROR_WANT_WRITE)) {
+            fprintf(stderr, "post-handshake authentication: wolfSSL error %d\n", error);
+            exit(1);
+        }
+    }
+    if (wolfSSL_get_verify_result(ssl) != 0)
+        fail("unverified post-handshake client certificate");
+    wolfSSL_dtls_set_using_nonblock(ssl, 0);
+    if (fcntl(fd, F_SETFL, flags) != 0)
+        fail("cannot make the UDP socket blocking");
+}
+
+/* wolfSSL 5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, even
+ * with itself: its client copies the inner ClientHello at TLS header offsets,
+ * and its ECH code parses ClientHellos without the DTLS legacy_cookie. Only
+ * GREASE is exercised: a client sends a GREASE offer, and a server holds an
+ * ECH key of its own, so that it tries the offer and rejects it. Retry
+ * configurations are not checked: a GREASE client discards them (RFC 9849
+ * §6.2.1), and wolfSSL reports none. Both expect the client's real server
+ * name. */
+static void setup_ech_grease(WOLFSSL_CTX *ctx, WOLFSSL *ssl, const char *host)
+{
+    unsigned short len = (unsigned short)strlen(host);
+    if (ctx != NULL &&
+        (wolfSSL_CTX_UseSNI(ctx, WOLFSSL_SNI_HOST_NAME, host, len) != WOLFSSL_SUCCESS ||
+         wolfSSL_CTX_GenerateEchConfig(ctx, ech_public_name, 0, 0, 0) != WOLFSSL_SUCCESS))
+        fail("generate ECH configuration");
+    if (ssl != NULL)
+        check(ssl, wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, len), "set server name");
+}
+
+/* A server cannot tell GREASE from an offer it fails to decrypt. */
+static void check_ech_grease(WOLFSSL *ssl, int server)
+{
+    int status = wolfSSL_GetEchStatus(ssl);
+    if (status != (server ? WOLFSSL_ECH_STATUS_REJECTED : WOLFSSL_ECH_STATUS_GREASE))
+        fail("unexpected ECH status");
+    if (server && wolfSSL_SNI_Status(ssl, WOLFSSL_SNI_HOST_NAME) != WOLFSSL_SNI_REAL_MATCH)
+        fail("expected the client's server name");
+}
+
+/* Reads the 0-RTT request of a resumed connection, then completes its
+ * handshake. */
+static void read_early_request(WOLFSSL *ssl)
+{
+    char data[1200];
+    int len = 0;
+    while (len == 0) {
+        /* Runs the handshake up to our flight, then reads early data. */
+        if (wolfSSL_read_early_data(ssl, data, sizeof(data), &len) < 0)
+            check(ssl, WOLFSSL_FATAL_ERROR, "read early data");
+        if (len == 0 && wolfSSL_is_init_finished(ssl))
+            fail("handshake completed without early data");
+    }
+    if ((size_t)len != strlen(request) || memcmp(data, request, (size_t)len))
+        fail("unexpected early data");
+    check(ssl, wolfSSL_accept(ssl), "complete the resumed handshake");
+}
+
+/* DTLS 1.3 0-RTT (RFC 9147 §5.6): a full handshake hands the client a
+ * ticket, and a resumed connection over the same socket carries the
+ * request as early data. A wolfSSL server skips the cookie exchange on
+ * resumption, whose HelloRetryRequest would reject early data, and both
+ * sides use secp256r1 alone, so that no HelloRetryRequest picks a group. */
+static void early_data(WOLFSSL_CTX *ctx, int server, const char *host, const char *port)
+{
+    int groups[] = { WOLFSSL_ECC_SECP256R1 };
+    struct sockaddr_storage remote;
+    socklen_t remote_len = 0;
+    WOLFSSL_SESSION *session = NULL;
+    if (server && wolfSSL_CTX_set_max_early_data(ctx, 16384) != WOLFSSL_SUCCESS)
+        fail("allow early data");
+    int fd = open_socket(server, host, port, &remote, &remote_len);
+    for (int resumed = 0; resumed < 2; ++resumed) {
+        WOLFSSL *ssl = wolfSSL_new(ctx);
+        if (ssl == NULL)
+            fail("allocate DTLS connection");
+        if (!server)
+            wolfSSL_SetEchEnable(ssl, 0);
+        check(ssl, wolfSSL_set_groups(ssl, groups, 1), "use secp256r1");
+        if (resumed && server)
+            check(ssl, wolfSSL_dtls13_no_hrr_on_resume(ssl, 1), "skip cookie on resumption");
+        if (resumed && !server)
+            check(ssl, wolfSSL_set_session(ssl, session), "resume the session");
+        attach(ssl, fd, server, host, &remote, remote_len);
+        int len = (int)strlen(request), sent = 0;
+        if (!resumed)
+            check(ssl, server ? wolfSSL_accept(ssl) : wolfSSL_connect(ssl), "DTLS handshake");
+        else if (server)
+            read_early_request(ssl);
+        else if (wolfSSL_write_early_data(ssl, request, len, &sent) != len || sent != len)
+            check(ssl, WOLFSSL_FATAL_ERROR, "send early data");
+        else
+            check(ssl, wolfSSL_connect(ssl), "complete the resumed handshake");
+        if (strcmp(wolfSSL_get_version(ssl), "DTLSv1.3") != 0 ||
+            wolfSSL_session_reused(ssl) != resumed)
+            fail("expected a full, then a resumed DTLS 1.3 handshake");
+        if (resumed && wolfSSL_get_early_data_status(ssl) != WOLFSSL_EARLY_DATA_ACCEPTED)
+            fail("early data not accepted");
+        if (server) {
+            if (!resumed)
+                expect_data(ssl, request);
+            send_data(ssl, reply);
+            send_close(ssl);
+            expect_close(ssl);
+        } else {
+            if (!resumed)
+                send_data(ssl, request);
+            expect_data(ssl, reply);
+            expect_close(ssl);
+            send_close(ssl);
+            if (!resumed && (session = wolfSSL_get1_session(ssl)) == NULL)
+                fail("no session ticket");
+        }
+        wolfSSL_free(ssl);
+    }
+    wolfSSL_SESSION_free(session);
+    close(fd);
+    printf("verified DTLSv1.3, 0-RTT request %s, resumption, payloads and close_notify\n",
+           server ? "received" : "accepted");
+}
+
 int main(int argc, char **argv)
 {
     const char *cid_version = NULL;
     const char *pqc_group = NULL;
+    enum feature feature = PLAIN;
     if (argc < 4 || (strcmp(argv[1], "server") && strcmp(argv[1], "client")))
-        fail("usage: wolfssl-dtls server|client HOST PORT [--cid 1.2|1.3] [--group NAME]");
-    for (int i = 4; i < argc; i += 2) {
-        if (i + 1 >= argc)
-            fail("missing option value");
+        fail(usage);
+    for (int i = 4; i < argc; ++i) {
+        const char *value = i + 1 < argc ? argv[i + 1] : "";
+        if (feature == PLAIN && strcmp(argv[i], "--post-handshake-auth") == 0) {
+            feature = POST_HANDSHAKE_AUTH;
+            continue;
+        }
+        if (feature == PLAIN && strcmp(argv[i], "--ech-grease") == 0) {
+            feature = ECH_GREASE;
+            continue;
+        }
+        if (feature == PLAIN && strcmp(argv[i], "--early-data") == 0) {
+            feature = EARLY_DATA;
+            continue;
+        }
         if (strcmp(argv[i], "--cid") == 0 && cid_version == NULL &&
-            (strcmp(argv[i + 1], "1.2") == 0 || strcmp(argv[i + 1], "1.3") == 0))
-            cid_version = argv[i + 1];
-        else if (strcmp(argv[i], "--group") == 0 && pqc_group == NULL)
-            pqc_group = argv[i + 1];
+            (strcmp(value, "1.2") == 0 || strcmp(value, "1.3") == 0))
+            cid_version = value;
+        else if (strcmp(argv[i], "--group") == 0 && pqc_group == NULL && *value)
+            pqc_group = value;
         else
-            fail("usage: wolfssl-dtls server|client HOST PORT [--cid 1.2|1.3] [--group NAME]");
+            fail(usage);
+        ++i;
     }
-    if (cid_version != NULL && pqc_group != NULL)
-        fail("CID and RFC 10024 groups are separate DTLS cases");
+    if ((cid_version != NULL) + (pqc_group != NULL) + (feature != PLAIN) > 1)
+        fail("CID, RFC 10024 groups and DTLS 1.3 features are separate cases");
     int server = strcmp(argv[1], "server") == 0;
     int cid = cid_version != NULL;
     int v12 = cid && strcmp(cid_version, "1.2") == 0;
@@ -154,12 +380,32 @@ int main(int argc, char **argv)
     snprintf(file, sizeof(file), "%s%s.key", path, argv[1]);
     if (wolfSSL_CTX_use_PrivateKey_file(ctx, file, WOLFSSL_FILETYPE_PEM) != WOLFSSL_SUCCESS)
         fail("load test key");
+    /* With post-handshake authentication, the handshake itself asks for no
+     * client certificate; a missing one still fails the later request. */
     wolfSSL_CTX_set_verify(ctx, WOLFSSL_VERIFY_PEER |
-                          (server ? WOLFSSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0), NULL);
+                          (server ? WOLFSSL_VERIFY_FAIL_IF_NO_PEER_CERT : 0) |
+                          (feature == POST_HANDSHAKE_AUTH ? WOLFSSL_VERIFY_POST_HANDSHAKE : 0),
+                          NULL);
+    if (feature == ECH_GREASE && server)
+        setup_ech_grease(ctx, NULL, argv[2]);
+    if (feature == EARLY_DATA) {
+        early_data(ctx, server, argv[2], argv[3]);
+        wolfSSL_CTX_free(ctx);
+        wolfSSL_Cleanup();
+        return 0;
+    }
 
     WOLFSSL *ssl = wolfSSL_new(ctx);
     if (ssl == NULL)
         fail("allocate DTLS connection");
+    /* A client built with ECH sends GREASE unless told otherwise. */
+    if (!server && feature != ECH_GREASE)
+        wolfSSL_SetEchEnable(ssl, 0);
+    if (!server && feature == ECH_GREASE)
+        setup_ech_grease(NULL, ssl, argv[2]);
+    if (!server && feature == POST_HANDSHAKE_AUTH &&
+        wolfSSL_allow_post_handshake_auth(ssl) != 0)
+        fail("offer post-handshake authentication");
     if (v12)
         check(ssl, wolfSSL_UseSecureRenegotiation(ssl), "enable RFC 5746 indication");
     if (cid) {
@@ -199,8 +445,12 @@ int main(int argc, char **argv)
             rx == 0 || tx == 0)
             fail("expected negotiated nonempty CIDs in both directions");
     }
+    if (feature == ECH_GREASE)
+        check_ech_grease(ssl, server);
     if (server) {
         expect_data(ssl, request);
+        if (feature == POST_HANDSHAKE_AUTH)
+            authenticate_client(ssl, fd);
         send_data(ssl, reply);
         send_close(ssl);
         expect_close(ssl);
@@ -216,6 +466,12 @@ int main(int argc, char **argv)
     else if (cid)
         printf("verified DTLSv1.%s, bidirectional CID, mTLS, full handshake, payloads and close_notify\n",
                v12 ? "2" : "3");
+    else if (feature == POST_HANDSHAKE_AUTH)
+        printf("verified DTLSv1.3, post-handshake client authentication %s, payloads and close_notify\n",
+               server ? "requested" : "offered");
+    else if (feature == ECH_GREASE)
+        printf("verified DTLSv1.3, ECH GREASE %s, payloads and close_notify\n",
+               server ? "rejected by a server with an ECH key" : "offered");
     else
         puts("verified DTLSv1.3, payloads and close_notify");
     wolfSSL_free(ssl);

@@ -61,6 +61,7 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
             started: Duration::ZERO,
             expires: Duration::from_secs(10),
             connected: true,
+            ech_retry: false,
             retiring: false,
             client_auth: false,
             serviced_timeout: None,

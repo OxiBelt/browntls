@@ -6,7 +6,9 @@
 //! see `ops.rs`. Payloads use Input::short_field, never stream framing.
 //! Flag bit 5 selects the listener/session program in `sessions.rs`, bit 6
 //! the migration program there, and bit 7 the post-handshake client
-//! authentication program in `pha.rs`.
+//! authentication program in `pha.rs`; bits 7 and 5 together select the
+//! Encrypted Client Hello program in `ech.rs` (unverified ECH retries next
+//! to pending handshakes).
 //!
 //! One current-thread runtime drives both endpoints, with no endpoint tasks.
 //! Every wait has an outer two-second bound, and the input has a ten-second
@@ -31,6 +33,7 @@ use tokio::time::timeout;
 use crate::input::Input;
 use crate::tls_dtls::setup::{self, Choice, Side};
 
+mod ech;
 mod ops;
 mod pha;
 mod seeds;
@@ -122,6 +125,10 @@ async fn exercise(data: &[u8]) {
     let constructor = input.choose(4);
     let flags = input.byte();
     let mtu = [256, 512, 1200][input.choose(3)];
+    if flags & 0xa0 == 0xa0 {
+        ech::exercise(constructor, flags, input).await;
+        return;
+    }
     let side = |bit| Side {
         rustcrypto: flags & bit != 0,
         versions: 0,

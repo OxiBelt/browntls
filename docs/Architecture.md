@@ -3272,6 +3272,29 @@ which a DTLS fatal alert would stop anyway. Tests:
 `crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
 `tls_dtls` fuzz target's ECH programs.
 
+Such a kept connection is the one exception to stateless DTLS admission, so the
+blocking `dtls::UdpServer` and the Tokio `dtls::UdpServer` (and with it
+`UdpListener`) hold these unverified ECH retries in a separate small bound
+(`set_max_ech_retries`, 16 by default, oldest evicted first, counted by
+`ech_retries`) that never counts against or evicts pending handshakes, so a
+flood of spoofed ECH first ClientHellos cannot displace handshakes the cookie
+exchange has verified. A retry expires after 10 seconds
+(`set_ech_retry_timeout`), or the handshake timeout if shorter: that survives
+three lost datagrams of a client retransmitting from a one-second timer while
+keeping unverified state short-lived. Datagrams from its address go to its
+connection, which answers a retransmitted first ClientHello with the same
+HelloRetryRequest. So an off-path attacker who spoofs an accepted ECH first
+ClientHello from a client's address and port makes that client's own handshake
+fail until the retry expires (inherent in keeping the RFC 9849 §7.1 state; a
+retry timeout bounds it). Once that connection has read the second ClientHello
+(`ServerConnection::answered_with_retry` turns false), the address is verified
+and the entry becomes an ordinary pending handshake under the handshake limit,
+its eviction rule and the full handshake timeout. `UdpSession::ech_status`
+reports the outcome to Tokio applications. Tests:
+`crates/browntls-core/tests/cases/dtls_udp_ech.rs`,
+`crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
+`tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
+
 Not implemented: ECH with QUIC, split mode over DTLS (the back-end server
 of split mode refuses DTLS), and a client-facing server that inspects
 anything after the back-end server's ServerHello (by design: it relays the

@@ -30,7 +30,8 @@
 //! mode (RFC 9849); this version does not support 0-RTT over DTLS. A
 //! server that accepts an ECH offer and asks for a cookie keeps the
 //! connection that sent its HelloRetryRequest, which holds the HPKE
-//! context ([`Accepted::EchRetry`]).
+//! context ([`Accepted::EchRetry`]); [`UdpServer`] keeps those under a
+//! separate small bound ([`UdpServer::set_max_ech_retries`]).
 //! Connection IDs are opt-in through [`Settings::with_connection_ids`].
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine

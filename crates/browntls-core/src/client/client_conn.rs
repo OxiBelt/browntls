@@ -672,7 +672,7 @@ pub struct ClientConnectionData {
     /// Whether our ClientHello offered `post_handshake_auth`.
     pub(super) offered_post_handshake_auth: bool,
     /// How many post-handshake CertificateRequests we have answered.
-    pub(super) post_handshake_auth_responses: u32,
+    pub(crate) post_handshake_auth_responses: u32,
     /// Where Encrypted Client Hello stands.
     pub(super) ech_status: crate::ech::EchStatus,
     /// Whether a TLS 1.2 server acknowledged our `trusted_ca_keys` in a

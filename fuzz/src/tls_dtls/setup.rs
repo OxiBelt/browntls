@@ -81,7 +81,7 @@ pub(crate) fn provider(rustcrypto: bool) -> &'static CryptoProvider {
 
 /// The HelloRetryRequest cookie sealer and the ticketer: two keys, made
 /// once per process.
-fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>) {
+pub(super) fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>) {
     static SEALERS: OnceLock<(Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>)> =
         OnceLock::new();
     SEALERS.get_or_init(|| {

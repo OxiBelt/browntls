@@ -379,8 +379,8 @@ pub(super) fn emit_client_hello_for_retry(
     // RFC 9001 §4.2: a QUIC client MUST NOT offer TLS versions older than 1.3.
     let quic = cx.common.is_quic();
     // Endpoint version policy is independent of the shared TLS config.
-    // No middlebox compatibility, 0-RTT, record size limit extension or
-    // post-handshake authentication over DTLS.
+    // No middlebox compatibility, certificate URLs or 0-RTT over DTLS, but
+    // post-handshake authentication (RFC 9147 §5.8.4).
     let dtls = cx.common.is_dtls();
     let supports_tls13 = config.supports_version(ProtocolVersion::TLSv1_3)
         && cx
@@ -508,7 +508,6 @@ pub(super) fn emit_client_hello_for_retry(
         // RFC 9001 §4.4: never in QUIC.
         post_handshake_auth: (supports_tls13
             && !quic
-            && !dtls
             && config.enable_post_handshake_auth
             && config.client_auth_cert_resolver.has_certs())
         .then_some(()),

@@ -14,6 +14,7 @@ mod common;
 
 include!("cases/dtls.rs");
 include!("cases/dtls_scope.rs");
+include!("cases/dtls_post_handshake_auth.rs");
 
 include!("cases/dtls_attacks.rs");
 

@@ -160,6 +160,17 @@ impl Outgoing {
         }
     }
 
+    /// Forgets the post-handshake messages of type `typ`, which the
+    /// peer's answer acknowledged implicitly (RFC 9147 §7.1).
+    pub(super) fn acknowledged_implicitly(&mut self, typ: HandshakeType) {
+        let before = self.messages.len();
+        self.messages
+            .retain(|m| !(m.post_handshake && m.typ == u8::from(typ)));
+        if self.messages.len() != before {
+            self.progress();
+        }
+    }
+
     /// Schedules every unacknowledged part of the flight for sending.
     pub(super) fn retransmit_flight(&mut self) {
         for message in self.messages.iter_mut().filter(|m| !m.post_handshake) {

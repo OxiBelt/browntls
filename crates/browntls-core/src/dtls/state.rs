@@ -173,6 +173,9 @@ pub(crate) struct Dtls {
     pub(super) acks: Vec<RecordNumber>,
     /// When the acknowledgements are to be sent.
     pub(super) ack_due: Option<Duration>,
+    /// A client's post-handshake records that held only CertificateRequest
+    /// fragments: our answer acknowledges them (RFC 9147 §7.1).
+    pub(super) request_records: Vec<RecordNumber>,
     /// Alerts to send, once each, under the current sending epoch.
     pub(super) alerts: VecDeque<(AlertLevel, AlertDescription)>,
     /// During the processing of one datagram: whether the peer
@@ -216,6 +219,7 @@ impl Dtls {
             reassembler: Reassembler::new(MAX_HANDSHAKE_SIZE as usize, MAX_REASSEMBLY_BUFFER),
             acks: Vec::new(),
             ack_due: None,
+            request_records: Vec::new(),
             alerts: VecDeque::new(),
             saw_retransmission: false,
             saw_handshake: false,
@@ -394,6 +398,7 @@ impl Dtls {
     pub(crate) fn begin_input(&mut self) {
         self.saw_retransmission = false;
         self.saw_handshake = false;
+        self.request_records.clear();
         self.out.begin_input();
     }
 
@@ -645,11 +650,13 @@ impl Dtls {
         let mut accepted = false;
         let mut old = false;
         let mut dropped = false;
+        let mut only_requests = authenticated && number.epoch >= APPLICATION_EPOCH;
         while !body.is_empty() {
             let Some((header, fragment, rest)) = HandshakeHeader::read(body) else {
                 return Err(InvalidMessage::MessageTooShort.into());
             };
             body = rest;
+            only_requests &= header.typ == u8::from(HandshakeType::CertificateRequest);
             if !authenticated && !self.buffers_plaintext(&header) {
                 // At most a sign that the peer repeats what we have.
                 if self.reassembler.is_old(header.message_seq) {
@@ -675,6 +682,9 @@ impl Dtls {
         if !dropped && (accepted || (old && authenticated)) {
             self.saw_handshake = true;
             self.note_ack(number);
+            if accepted && !old && only_requests {
+                self.note_request_record(number);
+            }
         }
         if old {
             self.saw_retransmission = true;

@@ -25,8 +25,9 @@
 //!
 //! A server answers a ClientHello without a cookie with a HelloRetryRequest
 //! carrying one, bound to the client's address (RFC 9147 §5.1), unless the
-//! cookie exchange is turned off. Over DTLS this version supports neither
-//! 0-RTT, Encrypted Client Hello nor post-handshake client authentication.
+//! cookie exchange is turned off. DTLS 1.3 supports post-handshake client
+//! authentication (RFC 9147 §5.8.4); this version supports neither 0-RTT
+//! nor Encrypted Client Hello over DTLS.
 //! Connection IDs are opt-in through [`Settings::with_connection_ids`].
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine
@@ -42,6 +43,7 @@ pub(crate) mod cid;
 mod connection;
 mod flight;
 mod keys;
+mod post_handshake;
 mod reassembly;
 mod replay;
 pub mod rrc;

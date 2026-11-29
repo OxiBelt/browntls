@@ -150,10 +150,13 @@ pub struct ServerConfig {
     /// How many TLS 1.3 tickets to send after a handshake.
     pub send_tls13_tickets: usize,
 
-    /// Whether TLS 1.3 client authentication is left out of the handshake
-    /// when the client offered `post_handshake_auth`, for the application
-    /// to request later with [`ServerConnection::request_client_auth`]
-    /// (RFC 9846 §4.7.2). Off by default.
+    /// Whether TLS 1.3 and DTLS 1.3 client authentication is left out of
+    /// the handshake when the client offered `post_handshake_auth`, for the
+    /// application to request later with
+    /// [`ServerConnection::request_client_auth`] (RFC 9846 §4.7.2) or its
+    /// DTLS counterpart (RFC 9147 §5.8.4). Off by default. A configuration
+    /// shared by TLS and DTLS servers defers client authentication on
+    /// both.
     ///
     /// A client that did not offer `post_handshake_auth`, and every TLS 1.2
     /// client, is still asked during the handshake when the client
@@ -553,7 +556,7 @@ pub struct ServerConnectionData {
     pub(super) delegated_credential_expiry: Option<UnixTime>,
     /// The delegated credential (RFC 9345 §4.1.2) the client's current
     /// identity was authenticated with on this connection.
-    pub(super) client_delegated_credential: Option<DelegatedCredential>,
+    pub(crate) client_delegated_credential: Option<DelegatedCredential>,
     /// The absolute expiry of the delegated credential that authenticated
     /// the client's current identity, on this TLS 1.3 connection or its
     /// resumed ancestor.
@@ -571,9 +574,9 @@ pub struct ServerConnectionData {
     /// State for exported authenticators (RFC 9261).
     pub(crate) authenticators: crate::exported_authenticator::ServerAuthenticatorState,
     /// Whether the TLS 1.3 ClientHello offered `post_handshake_auth`.
-    pub(super) post_handshake_auth_offered: bool,
+    pub(crate) post_handshake_auth_offered: bool,
     /// The most recent post-handshake client authentication, if any.
-    pub(super) post_handshake_auth: Option<PostHandshakeAuthStatus>,
+    pub(crate) post_handshake_auth: Option<PostHandshakeAuthStatus>,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846
@@ -671,11 +674,6 @@ impl ConnectionCore<ServerConnectionData> {
         if !self.common_state.is_tls13() {
             return Err(Error::General(
                 "post-handshake client authentication requires TLS 1.3".into(),
-            ));
-        }
-        if self.common_state.is_dtls() {
-            return Err(Error::General(
-                "post-handshake client authentication is not supported over DTLS".into(),
             ));
         }
         let state = match &mut self.state {

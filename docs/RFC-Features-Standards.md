@@ -112,6 +112,13 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   CID, authenticated migration and resource budgets. RFC 9147 verified
   erratum 8100 clarifies the ACK code point. Technical reports 8047,
   8048, 8050, 8051, 8066, 8067, 8107, 8108 and 8141 remain Reported.
+  Rechecked on 2026-11-28 against the RFC 9147 and RFC 9849 texts: all
+  three features have a DTLS mapping, so none is deferred as
+  unspecified. Post-handshake authentication follows §5.8.4 and §7.1:
+  the answer acknowledges the CertificateRequest, the answer itself is
+  ACKed, and its messages may be reordered with application data and
+  KeyUpdates. See
+  [Architecture](Architecture.md#post-handshake-client-authentication-rfc-9846-472).
 - **Phase 8.** Audit whole-RRset handling separately from extracting
   an `ech` value. Check AliasMode and ServiceMode, priority, mandatory
   keys, ALPN, port, duplicate/truncated input and fallback. RFC 9848

@@ -3238,6 +3238,32 @@ back-end server that terminates it.
 - `ech::svcb` reads the `ech` SvcParam (RFC 9848) from SVCB/HTTPS record
   data or its Base64 presentation form; the crate does no DNS lookups.
 
+Callers that want endpoint selection can use `browntls::svcb`. Its
+`Resolution` consumes complete, caller-approved HTTPS or SVCB RRsets and
+returns the next AliasMode query or a `ConnectionPlan`. Resolve and validate
+each lookup with the application's DNS policy. Keep the verified origin
+separate from the alternative endpoint, and check destination policy again
+against each resolved address before dialing.
+
+Use `PreparedAttempt` with buffered or unbuffered TLS, QUIC-TLS, low-level
+DTLS, the Tokio TLS and DTLS adapters, or the blocking UDP client. On Linux,
+the prepared userspace TLS connection can use the existing kTLS handoff.
+HTTPS supplies the HTTP ALPN mapping. Other SVCB schemes specify their own
+ALPN, transport and mandatory-key mapping. Address hints are opt-in and
+subordinate to A/AAAA answers. The application also owns DNS expiry and
+connection scheduling. It should request fresh discovery before retrying
+with expired answers.
+
+A prepared discovered connection disables session resumption and 0-RTT.
+Optional authority fallback retains the caller's session policy. DNS ECH
+requires explicit HPKE suites and a choice of preservation or override for
+a preconfigured setting. Fallback is blocked after a protected DNS failure
+and for ECH-only eligible alternatives, including when no transport matches
+an otherwise ECH-only set. The application receives the existing ECH retry
+error from the handshake. Stream TLS and DTLS 1.3 can apply ECH, and QUIC
+can use eligible records without ECH. The API forwards handshake errors to
+the application, which should abandon the plan on authentication failure.
+
 Tests: shared and split mode in-process
 (`crates/browntls-core/tests/ech_native.rs`: acceptance with and without a
 HelloRetryRequest, input fed byte by byte, an inner ClientHello spanning

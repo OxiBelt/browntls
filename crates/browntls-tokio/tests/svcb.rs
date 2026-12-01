@@ -1,5 +1,5 @@
 //! Prepared DNS service binding attempts through the Tokio TLS adapters.
-#![allow(clippy::unwrap_used, clippy::expect_used)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
 

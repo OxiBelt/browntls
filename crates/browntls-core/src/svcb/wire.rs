@@ -7,7 +7,7 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 /// Labels are DNS octets and need not be valid TLS hostnames. Comparison
 /// ignores ASCII letter case as required for DNS names.
 #[derive(Clone, Copy, Debug)]
-pub struct DnsWireName<'a>(&'a [u8]);
+pub struct DnsWireName<'a>(pub(super) &'a [u8]);
 
 impl<'a> DnsWireName<'a> {
     /// Read a complete DNS name in wire format.
@@ -236,6 +236,7 @@ fn parse_param(key: u16, value: &[u8]) -> Option<SvcParam<'_>> {
 }
 
 #[cfg(test)]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests {
     use super::*;
 

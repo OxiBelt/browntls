@@ -508,3 +508,27 @@ reported service identity match and request/reply data. The negative case
 trusts the generated certificate and requires an unrelated DNS reference to
 fail authentication. Run-owned containers, network, and volume are cleaned
 up; the shared OpenSSL image is retained.
+
+## HTTPS/SVCB wire records and DNS-provided ECH
+
+Set `BIND_IMAGE` to the official ISC BIND 9 image reference for the run.
+The oracle uses an authoritative-only zone in a disposable Docker container
+and emits the RDATA returned by `dig +unknownformat`. No host DNS settings
+are used to obtain the service bindings.
+
+```sh
+python3 -B tests/e2e/svcb_dns.py --bind-image "$BIND_IMAGE" > "$DNS_JSON"
+jq -r '.[] | [.queried_name,.owner,.type,.hex_rdata] | @tsv' "$DNS_JSON" > "$DNS_TSV"
+BROWNTLS_SVCB_DNS_TSV="$DNS_TSV" cargo test -p browntls-core --lib --locked \
+  external_bind_rrsets -- --ignored
+python3 -B tests/e2e/e2e.py build-peer --suite go
+cargo build --locked -p browntls-e2e
+python3 -B tests/e2e/svcb_ech.py --client target/debug/browntls-e2e \
+  --bind-image "$BIND_IMAGE"
+```
+
+The Rust check consumes the AliasMode and ServiceMode HTTPS answers and the
+generic SVCB answer for DTLS. The Go scenario uses separately generated keys
+and certificates, fetches the ECHConfigList through the BIND RR, and requires
+ECH acceptance and a reply. A trusted certificate for a different origin
+must fail the second attempt.

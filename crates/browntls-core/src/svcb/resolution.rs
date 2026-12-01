@@ -228,7 +228,7 @@ pub struct Endpoint {
 impl Endpoint {
     /// Absolute DNS name to resolve or pass to a name-oriented proxy.
     pub fn name(&self) -> DnsWireName<'_> {
-        DnsWireName::from_wire(&self.name).expect("endpoint holds a validated name")
+        DnsWireName(&self.name)
     }
 }
 
@@ -423,7 +423,7 @@ impl<'a> Resolution<'a> {
             return None;
         }
         Some(Query {
-            name: DnsWireName::from_wire(&self.query_name).expect("validated query name"),
+            name: DnsWireName(&self.query_name),
             record_type: self.record_type,
         })
     }
@@ -461,7 +461,7 @@ impl<'a> Resolution<'a> {
                 };
             }
             Lookup::UnprotectedFailure => {
-                let name = DnsWireName::from_wire(&self.query_name).expect("validated query name");
+                let name = DnsWireName(&self.query_name);
                 return self.fallback(ResolutionError::NoEndpoint, Some(name));
             }
             Lookup::ProtectedFailure => return Err(ResolutionError::ProtectedLookup),
@@ -812,7 +812,7 @@ impl<'a> Resolution<'a> {
                 })
                 .collect()
         };
-        let origin = DnsWireName::from_wire(&self.origin_wire).expect("validated origin name");
+        let origin = DnsWireName(&self.origin_wire);
         let alias_addresses = alias
             .filter(|name| self.alias_hops > 0 && !name.is_root() && *name != origin)
             .map(|name| candidate(name, EndpointKind::AliasAddress))
@@ -886,4 +886,5 @@ fn random_index(rng: &dyn SecureRandom, upper: usize) -> Result<usize, Resolutio
 
 #[cfg(all(test, feature = "native", feature = "std"))]
 #[path = "resolution_tests.rs"]
+#[allow(clippy::panic, clippy::unwrap_used)]
 mod tests;

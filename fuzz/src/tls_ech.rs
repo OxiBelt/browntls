@@ -52,6 +52,7 @@ mod config;
 mod handshake;
 mod pem;
 mod seeds;
+mod service_binding;
 mod split;
 
 pub use self::seeds::seeds;
@@ -437,6 +438,7 @@ impl State {
 /// [`EchServerConfig::new`]: browntls_core::ech::EchServerConfig::new
 pub fn run(data: &[u8]) {
     crate::init();
+    service_binding::exercise(data);
     let mut input = Input::new(data);
     let mut state = State::default();
     for _ in 0..MAX_OPS {

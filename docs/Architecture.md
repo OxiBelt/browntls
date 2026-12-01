@@ -904,8 +904,9 @@ but its harness is limited to Encrypted Client Hello and reads only
 not built with ML-DSA authentication. The draft publishes no handshake
 test vectors. Not covered by any test: Encrypted Client Hello with an
 ML-DSA server, the Tokio DTLS adapter, a real kernel offload, a failing
-randomness source during a handshake, and fuzzing of handshakes with
-ML-DSA identities (the fuzz targets cover the key loaders only). The
+randomness source during a handshake, and fuzzing of server
+authentication with ML-DSA identities (the `tls_auth` target fuzzes ML-DSA
+client authentication, in and after the handshake). The
 support stays experimental until the draft is published and these gaps
 are closed.
 

@@ -139,6 +139,11 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   validation. Preserve the origin reference identifier
   for certificate verification regardless of a DNS-selected alternative
   target. RFC 9460 errata 7871, 8168 and 8787 are Rejected.
+- **Phase 9.** The errata index was rechecked on 2026-12-01 against the
+  integrated revision, and `tlswg/tls-mldsa` has no tag after revision 06
+  (the Datatracker was not reachable); nothing changed for the pinned
+  standards. The [integration report](RFC-Features-Integration.md)
+  records the cross-phase tests, the defects found and the review.
 
 [errata]: https://www.rfc-editor.org/errata.json
 [fips204]: https://csrc.nist.gov/pubs/fips/204/final

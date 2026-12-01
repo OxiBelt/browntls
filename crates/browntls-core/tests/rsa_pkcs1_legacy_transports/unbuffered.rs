@@ -1,7 +1,8 @@
 //! The unbuffered connection API with legacy RSA client authentication:
 //! the caller owns every buffer, output buffers start at one byte and grow
 //! to the `InsufficientSizeError` size, and input is handed over one record
-//! at a time.
+//! at a time. The post-handshake and cross-provider cases over the same
+//! plumbing are in `unbuffered_auth.rs`.
 
 use std::ops::DerefMut;
 
@@ -16,8 +17,8 @@ use crate::common::server_name;
 use crate::identity::{Setup, rsa_client};
 
 /// One side and the caller-side buffers.
-struct Side<C> {
-    conn: C,
+pub(crate) struct Side<C> {
+    pub(crate) conn: C,
     /// Received bytes not yet discarded.
     incoming: Vec<u8>,
     /// Received records not yet handed over.
@@ -25,9 +26,9 @@ struct Side<C> {
     outgoing: Vec<u8>,
     /// The output buffer size offered to `encode`, grown on demand.
     out_size: usize,
-    received: Vec<u8>,
-    to_send: Vec<u8>,
-    error: Option<Error>,
+    pub(crate) received: Vec<u8>,
+    pub(crate) to_send: Vec<u8>,
+    pub(crate) error: Option<Error>,
 }
 
 impl<C, D> Side<C>
@@ -35,7 +36,7 @@ where
     C: DerefMut<Target = UnbufferedConnectionCommon<D>>,
     D: SideData,
 {
-    fn new(conn: C) -> Self {
+    pub(crate) fn new(conn: C) -> Self {
         Self {
             conn,
             incoming: Vec::new(),
@@ -111,7 +112,7 @@ where
 }
 
 /// Moves records both ways until neither side has anything to send.
-fn pump<A, B, DA, DB>(client: &mut Side<A>, server: &mut Side<B>)
+pub(crate) fn pump<A, B, DA, DB>(client: &mut Side<A>, server: &mut Side<B>)
 where
     A: DerefMut<Target = UnbufferedConnectionCommon<DA>>,
     B: DerefMut<Target = UnbufferedConnectionCommon<DB>>,

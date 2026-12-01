@@ -226,3 +226,23 @@ fn quic_resumption_and_zero_rtt_after_ml_dsa_authentication() {
     setup.assert_schemes(Set::MlDsa87);
     assert!(server.sent[HANDSHAKE] < 1000, "{:?}", server.sent);
 }
+
+/// Mutual ML-DSA authentication across the providers over QUIC
+/// (`cross_provider.rs`): the server's key is loaded by RustCrypto's key
+/// provider and the native client verifies its signature; RustCrypto's
+/// client verifier (its opt-in table) verifies the native client's.
+#[cfg(feature = "rustcrypto")]
+#[test]
+fn quic_ml_dsa_across_providers() {
+    for set in SETS {
+        let (setup, client_id) = crate::cross_provider::setup(set, false);
+        let (client, server) = connect(&setup);
+        setup.assert_schemes(set);
+        assert_eq!(server.conn.handshake_kind(), Some(HandshakeKind::Full));
+        assert_eq!(server.conn.peer_certificates().unwrap(), client_id.served());
+        assert_eq!(
+            client.conn.peer_certificates().unwrap(),
+            setup.server_id.served()
+        );
+    }
+}

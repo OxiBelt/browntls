@@ -364,6 +364,28 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(client_auth_seed(0, 6, 0, key, 5, Some(mask)));
     }
 
+    // 8 with an ML-DSA (mode bit 5) or a legacy RSA (bit 6) identity: in
+    // and after the handshake, each end unbuffered, without the opt-in
+    // (bit 2), resumed; the RustCrypto verifier and key, optional
+    // authentication, each parameter set, and requests that list some
+    // schemes only
+    for kind in [0x20u8, 0x40] {
+        for mode in [0u8, 3, 4, 8, 11, 12, 16] {
+            seeds.push(vec![8, kind | mode, 0, 1]);
+        }
+        for flags in [1u8, 2, 5, 8, 0x10, 0x13] {
+            seeds.push(vec![8, kind, flags, 1]);
+            seeds.push(vec![8, kind | 8, flags, 1]);
+        }
+        // ML-DSA-65, -87 and the SHA-384 legacy scheme; ML-DSA-44 and the
+        // SHA-256 legacy scheme; every scheme but the legacy ones (with
+        // optional authentication).
+        for (flags, mask) in [(0u8, 0x16u8), (0, 0x21), (2, 0xc7)] {
+            seeds.push(vec![8, kind, flags, 0, mask]);
+            seeds.push(vec![8, kind | 8, flags, 0, mask]);
+        }
+    }
+
     // 9: validation: sound credentials of both certificates and keys, then
     // each refusal (tampering, the other side, other certificates,
     // unoffered schemes, another CertificateVerify scheme, the time

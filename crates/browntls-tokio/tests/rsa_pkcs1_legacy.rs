@@ -245,3 +245,55 @@ async fn legacy_post_handshake_authentication_through_the_buffered_streams() {
     assert_eq!(client.get_ref().1.post_handshake_auth_responses(), 1);
     configs.assert_schemes();
 }
+
+/// The same through the streams of `browntls_tokio::unbuffered`.
+#[tokio::test]
+async fn legacy_post_handshake_authentication_through_the_unbuffered_streams() {
+    let configs = Configs::new(true, |client, server| {
+        client.enable_post_handshake_auth = true;
+        server.request_client_auth_after_handshake = true;
+    });
+    let (c, s) = duplex(4096);
+    let connector = browntls_tokio::unbuffered::TlsConnector::from(configs.client.clone());
+    let acceptor = browntls_tokio::unbuffered::TlsAcceptor::from(configs.server.clone());
+    let (client, server) = timeout(LIMIT, async {
+        tokio::join!(connector.connect(localhost(), c), acceptor.accept(s))
+    })
+    .await
+    .expect("handshake timed out");
+    let (mut client, mut server) = (client.unwrap(), server.unwrap());
+    assert!(server.get_ref().1.peer_certificates().is_none());
+    assert!(configs.client_auth.seen().is_empty());
+
+    let client_side = async {
+        client.write_all(b"request\n").await.unwrap();
+        client.flush().await.unwrap();
+        let mut reply = [0; 6];
+        client.read_exact(&mut reply).await.unwrap();
+        assert_eq!(&reply, b"reply\n");
+        client.write_all(b"done").await.unwrap();
+        client.flush().await.unwrap();
+    };
+    let server_side = async {
+        let mut request = [0; 8];
+        server.read_exact(&mut request).await.unwrap();
+        server.get_mut().1.request_client_auth().unwrap();
+        server.write_all(b"reply\n").await.unwrap();
+        server.flush().await.unwrap();
+        let mut done = [0; 4];
+        server.read_exact(&mut done).await.unwrap();
+        assert_eq!(&done, b"done");
+    };
+    timeout(LIMIT, async { tokio::join!(client_side, server_side) })
+        .await
+        .expect("the client never answered the CertificateRequest");
+
+    let conn = server.get_ref().1;
+    assert_eq!(
+        conn.post_handshake_auth_status(),
+        Some(PostHandshakeAuthStatus::Authenticated)
+    );
+    assert_eq!(conn.peer_certificates().unwrap(), pki().client_chain);
+    assert_eq!(client.get_ref().1.post_handshake_auth_responses(), 1);
+    configs.assert_schemes();
+}

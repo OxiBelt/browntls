@@ -423,17 +423,20 @@ impl UdpServer {
     /// connected client, and with [`io::ErrorKind::InvalidData`] when the
     /// connection refuses the request (for example when the client did not
     /// offer post-handshake authentication, or a request is still
-    /// unanswered), which leaves the connection as it was.
+    /// unanswered), which leaves the connection as it was. An exhausted
+    /// retained-output budget instead fails the association and sends its
+    /// fatal alert.
     pub fn request_client_auth(&mut self, peer: SocketAddr) -> io::Result<()> {
         let entry = match self.peers.get_mut(&peer) {
             Some(entry) if entry.connected => entry,
             _ => return Err(not_connected()),
         };
-        // A refused request leaves the connection as it was.
-        entry
-            .conn
-            .request_client_auth()
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        if let Err(err) = entry.conn.request_client_auth() {
+            if err == Error::DtlsHandshakeOutputLimitExceeded {
+                self.fail(peer, err.clone());
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+        }
         entry.client_auth = true;
         self.flush_peer(peer);
         Ok(())

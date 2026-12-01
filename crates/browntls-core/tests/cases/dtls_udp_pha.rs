@@ -33,6 +33,14 @@ fn pha_client(server: &Chain, client: &Chain, offer: bool) -> Arc<ClientConfig> 
 /// A server that authenticates clients with `verifier` after the
 /// handshake.
 fn pha_server(server: &Chain, verifier: Arc<dyn ClientCertVerifier>) -> UdpServer {
+    pha_server_with_tickets(server, verifier, 2)
+}
+
+fn pha_server_with_tickets(
+    server: &Chain,
+    verifier: Arc<dyn ClientCertVerifier>,
+    tickets: usize,
+) -> UdpServer {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -42,6 +50,7 @@ fn pha_server(server: &Chain, verifier: Arc<dyn ClientCertVerifier>) -> UdpServe
     config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
     config.ticketer = prov::Ticketer::new().unwrap();
     config.request_client_auth_after_handshake = true;
+    config.send_tls13_tickets = tickets;
     let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
     server.set_read_timeout(Some(Duration::from_secs(20)));
     server
@@ -130,6 +139,98 @@ fn a_blocking_server_authenticates_a_client_after_the_handshake() {
     assert_eq!(&buf[..len], b"again");
     assert_eq!(client.connection().post_handshake_auth_responses(), 2);
     client.close().unwrap();
+    task.join().unwrap();
+}
+
+#[test]
+fn a_blocking_client_authenticates_with_the_minimum_output_budget() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let mut server = pha_server(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, true),
+    );
+    let addr = server.socket().local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        for _ in 0..3 {
+            server.request_client_auth(peer).unwrap();
+            assert_eq!(outcome(&mut server, peer), PostHandshakeAuthStatus::Authenticated);
+            server.send_to(b"authenticated", peer).unwrap();
+        }
+        assert!(matches!(
+            server.next_event().unwrap(),
+            ServerEvent::Closed(address) if address == peer
+        ));
+    });
+    let settings = dtls::Settings::default()
+        .with_max_retained_handshake_bytes(128 * 1024)
+        .unwrap();
+    let mut client = UdpClient::connect_with_settings(
+        pha_client(&server_chain, &client_chain, true),
+        server_name(),
+        client_socket(addr),
+        settings,
+    )
+    .unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(20)));
+    let mut buf = [0; 64];
+    for round in 1..=3 {
+        let len = client.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"authenticated");
+        assert_eq!(client.connection().post_handshake_auth_responses(), round);
+    }
+    client.close().unwrap();
+    task.join().unwrap();
+}
+
+#[test]
+fn a_blocking_server_reports_a_retained_output_failure_once() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let mut server = pha_server_with_tickets(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, true),
+        64,
+    );
+    let addr = server.socket().local_addr().unwrap();
+    let task = thread::spawn(move || {
+        let peer = connected(&mut server);
+        let err = server.request_client_auth(peer).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.get_ref().and_then(|source| source.downcast_ref::<Error>()),
+            Some(&Error::DtlsHandshakeOutputLimitExceeded)
+        );
+        match server.next_event().unwrap() {
+            ServerEvent::Failed(address, error) => {
+                assert_eq!(address, peer);
+                assert_eq!(error, Error::DtlsHandshakeOutputLimitExceeded);
+            }
+            event => panic!("expected one failed event, got {event:?}"),
+        }
+        assert!(server.connection(peer).is_none());
+        server.set_read_timeout(Some(Duration::ZERO));
+        assert_eq!(
+            server.next_event().unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+    });
+    let mut client = UdpClient::connect(
+        pha_client(&server_chain, &client_chain, true),
+        server_name(),
+        client_socket(addr),
+    )
+    .unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    let err = client.recv(&mut [0; 64]).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        err.get_ref().and_then(|source| source.downcast_ref::<Error>()),
+        Some(&Error::AlertReceived(
+            browntls_core::AlertDescription::InternalError
+        ))
+    );
     task.join().unwrap();
 }
 

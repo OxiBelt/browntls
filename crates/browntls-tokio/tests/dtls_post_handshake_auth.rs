@@ -87,6 +87,18 @@ async fn client(config: Arc<ClientConfig>, server: SocketAddr) -> UdpClient {
     client
 }
 
+async fn client_with_settings(
+    config: Arc<ClientConfig>,
+    server: SocketAddr,
+    settings: browntls_core::dtls::Settings,
+) -> UdpClient {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    socket.connect(server).await.unwrap();
+    let mut client = UdpClient::new_with_settings(config, localhost(), socket, settings).unwrap();
+    client.set_timeout(Some(DEADLINE));
+    client
+}
+
 /// A server and a client that completed their handshake, with client
 /// authentication deferred when the client offers it.
 async fn connected(pki: &Pki, client_pki: &Pki, offer: bool) -> (UdpServer, UdpClient, SocketAddr) {
@@ -170,6 +182,95 @@ async fn the_event_server_authenticates_a_client_after_the_handshake() {
                 if addr == peer
         ));
         assert_eq!(client.connection().post_handshake_auth_responses(), 3);
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn minimum_retained_output_setting_completes_handshake_and_repeated_pha() {
+    timeout(DEADLINE, async {
+        let mut buf = [0; 64];
+        let pki = Pki::new();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let mut server = UdpServer::new(server_config(&pki), socket).unwrap();
+        server.set_read_timeout(Some(DEADLINE));
+        let settings = browntls_core::dtls::Settings::default()
+            .with_max_retained_handshake_bytes(128 * 1024)
+            .unwrap();
+        let mut client =
+            client_with_settings(client_config(&pki, &pki, true), address, settings).await;
+        let (handshake, event) = tokio::join!(client.complete_handshake(), server.next_event());
+        handshake.unwrap();
+        let peer = client.socket().local_addr().unwrap();
+        assert!(matches!(event.unwrap(), ServerEvent::Connected(addr) if addr == peer));
+
+        for round in 1..=3 {
+            server.request_client_auth(peer).await.unwrap();
+            let (received, event) = tokio::join!(client.recv(&mut buf), async {
+                let event = server.next_event().await.unwrap();
+                server.send_to(b"authenticated", peer).await.unwrap();
+                event
+            });
+            assert_eq!(received.unwrap(), Recv::Data(13));
+            assert!(matches!(
+                event,
+                ServerEvent::ClientAuthCompleted(addr, PostHandshakeAuthStatus::Authenticated)
+                    if addr == peer
+            ));
+            assert_eq!(client.connection().post_handshake_auth_responses(), round);
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_event_server_reports_a_retained_output_failure_once() {
+    timeout(DEADLINE, async {
+        let pki = Pki::new();
+        let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let address = socket.local_addr().unwrap();
+        let mut config = (*server_config(&pki)).clone();
+        config.send_tls13_tickets = 64;
+        let mut server = UdpServer::new(Arc::new(config), socket).unwrap();
+        server.set_read_timeout(Some(DEADLINE));
+        let mut client = client(client_config(&pki, &pki, true), address).await;
+        let (handshake, event) = tokio::join!(client.complete_handshake(), server.next_event());
+        handshake.unwrap();
+        let peer = client.socket().local_addr().unwrap();
+        assert!(matches!(event.unwrap(), ServerEvent::Connected(addr) if addr == peer));
+
+        let err = server.request_client_auth(peer).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.get_ref()
+                .and_then(|source| source.downcast_ref::<Error>()),
+            Some(&Error::DtlsHandshakeOutputLimitExceeded)
+        );
+        let err = client.recv(&mut [0; 64]).await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            err.get_ref()
+                .and_then(|source| source.downcast_ref::<Error>()),
+            Some(&Error::AlertReceived(
+                browntls_core::AlertDescription::InternalError
+            ))
+        );
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Failed(addr, Error::DtlsHandshakeOutputLimitExceeded) if addr == peer
+        ));
+        assert!(server.connection(peer).is_none());
+        server.set_read_timeout(Some(Duration::ZERO));
+        assert_eq!(
+            server.next_event().await.unwrap_err().kind(),
+            io::ErrorKind::TimedOut
+        );
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let _ = server.next_event().await;
+        assert!(server.remove(peer).is_none(), "failed peer is retired");
     })
     .await
     .unwrap();

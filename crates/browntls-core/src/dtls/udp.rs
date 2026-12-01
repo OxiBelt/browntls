@@ -98,7 +98,10 @@ pub struct UdpClient {
 
 impl UdpClient {
     /// Connects over a connected UDP socket using a prepared and validated
-    /// service binding attempt. `settings` controls the DTLS endpoint policy.
+    /// service binding attempt. The TLS configuration is the attempt's own:
+    /// the `ClientConfig` given to the `Resolution`, with the ECH mode,
+    /// resumption, 0-RTT and ALPN adjusted for the attempt. `settings`
+    /// controls the DTLS endpoint policy.
     /// The socket is put in blocking mode, as with the other `connect`
     /// constructors.
     pub fn connect_prepared(

@@ -15,6 +15,11 @@ use browntls_core::{ClientConfig, ClientConnection, ServerConfig, ServerConnecti
 /// Creates the buffered userspace client connection for a prepared and
 /// validated DNS service binding attempt. Pass the result through the usual
 /// userspace handshake and kernel handoff path.
+///
+/// The connection uses the attempt's own configuration: the `ClientConfig`
+/// given to the `Resolution`, with the ECH mode, resumption, 0-RTT and ALPN
+/// adjusted for the attempt. Set `enable_secret_extraction` on that
+/// configuration before resolution to allow the kernel handoff.
 pub fn prepare_client_from_attempt(
     attempt: &PreparedAttempt,
 ) -> Result<ClientConnection, browntls_core::Error> {

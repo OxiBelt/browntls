@@ -39,9 +39,12 @@ impl TlsConnector {
     /// Connects using a DNS service binding attempt that has already been
     /// prepared and validated by the caller.
     ///
-    /// The attempt's identity and ECH configuration are used as prepared;
-    /// the normal Tokio handshake, early-data policy, and cancellation
-    /// behavior are retained.
+    /// The TLS configuration is the attempt's own: the `ClientConfig` given
+    /// to the `Resolution`, with the ECH mode, resumption, 0-RTT and ALPN
+    /// adjusted for the attempt. This connector's `ClientConfig` is not
+    /// consulted. The attempt's identity is used as prepared; this
+    /// connector's early-data, rejected-early-data and revocation settings
+    /// and the normal Tokio handshake and cancellation behavior apply.
     pub fn connect_prepared<IO>(&self, attempt: &PreparedAttempt, stream: IO) -> Connect<IO>
     where
         IO: AsyncRead + AsyncWrite + Unpin,

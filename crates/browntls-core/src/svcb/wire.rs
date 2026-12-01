@@ -302,4 +302,89 @@ mod tests {
             Ok(Record::Alias(_))
         ));
     }
+
+    /// A ServiceMode record for the owner with one parameter.
+    fn single(key: u16, value: &[u8]) -> Vec<u8> {
+        let mut rdata = alloc::vec![0, 1, 0];
+        rdata.extend(key.to_be_bytes());
+        rdata.extend(u16::try_from(value.len()).unwrap().to_be_bytes());
+        rdata.extend_from_slice(value);
+        rdata
+    }
+
+    #[test]
+    fn rejects_malformed_known_values() {
+        let cases: &[(u16, &[u8])] = &[
+            // mandatory: key 0, unsorted, duplicated, empty, odd length
+            (0, b"\0\0\0\x01"),
+            (0, b"\0\x03\0\x01"),
+            (0, b"\0\x01\0\x01"),
+            (0, b""),
+            (0, b"\0\x01\0"),
+            (0, b"\xff\xff"),
+            // alpn: empty ID, truncated ID, empty value
+            (1, b"\x02h2\0"),
+            (1, b"\x03h2"),
+            (1, b""),
+            // no-default-alpn with a value
+            (2, b"\0"),
+            // port of 1 and 3 bytes
+            (3, b"\x01"),
+            (3, b"\x01\xbb\0"),
+            // address hints of 0, 5 and 15 bytes
+            (4, b""),
+            (4, &[192, 0, 2, 1, 0]),
+            (6, b""),
+            (6, &[0; 5]),
+            (6, &[0; 15]),
+            // not an ECHConfigList
+            (5, b""),
+            (5, b"\0\x04\xfe\x0d\0"),
+        ];
+        for &(key, value) in cases {
+            assert_eq!(
+                Record::from_rdata(&single(key, value)),
+                Err(WireError::Value(key)),
+                "key {key} value {value:02x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_reserved_key_and_compressed_target() {
+        assert_eq!(
+            Record::from_rdata(&single(u16::MAX, b"")),
+            Err(WireError::Key)
+        );
+        // A compression pointer to offset 12 instead of a TargetName.
+        assert_eq!(Record::from_rdata(b"\0\x01\xc0\x0c"), Err(WireError::Name));
+        assert_eq!(
+            Record::from_rdata(b"\0\x01\x01a\xc0\x0c"),
+            Err(WireError::Name)
+        );
+    }
+
+    #[test]
+    fn accepts_unknown_ech_version_and_unknown_keys() {
+        // RFC 9849 §4: clients skip configurations of unknown versions, so
+        // the list stays well formed.
+        let list = b"\0\x08\xfe\x0e\0\x04abcd";
+        assert_eq!(
+            Record::from_rdata(&single(5, list)),
+            Ok(Record::Service {
+                priority: 1,
+                target: DnsWireName(&[0]),
+                params: alloc::vec![SvcParam::Ech(list)],
+            })
+        );
+        let unknown = single(7, b"\x01");
+        let Ok(Record::Service { params, .. }) = Record::from_rdata(&unknown) else {
+            panic!("expected ServiceMode");
+        };
+        assert_eq!(params, [SvcParam::Unknown(7, b"\x01")]);
+        assert!(matches!(
+            Record::from_rdata(&single(0, b"\0\x07")),
+            Ok(Record::Service { .. })
+        ));
+    }
 }

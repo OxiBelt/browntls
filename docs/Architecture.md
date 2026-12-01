@@ -3248,11 +3248,35 @@ against each resolved address before dialing.
 Use `PreparedAttempt` with buffered or unbuffered TLS, QUIC-TLS, low-level
 DTLS, the Tokio TLS and DTLS adapters, or the blocking UDP client. On Linux,
 the prepared userspace TLS connection can use the existing kTLS handoff.
-HTTPS supplies the HTTP ALPN mapping. Other SVCB schemes specify their own
-ALPN, transport and mandatory-key mapping. Address hints are opt-in and
+Each attempt carries its own `ClientConfig`: a copy of the configuration
+given to `Resolution`, of which only the ECH mode, session resumption, 0-RTT
+and the ALPN list differ. The adapters' `connect_prepared` and
+`new_prepared` methods and `browntls_ktls::ech::prepare_client_from_attempt`
+use that configuration, never the connector's own (versions, verifier,
+provider, client certificates and key log all come from the `Resolution`).
+The Tokio connectors still apply their own early-data write,
+rejected-early-data and revocation fetcher settings, and the DTLS clients
+their `Settings`.
+
+HTTPS supplies the HTTP ALPN mapping. An HTTPS client without configured
+ALPN is taken to speak HTTP/1.1 over TLS without sending ALPN: it uses a
+ServiceMode record whose ALPN set (RFC 9460 §7.1.2, which includes
+`http/1.1` unless `no-default-alpn` is present) contains `http/1.1`, and
+falls back over TLS. A client whose ALPN list holds IDs that map to TLS
+(`h2`, say) falls back over TLS offering them; one whose list holds none
+(only `h3`) has no authority fallback. Other SVCB schemes specify their own
+ALPN, transport and mandatory-key mapping. At most keys 0 to 6 are
+understood (the address hints only with `use_address_hints`, `ech` only with
+DNS ECH): a record that lists another key in `mandatory` is skipped, and
+the values of unknown keys reach no plan. Address hints are opt-in and
 subordinate to A/AAAA answers. The application also owns DNS expiry and
 connection scheduling. It should request fresh discovery before retrying
 with expired answers.
+
+`Policy::new` fails closed: it is SVCB-reliant and returns no fallback
+attempts. RFC 9460 §3 requires HTTPS clients to be SVCB-optional, and §3.1
+requires fallback after the alias hop limit (loops are treated alike), so a
+conforming HTTPS caller sets `Policy::allow_fallback`.
 
 A prepared discovered connection disables session resumption and 0-RTT.
 Optional authority fallback retains the caller's session policy. DNS ECH

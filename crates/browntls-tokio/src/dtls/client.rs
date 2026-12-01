@@ -72,9 +72,12 @@ pub struct UdpClient {
 
 impl UdpClient {
     /// Creates a DTLS client from a prepared and validated service binding
-    /// attempt without doing I/O. The supplied settings remain authoritative
-    /// for this DTLS endpoint. Use [`Self::complete_handshake`] to drive the
-    /// handshake; cancellation preserves the client state.
+    /// attempt without doing I/O. The TLS configuration is the attempt's
+    /// own: the `ClientConfig` given to the `Resolution`, with the ECH mode,
+    /// resumption, 0-RTT and ALPN adjusted for the attempt. The supplied
+    /// settings remain authoritative for this DTLS endpoint. Use
+    /// [`Self::complete_handshake`] to drive the handshake; cancellation
+    /// preserves the client state.
     pub fn new_prepared(
         attempt: &PreparedAttempt,
         socket: UdpSocket,

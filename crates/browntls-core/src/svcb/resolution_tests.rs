@@ -198,3 +198,92 @@ fn dns_ech_override_and_no_downgrade() {
         Err(ResolutionError::EchRequired)
     ));
 }
+
+#[test]
+#[ignore = "requires the isolated BIND fixture output"]
+fn external_bind_rrsets() {
+    let path = std::env::var("BROWNTLS_SVCB_DNS_TSV").unwrap();
+    let text = std::fs::read_to_string(path).unwrap();
+    let mut alias = Vec::new();
+    let mut https = Vec::new();
+    let mut dtls = Vec::new();
+    for line in text.lines() {
+        let columns: Vec<_> = line.split('\t').collect();
+        match columns.as_slice() {
+            ["alias.example.test.", "alias.example.test.", "HTTPS", wire] => {
+                alias.push(hex::decode(wire).unwrap());
+            }
+            [
+                "service.example.test.",
+                "service.example.test.",
+                "HTTPS",
+                wire,
+            ] => {
+                https.push(hex::decode(wire).unwrap());
+            }
+            [
+                "_dtls._udp.example.test.",
+                "_dtls._udp.example.test.",
+                "SVCB",
+                wire,
+            ] => {
+                dtls.push(hex::decode(wire).unwrap());
+            }
+            _ => panic!("unexpected BIND fixture row"),
+        }
+    }
+    assert_eq!((alias.len(), https.len(), dtls.len()), (1, 2, 1));
+
+    let mut resolution = Resolution::https(
+        config().into(),
+        DnsName::try_from("alias.example.test").unwrap(),
+        443,
+        None,
+        Policy::new(&|_, _, _| true),
+    )
+    .unwrap();
+    assert!(matches!(
+        advance(&mut resolution, "alias.example.test.", &[&alias[0]]).unwrap(),
+        Progress::LookupAlias
+    ));
+    let connection = plan(
+        advance(
+            &mut resolution,
+            "service.example.test.",
+            &[&https[0], &https[1]],
+        )
+        .unwrap(),
+    );
+    let ports: Vec<_> = connection
+        .alternatives
+        .iter()
+        .map(|a| a.endpoint().port)
+        .collect();
+    assert_eq!(ports, [8443, 8443, 9443, 9443]);
+
+    let query_wire = text_name("_dtls._udp.example.test").unwrap();
+    let mut client = config();
+    client.alpn_protocols = alloc::vec![b"dtls".to_vec()];
+    let mut resolution = Resolution::svcb(
+        client.into(),
+        DnsName::try_from("example.test").unwrap(),
+        5683,
+        None,
+        DnsWireName::from_wire(&query_wire).unwrap(),
+        Scheme {
+            protocols: &[Alpn {
+                id: b"dtls",
+                transport: Transport::Dtls,
+            }],
+            defaults: &[],
+            mandatory_keys: &[3],
+        },
+        Policy::new(&|_, _, _| true),
+    )
+    .unwrap();
+    let connection =
+        plan(advance(&mut resolution, "_dtls._udp.example.test.", &[&dtls[0]]).unwrap());
+    let endpoint = connection.alternatives[0].endpoint();
+    assert_eq!(endpoint.transport, Transport::Dtls);
+    assert_eq!(endpoint.port, 5684);
+}

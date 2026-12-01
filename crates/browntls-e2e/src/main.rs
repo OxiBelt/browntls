@@ -116,6 +116,7 @@ mod ech_options;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
 mod output;
+mod svcb_client;
 mod tls_client;
 mod unbuffered_io;
 
@@ -222,6 +223,7 @@ fn main() {
         Some((cmd, rest)) if cmd == "dtls-client" => {
             Options::parse(rest, cmd).and_then(|o| dtls::client(&o))
         }
+        Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
@@ -237,7 +239,7 @@ fn main() {
         }
         _ => Err(concat!(
             "usage: browntls-e2e info | ech-keygen | server | client-facing | client",
-            " | dtls-server | dtls-client | early-data-server | early-data-client [OPTIONS]"
+            " | dtls-server | dtls-client | svcb-client | early-data-server | early-data-client [OPTIONS]"
         )
         .into()),
     };

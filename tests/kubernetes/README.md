@@ -188,3 +188,20 @@ checked for the exact application request and reply without printing session
 secrets. The harness creates isolated namespaces and run-owned copies of both
 peer images and removes those resources after each run. The caller manages the
 minikube profile and the two supplied source image tags.
+
+## HTTPS/SVCB prepared clients
+
+The caller-fed service binding test creates TCP and UDP Services in an
+isolated namespace on an existing running minikube profile.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:svcb-amd64
+python3 -B tests/kubernetes/svcb.py --image browntls-e2e:svcb-amd64 \
+  --profile PROFILE
+```
+
+The Tokio client accepts complete fixture RDATA and resolves the selected
+Service target through cluster DNS. TLS and DTLS each exchange application
+data with a certificate for the original origin. A separate fixture for
+each transport requires certificate-name rejection when the application
+supplies the wrong origin. Only the server mounts the private key.

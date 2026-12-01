@@ -174,14 +174,20 @@ jobs:
       # build no peer image at all.
       - name: Peer image cache key
         id: peer-key
-        run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"
+        run: |
+          # The checked-out Git tree identifies the peer build context.
+          peer_tree="$(git rev-parse --verify HEAD:tests/e2e/peer)"
+          {
+            printf 'tree=%s\n' "${peer_tree}"
+            printf 'week=%s\n' "$(date -u +%G-W%V)"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Restore peer image
         id: peer-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browntls-e2e-peer.tar
-          key: browntls-e2e-peer-${{ matrix.peer_image }}-${{ matrix.runner }}-${{ hashFiles('tests/e2e/peer/**') }}-${{ steps.peer-key.outputs.week }}
+          key: browntls-e2e-peer-${{ matrix.peer_image }}-${{ matrix.runner }}-${{ steps.peer-key.outputs.tree }}-${{ steps.peer-key.outputs.week }}
 
       - name: Load peer image
         if: steps.peer-cache.outputs.cache-hit == 'true'

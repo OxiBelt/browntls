@@ -9,6 +9,7 @@ use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Instant;
 
+use crate::svcb::PreparedAttempt;
 use browntls_pki::ServerName;
 
 use super::connection::{ClientConnection, ConnectionCommon};
@@ -96,6 +97,20 @@ pub struct UdpClient {
 }
 
 impl UdpClient {
+    /// Connects over a connected UDP socket using a prepared and validated
+    /// service binding attempt. `settings` controls the DTLS endpoint policy.
+    /// The socket is put in blocking mode, as with the other `connect`
+    /// constructors.
+    pub fn connect_prepared(
+        attempt: &PreparedAttempt,
+        socket: UdpSocket,
+        settings: super::Settings,
+    ) -> io::Result<Self> {
+        socket.set_nonblocking(false)?;
+        let conn = attempt.dtls_connection(settings).map_err(io_error)?;
+        Self::connect_prepared_connection(conn, socket)
+    }
+
     /// Connects to `name` over `socket`, which must be connected (with
     /// [`UdpSocket::connect`]) to the server's address, and completes the
     /// handshake.
@@ -138,7 +153,7 @@ impl UdpClient {
     ) -> io::Result<Self> {
         socket.set_nonblocking(false)?;
         let conn = ClientConnection::new_with_settings(config, name, settings).map_err(io_error)?;
-        Self::connect_prepared(conn, socket)
+        Self::connect_prepared_connection(conn, socket)
     }
 
     /// Completes a blocking DTLS handshake for the explicit identity.
@@ -165,10 +180,10 @@ impl UdpClient {
         socket.set_nonblocking(false)?;
         let conn = ClientConnection::new_with_identity_and_settings(config, identity, settings)
             .map_err(io_error)?;
-        Self::connect_prepared(conn, socket)
+        Self::connect_prepared_connection(conn, socket)
     }
 
-    fn connect_prepared(conn: ClientConnection, socket: UdpSocket) -> io::Result<Self> {
+    fn connect_prepared_connection(conn: ClientConnection, socket: UdpSocket) -> io::Result<Self> {
         let mut client = Self::from_connection(conn, socket);
         client.complete_handshake()?;
         Ok(client)

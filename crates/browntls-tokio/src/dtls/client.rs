@@ -14,6 +14,7 @@ use browntls_core::dtls::{
     ClientConnection, Settings, UdpPathValidation, Versions, rrc::Selection,
 };
 use browntls_core::pki_types::ServerName;
+use browntls_core::svcb::PreparedAttempt;
 use browntls_core::{ClientConfig, ClientServerIdentity, Error};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
@@ -70,6 +71,18 @@ pub struct UdpClient {
 }
 
 impl UdpClient {
+    /// Creates a DTLS client from a prepared and validated service binding
+    /// attempt without doing I/O. The supplied settings remain authoritative
+    /// for this DTLS endpoint. Use [`Self::complete_handshake`] to drive the
+    /// handshake; cancellation preserves the client state.
+    pub fn new_prepared(
+        attempt: &PreparedAttempt,
+        socket: UdpSocket,
+        settings: Settings,
+    ) -> io::Result<Self> {
+        Self::from_connection(attempt.dtls_connection(settings).map_err(io_error)?, socket)
+    }
+
     /// Creates a client without doing I/O. `socket` must already be
     /// connected to its server. Use [`Self::complete_handshake`] to drive
     /// a handshake that can be cancelled and resumed on this object.

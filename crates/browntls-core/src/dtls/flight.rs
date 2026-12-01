@@ -22,6 +22,9 @@ use crate::error::Error;
 use crate::log::trace;
 use crate::msgs::enums::AlertLevel;
 
+#[cfg(test)]
+mod output_limit_tests;
+
 /// The first retransmission timeout (RFC 9147 §5.8.2).
 pub(super) const INITIAL_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -34,6 +37,9 @@ const MAX_RETRANSMISSIONS: u32 = 9;
 
 /// How many sent records are remembered for matching acknowledgements.
 const MAX_SENT_RECORDS: usize = 256;
+
+/// Bound message metadata even when handshake bodies are empty or tiny.
+const MAX_RETAINED_HANDSHAKE_MESSAGES: usize = 64;
 
 /// A handshake message of ours awaiting acknowledgement.
 struct OutMessage {
@@ -65,6 +71,7 @@ struct SentRecord {
 pub(super) struct Outgoing {
     next_send_seq: u16,
     messages: Vec<OutMessage>,
+    retained_body_bytes: usize,
     sent: VecDeque<SentRecord>,
     initial_timeout: Duration,
     timeout: Duration,
@@ -92,6 +99,7 @@ impl Outgoing {
         Self {
             next_send_seq: 0,
             messages: Vec::new(),
+            retained_body_bytes: 0,
             sent: VecDeque::new(),
             initial_timeout,
             timeout: initial_timeout,
@@ -145,8 +153,22 @@ impl Outgoing {
     pub(super) fn abandon(&mut self) {
         self.abandoned = true;
         self.messages.clear();
+        self.retained_body_bytes = 0;
         self.sent.clear();
         self.deadline = None;
+    }
+
+    fn can_retain(&self, body_len: usize, max_bytes: usize) -> bool {
+        self.messages.len() < MAX_RETAINED_HANDSHAKE_MESSAGES
+            && self
+                .retained_body_bytes
+                .checked_add(body_len)
+                .is_some_and(|total| total <= max_bytes)
+    }
+
+    fn retain_messages(&mut self, keep: impl FnMut(&OutMessage) -> bool) {
+        self.messages.retain(keep);
+        self.retained_body_bytes = self.messages.iter().map(|m| m.body.len()).sum();
     }
 
     /// The peer sent the next message of the main handshake, so it has
@@ -154,7 +176,7 @@ impl Outgoing {
     pub(super) fn flight_acknowledged_implicitly(&mut self) {
         self.flight_closed = true;
         let before = self.messages.len();
-        self.messages.retain(|m| m.post_handshake);
+        self.retain_messages(|m| m.post_handshake);
         if self.messages.len() != before {
             self.progress();
         }
@@ -164,8 +186,7 @@ impl Outgoing {
     /// peer's answer acknowledged implicitly (RFC 9147 §7.1).
     pub(super) fn acknowledged_implicitly(&mut self, typ: HandshakeType) {
         let before = self.messages.len();
-        self.messages
-            .retain(|m| !(m.post_handshake && m.typ == u8::from(typ)));
+        self.retain_messages(|m| !(m.post_handshake && m.typ == u8::from(typ)));
         if self.messages.len() != before {
             self.progress();
         }
@@ -211,9 +232,6 @@ impl Dtls {
     /// Queues a handshake message (in its TLS encoding: type, 24-bit
     /// length, body) under the current sending epoch.
     pub(crate) fn queue_handshake(&mut self, encoded: &[u8]) {
-        if encoded.first() == Some(&u8::from(HandshakeType::ClientHello)) {
-            self.client_hello = encoded.to_vec();
-        }
         let out = &mut self.out;
         let Some((&typ, rest)) = encoded.split_first() else {
             return;
@@ -238,7 +256,16 @@ impl Dtls {
             self.broken = true;
             return;
         };
+        if !out.can_retain(body.len(), self.settings.max_retained_handshake_bytes) {
+            self.output_limit_exceeded = true;
+            out.abandon();
+            return;
+        }
+        if typ == u8::from(HandshakeType::ClientHello) {
+            self.client_hello = encoded.to_vec();
+        }
         out.next_send_seq = next;
+        out.retained_body_bytes += body.len();
         trace!(
             "DTLS queued message {} type {} at epoch {}",
             message_seq, typ, epoch
@@ -257,6 +284,18 @@ impl Dtls {
 
     #[cfg(feature = "tls12")]
     pub(crate) fn queue_v12_ccs(&mut self) {
+        if self.out.stopped() {
+            return;
+        }
+        if !self
+            .out
+            .can_retain(1, self.settings.max_retained_handshake_bytes)
+        {
+            self.output_limit_exceeded = true;
+            self.out.abandon();
+            return;
+        }
+        self.out.retained_body_bytes += 1;
         self.out.messages.push(OutMessage {
             message_seq: u16::MAX,
             epoch: 0,
@@ -276,6 +315,9 @@ impl Dtls {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<bool, Error> {
+        if self.output_limit_exceeded {
+            return Err(Error::DtlsHandshakeOutputLimitExceeded);
+        }
         if self.broken {
             return Err(Error::EncryptError);
         }
@@ -350,7 +392,7 @@ impl Dtls {
     /// close_notify after it.
     fn close_sent(&mut self) {
         if self.holds_last_flight() && !self.out.sending_last {
-            self.out.messages.retain(|m| !m.post_handshake);
+            self.out.retain_messages(|m| !m.post_handshake);
             self.out.closing = true;
         } else {
             self.abandon_flights();
@@ -555,7 +597,7 @@ impl Dtls {
             return;
         };
         trace!("DTLS acknowledged up to {:?}", newest);
-        self.out.messages.retain(|m| !m.unacked.is_empty());
+        self.out.retain_messages(|m| !m.unacked.is_empty());
         // RFC 9147 §7.2: schedule earlier unacknowledged fragments once.
         // Keep the original record number in the bounded history: its own
         // ACK can still arrive and cancel the retry.

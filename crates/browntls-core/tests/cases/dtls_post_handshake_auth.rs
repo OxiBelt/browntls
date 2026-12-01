@@ -251,6 +251,63 @@ fn dtls_post_handshake_auth_needs_an_offer_and_a_completed_handshake() {
     assert!(pair.server.request_client_auth().is_err());
 }
 
+#[test]
+fn dtls_pha_fails_when_unacknowledged_answers_fill_the_output_budget() {
+    let (mut pair, sim, _) = pha_pair(KeyType::EcdsaP256);
+    let now = sim.now;
+    pair.client.set_buffer_limit(Some(1024));
+    let mut answered = 0;
+    loop {
+        pair.server.request_client_auth().unwrap();
+        let requests = server_datagrams(&mut pair.server, now);
+        assert!(!requests.is_empty());
+        let mut failed = false;
+        for mut request in requests {
+            match pair.client.read_datagram(&mut request, now) {
+                Ok(_) => {}
+                Err(Error::DtlsHandshakeOutputLimitExceeded) => failed = true,
+                Err(err) => panic!("unexpected client error: {err}"),
+            }
+        }
+        if failed {
+            break;
+        }
+        for mut answer in client_datagrams(&mut pair.client, now) {
+            pair.server.read_datagram(&mut answer, now).unwrap();
+        }
+        // The server may send an ACK, but the client never receives it.
+        let _withheld_acks = server_datagrams(&mut pair.server, now);
+        let mut data = Vec::new();
+        pair.server.send(b"x", &mut data).unwrap();
+        pair.client.read_datagram(&mut data, now).unwrap();
+        answered += 1;
+        assert!(answered <= 64, "the output budget did not stop responses");
+        assert_eq!(pair.client.post_handshake_auth_responses(), answered);
+    }
+    assert_eq!(answered, 21, "three retained messages per response");
+    assert_eq!(pair.client.post_handshake_auth_responses(), answered);
+    assert_eq!(pair.client.next_timeout(), None);
+    let mut alerts = client_datagrams(&mut pair.client, now);
+    assert_eq!(alerts.len(), 1, "no partial response may escape");
+    assert_eq!(
+        pair.server
+            .read_datagram(&mut alerts.remove(0), now)
+            .unwrap_err(),
+        Error::AlertReceived(browntls_core::AlertDescription::InternalError)
+    );
+}
+
+#[test]
+fn dtls_pha_reuses_output_budget_after_acknowledgements() {
+    let (mut pair, mut sim, client_chain) = pha_pair(KeyType::EcdsaP256);
+    for _ in 0..70 {
+        pair.server.request_client_auth().unwrap();
+        pair.run(&mut sim, settled).unwrap();
+        pair.exchange(&mut sim, "acknowledged authentication response");
+    }
+    assert_authenticated(&pair, &client_chain, 70);
+}
+
 /// Every datagram the server has to send now.
 fn server_datagrams(server: &mut dtls::ServerConnection, now: Duration) -> Vec<Vec<u8>> {
     let mut datagrams = Vec::new();

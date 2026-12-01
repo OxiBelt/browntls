@@ -539,6 +539,7 @@ impl ExpectTraffic {
             .key_schedule
             .sign_post_handshake_client_finish(transcript.current_hash().as_ref());
         emit_finished_tls13(&mut transcript, &verify_data, cx.common);
+        cx.common.check_dtls_output_limit()?;
         // RFC 9147 §7.1: over DTLS, this answer acknowledges the request.
         if let Some(dtls) = cx.common.dtls.as_deref_mut() {
             dtls.skip_acks_of_answered_requests();

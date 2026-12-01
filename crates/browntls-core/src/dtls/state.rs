@@ -90,6 +90,7 @@ pub(super) struct ReadEpoch {
 pub struct Settings {
     pub(crate) versions: super::Versions,
     pub(crate) mtu: usize,
+    pub(crate) max_retained_handshake_bytes: usize,
     pub(crate) initial_timeout: Duration,
     pub(crate) record_size_limit: Option<u16>,
     pub(crate) peer_address: Vec<u8>,
@@ -104,6 +105,7 @@ impl Default for Settings {
         Self {
             versions: super::Versions::default(),
             mtu: DEFAULT_MTU,
+            max_retained_handshake_bytes: super::output_limit::DEFAULT_RETAINED_HANDSHAKE_BYTES,
             initial_timeout: super::flight::INITIAL_TIMEOUT,
             record_size_limit: None,
             peer_address: Vec::new(),
@@ -194,6 +196,7 @@ pub(crate) struct Dtls {
     /// The record key derivation failed (a suite without DTLS record
     /// protection); the connection cannot continue.
     pub(super) broken: bool,
+    pub(super) output_limit_exceeded: bool,
 }
 
 impl Dtls {
@@ -232,6 +235,7 @@ impl Dtls {
             saw_retransmission: false,
             saw_handshake: false,
             broken: false,
+            output_limit_exceeded: false,
         }
     }
 
@@ -310,6 +314,7 @@ impl Dtls {
     /// The connection failed: nothing more is sent but queued alerts.
     pub(super) fn abandon(&mut self) {
         self.out.abandon();
+        self.output_limit_exceeded = false;
         self.acks.clear();
         self.ack_due = None;
     }

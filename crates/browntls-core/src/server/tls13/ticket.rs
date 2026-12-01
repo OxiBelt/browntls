@@ -60,20 +60,21 @@ pub(super) fn ticket_version(common: &crate::common_state::CommonState) -> Proto
     }
 }
 
-/// Issues one NewSessionTicket.
+/// Issues one NewSessionTicket. Returns `false` when a DTLS connection has
+/// no room left to retain it, and so for further tickets.
 pub(super) fn emit_ticket(
     transcript: &HandshakeHash,
     suite: &'static Tls13CipherSuite,
     cx: &mut ServerContext<'_>,
     key_schedule: &KeyScheduleTraffic,
     config: &ServerConfig,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     // RFC 9846 §4.7.1: a zero lifetime tells the client to discard the
     // ticket at once, so such a ticket is not worth sending.
     let configured_lifetime = tls13_ticket_lifetime(config);
     // RFC 9846 §6.1: nothing follows our close_notify.
     if configured_lifetime == 0 || cx.common.has_sent_close_notify() {
-        return Ok(());
+        return Ok(true);
     }
     let rng = config.provider.secure_random;
     let nonce = crate::rand::random_vec(rng, 32)?;
@@ -100,7 +101,7 @@ pub(super) fn emit_ticket(
         bound_ticket_lifetime_by_delegated_credential(lifetime, now, expiry)
     });
     if lifetime == 0 {
-        return Ok(());
+        return Ok(true);
     }
     let mut value = ServerSessionValue::new(
         cx.data.sni.as_ref(),
@@ -142,19 +143,17 @@ pub(super) fn emit_ticket(
     }
     let plain = value.get_encoding();
 
-    let ticket = if config.ticketer.enabled() {
+    // A stateful session is stored only once its ticket is sure to be sent.
+    let (ticket, stored) = if config.ticketer.enabled() {
         match config.ticketer.encrypt(&plain) {
-            Some(t) => t,
-            None => return Ok(()),
+            Some(t) => (t, None),
+            None => return Ok(true),
         }
     } else if config.session_storage.can_cache() {
         let id = crate::rand::random_vec(rng, 32)?;
-        if !config.session_storage.put(id.clone(), plain) {
-            return Ok(());
-        }
-        id
+        (id.clone(), Some((id, plain)))
     } else {
-        return Ok(());
+        return Ok(true);
     };
 
     let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);
@@ -177,9 +176,23 @@ pub(super) fn emit_ticket(
             HandshakePayload::NewSessionTicketTls13(payload),
         )),
     };
+    // RFC 9147 §7.1: a DTLS ticket is retained until acknowledged. One
+    // that does not fit is not issued, rather than failing the connection.
+    if let (Some(dtls), MessagePayload::Handshake { encoded, .. }) =
+        (cx.common.dtls.as_deref(), &m.payload)
+        && !dtls.has_room_for_ticket(encoded.bytes())
+    {
+        trace!("DTLS: no room to retain another ticket");
+        return Ok(false);
+    }
+    if let Some((id, plain)) = stored
+        && !config.session_storage.put(id, plain)
+    {
+        return Ok(true);
+    }
     trace!("sending new ticket {:?}", m);
     cx.common.send_msg(m, true);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

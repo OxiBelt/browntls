@@ -641,10 +641,22 @@ fn flush<Data: SideData>(
 ) -> io::Result<()> {
     loop {
         out.clear();
-        if !conn.write_datagram(out, now).map_err(io_error)? {
-            return Ok(());
+        match conn.write_datagram(out, now) {
+            Ok(true) => send(out)?,
+            Ok(false) => return Ok(()),
+            Err(err) => {
+                // The connection failed while writing (its output limit,
+                // say) and queued its fatal alert: send that, then report.
+                out.clear();
+                while let Ok(true) = conn.write_datagram(out, now) {
+                    if send(out).is_err() {
+                        break;
+                    }
+                    out.clear();
+                }
+                return Err(io_error(err));
+            }
         }
-        send(out)?;
     }
 }
 

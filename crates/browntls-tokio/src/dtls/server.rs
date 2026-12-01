@@ -857,7 +857,7 @@ impl UdpServer {
                 break;
             }
             self.send_cursor = Some(peer);
-            let Some(entry) = self.peers.get_mut(&peer) else {
+            let Some(mut entry) = self.peers.get_mut(&peer) else {
                 continue;
             };
             self.cids.replace(peer, entry.conn.local_connection_ids());
@@ -886,8 +886,24 @@ impl UdpServer {
             if entry.out.is_empty() {
                 if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
                     entry.out.clear();
+                    // A connection that failed while writing (its output
+                    // limit, say) queued its fatal alert: send it now.
+                    let alert = !entry.retiring
+                        && entry
+                            .conn
+                            .write_datagram(&mut entry.out, now)
+                            .unwrap_or_else(|_| {
+                                entry.out.clear();
+                                false
+                            });
                     self.fail(peer, err);
-                    continue;
+                    if !alert {
+                        continue;
+                    }
+                    let Some(retired) = self.peers.get_mut(&peer) else {
+                        continue;
+                    };
+                    entry = retired;
                 }
                 entry.serviced_timeout = None;
             }

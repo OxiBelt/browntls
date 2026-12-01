@@ -41,6 +41,16 @@ const MAX_SENT_RECORDS: usize = 256;
 /// Bound message metadata even when handshake bodies are empty or tiny.
 const MAX_RETAINED_HANDSHAKE_MESSAGES: usize = 64;
 
+/// Retained messages and body bytes that the session tickets of a
+/// handshake leave free for the messages the peer can make us send before
+/// it acknowledges them: a KeyUpdate, a NewConnectionId.
+const TICKET_RESERVE_MESSAGES: usize = 8;
+const TICKET_RESERVE_BYTES: usize = 8 * 1024;
+
+/// The most DTLS 1.3 session tickets a server sends after a handshake:
+/// each stays retained until acknowledged (RFC 9147 §7.1).
+pub(crate) const MAX_TICKETS: usize = MAX_RETAINED_HANDSHAKE_MESSAGES - TICKET_RESERVE_MESSAGES;
+
 /// A handshake message of ours awaiting acknowledgement.
 struct OutMessage {
     message_seq: u16,
@@ -280,6 +290,21 @@ impl Dtls {
             unacked: alloc::vec![0..span],
             pending: alloc::vec![0..span],
         });
+    }
+
+    /// Whether the session ticket `encoded` (in its TLS encoding) fits the
+    /// retained output with the reserve for later messages left free. A
+    /// ticket that does not is not issued, rather than failing the
+    /// connection.
+    pub(crate) fn has_room_for_ticket(&self, encoded: &[u8]) -> bool {
+        let body_len = encoded.len().saturating_sub(wire::TLS_HANDSHAKE_HEADER_LEN);
+        self.out.messages.len() + TICKET_RESERVE_MESSAGES < MAX_RETAINED_HANDSHAKE_MESSAGES
+            && self
+                .out
+                .retained_body_bytes
+                .saturating_add(body_len)
+                .saturating_add(TICKET_RESERVE_BYTES)
+                <= self.settings.max_retained_handshake_bytes
     }
 
     #[cfg(feature = "tls12")]

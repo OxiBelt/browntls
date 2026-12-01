@@ -15,7 +15,10 @@ impl Settings {
     /// The default is 1 MiB. Values from 128 KiB through 4 MiB are accepted.
     /// At most 64 handshake messages may be retained, independently of this
     /// byte limit. Reaching either limit fails the connection with
-    /// [`Error::DtlsHandshakeOutputLimitExceeded`]. The setting is separate
+    /// [`Error::DtlsHandshakeOutputLimitExceeded`]. A DTLS 1.3 server's
+    /// session tickets stop short of both limits instead: it sends at most
+    /// 56, and none that would leave less than 8 messages or 8 KiB free (see
+    /// [`crate::ServerConfig::send_tls13_tickets`]). The setting is separate
     /// from [`crate::CommonState::set_buffer_limit`] and applies to DTLS 1.2
     /// and DTLS 1.3 clients and servers.
     pub fn with_max_retained_handshake_bytes(mut self, bytes: usize) -> Result<Self, Error> {

@@ -714,6 +714,13 @@ impl CompleteClientHelloHandling {
             send_tickets = 0;
             expected_tickets = expected_tickets.map(|_| 0);
         }
+        // RFC 9147 §7.1: a DTLS server retains each ticket until it is
+        // acknowledged, within a bounded queue.
+        if cx.common.is_dtls() {
+            send_tickets = send_tickets.min(crate::dtls::MAX_TICKETS);
+            expected_tickets = expected_tickets
+                .map(|count| count.min(u8::try_from(crate::dtls::MAX_TICKETS).unwrap_or(u8::MAX)));
+        }
         self.send_tickets = send_tickets;
 
         // RFC 9849 §7.1: a client whose ECH extension did not decrypt gets

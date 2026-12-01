@@ -123,3 +123,55 @@ fn dtls12_ccs_counts_toward_the_same_budget() {
     dtls.out.flight_acknowledged_implicitly();
     assert_eq!(dtls.out.retained_body_bytes, 0);
 }
+
+#[cfg(feature = "tls12")]
+#[test]
+fn dtls12_ccs_at_either_limit_fails_closed() {
+    let settings = Settings::default()
+        .with_max_retained_handshake_bytes(128 * 1024)
+        .unwrap();
+    // A flight that fills the byte budget exactly leaves no room for its
+    // one-byte ChangeCipherSpec.
+    let mut dtls = Dtls::new(Side::Client, settings);
+    dtls.queue_handshake(&encoded(HandshakeType::Certificate, 128 * 1024));
+    assert!(!dtls.output_limit_exceeded);
+    dtls.queue_v12_ccs();
+    assert!(dtls.output_limit_exceeded);
+    assert!(dtls.out.messages.is_empty());
+    assert_eq!(dtls.out.retained_body_bytes, 0);
+
+    let mut dtls = Dtls::new(Side::Client, Settings::default());
+    for _ in 0..MAX_RETAINED_HANDSHAKE_MESSAGES {
+        dtls.queue_handshake(&encoded(HandshakeType::Finished, 0));
+    }
+    dtls.queue_v12_ccs();
+    assert!(dtls.output_limit_exceeded);
+    assert!(dtls.out.messages.is_empty());
+    // Once failed, nothing more is retained.
+    dtls.queue_v12_ccs();
+    assert!(dtls.out.messages.is_empty());
+}
+
+#[test]
+fn tickets_leave_the_reserve_free() {
+    let ticket = encoded(HandshakeType::NewSessionTicket, 100);
+    let mut dtls = Dtls::new(Side::Server, Settings::default());
+    let mut queued = 0;
+    while dtls.has_room_for_ticket(&ticket) {
+        dtls.queue_handshake(&ticket);
+        queued += 1;
+    }
+    assert_eq!(queued, MAX_TICKETS);
+    assert!(!dtls.output_limit_exceeded);
+
+    let settings = Settings::default()
+        .with_max_retained_handshake_bytes(128 * 1024)
+        .unwrap();
+    let ticket = encoded(HandshakeType::NewSessionTicket, 30 * 1024);
+    let mut dtls = Dtls::new(Side::Server, settings);
+    while dtls.has_room_for_ticket(&ticket) {
+        dtls.queue_handshake(&ticket);
+    }
+    assert_eq!(dtls.out.retained_body_bytes, 120 * 1024);
+    assert!(dtls.out.retained_body_bytes + TICKET_RESERVE_BYTES <= 128 * 1024);
+}

@@ -3476,10 +3476,20 @@ record and handshake details describe DTLS 1.3.
   `set_buffer_limit`.
   A new message that exceeds either ceiling fails the connection with
   `DtlsHandshakeOutputLimitExceeded` and a fatal `internal_error` alert
-  where an alert can be sent. Partial ACKs and retransmission keep the
-  full body charged until every fragment is acknowledged or the flight
-  is abandoned. This bounds retained flight output per connection, not
-  total process memory or the number of connections. The keys of a
+  where an alert can be sent; the blocking and Tokio UDP adapters send
+  that alert even when the limit is met while writing. A DTLS 1.3
+  server's session tickets never meet a ceiling: it sends at most 56,
+  and stops before one that would leave less than 8 messages or 8 KiB
+  of the budget free for later messages (`send_tls13_tickets`); the
+  RFC 9149 `ticket_request` count it reports is capped at 56 but not
+  lowered when the byte budget stops tickets earlier. The reserve fits
+  a KeyUpdate and a NewConnectionId, not a post-handshake
+  CertificateRequest larger than 8 KiB, which can still meet the
+  ceiling. Partial
+  ACKs and retransmission keep the full body charged until every
+  fragment is acknowledged or the flight is abandoned. This bounds
+  retained flight output per connection, not total process memory or
+  the number of connections. The keys of a
   KeyUpdate are used only once it is acknowledged (§8), and no second
   KeyUpdate is sent meanwhile. Nothing
   sent after a close_notify is read (RFC 9846 §6.1). A close_notify of

@@ -6,6 +6,7 @@ mod wire;
 
 pub use wire::{DnsWireName, Record, SvcParam, WireError};
 
+mod connect;
 mod resolution;
 
 pub use resolution::{

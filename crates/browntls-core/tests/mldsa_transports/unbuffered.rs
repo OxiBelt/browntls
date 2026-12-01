@@ -2,7 +2,8 @@
 //! caller owns every buffer, so the large Certificate and
 //! CertificateVerify messages decide how much it must hold. Output
 //! buffers start at one byte and grow to the `InsufficientSizeError`
-//! size; input is handed over one record at a time.
+//! size; input is handed over one record at a time. The post-handshake
+//! and refusal cases over the same plumbing are in `unbuffered_auth.rs`.
 
 use std::ops::DerefMut;
 
@@ -17,13 +18,13 @@ use crate::identity::{Setup, server_name};
 use crate::ml_dsa::Set;
 
 /// One side and the caller-side buffers.
-struct Side<C> {
-    conn: C,
+pub(crate) struct Side<C> {
+    pub(crate) conn: C,
     /// Received bytes not yet discarded.
     incoming: Vec<u8>,
     /// Received records not yet handed over.
-    pending: Vec<u8>,
-    outgoing: Vec<u8>,
+    pub(crate) pending: Vec<u8>,
+    pub(crate) outgoing: Vec<u8>,
     /// The output buffer size offered to `encode`, grown on demand.
     out_size: usize,
     /// The largest `encode` output, the largest `encrypt` output, and the
@@ -31,9 +32,9 @@ struct Side<C> {
     largest_encode: usize,
     largest_encrypt: usize,
     largest_held: usize,
-    received: Vec<u8>,
-    to_send: Vec<u8>,
-    error: Option<Error>,
+    pub(crate) received: Vec<u8>,
+    pub(crate) to_send: Vec<u8>,
+    pub(crate) error: Option<Error>,
 }
 
 impl<C, D> Side<C>
@@ -41,7 +42,7 @@ where
     C: DerefMut<Target = UnbufferedConnectionCommon<D>>,
     D: SideData,
 {
-    fn new(conn: C) -> Self {
+    pub(crate) fn new(conn: C) -> Self {
         Self {
             conn,
             incoming: Vec::new(),
@@ -58,7 +59,7 @@ where
     }
 
     /// Processes until the connection needs input.
-    fn run(&mut self) {
+    pub(crate) fn run(&mut self) {
         while self.error.is_none() {
             let status = self.conn.process_tls_records(&mut self.incoming);
             let discard = status.discard;
@@ -114,7 +115,7 @@ where
     }
 
     /// Hands the pending records over one at a time.
-    fn feed(&mut self) {
+    pub(crate) fn feed(&mut self) {
         while self.pending.len() >= 5 && self.error.is_none() {
             let len = 5 + usize::from(u16::from_be_bytes([self.pending[3], self.pending[4]]));
             self.incoming.extend(self.pending.drain(..len));
@@ -126,7 +127,7 @@ where
 }
 
 /// Moves records both ways until neither side has anything to send.
-fn pump<A, B, DA, DB>(client: &mut Side<A>, server: &mut Side<B>)
+pub(crate) fn pump<A, B, DA, DB>(client: &mut Side<A>, server: &mut Side<B>)
 where
     A: DerefMut<Target = UnbufferedConnectionCommon<DA>>,
     B: DerefMut<Target = UnbufferedConnectionCommon<DB>>,
@@ -136,11 +137,13 @@ where
     for _ in 0..32 {
         client.run();
         server.run();
+        // Whether anything moved: after a failure, the failed side keeps
+        // the records it no longer reads.
+        let c = !client.outgoing.is_empty();
         server.pending.append(&mut client.outgoing);
-        let c = !server.pending.is_empty();
         server.feed();
+        let s = !server.outgoing.is_empty();
         client.pending.append(&mut server.outgoing);
-        let s = !client.pending.is_empty();
         client.feed();
         if !c && !s {
             return;

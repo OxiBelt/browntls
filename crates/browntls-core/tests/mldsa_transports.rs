@@ -4,6 +4,10 @@
 //! loss and retransmission of the large flights) and DTLS 1.2 (which never
 //! uses ML-DSA), the unbuffered connection API, and a connection handed to
 //! kernel TLS (`browntls_core::kernel`, through a userspace stand-in).
+//! The unbuffered API also carries post-handshake client authentication
+//! and the refusals of a peer without the opt-in; with the `rustcrypto`
+//! feature, QUIC and the unbuffered API also connect the RustCrypto
+//! provider's opt-in on the server to a native client.
 //!
 //! Every handshake checks the `CertificateVerify` scheme through a
 //! recording verifier. Certificates and keys are derived at run time from
@@ -28,6 +32,9 @@ mod support;
 #[path = "mldsa_transports/identity.rs"]
 mod identity;
 
+#[cfg(feature = "rustcrypto")]
+#[path = "mldsa_transports/cross_provider.rs"]
+mod cross_provider;
 #[path = "mldsa_transports/dtls.rs"]
 mod dtls;
 #[cfg(feature = "tls12")]
@@ -40,3 +47,5 @@ mod quic;
 mod sim;
 #[path = "mldsa_transports/unbuffered.rs"]
 mod unbuffered;
+#[path = "mldsa_transports/unbuffered_auth.rs"]
+mod unbuffered_auth;

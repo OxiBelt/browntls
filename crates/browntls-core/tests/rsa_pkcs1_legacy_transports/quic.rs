@@ -186,3 +186,18 @@ fn quic_resumption_after_legacy_client_authentication() {
     );
     assert!(client.sent[HANDSHAKE] < 100, "{:?}", client.sent);
 }
+
+/// A RustCrypto server with RustCrypto's opt-in table
+/// (`cross_provider.rs`) verifies the native legacy key over QUIC.
+#[cfg(feature = "rustcrypto")]
+#[test]
+fn quic_legacy_key_to_a_rustcrypto_server() {
+    let setup = crate::cross_provider::setup(false);
+    let (client, server) = connect(&setup);
+    setup.assert_schemes();
+    assert_eq!(client.conn.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(
+        server.conn.peer_certificates().unwrap(),
+        rsa_client().cert_chain()
+    );
+}

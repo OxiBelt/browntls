@@ -3,7 +3,8 @@
 //! §4.1.2), in the handshake or after it, to a buffered or unbuffered
 //! server, with the credential's validity, the peers' clocks, the server's
 //! opt-in and schemes, and the way the credential is issued and attached
-//! fuzz-chosen.
+//! fuzz-chosen; or, chosen by the mode byte, a client with an ML-DSA or an
+//! RFC 9963 legacy RSA identity instead (`identity.rs`).
 
 use std::sync::Arc;
 
@@ -32,6 +33,8 @@ use super::{
     tls13_scheme, unix,
 };
 use crate::input::Input;
+
+mod identity;
 
 /// The schemes a fuzzed mask selects from for the server's
 /// CertificateRequest.
@@ -250,7 +253,9 @@ fn exchange(client: &mut Client, server: &mut Server) -> Result<(), Error> {
 /// Client-authentication input: mode flags (bit 0: an unbuffered client,
 /// bit 1: an unbuffered server, bit 2: the server does not ask for
 /// credentials, bit 3: authentication after the handshake, bit 4: a
-/// resumed connection afterwards), the client's clock (offset into the
+/// resumed connection afterwards, bits 5 and 6: the client's identity, 1
+/// an ML-DSA and 2 a legacy RSA one, with the rest of the input as
+/// [`identity::client_auth`] reads it), the client's clock (offset into the
 /// certificate's validity, 32 bits), the server's skew selector and value,
 /// the expiry relative to the client's clock (selector and value), the
 /// credential key, the variant (with its arguments), and the scheme
@@ -266,6 +271,17 @@ pub(super) fn client_auth(input: &mut Input) {
     let opt_in = mode & 4 == 0;
     let after_handshake = mode & 8 != 0;
     let resume = mode & 16 != 0;
+    match (mode >> 5) & 3 {
+        1 => {
+            identity::client_auth(input, identity::Kind::MlDsa, mode);
+            return;
+        }
+        2 => {
+            identity::client_auth(input, identity::Kind::Legacy, mode);
+            return;
+        }
+        _ => {}
+    }
 
     let now = nb + u64::from(input.u32()) % (na - nb);
     let skew: i64 = match input.choose(4) {

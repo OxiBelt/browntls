@@ -24,7 +24,13 @@
 //!   or declined, spontaneous server authenticators, tampered and replayed
 //!   authenticators, and fuzzed request and authenticator bytes;
 //! * RFC 6066 §5 client certificate URLs (`certificate_url`): see
-//!   its module for what it reaches and checks.
+//!   its module for what it reaches and checks;
+//! * TLS 1.3 client authentication, in or after the handshake, with the
+//!   experimental ML-DSA identities (`draft-ietf-tls-mldsa-06`) or an
+//!   RFC 9963 legacy RSA key (`client_auth::identity`), with or without the
+//!   server verifier's opt-in from either provider: the scheme the server
+//!   saw, the peer chain and the status follow a model, and a client facing
+//!   a server without the opt-in always declines.
 //!
 //! Checked properties: decoding matches an independent parser of RFC 9345
 //! §4 and re-encodes byte for byte; issuance succeeds exactly when the

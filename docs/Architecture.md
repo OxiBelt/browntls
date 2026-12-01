@@ -3469,8 +3469,19 @@ record and handshake details describe DTLS 1.3.
   65507 bytes, 1200 by default), reassembled out of order within bounded
   windows, acknowledged per §7 and retransmitted on a timer that starts at
   one second, doubles up to 60 seconds and gives up after nine
-  retransmissions. The keys of a KeyUpdate are used only once it is
-  acknowledged (§8), and no second KeyUpdate is sent meanwhile. Nothing
+  retransmissions. Each connection retains at most 64 outgoing handshake
+  messages and 1 MiB of their bodies by default.
+  `dtls::Settings::with_max_retained_handshake_bytes` accepts 128 KiB
+  through 4 MiB. This limit includes DTLS 1.2 CCS and is independent of
+  `set_buffer_limit`.
+  A new message that exceeds either ceiling fails the connection with
+  `DtlsHandshakeOutputLimitExceeded` and a fatal `internal_error` alert
+  where an alert can be sent. Partial ACKs and retransmission keep the
+  full body charged until every fragment is acknowledged or the flight
+  is abandoned. This bounds retained flight output per connection, not
+  total process memory or the number of connections. The keys of a
+  KeyUpdate are used only once it is acknowledged (§8), and no second
+  KeyUpdate is sent meanwhile. Nothing
   sent after a close_notify is read (RFC 9846 §6.1). A close_notify of
   ours is sent after everything queued before it, and nothing is
   retransmitted after it, except a client's last flight: it is

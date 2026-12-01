@@ -191,6 +191,13 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.core.fail(err)
     }
 
+    fn check_output_limit(&mut self) -> Result<(), Error> {
+        match self.core.common_state.check_dtls_output_limit() {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.fail(err)),
+        }
+    }
+
     /// Hands the peer's complete handshake messages, in order, to the
     /// state machine.
     fn deliver_handshake(
@@ -275,6 +282,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 Ok(next) => next,
                 Err(err) => return Err(self.fail(err)),
             };
+            self.check_output_limit()?;
         }
     }
 
@@ -292,6 +300,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         {
             self.core.maybe_send_key_update()?;
         }
+        self.check_output_limit()?;
         let handshaking = self.core.common_state.is_handshaking();
         self.dtls_mut().end_input(handshaking, now);
         Ok(())
@@ -302,6 +311,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ///
     /// This works after the connection failed too, to send its alert.
     pub fn write_datagram(&mut self, out: &mut Vec<u8>, now: Duration) -> Result<bool, Error> {
+        self.check_output_limit()?;
+        let start = out.len();
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
@@ -312,6 +323,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 || self.core.common_state.refresh_traffic_keys_pending)
         {
             self.core.maybe_send_key_update()?;
+        }
+        if let Err(err) = self.check_output_limit() {
+            out.truncate(start);
+            return Err(err);
         }
         result
     }
@@ -389,7 +404,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         usage: ConnectionIdUsage,
     ) -> Result<usize, Error> {
         self.check_cid_rotation_ready()?;
-        self.dtls_mut().issue_cids(count, usage)
+        let issued = self.dtls_mut().issue_cids(count, usage)?;
+        self.check_output_limit()?;
+        Ok(issued)
     }
 
     /// Requests at most [`super::MAX_CONNECTION_IDS`] peer IDs. A new
@@ -397,7 +414,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// response, which may contain fewer IDs, including none.
     pub fn request_connection_ids(&mut self, count: u8) -> Result<(), Error> {
         self.check_cid_rotation_ready()?;
-        self.dtls_mut().request_cids(count)
+        self.dtls_mut().request_cids(count)?;
+        self.check_output_limit()
     }
 
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
@@ -479,7 +497,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
             self.core.common_state.refresh_traffic_keys_pending = true;
             return Ok(());
         }
-        self.core.refresh_traffic_keys()
+        self.core.refresh_traffic_keys()?;
+        self.check_output_limit()
     }
 
     /// Supplies the result of the current OCSP query and continues the
@@ -592,9 +611,11 @@ impl ClientConnection {
         let mut dtls = Dtls::new(Side::Client, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
         let core = ConnectionCore::for_dtls_client(config, name, identity, dtls)?;
-        Ok(Self {
+        let mut connection = Self {
             inner: ConnectionCommon::new(core),
-        })
+        };
+        connection.inner.check_output_limit()?;
+        Ok(connection)
     }
 
     /// How many TLS 1.3 tickets the server has sent so far.
@@ -683,9 +704,11 @@ impl ServerConnection {
         let mut dtls = Dtls::new(Side::Server, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
         let core = ConnectionCore::for_dtls_server(config, dtls)?;
-        Ok(Self {
+        let mut connection = Self {
             inner: ConnectionCommon::new(core),
-        })
+        };
+        connection.inner.check_output_limit()?;
+        Ok(connection)
     }
 
     /// Like [`Self::new`], but without the cookie exchange: for paths
@@ -796,7 +819,8 @@ impl ServerConnection {
     /// data under the keys of a client KeyUpdate read meanwhile is lost.
     /// Resolve such lookups promptly, or fail the connection.
     pub fn request_client_auth(&mut self) -> Result<(), Error> {
-        self.inner.core.request_client_auth()
+        self.inner.core.request_client_auth()?;
+        self.inner.check_output_limit()
     }
 
     /// The state of the most recent [`Self::request_client_auth`], or

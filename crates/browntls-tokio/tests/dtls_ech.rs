@@ -366,13 +366,27 @@ async fn rejected_and_grease_ech_offers_stay_stateless() {
         let mut server = server(server_config(&pki, &keys)).await;
 
         // A stale configuration: nothing kept for the first ClientHello.
-        let stale = ech_keys(35);
+        // Its public name is the one the server's certificate holds, so
+        // that the client authenticates the rejection.
+        let key = EchServerKey::generate(35, "localhost", 32, ALL_SUPPORTED_SUITES).unwrap();
+        let stale = EchServerConfig::new(vec![key]).unwrap();
         let (mut client, socket) = peer_pair(&pki, &stale, &server).await;
         exchange(&mut server, &mut client, &socket).await.unwrap();
         assert_eq!(counts(&server), (0, 0));
-        // The server's flight, which the client rejects in the end.
-        let _ = exchange(&mut server, &mut client, &socket).await;
+        // The server's flight, which the client rejects in the end with
+        // the server's current configurations to retry with.
+        let mut read = exchange(&mut server, &mut client, &socket).await;
         assert_eq!(counts(&server), (1, 0));
+        while read.is_ok() {
+            read = alongside(&mut server, client_reads(&mut client, &socket)).await;
+        }
+        match read {
+            Err(Error::RejectedEch(rejected)) => {
+                assert_eq!(rejected.retry_configs(), Some(keys.ech_config_list()));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(client.ech_status(), EchStatus::Rejected);
         assert!(server.remove(socket.local_addr().unwrap()).is_some());
 
         // GREASE: stateless too, then a complete handshake.

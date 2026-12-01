@@ -74,7 +74,10 @@ pub enum Accepted {
     /// which holds the HPKE context the second ClientHello needs (RFC 9849
     /// §7.1) and checks its cookie. Give it this address's next datagrams.
     /// The address is not verified yet: keep few of these, apart from
-    /// verified connections, and drop them soon.
+    /// verified connections, and drop them soon. With a key log, each
+    /// accepted first ClientHello handed to `accept`, a retransmitted or
+    /// replayed one included, logs its `ECH_SECRET` and `ECH_CONFIG`
+    /// (RFC 9850 §2.3) again.
     EchRetry(Box<ServerConnection>),
 }
 

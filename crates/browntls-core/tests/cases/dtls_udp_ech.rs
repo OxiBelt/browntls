@@ -434,7 +434,13 @@ fn rejected_and_grease_ech_offers_stay_stateless() {
             break err;
         }
     };
-    assert!(matches!(rejected, Error::RejectedEch(_)), "{rejected:?}");
+    // The retry configurations are the server's current ones.
+    match rejected {
+        Error::RejectedEch(rejected) => {
+            assert_eq!(rejected.retry_configs(), Some(setup.keys.ech_config_list()));
+        }
+        other => panic!("{other:?}"),
+    }
     assert_eq!(client.ech_status(), EchStatus::Rejected);
     assert!(server.remove(socket.local_addr().unwrap()).is_some());
 

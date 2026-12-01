@@ -44,6 +44,19 @@ fn pha_server_with(
     settings: dtls::Settings,
     adjust: impl FnOnce(&mut ServerConfig),
 ) -> UdpServer {
+    let mut config = pha_server_config(server, verifier, 2);
+    adjust(&mut config);
+    let mut server = UdpServer::new_with_settings(Arc::new(config), loopback(), settings).unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(20)));
+    server
+}
+
+/// The configuration of [`pha_server`], sending `tickets` tickets.
+fn pha_server_config(
+    server: &Chain,
+    verifier: Arc<dyn ClientCertVerifier>,
+    tickets: usize,
+) -> ServerConfig {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
         .unwrap()
@@ -53,11 +66,8 @@ fn pha_server_with(
     config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
     config.ticketer = prov::Ticketer::new().unwrap();
     config.request_client_auth_after_handshake = true;
-    config.send_tls13_tickets = 2;
-    adjust(&mut config);
-    let mut server = UdpServer::new_with_settings(Arc::new(config), loopback(), settings).unwrap();
-    server.set_read_timeout(Some(Duration::from_secs(20)));
-    server
+    config.send_tls13_tickets = tickets;
+    config
 }
 
 /// Waits for `peer`'s Connected event; the handshake did not
@@ -489,4 +499,86 @@ fn a_live_ocsp_lookup_fails_the_peer_instead_of_waiting() {
     assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err}");
     assert_eq!(client.connection().post_handshake_auth_responses(), 1);
     task.join().unwrap();
+}
+
+/// After the client moves to another address (RFC 9853 return routability
+/// checks with connection IDs) and the server validates the new path, the
+/// server still names the client by the address its cookie exchange
+/// admitted, not by its current one, and the request reaches the client
+/// on the new path.
+#[test]
+fn a_blocking_server_authenticates_a_client_after_it_moved() {
+    let server_chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let config = pha_server_config(
+        &server_chain,
+        PinnedClientVerifier::new(&client_chain, true),
+        2,
+    );
+    let settings = || migration_settings(dtls::Versions::V1_3, 8);
+    let mut server =
+        UdpServer::new_with_settings(Arc::new(config), loopback(), settings()).unwrap();
+    server.set_read_timeout(Some(Duration::from_millis(100)));
+    let remote = server.socket().local_addr().unwrap();
+    let socket = client_socket(remote);
+    let admitted = socket.local_addr().unwrap();
+    let replacement = client_socket(remote);
+    let migrated = replacement.local_addr().unwrap();
+    let expected = client_chain.cert_chain();
+    let serving = thread::spawn(move || {
+        let stop = Instant::now() + Duration::from_secs(20);
+        let mut requested = false;
+        loop {
+            assert!(Instant::now() < stop, "the authentication did not finish");
+            match server.next_event() {
+                Ok(ServerEvent::Connected(peer)) => assert_eq!(peer, admitted),
+                // Input on a path under validation may be dropped.
+                Ok(ServerEvent::Received(peer, data)) => {
+                    assert_eq!((peer, data.as_slice()), (admitted, &b"moved"[..]));
+                }
+                Ok(ServerEvent::ClientAuthCompleted(peer, status)) => {
+                    assert_eq!(peer, admitted);
+                    assert_eq!(status, PostHandshakeAuthStatus::Authenticated);
+                    let conn = server.connection(admitted).unwrap();
+                    assert_eq!(conn.peer_certificates().unwrap(), expected);
+                    assert_eq!(server.peer_addr(admitted), Some(migrated));
+                    server.send_to(b"authenticated", admitted).unwrap();
+                }
+                Ok(ServerEvent::Closed(peer)) => {
+                    assert_eq!(peer, admitted);
+                    return requested;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+                other => panic!("{other:?}"),
+            }
+            if !requested && server.peer_addr(admitted) == Some(migrated) {
+                // The current address is no handle.
+                let err = server.request_client_auth(migrated).unwrap_err();
+                assert_eq!(err.kind(), std::io::ErrorKind::NotConnected);
+                server.request_client_auth(admitted).unwrap();
+                requested = true;
+            }
+        }
+    });
+
+    let conn = dtls::ClientConnection::new_with_settings(
+        pha_client(&server_chain, &client_chain, true),
+        server_name(),
+        settings(),
+    )
+    .unwrap();
+    let mut client = UdpClient::from_connection(conn, socket);
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.complete_handshake().unwrap();
+    assert!(client.connection().return_routability_checks_negotiated());
+    drop(client.replace_socket(replacement).unwrap());
+    // A record from the new address starts the server's path validation;
+    // reading answers its probes, then the request.
+    client.send(b"moved").unwrap();
+    let mut buf = [0; 32];
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"authenticated");
+    assert_eq!(client.connection().post_handshake_auth_responses(), 1);
+    client.close().unwrap();
+    assert!(serving.join().unwrap(), "no request was made");
 }

@@ -80,8 +80,16 @@ impl DnsEch<'_> {
 ///
 /// The destination check runs on every proposed target, port, and transport.
 /// The application must also enforce its IP policy on the address it dials.
+///
+/// [`Policy::new`] fails closed: without `allow_fallback` a plan holds only
+/// discovered alternatives. RFC 9460 §3 requires HTTPS clients to be
+/// "SVCB-optional", and §3.1 requires fallback after the alias hop limit
+/// (loops are treated alike), so a conforming HTTPS client sets
+/// `allow_fallback`.
 pub struct Policy<'a> {
-    /// Allow RFC 9460 fallback when eligible. The default requires discovery.
+    /// Allow RFC 9460 fallback when eligible (SVCB-optional, §3). Off by
+    /// default, which requires discovery (SVCB-reliant). Conforming HTTPS
+    /// clients turn it on.
     pub allow_fallback: bool,
     /// Expose address hints for the application to consider after applying its
     /// IP policy. Prefer available A/AAAA results.
@@ -104,6 +112,9 @@ impl fmt::Debug for Policy<'_> {
 
 impl<'a> Policy<'a> {
     /// Require service discovery and use the supplied destination policy.
+    ///
+    /// The result is SVCB-reliant (`allow_fallback` is false), which RFC 9460
+    /// §3 does not permit for HTTPS: set `allow_fallback` for HTTPS origins.
     pub fn new(allow_destination: &'a dyn Fn(DnsWireName<'_>, u16, Transport) -> bool) -> Self {
         Self {
             allow_fallback: false,
@@ -292,9 +303,10 @@ pub struct Resolution<'a> {
     finished: bool,
 }
 
+const HTTP_1_1: &[u8] = b"http/1.1";
 const HTTPS_PROTOCOLS: &[Alpn<'_>] = &[
     Alpn {
-        id: b"http/1.1",
+        id: HTTP_1_1,
         transport: Transport::Tls,
     },
     Alpn {
@@ -306,7 +318,7 @@ const HTTPS_PROTOCOLS: &[Alpn<'_>] = &[
         transport: Transport::Quic,
     },
 ];
-const HTTPS_DEFAULTS: &[&[u8]] = &[b"http/1.1"];
+const HTTPS_DEFAULTS: &[&[u8]] = &[HTTP_1_1];
 const MAX_RECORDS: usize = 64;
 const MAX_RDATA_BYTES: usize = 65536;
 const MAX_ALIASES: usize = 8;
@@ -315,7 +327,10 @@ impl<'a> Resolution<'a> {
     /// Start HTTPS service binding for a caller-supplied origin.
     ///
     /// The configuration's ALPN list controls the offered HTTP protocols.
-    /// HTTPS applies the standard TCP/QUIC mapping and requires origin SNI.
+    /// An empty list means HTTP/1.1 over TLS without ALPN: such a client
+    /// uses ServiceMode records whose ALPN set includes "http/1.1" and its
+    /// attempts send no ALPN. HTTPS applies the standard TCP/QUIC mapping
+    /// and requires origin SNI.
     pub fn https(
         config: Arc<ClientConfig>,
         origin: DnsName<'static>,
@@ -353,6 +368,12 @@ impl<'a> Resolution<'a> {
     ///
     /// For an HTTPS origin use `Self::https`. The mapping is intersected with
     /// the configuration's ALPN list in the configuration's preference order.
+    ///
+    /// At most keys 0 to 6 are understood: 4 and 6 only with
+    /// `use_address_hints`, 5 only with DNS ECH. A record listing another key
+    /// in `mandatory`, or holding a key of the scheme's `mandatory_keys` that
+    /// is not understood, is skipped. Values of other keys reach no plan
+    /// (`Record::from_rdata` still shows them as `SvcParam::Unknown`).
     #[allow(clippy::too_many_arguments)]
     pub fn svcb(
         config: Arc<ClientConfig>,
@@ -646,12 +667,27 @@ impl<'a> Resolution<'a> {
                 .all(|key| !present(*key) || understood(*key))
     }
 
+    /// The application protocols the client supports, in preference order.
+    ///
+    /// An HTTPS client without configured ALPN speaks HTTP/1.1, the HTTPS
+    /// default ALPN ID (RFC 9460 §9), over TLS and sends no ALPN extension.
+    /// It supports a record whose ALPN set (§7.1.2) contains "http/1.1",
+    /// and its prepared attempts keep offering no ALPN.
+    fn client_protocols(&self) -> Vec<&[u8]> {
+        if self.config.alpn_protocols.is_empty() && self.record_type == RecordType::Https {
+            return alloc::vec![HTTP_1_1];
+        }
+        self.config
+            .alpn_protocols
+            .iter()
+            .map(Vec::as_slice)
+            .collect()
+    }
+
     fn transports(&self, additional: &[&[u8]], no_default: bool) -> Vec<Transport> {
         let mut transports = Vec::new();
-        for id in &self.config.alpn_protocols {
-            if !additional.contains(&id.as_slice())
-                && (no_default || !self.scheme.defaults.contains(&id.as_slice()))
-            {
+        for id in self.client_protocols() {
+            if !additional.contains(&id) && (no_default || !self.scheme.defaults.contains(&id)) {
                 continue;
             }
             for mapping in self
@@ -789,7 +825,20 @@ impl<'a> Resolution<'a> {
         }
         let candidate = |name: DnsWireName<'_>, kind| {
             let mut transports = self.transports(&[], false);
-            if transports.is_empty() && self.record_type == RecordType::Https {
+            // HTTPS authority fallback is TLS over TCP (RFC 9460 §3), also
+            // for a client whose ALPN list has only non-default IDs that
+            // run over TLS, such as "h2", which ALPN negotiates with the
+            // origin. A client with no such ID (only "h3", say) has no
+            // TLS fallback: an attempt without ALPN would mean HTTP/1.1.
+            if transports.is_empty()
+                && self.record_type == RecordType::Https
+                && self.config.alpn_protocols.iter().any(|id| {
+                    self.scheme
+                        .protocols
+                        .iter()
+                        .any(|protocol| protocol.id == id && protocol.transport == Transport::Tls)
+                })
+            {
                 transports.push(Transport::Tls);
             }
             transports
@@ -884,7 +933,7 @@ fn random_index(rng: &dyn SecureRandom, upper: usize) -> Result<usize, Resolutio
     Err(ResolutionError::Random)
 }
 
-#[cfg(all(test, feature = "native", feature = "std"))]
+#[cfg(all(test, feature = "std", any(feature = "native", feature = "rustcrypto")))]
 #[path = "resolution_tests.rs"]
 #[allow(clippy::panic, clippy::unwrap_used)]
 mod tests;

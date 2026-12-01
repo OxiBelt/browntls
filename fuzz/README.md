@@ -83,7 +83,8 @@ DTLS 1.3 also requests and issues IDs and checks immediate rotation. DTLS 1.2
 checks the negotiated AEAD capability and exercises CID record protection via
 the connection. The blocking server constructor is exercised when a loopback
 socket can be bound. These programs use a fixed address and do not model path
-migration or return routability checks.
+migration or return routability checks. They select a valid 128 KiB, 1 MiB or
+4 MiB retained-handshake output budget for both peers.
 
 The `tls_dtls` post-handshake authentication programs (RFC 9147 §5.8.4) pick
 either provider, the cookie exchange, no cookie exchange or the `Acceptor`, and

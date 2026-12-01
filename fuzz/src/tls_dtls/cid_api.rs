@@ -25,8 +25,10 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
     seeds
 }
 
-fn settings(version: dtls::Versions, len: u8) -> dtls::Settings {
+fn settings(version: dtls::Versions, len: u8, budget: usize) -> dtls::Settings {
     dtls::Settings::default()
+        .with_max_retained_handshake_bytes(budget)
+        .unwrap()
         .with_versions(version)
         .with_connection_ids(dtls::ConnectionIdPolicy::new(len, true).unwrap())
 }
@@ -40,6 +42,7 @@ pub(super) fn run(data: &[u8]) {
     let client_len = lengths[input.choose(lengths.len())];
     let server_len = lengths[input.choose(lengths.len())];
     let count = 1 + input.byte() % 3;
+    let budget = [128 * 1024, 1024 * 1024, 4 * 1024 * 1024][usize::from(count - 1)];
     assert!(dtls::ConnectionIdPolicy::new(7, true).is_err());
     assert!(dtls::ConnectionIdPolicy::new(33, true).is_err());
     let version = if v12 {
@@ -63,8 +66,8 @@ pub(super) fn run(data: &[u8]) {
     let (Some(client_config), Some(server_config)) = (configs.client, configs.server) else {
         return;
     };
-    let client_settings = settings(version, client_len);
-    let server_settings = settings(version, server_len);
+    let client_settings = settings(version, client_len, budget);
+    let server_settings = settings(version, server_len, budget);
     let mut client = dtls::ClientConnection::new_with_settings(
         client_config,
         setup::localhost(),

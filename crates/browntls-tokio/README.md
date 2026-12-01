@@ -235,6 +235,13 @@ returns the latest one; a refused certificate ends the session with an error.
 The client answers by itself while a receive runs, so keep one running while
 the server may ask. A verifier that needs a live OCSP lookup fails the peer.
 
+DTLS connections share a per-connection budget for handshake bytes retained
+for retransmission. The default is 1 MiB;
+`Settings::with_max_retained_handshake_bytes` accepts 128 KiB through 4 MiB.
+At most 64 handshake messages are retained regardless of the byte budget.
+Exceeding either limit fails the association with `internal_error`. This is
+separate from `CommonState::set_buffer_limit`, which governs TLS send buffers.
+
 DTLS 1.3 0-RTT (RFC 9147 §5.6) works with tickets. A client whose
 configuration sets `enable_early_data` and that resumes with a ticket allowing
 it calls `send_early_data` after `new` (or another constructor that does no

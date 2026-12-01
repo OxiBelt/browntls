@@ -334,7 +334,8 @@ impl UdpServer {
     /// An unknown or not yet established peer returns `NotConnected`; a
     /// request the connection refuses (the client did not offer
     /// post-handshake authentication, or a request is still unanswered)
-    /// returns `InvalidData` and leaves the association as it was. Once
+    /// returns `InvalidData` and leaves the association as it was. An
+    /// exhausted retained-output budget fails the association. Once
     /// accepted, the request survives cancellation and is sent by the next
     /// operation.
     pub async fn request_client_auth(&mut self, peer: SocketAddr) -> io::Result<()> {
@@ -343,7 +344,13 @@ impl UdpServer {
             .get_mut(&peer)
             .filter(|entry| entry.connected && !entry.retiring)
             .ok_or_else(not_connected)?;
-        entry.conn.request_client_auth().map_err(io_error)?;
+        if let Err(err) = entry.conn.request_client_auth() {
+            if err == Error::DtlsHandshakeOutputLimitExceeded {
+                self.fail(peer, err.clone());
+                let _ = poll_fn(|cx| self.poll_flushed(cx, peer, true)).await;
+            }
+            return Err(io_error(err));
+        }
         entry.client_auth = true;
         poll_fn(|cx| self.poll_flushed(cx, peer, false)).await
     }

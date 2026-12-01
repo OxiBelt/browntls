@@ -500,6 +500,43 @@ impl ClientCertVerifier for PinnedClientVerifier {
     }
 }
 
+/// Pads every ticket of `inner` to `len` bytes: large tickets without a
+/// large session.
+#[derive(Debug)]
+pub struct PaddedTickets {
+    pub inner: Arc<dyn browntls_core::server::ProducesTickets>,
+    pub len: usize,
+}
+
+impl browntls_core::server::ProducesTickets for PaddedTickets {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn lifetime(&self) -> u32 {
+        self.inner.lifetime()
+    }
+
+    fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
+        // Zeros, then the inner ticket, then its length.
+        let mut ticket = self.inner.encrypt(plain)?;
+        let len = u16::try_from(ticket.len()).ok()?;
+        ticket.extend_from_slice(&len.to_be_bytes());
+        let padding = self.len.checked_sub(ticket.len())?;
+        ticket.resize(self.len, 0);
+        ticket.rotate_right(padding);
+        Some(ticket)
+    }
+
+    fn decrypt(&self, cipher: &[u8]) -> Option<Vec<u8>> {
+        let (rest, len) = cipher.split_last_chunk::<2>()?;
+        let start = rest
+            .len()
+            .checked_sub(usize::from(u16::from_be_bytes(*len)))?;
+        self.inner.decrypt(&rest[start..])
+    }
+}
+
 /// Serves `chain`'s key as an RFC 7250 raw public key (server or client side).
 #[derive(Debug)]
 pub struct RawKeyResolver(pub Arc<browntls_core::sign::CertifiedKey>);

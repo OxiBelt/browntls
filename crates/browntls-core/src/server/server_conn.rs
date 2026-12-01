@@ -148,6 +148,12 @@ pub struct ServerConfig {
     pub send_half_rtt_data: bool,
 
     /// How many TLS 1.3 tickets to send after a handshake.
+    ///
+    /// A DTLS 1.3 server retains each ticket until the client acknowledges
+    /// it, so it sends at most 56 and only as many as fit its retained
+    /// handshake output with room left for later messages (see
+    /// [`crate::dtls::Settings::with_max_retained_handshake_bytes`]); larger
+    /// values send fewer tickets rather than failing the connection.
     pub send_tls13_tickets: usize,
 
     /// Whether TLS 1.3 and DTLS 1.3 client authentication is left out of

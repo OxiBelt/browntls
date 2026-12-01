@@ -226,15 +226,49 @@ async fn minimum_retained_output_setting_completes_handshake_and_repeated_pha() 
     .unwrap();
 }
 
+/// Issues opaque 40 kB tickets that never resume.
+#[derive(Debug)]
+struct LargeTickets;
+
+impl browntls_core::server::ProducesTickets for LargeTickets {
+    fn enabled(&self) -> bool {
+        true
+    }
+
+    fn lifetime(&self) -> u32 {
+        3600
+    }
+
+    fn encrypt(&self, _plain: &[u8]) -> Option<Vec<u8>> {
+        Some(vec![0; 40_000])
+    }
+
+    fn decrypt(&self, _cipher: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
+}
+
 #[tokio::test]
 async fn the_event_server_reports_a_retained_output_failure_once() {
     timeout(DEADLINE, async {
         let pki = Pki::new();
         let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
         let address = socket.local_addr().unwrap();
-        let mut config = (*server_config(&pki)).clone();
-        config.send_tls13_tickets = 64;
-        let mut server = UdpServer::new(Arc::new(config), socket).unwrap();
+        // Two 40 kB tickets await their ACK when the server asks for a
+        // certificate with 60 kB of CA hints: 128 KiB cannot retain all
+        // three.
+        let verifier =
+            WebPkiClientVerifier::builder_with_provider(Arc::new(pki.roots()), provider())
+                .add_root_hint_subjects((0..60).map(|i| DistinguishedName::in_sequence(&[i; 1000])))
+                .build()
+                .unwrap();
+        let mut config = (*server_config_with(&pki, verifier)).clone();
+        config.ticketer = Arc::new(LargeTickets);
+        config.send_tls13_tickets = 2;
+        let settings = browntls_core::dtls::Settings::default()
+            .with_max_retained_handshake_bytes(128 * 1024)
+            .unwrap();
+        let mut server = UdpServer::new_with_settings(Arc::new(config), socket, settings).unwrap();
         server.set_read_timeout(Some(DEADLINE));
         let mut client = client(client_config(&pki, &pki, true), address).await;
         let (handshake, event) = tokio::join!(client.complete_handshake(), server.next_event());

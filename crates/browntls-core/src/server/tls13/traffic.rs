@@ -76,7 +76,9 @@ impl State<ServerConnectionData> for ExpectFinished {
         // A ticket would let the client resume its certificate identity
         // without a fresh revocation evaluation.
         for _ in 0..st.send_tickets {
-            emit_ticket(&st.transcript, st.suite, cx, &key_schedule, &st.config)?;
+            if !emit_ticket(&st.transcript, st.suite, cx, &key_schedule, &st.config)? {
+                break;
+            }
         }
 
         cx.common.start_traffic();

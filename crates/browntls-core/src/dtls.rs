@@ -77,6 +77,7 @@ pub use versions::Versions;
 pub use acceptor::{Accepted, Acceptor};
 pub use cid::{AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdUsage, MAX_CONNECTION_IDS};
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
+pub(crate) use flight::MAX_TICKETS;
 pub(crate) use state::Dtls;
 pub use state::Settings;
 #[cfg(feature = "std")]

@@ -828,15 +828,20 @@ impl UdpServer {
             }
         }
         if let Err(err) = result {
-            // Only a connection that cannot seal fails here.
+            // A connection that cannot seal, or one that reached its
+            // output limit while writing, fails here (after sending its
+            // alert); the connection's own error is reported when it has
+            // one.
             debug!("DTLS: connection failed while sending: {err}");
             let reported = entry.connected || entry.early;
             self.remove(peer);
             if reported {
-                self.events.push_back(ServerEvent::Failed(
-                    peer,
-                    Error::General(alloc::format!("{err}")),
-                ));
+                let error = err
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<Error>())
+                    .cloned()
+                    .unwrap_or_else(|| Error::General(alloc::format!("{err}")));
+                self.events.push_back(ServerEvent::Failed(peer, error));
             }
         }
         if scheduled {

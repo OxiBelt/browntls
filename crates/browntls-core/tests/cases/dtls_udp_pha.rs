@@ -33,13 +33,16 @@ fn pha_client(server: &Chain, client: &Chain, offer: bool) -> Arc<ClientConfig> 
 /// A server that authenticates clients with `verifier` after the
 /// handshake.
 fn pha_server(server: &Chain, verifier: Arc<dyn ClientCertVerifier>) -> UdpServer {
-    pha_server_with_tickets(server, verifier, 2)
+    pha_server_with(server, verifier, dtls::Settings::default(), |_| {})
 }
 
-fn pha_server_with_tickets(
+/// Like [`pha_server`], with `settings` and a configuration changed by
+/// `adjust`.
+fn pha_server_with(
     server: &Chain,
     verifier: Arc<dyn ClientCertVerifier>,
-    tickets: usize,
+    settings: dtls::Settings,
+    adjust: impl FnOnce(&mut ServerConfig),
 ) -> UdpServer {
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()
@@ -50,8 +53,9 @@ fn pha_server_with_tickets(
     config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
     config.ticketer = prov::Ticketer::new().unwrap();
     config.request_client_auth_after_handshake = true;
-    config.send_tls13_tickets = tickets;
-    let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
+    config.send_tls13_tickets = 2;
+    adjust(&mut config);
+    let mut server = UdpServer::new_with_settings(Arc::new(config), loopback(), settings).unwrap();
     server.set_read_timeout(Some(Duration::from_secs(20)));
     server
 }
@@ -191,11 +195,21 @@ fn a_blocking_client_authenticates_with_the_minimum_output_budget() {
 fn a_blocking_server_reports_a_retained_output_failure_once() {
     let server_chain = server_chain(KeyType::EcdsaP256);
     let client_chain = client_chain(KeyType::EcdsaP256);
-    let mut server = pha_server_with_tickets(
-        &server_chain,
-        PinnedClientVerifier::new(&client_chain, true),
-        64,
-    );
+    // Two 40 kB tickets await their ACK when the server asks for a
+    // certificate with 60 kB of CA hints: 128 KiB cannot retain all three.
+    let mut verifier = Arc::into_inner(PinnedClientVerifier::new(&client_chain, true)).unwrap();
+    verifier.hints = (0..60)
+        .map(|i| DistinguishedName::in_sequence(&[i; 1000]))
+        .collect();
+    let settings = dtls::Settings::default()
+        .with_max_retained_handshake_bytes(128 * 1024)
+        .unwrap();
+    let mut server = pha_server_with(&server_chain, Arc::new(verifier), settings, |config| {
+        config.ticketer = Arc::new(PaddedTickets {
+            inner: config.ticketer.clone(),
+            len: 40_000,
+        });
+    });
     let addr = server.socket().local_addr().unwrap();
     let task = thread::spawn(move || {
         let peer = connected(&mut server);

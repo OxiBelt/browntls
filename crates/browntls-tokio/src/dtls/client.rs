@@ -411,7 +411,13 @@ impl UdpClient {
             let mut budget = IO_BURST;
             self.poll_flush(cx, wait, &mut budget)
         })
-        .await
+        .await?;
+        // A failure while writing is reported once its alert is sent, to
+        // this and every later operation that flushes.
+        match &self.failure {
+            Some(error) => Err(io_error(error.clone())),
+            None => Ok(()),
+        }
     }
 
     fn poll_flush(
@@ -441,12 +447,20 @@ impl UdpClient {
             }
             if self.out.is_empty() {
                 let now = self.now();
-                if !self
-                    .conn
-                    .write_datagram(&mut self.out, now)
-                    .map_err(io_error)?
-                {
-                    return Poll::Ready(Ok(()));
+                match self.conn.write_datagram(&mut self.out, now) {
+                    Ok(true) => {}
+                    Ok(false) => return Poll::Ready(Ok(())),
+                    Err(error) => {
+                        self.out.clear();
+                        if self.failure.is_some() {
+                            return Poll::Ready(Err(io_error(error)));
+                        }
+                        // The connection failed while writing (its output
+                        // limit, say) and queued its fatal alert: this
+                        // loop sends it, and operations report the error.
+                        self.failure = Some(error);
+                        continue;
+                    }
                 }
             }
             match poll_send_datagram(&mut self.out, |data| self.socket.poll_send(cx, data)) {
@@ -478,6 +492,9 @@ impl UdpClient {
                 return Poll::Ready(Err(io_error(error)));
             }
             ready!(self.poll_flush(cx, wait, &mut budget))?;
+            if self.failure.is_some() {
+                continue;
+            }
             let now = self.now();
             wait.check(now)?;
             if let Some(paths) = &mut self.paths {

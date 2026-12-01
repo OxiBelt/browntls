@@ -12,7 +12,7 @@ use super::*;
 use crate::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use crate::crypto::native::ticketer::AeadTicketProducer;
 use crate::dtls::{ClientConnection, Settings, UdpClient};
-use crate::enums::SignatureScheme;
+use crate::enums::{AlertDescription, HandshakeType, SignatureScheme};
 use crate::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use crate::ticketer::TicketRotator;
 use crate::verify::DigitallySignedStruct;
@@ -215,4 +215,50 @@ fn an_exhausted_allowance_blocks_without_spinning_until_validation() {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     assert!(socket.recv(&mut buf).unwrap() > 0, "sending resumes");
+}
+
+/// The retained-output limit trips while the server writes (as a KeyUpdate
+/// for the confidentiality limit can): the fatal alert still reaches the
+/// client.
+#[test]
+fn an_output_limit_met_while_writing_sends_the_alert() {
+    let (client_config, server_config) = configs();
+    let mut server =
+        UdpServer::new(server_config, UdpSocket::bind("127.0.0.1:0").unwrap()).unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(10)));
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .connect(server.socket().local_addr().unwrap())
+        .unwrap();
+    let client = thread::spawn(move || {
+        let mut client = UdpClient::connect(client_config, localhost(), socket).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10)));
+        client.recv(&mut [0; 16]).unwrap_err()
+    });
+    let peer = match server.next_event().unwrap() {
+        ServerEvent::Connected(peer) => peer,
+        other => panic!("unexpected {other:?}"),
+    };
+    // Fill the retained output behind the connection's checks, as only a
+    // message queued while writing does.
+    let dtls = server.peers.get_mut(&peer).unwrap().conn.inner.dtls_mut();
+    while !dtls.output_limit_exceeded {
+        dtls.queue_handshake(&[u8::from(HandshakeType::Finished), 0, 0, 0]);
+    }
+    server.flush_peer(peer);
+    match server.events.pop_front() {
+        Some(ServerEvent::Failed(address, error)) => {
+            assert_eq!(address, peer);
+            assert_eq!(error, Error::DtlsHandshakeOutputLimitExceeded);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(server.connection(peer).is_none());
+    let err = client.join().unwrap();
+    assert_eq!(
+        err.get_ref()
+            .and_then(|source| source.downcast_ref::<Error>()),
+        Some(&Error::AlertReceived(AlertDescription::InternalError)),
+        "{err}"
+    );
 }

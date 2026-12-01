@@ -155,7 +155,10 @@ fn a_blocking_client_authenticates_with_the_minimum_output_budget() {
         let peer = connected(&mut server);
         for _ in 0..3 {
             server.request_client_auth(peer).unwrap();
-            assert_eq!(outcome(&mut server, peer), PostHandshakeAuthStatus::Authenticated);
+            assert_eq!(
+                outcome(&mut server, peer),
+                PostHandshakeAuthStatus::Authenticated
+            );
             server.send_to(b"authenticated", peer).unwrap();
         }
         assert!(matches!(
@@ -199,7 +202,8 @@ fn a_blocking_server_reports_a_retained_output_failure_once() {
         let err = server.request_client_auth(peer).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
-            err.get_ref().and_then(|source| source.downcast_ref::<Error>()),
+            err.get_ref()
+                .and_then(|source| source.downcast_ref::<Error>()),
             Some(&Error::DtlsHandshakeOutputLimitExceeded)
         );
         match server.next_event().unwrap() {
@@ -226,7 +230,8 @@ fn a_blocking_server_reports_a_retained_output_failure_once() {
     let err = client.recv(&mut [0; 64]).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
     assert_eq!(
-        err.get_ref().and_then(|source| source.downcast_ref::<Error>()),
+        err.get_ref()
+            .and_then(|source| source.downcast_ref::<Error>()),
         Some(&Error::AlertReceived(
             browntls_core::AlertDescription::InternalError
         ))

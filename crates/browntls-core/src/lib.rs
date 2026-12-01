@@ -106,6 +106,7 @@ pub mod revocation;
 #[cfg(feature = "std")]
 mod stream;
 mod suites;
+pub mod svcb;
 #[cfg(feature = "std")]
 pub mod ticketer;
 #[cfg(feature = "tls12")]

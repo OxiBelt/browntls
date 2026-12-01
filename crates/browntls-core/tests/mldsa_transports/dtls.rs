@@ -15,9 +15,12 @@ use browntls_core::{
     SignatureScheme, dtls,
 };
 
-use crate::common::{KeyType, PinnedServerVerifier};
-use crate::identity::{Setup, opt_in, server_name};
+use browntls_core::server::{PostHandshakeAuthStatus, WebPkiClientVerifier};
+
+use crate::common::{KeyType, PinnedServerVerifier, SchemeRecordingClientVerifier};
+use crate::identity::{Identity, Setup, TLS13_ONLY, opt_in, scheme, server_config, server_name};
 use crate::ml_dsa::{SETS, Set};
+use crate::support::Purpose;
 
 const PEER: &[u8] = b"192.0.2.1:4433";
 
@@ -461,6 +464,89 @@ fn dtls13_client_without_the_opt_in_fails() {
         server_failure(&mut pair),
         Error::PeerIncompatible(PeerIncompatible::NoSignatureSchemesInCommon)
     );
+}
+
+// ------------------------------------------- post-handshake authentication
+
+/// Post-handshake client authentication (RFC 9147 §5.8.4) with an
+/// ML-DSA-87 client: its Certificate (about 7 kB per certificate) and
+/// CertificateVerify (a 4627-byte signature) are cut into 256-byte
+/// datagrams, one of which is lost and sent again.
+#[test]
+fn dtls13_post_handshake_auth_with_ml_dsa_87_over_small_datagrams() {
+    let setup = Setup::with(Set::MlDsa87, true, |client, server| {
+        client.enable_post_handshake_auth = true;
+        server.request_client_auth_after_handshake = true;
+    });
+    let client_auth = setup.client_auth.as_ref().unwrap();
+    let mut pair = Pair::new(&setup.client, &setup.server);
+    let mut net = Net::perfect();
+    pair.run(&mut net).unwrap();
+    pair.assert_version(ProtocolVersion::DTLSv1_3);
+    assert!(pair.server.post_handshake_auth_offered());
+    assert!(pair.server.peer_certificates().is_none(), "deferred");
+    assert_eq!(setup.server_auth.seen(), [SignatureScheme::ML_DSA_87]);
+    assert!(client_auth.seen().is_empty());
+
+    pair.set_mtu(256);
+    // The fourth datagram of the answer is lost.
+    net.to_server = Link::new(|i, _| i != 3);
+    pair.server.request_client_auth().unwrap();
+    pair.run(&mut net).unwrap();
+    assert_eq!(
+        pair.server.post_handshake_auth_status(),
+        Some(PostHandshakeAuthStatus::Authenticated)
+    );
+    let client_id = Identity::new(Set::MlDsa87, Purpose::Client);
+    assert_eq!(pair.server.peer_certificates().unwrap(), client_id.served());
+    assert_eq!(client_auth.seen(), [SignatureScheme::ML_DSA_87]);
+    assert_eq!(pair.client.post_handshake_auth_responses(), 1);
+    assert!(net.to_server.largest <= 256);
+    // Two certificates and a signature, in 256-byte datagrams.
+    let min = (2 * 7_000 + 4627) / 256;
+    assert!(net.to_server.sent > min, "{}", net.to_server.sent);
+    pair.exchange(&mut net);
+}
+
+/// A server whose client verifier lacks the opt-in lists no ML-DSA scheme
+/// in its post-handshake CertificateRequest. The ML-DSA client cannot sign
+/// with any listed scheme and answers with an empty Certificate, which a
+/// verifier that does not make client authentication mandatory records
+/// as declined. No signature is made or checked.
+#[test]
+fn dtls13_post_handshake_auth_without_the_opt_in_is_declined() {
+    let client_id = Identity::new(Set::MlDsa87, Purpose::Client);
+    let inner = WebPkiClientVerifier::builder_with_provider(
+        client_id.chain.roots(),
+        Arc::new(browntls_core::crypto::native::default_provider()),
+    )
+    .allow_unauthenticated()
+    .build()
+    .unwrap();
+    let offer = inner.supported_verify_schemes();
+    assert!(SETS.iter().all(|set| !offer.contains(&scheme(*set))));
+    let client_auth = SchemeRecordingClientVerifier::new(inner, &offer);
+    let setup = Setup::with(Set::MlDsa87, true, |client, _| {
+        client.enable_post_handshake_auth = true;
+    });
+    let mut server = server_config(&setup.server_id, Some(&client_auth), TLS13_ONLY);
+    server.request_client_auth_after_handshake = true;
+    let mut pair = Pair::new(&setup.client, &Arc::new(server));
+    let mut net = Net::perfect();
+    pair.run(&mut net).unwrap();
+    assert!(pair.server.post_handshake_auth_offered());
+
+    pair.server.request_client_auth().unwrap();
+    pair.run(&mut net).unwrap();
+    assert_eq!(
+        pair.server.post_handshake_auth_status(),
+        Some(PostHandshakeAuthStatus::Declined)
+    );
+    assert!(pair.server.peer_certificates().is_none());
+    assert_eq!(pair.client.post_handshake_auth_responses(), 1);
+    assert!(client_auth.seen().is_empty());
+    assert!(setup.client_auth.as_ref().unwrap().seen().is_empty());
+    pair.exchange(&mut net);
 }
 
 // ------------------------------------------------------------- DTLS 1.2

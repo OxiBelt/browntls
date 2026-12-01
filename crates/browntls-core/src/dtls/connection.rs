@@ -818,6 +818,10 @@ impl ServerConnection {
     /// close_notify read meanwhile ends the authentication unfinished, and
     /// data under the keys of a client KeyUpdate read meanwhile is lost.
     /// Resolve such lookups promptly, or fail the connection.
+    ///
+    /// Session tickets record the client's certificates when they are
+    /// issued, and none is issued after this authentication: a connection
+    /// that resumes from an earlier ticket has no client certificate.
     pub fn request_client_auth(&mut self) -> Result<(), Error> {
         self.inner.core.request_client_auth()?;
         self.inner.check_output_limit()

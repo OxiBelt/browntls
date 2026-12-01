@@ -524,4 +524,5 @@ mod dtls12_cases {
         assert_eq!(pair.client.protocol_version(), None);
     }
     include!("dtls12_resumption.rs");
+    include!("dtls12_combos.rs");
 }

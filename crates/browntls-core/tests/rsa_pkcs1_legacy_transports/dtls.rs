@@ -10,12 +10,17 @@ use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use browntls_core::server::{PostHandshakeAuthStatus, WebPkiClientVerifier};
 use browntls_core::{
-    ClientConfig, Error, HandshakeKind, ProtocolVersion, ServerConfig, SignatureScheme, dtls,
+    ClientConfig, Error, HandshakeKind, ProtocolVersion, RootCertStore, ServerConfig,
+    SignatureScheme, dtls,
 };
 
-use crate::common::server_name;
-use crate::identity::{Setup, rsa_client};
+use crate::common::{SchemeRecordingClientVerifier, server_name};
+use crate::identity::{
+    Setup, TLS13_ONLY, client_config, default_provider, is_legacy, rsa_client, server_config,
+    server_verifier,
+};
 
 const PEER: &[u8] = b"192.0.2.1:4433";
 
@@ -315,6 +320,87 @@ fn dtls13_default_server_refuses_the_legacy_key() {
             browntls_core::AlertDescription::CertificateRequired
         ))
     );
+}
+
+// ------------------------------------------- post-handshake authentication
+
+/// Post-handshake client authentication (RFC 9147 §5.8.4) with the legacy
+/// key: the answer, split over 256-byte datagrams with one lost and sent
+/// again, carries the one `rsa_pkcs1_sha512_legacy` signature the opted-in
+/// server verifies.
+#[test]
+fn dtls13_post_handshake_auth_with_the_legacy_key() {
+    let setup = Setup::with(true, |client, server| {
+        client.enable_post_handshake_auth = true;
+        server.request_client_auth_after_handshake = true;
+    });
+    let mut pair = Pair::new(&setup.client, &setup.server);
+    let mut net = Net::perfect();
+    pair.run(&mut net).unwrap();
+    pair.assert_version(ProtocolVersion::DTLSv1_3);
+    assert!(pair.server.post_handshake_auth_offered());
+    assert!(pair.server.peer_certificates().is_none(), "deferred");
+    assert!(setup.client_auth.seen().is_empty());
+
+    pair.client.set_mtu(256).unwrap();
+    pair.server.set_mtu(256).unwrap();
+    // The second datagram of the answer is lost.
+    net.to_server = Link::new(|i, _| i != 1);
+    pair.server.request_client_auth().unwrap();
+    pair.run(&mut net).unwrap();
+    assert!(net.to_server.sent > 2);
+    assert_eq!(
+        pair.server.post_handshake_auth_status(),
+        Some(PostHandshakeAuthStatus::Authenticated)
+    );
+    setup.assert_schemes();
+    assert_eq!(
+        pair.server.peer_certificates().unwrap(),
+        rsa_client().cert_chain()
+    );
+    assert_eq!(pair.client.post_handshake_auth_responses(), 1);
+    pair.exchange(&mut net);
+}
+
+/// Against a server whose client verifier lacks the opt-in, the legacy
+/// key cannot sign with any scheme of the post-handshake
+/// CertificateRequest: the client answers with an empty Certificate, which
+/// a verifier that does not make client authentication mandatory records
+/// as declined. No signature is made or checked.
+#[test]
+fn dtls13_post_handshake_auth_without_the_opt_in_is_declined() {
+    let mut roots = RootCertStore::empty();
+    roots.add(rsa_client().ca.clone()).unwrap();
+    let inner = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), default_provider())
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
+    let offer = inner.supported_verify_schemes();
+    assert!(offer.iter().all(|s| !is_legacy(s)));
+    let client_auth = SchemeRecordingClientVerifier::new(inner, &offer);
+    let mut client = client_config(
+        default_provider(),
+        &server_verifier(default_provider()),
+        TLS13_ONLY,
+    );
+    client.enable_post_handshake_auth = true;
+    let mut server = server_config(default_provider(), &client_auth, TLS13_ONLY);
+    server.request_client_auth_after_handshake = true;
+    let mut pair = Pair::new(&Arc::new(client), &Arc::new(server));
+    let mut net = Net::perfect();
+    pair.run(&mut net).unwrap();
+    assert!(pair.server.post_handshake_auth_offered());
+
+    pair.server.request_client_auth().unwrap();
+    pair.run(&mut net).unwrap();
+    assert_eq!(
+        pair.server.post_handshake_auth_status(),
+        Some(PostHandshakeAuthStatus::Declined)
+    );
+    assert!(pair.server.peer_certificates().is_none());
+    assert_eq!(pair.client.post_handshake_auth_responses(), 1);
+    assert!(client_auth.seen().is_empty());
+    pair.exchange(&mut net);
 }
 
 // ------------------------------------------------------------- DTLS 1.2

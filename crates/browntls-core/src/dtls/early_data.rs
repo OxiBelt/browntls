@@ -454,6 +454,13 @@ impl ServerConnection {
     /// connection that skipped the cookie exchange, until a record under
     /// the client's handshake keys arrives. Until then the connection
     /// sends at most three times what it received (RFC 9147 §5.1).
+    ///
+    /// A connection kept for an accepted Encrypted Client Hello offer
+    /// ([`super::Accepted::EchRetry`]) also reports `true`, although its
+    /// address is verified only when the second ClientHello repeats the
+    /// random cookie of its HelloRetryRequest; until then it sends only its
+    /// HelloRetryRequest (again for each retransmitted first ClientHello)
+    /// and at most a fatal alert.
     pub fn is_address_validated(&self) -> bool {
         self.inner.dtls().send_allowance().is_none()
     }

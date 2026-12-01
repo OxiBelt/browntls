@@ -36,26 +36,54 @@ impl EchCerts {
     }
 
     fn client(&self, mode: Option<EchMode>) -> Arc<ClientConfig> {
+        Arc::new(self.client_config(mode, provider(), None))
+    }
+
+    /// A client with `provider` offering `mode`, and authenticating with
+    /// `identity` when asked.
+    fn client_config(
+        &self,
+        mode: Option<EchMode>,
+        provider: Arc<browntls_core::crypto::CryptoProvider>,
+        identity: Option<&Chain>,
+    ) -> ClientConfig {
         let mut roots = RootCertStore::empty();
         roots.add(self.secret.ca.clone()).unwrap();
         roots.add(self.public.ca.clone()).unwrap();
         let verifier = browntls_core::client::WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots),
-            provider(),
+            provider.clone(),
         )
         .build()
         .unwrap();
-        let mut config = ClientConfig::builder_with_provider(provider())
+        let builder = ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .unwrap()
-            .with_webpki_verifier(verifier)
-            .with_no_client_auth();
+            .with_webpki_verifier(verifier);
+        let mut config = match identity {
+            Some(chain) => builder
+                .with_client_auth_cert(chain.cert_chain(), chain.private_key())
+                .unwrap(),
+            None => builder.with_no_client_auth(),
+        };
         config.alpn_protocols = vec![b"h2".to_vec()];
         config.ech_mode = mode;
-        Arc::new(config)
+        config
     }
 
     fn server(&self, ech: &Arc<EchServerConfig>) -> Arc<ServerConfig> {
+        let mut config = self.server_config(ech, None);
+        config.ticketer = prov::Ticketer::new().unwrap();
+        Arc::new(config)
+    }
+
+    /// A server with `ech` and a cookie sealer, whose tickets are the
+    /// default single-use ones, verifying clients with `verifier` if given.
+    fn server_config(
+        &self,
+        ech: &Arc<EchServerConfig>,
+        verifier: Option<Arc<dyn browntls_core::server::danger::ClientCertVerifier>>,
+    ) -> ServerConfig {
         let mut resolver = ResolvesServerCertUsingSni::new();
         for (name, chain) in [(ECH_SECRET, &self.secret), (ECH_PUBLIC, &self.public)] {
             resolver
@@ -66,16 +94,18 @@ impl EchCerts {
                 )
                 .unwrap();
         }
-        let mut config = ServerConfig::builder_with_provider(provider())
+        let builder = ServerConfig::builder_with_provider(provider())
             .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(resolver));
+            .unwrap();
+        let builder = match verifier {
+            Some(verifier) => builder.with_client_cert_verifier(verifier),
+            None => builder.with_no_client_auth(),
+        };
+        let mut config = builder.with_cert_resolver(Arc::new(resolver));
         config.alpn_protocols = vec![b"h2".to_vec()];
         config.ech = Some(ech.clone());
         config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
-        config.ticketer = prov::Ticketer::new().unwrap();
-        Arc::new(config)
+        config
     }
 }
 

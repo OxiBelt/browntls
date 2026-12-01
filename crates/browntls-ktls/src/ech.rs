@@ -9,7 +9,17 @@ use browntls_core::crypto::hpke::Hpke;
 use browntls_core::ech::pem::{EchPem, EchPemError};
 use browntls_core::ech::{EchConfig, EchMode, EchServerConfig};
 use browntls_core::pki_types::ServerName;
+use browntls_core::svcb::PreparedAttempt;
 use browntls_core::{ClientConfig, ClientConnection, ServerConfig, ServerConnection};
+
+/// Creates the buffered userspace client connection for a prepared and
+/// validated DNS service binding attempt. Pass the result through the usual
+/// userspace handshake and kernel handoff path.
+pub fn prepare_client_from_attempt(
+    attempt: &PreparedAttempt,
+) -> Result<ClientConnection, browntls_core::Error> {
+    attempt.client_connection()
+}
 
 /// Creates a userspace client connection with ECH.
 ///

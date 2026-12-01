@@ -612,3 +612,65 @@ fn a_key_update_waits_for_room_on_a_non_blocking_socket() {
         server.join().unwrap();
     });
 }
+
+#[test]
+fn prepared_svcb_client_hands_off_to_kernel() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::svcb::{DnsWireName, Lookup, Policy, Progress, Query, Resolution};
+
+    if !kernel_tls() {
+        return;
+    }
+    let pki = Pki::new();
+    let suite = offloadable_suites()
+        .into_iter()
+        .find(|suite| tls13(*suite))
+        .unwrap();
+    let mut config = pki.client_config(suite);
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    let origin = DnsWireName::from_wire(b"\x09localhost\0").unwrap();
+    let target = DnsWireName::from_wire(b"\x04edge\x07example\0").unwrap();
+    let allow = |name: DnsWireName<'_>, _, _| name == target;
+    let mut resolution = Resolution::https(
+        Arc::new(config),
+        DnsName::try_from("localhost").unwrap(),
+        443,
+        None,
+        Policy::new(&allow),
+    )
+    .unwrap();
+    let query = Query {
+        name: origin,
+        record_type: resolution.query().unwrap().record_type,
+    };
+    let Progress::Complete(plan) = resolution
+        .advance(
+            query,
+            Lookup::Answer {
+                owner: origin,
+                records: &[b"\0\x01\x04edge\x07example\0"],
+            },
+        )
+        .unwrap()
+    else {
+        panic!("expected service endpoint");
+    };
+    let (client, server) = tcp_pair();
+    thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let mut stream = server_stream(&pki, suite, server);
+            let mut request = [0; 6];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, b"phase8");
+            stream.write_all(b"reply8").unwrap();
+        });
+        let connection =
+            browntls_ktls::ech::prepare_client_from_attempt(&plan.alternatives[0]).unwrap();
+        let mut stream = KtlsStream::new(connection, client).unwrap();
+        stream.write_all(b"phase8").unwrap();
+        let mut reply = [0; 6];
+        stream.read_exact(&mut reply).unwrap();
+        assert_eq!(&reply, b"reply8");
+        peer.join().unwrap();
+    });
+}

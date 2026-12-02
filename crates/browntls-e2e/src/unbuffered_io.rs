@@ -101,9 +101,11 @@ async fn serve(
     #[cfg(feature = "zstd")]
     super::observed_zstd::reset();
     let mut tls = bounded("handshake", acceptor.accept(socket)).await?;
-    // A request sent as early data is read before the handshake completes.
+    // A request sent as early data is read before the handshake completes;
+    // early data that ends before a line came (the client sent its request
+    // after the handshake) leaves it to an ordinary read.
     let early = match tls.early_data_reader() {
-        Some(reader) => Some(read_line(reader).await?),
+        Some(reader) => Some(read_line(reader).await?).filter(|line| !line.is_empty()),
         None => None,
     };
     let early_data = early.is_some();
@@ -113,8 +115,8 @@ async fn serve(
     };
     let reply: String = request.chars().rev().collect();
     bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
-    // Still handshaking: the reply left as 0.5-RTT data, ahead of the
-    // client's Finished. The flush completes the handshake.
+    // Still handshaking: the reply left as 0.5-RTT data, before the server
+    // processed the client's Finished. The flush completes the handshake.
     let half_rtt = tls.get_ref().1.is_handshaking();
     bounded("write", tls.flush()).await?;
     let connection = tls.get_ref().1;

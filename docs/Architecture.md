@@ -2477,23 +2477,22 @@ nothing per record and copy plaintext at most once:
   handshake before returning. On opt-in, the client adds early ciphertext
   behind ClientHello using the core transmit grant. It uses the same
   resend and acknowledgement policy as the buffered client.
-- With `TlsAcceptor::early_data(true)` or `StartHandshake::early_data(true)`
-  the server's handshake future stops once the connection accepted early
-  data (`UnbufferedServerConnection::is_early_data_accepted`, true from the
-  ClientHello on) and the handshake waits for the client with `Outgoing`
-  written and flushed (`driver/server_early.rs`, `ServerEarly`). The
-  stream's `early_data_reader` drives the handshake until early data is
-  unread, returns it (lent by `AsyncBufRead`, copied by `AsyncRead`) and
-  reaches end of file when the handshake is complete. A write probes the
-  connection with no input: `WriteTraffic` before the client's Finished
-  (`ServerConfig::send_half_rtt_data`, no revocation answer pending) lets it
-  encrypt 0.5-RTT data at once; otherwise, like an ordinary read, a flush or
-  a shutdown, it completes the handshake first. A failure in the phase is
-  kept and reported by every later operation. The handshake's writes may
-  take a parked writer's registration in the transport, so the reader
-  registers both tasks and the write side wakes the reader, as below. The
-  replay stance is the buffered server's: the option adds no acceptance
-  rule and only gives up waiting for the client's Finished.
+- With `TlsAcceptor::early_data(true)` or `StartHandshake::early_data(true)` the
+  server's handshake future stops once the connection accepted early data
+  (`UnbufferedServerConnection::is_early_data_accepted`, true from the
+  ClientHello on) and the handshake waits for the client with `Outgoing` written
+  and flushed (`driver/server_early.rs`, `ServerEarly`). The stream's
+  `early_data_reader` drives the handshake until early data is unread, returns
+  it (lent by `AsyncBufRead`, copied by `AsyncRead`) and reaches end of file
+  when the handshake is complete. A write probes the connection with no input:
+  `WriteTraffic` before the client's Finished
+  (`ServerConfig::send_half_rtt_data`) lets it encrypt 0.5-RTT data at once;
+  otherwise, like an ordinary read, a flush or a shutdown, it completes the
+  handshake first. A failure in the phase is kept and reported by every later
+  operation. The handshake's writes may take a parked writer's registration in
+  the transport, so the reader registers both tasks and the write side wakes the
+  reader, as below. The replay stance is the buffered server's: the option adds
+  no acceptance rule and only gives up waiting for the client's Finished.
 - A write encrypts at most 65 536 bytes and returns that count; the next
   write first waits for `Outgoing` to drain, so it holds the records of
   one write at most, besides the bounded answers below and `close_notify`. A
@@ -2522,7 +2521,7 @@ nothing per record and copy plaintext at most once:
 - `TlsStream::into_parts` returns the transport, the connection, the
   unread plaintext and the TLS bytes not processed or not written, to go
   on by hand or to hand the connection to the kernel.
-- Server streams have no halves of its own (`tokio::io::split` works;
+- Server streams have no halves of their own (`tokio::io::split` works;
   client streams have `into_split`), and the module does not count against
   the task budget (`coop`): a poll reads from the
   transport until a record gives plaintext or the transport waits, so over

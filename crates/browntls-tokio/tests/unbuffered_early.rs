@@ -231,3 +231,60 @@ async fn failure_during_the_early_phase_is_sticky() {
     assert_eq!(client.flush().await.unwrap_err().kind(), error.kind());
     assert_eq!(client.shutdown().await.unwrap_err().kind(), error.kind());
 }
+
+#[tokio::test]
+async fn a_key_update_completes_the_early_phase_first() {
+    for accepted in [true, false] {
+        let setup = Setup::prime().await;
+        let (client_io, server_io) = duplex(128);
+        let client_side = async {
+            let mut client = setup
+                .connector
+                .connect(localhost(), client_io)
+                .await
+                .unwrap();
+            assert!(client.get_ref().1.is_handshaking());
+            client.write_all(b"early").await.unwrap();
+            if accepted {
+                client.refresh_traffic_keys().await.unwrap();
+                assert_eq!(
+                    client.early_data_outcome(),
+                    EarlyDataOutcome::Accepted { early_bytes: 5 },
+                );
+            } else {
+                // Like a write, it waits for the application's decision.
+                let error = client.refresh_traffic_keys().await.unwrap_err();
+                let unresent = error
+                    .get_ref()
+                    .unwrap()
+                    .downcast_ref::<EarlyDataNotResent>();
+                assert_eq!(unresent.unwrap().len, 5);
+                assert_eq!(client.acknowledge_rejected_early_data(), Some(5));
+                client.refresh_traffic_keys().await.unwrap();
+            }
+            assert!(!client.get_ref().1.is_handshaking());
+            client.write_all(b"after").await.unwrap();
+            client.shutdown().await.unwrap();
+            let mut rest = Vec::new();
+            client.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty());
+        };
+        let server_side = async {
+            let size = if accepted { 1024 } else { 0 };
+            let mut server = setup
+                .acceptor(size, Some(TICKET_ALPN))
+                .accept(server_io)
+                .await
+                .unwrap();
+            let early: &[u8] = if accepted { b"early" } else { b"" };
+            assert_eq!(server.take_early_data(), early);
+            let mut received = Vec::new();
+            server.read_to_end(&mut received).await.unwrap();
+            assert_eq!(received, b"after");
+            server.shutdown().await.unwrap();
+        };
+        timeout(LIMIT, async { tokio::join!(client_side, server_side) })
+            .await
+            .unwrap();
+    }
+}

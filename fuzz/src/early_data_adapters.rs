@@ -106,7 +106,20 @@ fn early_data_reporting_for_both_tokio_adapters() {
                 }};
             }
             exercise!(TlsConnector::from(client.clone()));
-            exercise!(unbuffered::TlsConnector::from(client));
+            exercise!(unbuffered::TlsConnector::from(client.clone()));
+
+            // An unbuffered client's write half sends a KeyUpdate ahead of
+            // its data.
+            let (local, peer) = sockets!();
+            let stream = unbuffered::TlsConnector::from(client)
+                .connect(server_name(), local)
+                .await
+                .expect("client");
+            let (_read, mut write) = stream.into_split();
+            write.refresh_traffic_keys().await.expect("key update");
+            write.write_all(b"x").await.expect("ordinary write");
+            write.flush().await.expect("flush");
+            peer.await.expect("peer");
         })
         .await
         .expect("early-data checks made progress");

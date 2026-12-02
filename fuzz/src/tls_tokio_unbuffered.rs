@@ -87,7 +87,8 @@ enum Op {
     /// Polls everything until nothing moves; bits 0 and 1 of the byte make
     /// the client's and the server's reads `poll_fill_buf`.
     Pump,
-    /// `refresh_traffic_keys`.
+    /// `refresh_traffic_keys`: on the connection, or with bit 1 of the
+    /// side byte through an unbuffered stream (polled once).
     KeyUpdate,
     /// Every accessor of that side's future or stream.
     Accessors,
@@ -191,7 +192,7 @@ fn play(data: &[u8]) -> Option<World> {
             Op::Flush => drop(world.flush(side, false)),
             Op::Shutdown => drop(world.flush(side, true)),
             Op::Pump => world.pump(arg),
-            Op::KeyUpdate => world.key_update(side),
+            Op::KeyUpdate => world.key_update(side, arg & 2 != 0),
             Op::Accessors => world.accessors(side),
             Op::TakeEarlyData => world.take_early_data(),
             Op::IntoParts => world.take_apart(side),

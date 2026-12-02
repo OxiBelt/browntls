@@ -2462,8 +2462,16 @@ nothing per record and copy plaintext at most once:
   into `Outgoing`, mark it transmitted, lend plaintext, collect early data,
   or ask for input. Write-side operations call `process_tls_records` with
   no input (`write_step`), which never decrypts a record, to reach
-  `WriteTraffic` and to encode what the connection has queued (a KeyUpdate
-  the application asked for through `get_mut`).
+  `WriteTraffic` and to encode what the connection has queued (a
+  `request_client_auth` the application made through `get_mut`). A
+  KeyUpdate the application asks for (`TlsStream::refresh_traffic_keys`,
+  and on a client's write half) is one more write-side operation
+  (`driver/key_update.rs`): it ends an early phase, answers a certificate
+  status query the connection waits on, calls `refresh_traffic_keys` on
+  the `WriteTraffic` it reaches, encodes the KeyUpdate and then flushes.
+  Only the poll that queues it returns `Ready`, so a repeated poll never
+  queues a second one; a future dropped after it leaves the KeyUpdate to
+  the next write or flush.
 - The handshake future reads and writes until `is_handshaking` is false
   and checks that before every read, since the call that processes the
   peer's last flight already reports `WriteTraffic`. While its own flight

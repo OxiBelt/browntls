@@ -66,6 +66,9 @@ fn exchange(out: &mut Vec<u8>) {
     op(out, Op::KeyUpdate, SERVER);
     write(out, SERVER, false, UPDATED);
     op(out, Op::Pump, 3);
+    // The client's through its stream, sent at once.
+    op(out, Op::KeyUpdate, CLIENT | 2);
+    op(out, Op::Pump, 0);
     write_generated(out, CLIENT, false, 300);
     op(out, Op::Flush, CLIENT);
     read(out, SERVER, 1, 7);
@@ -507,8 +510,10 @@ mod tests {
     #[test]
     fn seeds_exchange_data() {
         let (mut waiting, mut fallible) = ([0; 2], [0; 2]);
+        let mut stream_key_updates = 0;
         for (i, seed) in exchanges().iter().enumerate() {
             let world = played(seed);
+            stream_key_updates += world.stats.stream_key_updates;
             for side in [CLIENT, SERVER] {
                 waiting[side] += world.stats.waiting[side];
                 fallible[side] += world.stats.fallible[side];
@@ -519,7 +524,7 @@ mod tests {
             assert_eq!(world.received[SERVER].len(), HELLO.len() + 300, "seed {i}");
             assert_eq!(world.stats.handshakes, 2, "seed {i}");
             // Every pump found everything delivered, and both streams ended.
-            assert_eq!(world.stats.delivered, 6, "seed {i}");
+            assert_eq!(world.stats.delivered, 7, "seed {i}");
             assert!(
                 world.notes[CLIENT].eof && world.notes[SERVER].eof,
                 "seed {i}"
@@ -528,6 +533,8 @@ mod tests {
         }
         // The accessors and `into_fallible` of both handshake futures ran.
         assert!(waiting.iter().chain(&fallible).all(|calls| *calls > 0));
+        // So did `refresh_traffic_keys` on unbuffered TLS 1.3 clients.
+        assert!(stream_key_updates > 0);
     }
 
     #[test]

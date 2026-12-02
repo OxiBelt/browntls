@@ -91,6 +91,17 @@ impl Stream {
     pub(super) fn unbuffered(&self) -> bool {
         matches!(self, Self::Client(_) | Self::Server(_))
     }
+
+    /// Whether the stream's connection is still handshaking: a stream in
+    /// an early phase.
+    pub(super) fn handshaking(&self) -> bool {
+        match self {
+            Self::Client(s) => s.get_ref().1.is_handshaking(),
+            Self::Server(s) => s.get_ref().1.is_handshaking(),
+            Self::BufferedClient(s) => s.get_ref().1.is_handshaking(),
+            Self::BufferedServer(s) => s.get_ref().1.is_handshaking(),
+        }
+    }
 }
 
 /// A handshake future.
@@ -596,14 +607,22 @@ impl World {
             return false;
         };
         let mut cx = cx();
+        let was_shut = self.notes[side].shut;
         let poll = if shutdown {
             self.notes[side].shut = true;
             stream.io().poll_shutdown(&mut cx)
         } else {
             stream.io().poll_flush(&mut cx)
         };
+        // An unbuffered stream's shutdown first completes an early phase:
+        // until then nothing was shut, and writes go on (0.5-RTT data
+        // included).
+        let early = shutdown && stream.unbuffered() && stream.handshaking();
         if let Poll::Ready(Err(err)) = &poll {
             self.failed(side, Call::Flush, err);
+        }
+        if early {
+            self.notes[side].shut = was_shut;
         }
         self.audit(side);
         matches!(poll, Poll::Ready(Ok(())))

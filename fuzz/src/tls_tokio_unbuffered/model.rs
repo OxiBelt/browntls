@@ -46,7 +46,8 @@ pub(super) struct Notes {
     pub(super) tls_failed: bool,
     /// A read returned the end of the stream.
     pub(super) eof: bool,
-    /// Shutdown was called.
+    /// Shutdown was called, and got past the handshake: `close_notify` is
+    /// queued.
     pub(super) shut: bool,
 }
 

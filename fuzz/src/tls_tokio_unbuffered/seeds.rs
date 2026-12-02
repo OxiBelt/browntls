@@ -244,6 +244,35 @@ fn early_phase() -> Vec<Vec<u8>> {
     seeds
 }
 
+/// A server stream returned early is shut down before the client's
+/// Finished: the shutdown waits for the handshake, and until then writes go
+/// on as 0.5-RTT data (knobs 0xc1) or wait for the handshake (0x41).
+fn early_shutdown() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for knobs in [0xc1u8, 0x41] {
+        let mut s = header([knobs, 0, 0, 0, 0], [0x18, 0x80], SMOOTH);
+        op(&mut s, Op::Pump, 0);
+        write(&mut s, SERVER, false, b"ticket");
+        op(&mut s, Op::Pump, 0);
+        op(&mut s, Op::Reconnect, 0);
+        s.extend([0x18, 0x80]);
+        op(&mut s, Op::Poll, CLIENT);
+        write(&mut s, CLIENT, false, b"early request");
+        op(&mut s, Op::Flush, CLIENT);
+        for _ in 0..4 {
+            op(&mut s, Op::Poll, SERVER);
+        }
+        op(&mut s, Op::Shutdown, SERVER);
+        write(&mut s, SERVER, false, b"half reply");
+        op(&mut s, Op::Pump, 0);
+        op(&mut s, Op::Shutdown, SERVER);
+        op(&mut s, Op::Shutdown, CLIENT);
+        op(&mut s, Op::Pump, 0);
+        seeds.push(s);
+    }
+    seeds
+}
+
 /// Post-handshake authentication while the client's transport takes
 /// nothing: its answer waits in the stream until the transport opens.
 fn answers() -> Vec<u8> {
@@ -454,6 +483,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(apart());
     seeds.extend(early());
     seeds.extend(early_phase());
+    seeds.extend(early_shutdown());
     seeds.push(answers());
     seeds.extend(forged());
     seeds.extend(refusals());
@@ -563,6 +593,22 @@ mod tests {
             assert!(world.stats.early_reads >= 2 * early_phase, "seed {i}");
             let reply: &[u8] = if early_phase == 1 { b"half reply" } else { b"" };
             assert_eq!(world.received[CLIENT], reply, "seed {i}");
+        }
+    }
+
+    #[test]
+    fn seeds_shut_a_server_down_in_its_early_phase() {
+        for (i, seed) in early_shutdown().iter().enumerate() {
+            let world = played(seed);
+            assert_eq!(world.stats.early_returns, 1, "seed {i}");
+            // The early shutdown did not count as one: the write after it
+            // went out as 0.5-RTT data, or waited for the handshake.
+            let half_rtt = u32::from(i == 0);
+            assert_eq!(world.stats.half_rtt_writes, half_rtt, "seed {i}");
+            assert!(
+                world.notes[CLIENT].eof && world.notes[SERVER].eof,
+                "seed {i}"
+            );
         }
     }
 

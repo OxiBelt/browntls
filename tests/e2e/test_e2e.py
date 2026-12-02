@@ -311,6 +311,24 @@ class CommandTest(unittest.TestCase):
         plain = self.scenario("tls13-aes128gcm-x25519")
         self.assertNotIn("--async", e2e.browntls_args(plain, "client"))
 
+    def test_early_data_scenario_commands(self):
+        sc = self.scenario("unbuffered-tls13-early-data")
+        server = e2e.browntls_args(sc, "server")
+        self.assertIn("--unbuffered", server)
+        self.assertIn("--early-data", server)
+        self.assertEqual(server[server.index("--accept") + 1], "2")
+        client = e2e.peer_client_command(sc, "openssl")[2]
+        for option in ("-sess_out /tmp/session", "-sess_in /tmp/session", "-early_data /tmp/early"):
+            self.assertIn(option, client)
+        # Only the OpenSSL clients send early data, and only to a server.
+        got = {s.name for s in e2e.SUITES.values() if sc.applies_to(s)}
+        self.assertEqual(got, {"openssl", "openssl-3.0", "openssl-ubuntu-26.04"})
+        self.assertEqual(sc.roles, ("server",))
+        plain = self.scenario("tls13-resumption")
+        self.assertNotIn("--early-data", e2e.browntls_args(plain, "client"))
+        self.assertNotIn("--unbuffered", e2e.browntls_args(plain, "client"))
+        self.assertNotIn("-early_data", e2e.peer_client_command(plain, "openssl")[2])
+
     def test_peer_clients_connect_to_the_server_alias(self):
         sc = self.scenario("tls12-rsa-chacha20")
         for impl in ("openssl", "gnutls"):
@@ -386,6 +404,34 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(e2e.check_browntls(sc, "client", ok, reply), [])
         bad = e2e.Container("c", 0, first + "\n" + full)
         self.assertEqual(len(e2e.check_browntls(sc, "client", bad, reply)), 1)
+
+    def test_early_data_must_be_read_and_answered_early(self):
+        sc = self.scenario("unbuffered-tls13-early-data")
+        common = dict(
+            version="TLSv1_3",
+            suite="TLS13_AES_128_GCM_SHA256",
+            group="X25519",
+            io="tokio-unbuffered",
+        )
+
+        def run(resumed=None, **first):
+            out = connection(
+                "server", 0, handshake="Full", early_data=False, half_rtt=False,
+                **{**common, **first},
+            ) + "\n" + connection(
+                "server", 1, handshake="Resumed",
+                **{**common, "early_data": True, "half_rtt": True, **(resumed or {})},
+            )
+            return e2e.check_browntls(sc, "server", e2e.Container("s", 0, out), None)
+
+        self.assertEqual(run(), [])
+        # The reply waited for the handshake.
+        self.assertEqual(len(run({"half_rtt": False})), 1)
+        # The request did not come as early data.
+        self.assertEqual(len(run({"early_data": False, "half_rtt": False})), 2)
+        # A peer without the output fields, or the buffered streams.
+        self.assertEqual(len(run({"early_data": None})), 1)
+        self.assertEqual(len(run(io="async")), 1)
 
     def test_refusal_must_fail_for_its_reason(self):
         sc = self.scenario("tls12-cbc-without-etm-refused")

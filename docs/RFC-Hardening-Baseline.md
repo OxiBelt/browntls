@@ -136,11 +136,13 @@ RFC 9001 erratum 9272 concerns header protection outside the 0-RTT map.
 
 - `ClientConnection`, `ServerConnection`, the unbuffered connections
   and both acceptors use the common stream handshake and record policies.
-  The unbuffered APIs can drive core 0-RTT. Tokio's unbuffered connector
-  has no client early-write phase. Its server collects accepted data
-  during the handshake and exposes it afterward through `early_data()`
-  and `take_early_data()`. Buffered Tokio adds sending and resend,
-  server early reads, and split-stream accounting. Both blocking and
+  The unbuffered APIs can drive core 0-RTT. Tokio's unbuffered streams
+  match the buffered ones: client early writes with the same resend
+  policy, and opt-in server early reads before the handshake completes
+  (`early_data_reader`) with 0.5-RTT answers. Without the server option,
+  accepted data is collected during the handshake and exposed afterward
+  through `early_data()` and `take_early_data()`. Buffered Tokio adds
+  split-stream accounting for the server. Both blocking and
   async kTLS finish or decline userspace handoff at a record boundary
   under the same core connection configuration.
 - QUIC-TLS exposes CRYPTO bytes and keys through its own API. External

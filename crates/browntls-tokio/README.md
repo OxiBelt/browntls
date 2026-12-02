@@ -510,10 +510,37 @@ reader, writer or I/O methods), and `into_parts` the connection with the
 stream's buffers. The unbuffered connector starts in handshake-first mode.
 Opt into early writes and, separately, into bounded automatic resend using
 the same settings as the buffered connector. Settle and flush before
-unwrapping a stream for manual kernel handoff. A server's accepted early
-data is collected during the handshake
-(`TlsStream::early_data`), and the unbuffered acceptors have no
-`early_data` option to return a stream before the handshake completes.
+unwrapping a stream for manual kernel handoff.
+
+A server's accepted early data is collected during the handshake
+(`TlsStream::early_data`). The unbuffered `TlsAcceptor` and `StartHandshake`
+have the same `early_data` option as the buffered ones: when the connection
+accepted early data, `accept` resolves once the server's flight is written,
+`TlsStream::early_data_reader` returns the data as it arrives
+(`AsyncRead`, and `AsyncBufRead` without a copy), and with
+`ServerConfig::send_half_rtt_data` a write goes out at once, as 0.5-RTT data,
+ahead of the client's Finished. Every other operation completes the handshake
+first. The replay considerations of
+[0-RTT early data](#0-rtt-early-data) apply unchanged:
+
+```rust,no_run
+use browntls_tokio::unbuffered::TlsAcceptor;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn serve(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<()> {
+    let mut tls = acceptor.early_data(true).accept(tcp).await?;
+    if let Some(mut early) = tls.early_data_reader() {
+        // Possibly replayed: act only on requests safe to repeat.
+        let mut request = [0; 16];
+        early.read_exact(&mut request).await?;
+        tls.write_all(b"response").await?; // 0.5-RTT data
+    }
+    tls.flush().await?; // completes the handshake
+    Ok(())
+}
+```
+
 While more than 16 KiB of answers to the peer are unwritten, reads take no
 more input.
 

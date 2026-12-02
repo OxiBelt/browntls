@@ -1,5 +1,10 @@
 //! `--unbuffered`: the same bounded line exchange through Tokio's
 //! `UnbufferedTlsConnector` and `UnbufferedTlsAcceptor` adapters.
+//!
+//! With `--early-data` the acceptor returns before the handshake completes
+//! when the connection accepted the client's 0-RTT data: the server reads
+//! the request from the early data and answers it as 0.5-RTT data before
+//! the client's Finished arrives.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -64,7 +69,7 @@ pub(super) fn server(options: &Options, config: Arc<ServerConfig>) -> Result<()>
             ("addr", local.to_string().into()),
             ("io", "tokio-unbuffered".into()),
         ]);
-        let acceptor = TlsAcceptor::from(config);
+        let acceptor = TlsAcceptor::from(config).early_data(options.early_data);
         let mut failed = None;
         for index in 0..options.accept {
             let (socket, peer) = listener
@@ -96,9 +101,21 @@ async fn serve(
     #[cfg(feature = "zstd")]
     super::observed_zstd::reset();
     let mut tls = bounded("handshake", acceptor.accept(socket)).await?;
-    let request = read_line(&mut tls).await?;
+    // A request sent as early data is read before the handshake completes.
+    let early = match tls.early_data_reader() {
+        Some(reader) => Some(read_line(reader).await?),
+        None => None,
+    };
+    let early_data = early.is_some();
+    let request = match early {
+        Some(request) => request,
+        None => read_line(&mut tls).await?,
+    };
     let reply: String = request.chars().rev().collect();
     bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
+    // Still handshaking: the reply left as 0.5-RTT data, ahead of the
+    // client's Finished. The flush completes the handshake.
+    let half_rtt = tls.get_ref().1.is_handshaking();
     bounded("write", tls.flush()).await?;
     let connection = tls.get_ref().1;
     let mut fields = vec![
@@ -124,6 +141,8 @@ async fn serve(
             "server_name",
             connection.server_name().unwrap_or("none").to_owned().into(),
         ),
+        ("early_data", Value::Bool(early_data)),
+        ("half_rtt", Value::Bool(half_rtt)),
         ("received", request.into()),
         ("sent", reply.into()),
     ]);

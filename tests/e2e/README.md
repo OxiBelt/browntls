@@ -165,11 +165,11 @@ short-lived containers per run, all labelled
 when the run ends, including on failure. It uses no bind mounts, so it also
 works with a remote Docker daemon.
 
-## ECH PEM interoperability with OpenSSL 4.0.3
+## ECH PEM interoperability with OpenSSL 4.1.1
 
 Run the standalone [ECH PEM harness](ech_pem.py) from the repository root.
 It builds a separate [OpenSSL peer](peer/openssl-ech.Dockerfile) from the
-checksum-pinned 4.0.3 release and uses its own image tag.
+checksum-pinned 4.1.1 release and uses its own image tag.
 
 ```sh
 python3 -B tests/e2e/e2e.py build --arch amd64
@@ -213,7 +213,7 @@ python3 -B tests/e2e/e2e.py build --arch amd64 --zstd --tag browntls-e2e:zstd-am
 python3 -B tests/e2e/zstd_interop.py --image browntls-e2e:zstd-amd64
 ```
 
-The peer builds checksum-pinned OpenSSL 4.0.3 with `enable-zstd`.
+The peer builds checksum-pinned OpenSSL 4.1.1 with `enable-zstd`.
 Both browntls roles and both OpenSSL roles are exercised. Each side
 permits only Zstandard, authenticates the peer, and exchanges application
 data. An OpenSSL

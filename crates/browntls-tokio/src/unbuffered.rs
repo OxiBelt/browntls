@@ -301,14 +301,19 @@ where
     /// a server stream returned before its handshake completed. A
     /// certificate status query the connection waits on is answered first.
     ///
-    /// Fails with [`io::ErrorKind::Unsupported`] on a TLS 1.2 connection,
-    /// which has no KeyUpdate, with the error of a write after
-    /// [`shutdown`](tokio::io::AsyncWriteExt::shutdown), and with
-    /// [`io::ErrorKind::InvalidData`] when the connection refuses (it sent
-    /// as many KeyUpdates as it allows, or failed).
+    /// Fails as a flush would: with the failure an early phase kept, with
+    /// [`EarlyDataNotResent`](crate::EarlyDataNotResent) while rejected
+    /// early data is not acknowledged, with the error of a write after
+    /// [shutdown], and with the transport's errors. Besides, it fails with
+    /// [`io::ErrorKind::Unsupported`] on a TLS 1.2 connection, which has no
+    /// KeyUpdate, and with [`io::ErrorKind::InvalidData`] when the
+    /// connection refuses (it sent as many KeyUpdates as it allows, or
+    /// failed).
     ///
     /// Dropping the future once the KeyUpdate is queued leaves it to the
     /// next write or flush.
+    ///
+    /// [shutdown]: https://docs.rs/tokio/1/tokio/io/trait.AsyncWriteExt.html#method.shutdown
     pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
         std::future::poll_fn(|cx| self.poll_queue_key_update(cx)).await?;
         std::future::poll_fn(|cx| self.poll_flush_all(cx)).await

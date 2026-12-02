@@ -128,6 +128,58 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for mode in 0..4 {
         seeds.push(vec![0x80 | mode]);
     }
+    // Post-handshake client authentication: one request on the native
+    // provider, two on RustCrypto, three with the first through
+    // `connection_mut`, and a client that does not offer.
+    for pha in [0, 1 | 8, 16 | 12, 2] {
+        seeds.push(vec![0xc0 | pha]);
+    }
+    // Encrypted Client Hello (see `ech.rs`): ECH retry limit, handshake
+    // limit, flooding clients, offer (none, accepted, stale, GREASE) and
+    // flags (a pending ordinary handshake, a retransmitted first
+    // ClientHello, an expiring retry). Accepted offers flood past the
+    // retry limit next to an ordinary handshake, with a retransmission and
+    // an expiry, also on RustCrypto; one replaces the ordinary handshake at
+    // the handshake limit; stale keys, GREASE and no offer keep nothing.
+    for (header, ech) in [
+        (0, [2, 1, 4, 1, 7]),
+        (1, [3, 0, 2, 1, 3]),
+        (0, [1, 2, 0, 2, 3]),
+        (1, [4, 1, 1, 3, 1]),
+        (0, [0, 0, 0, 0, 0]),
+    ] {
+        let mut seed = vec![0xa0 | header];
+        seed.extend_from_slice(&ech);
+        seeds.push(seed);
+    }
+
+    // 0-RTT (see `early.rs`): mode (the setting and the ticket's address,
+    // no setting, another address, stateless tickets), early datagrams and
+    // flags (low-level datagrams replayed afterwards, an abandoned
+    // handshake, early data in the ClientHello's datagram). Each mode
+    // through `UdpClient::send_early_data` and as replayed datagrams, on
+    // both providers, abandoned handshakes with and without early data,
+    // and early data sharing the ClientHello's datagram.
+    for (header, early) in [
+        (0x90, [0, 2, 0]),
+        (0x91, [0, 3, 1]),
+        (0x90, [1, 1, 0]),
+        (0x91, [1, 2, 1]),
+        (0x90, [2, 1, 1]),
+        (0x91, [2, 2, 0]),
+        (0x90, [3, 1, 0]),
+        (0x91, [3, 1, 1]),
+        (0x90, [0, 1, 2]),
+        (0x91, [0, 0, 2]),
+        (0x90, [1, 1, 2]),
+        (0x91, [0, 2, 5]),
+        (0x90, [0, 1, 6]),
+        (0x90, [1, 2, 5]),
+    ] {
+        let mut seed = vec![header];
+        seed.extend_from_slice(&early);
+        seeds.push(seed);
+    }
 
     // A blocking connect on each provider and key type: traffic, key
     // updates on both sides, read timeouts, a split client, accessors,

@@ -1,0 +1,168 @@
+//! The TLS `client` command: one line per connection over TCP, with the
+//! ECH rejection and retry handling of RFC 9849 §6.1.6.
+
+use std::io::Write;
+use std::sync::Arc;
+
+use browntls::client::ClientHelloPadding;
+use browntls::pki_types::ServerName;
+use browntls::{ClientConfig, ClientConnection, Error, StreamOwned};
+
+#[cfg(feature = "zstd")]
+use super::observed_zstd;
+use super::output::{Value, emit, negotiated, tls_error};
+use super::{
+    Options, Result, async_io, certified_key_with_credential, close, configured_record_size_limit,
+    connect_with_retry, read_line, required, roots, service_identity, set_timeouts, unbuffered_io,
+    zstd_compression_diagnostic,
+};
+
+pub(super) fn client(o: &Options) -> Result<()> {
+    let connect = required(o.connect.as_ref(), "--connect")?;
+    let name = required(o.server_name.as_ref(), "--server-name")?;
+    let ca = required(o.ca.as_ref(), "--ca")?;
+    let message = o.message.as_deref().unwrap_or("hello from browntls");
+    let builder = ClientConfig::builder_with_provider(o.provider())
+        .with_protocol_versions(o.versions())
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots(ca)?);
+    let mut config = match o.chain()? {
+        Some((chain, key)) if o.delegated_credentials => {
+            let provider = o.provider();
+            let certified = certified_key_with_credential(
+                browntls::Side::Client,
+                chain,
+                key,
+                provider.as_ref(),
+            )?;
+            builder.with_client_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(
+                certified,
+            )))
+        }
+        Some((chain, key)) => builder
+            .with_client_auth_cert(chain, key)
+            .map_err(|e| e.to_string())?,
+        None => builder.with_no_client_auth(),
+    };
+    config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
+    if let Some(limit) = o.record_size_limit {
+        config.record_size_limit = limit;
+    }
+    config.enable_grease = o.grease;
+    config.enable_delegated_credentials = o.delegated_credentials;
+    if o.key_log {
+        config.key_log = Arc::new(browntls::KeyLogFile::new());
+    }
+    if o.zstd_cert_compression {
+        #[cfg(feature = "zstd")]
+        {
+            config.cert_compressors = vec![&browntls::compress::ZSTD];
+            config.cert_decompressors = vec![&observed_zstd::OBSERVED_ZSTD];
+        }
+    }
+    if let Some(psk) = o.external_psk()? {
+        config.external_psks.push(psk);
+        config.cert_with_extern_psk = true;
+        config.require_cert_with_extern_psk = true;
+        config.require_external_psk = true;
+    }
+    config.tls13_ticket_request = o.ticket_request;
+    if let Some(n) = o.padding {
+        config.client_hello_padding = ClientHelloPadding::AtLeast(n);
+    }
+    config.ech_mode = o.ech_client(None)?;
+    let mut config = Arc::new(config);
+    let server_name = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
+    let identity = service_identity(&o.reference_ids)?;
+    if o.async_io && o.unbuffered_io {
+        return Err("--async and --unbuffered are mutually exclusive".into());
+    }
+    if o.unbuffered_io {
+        return unbuffered_io::client(o, config, server_name, identity, message);
+    }
+    if o.async_io {
+        return async_io::client(o, config, server_name, identity, message);
+    }
+
+    let mut retried = false;
+    let mut index = 0;
+    while index < o.connections {
+        #[cfg(feature = "zstd")]
+        observed_zstd::reset();
+        let sock = connect_with_retry(connect, o.wait)?;
+        set_timeouts(&sock)?;
+        let conn = match &identity {
+            Some(identity) => ClientConnection::new_with_identity(
+                config.clone(),
+                browntls::ClientServerIdentity::new(server_name.clone(), identity.clone()),
+            ),
+            None => ClientConnection::new(config.clone(), server_name.clone()),
+        }
+        .map_err(|e| e.to_string())?;
+        let mut tls = StreamOwned::new(conn, sock);
+        let reply = tls
+            .write_all(format!("{message}\n").as_bytes())
+            .and_then(|()| tls.flush())
+            .map_err(|e| format!("write: {e}"))
+            .and_then(|()| read_line(&mut tls));
+        let reply = match reply {
+            Ok(reply) => reply,
+            Err(e) => match tls_error(&mut tls.conn) {
+                Some(Error::RejectedEch(rejected)) => {
+                    emit(&[
+                        ("event", "ech-rejected".into()),
+                        ("index", Value::Num(index)),
+                        ("retry_configs", Value::Bool(rejected.can_retry())),
+                    ]);
+                    // RFC 9849 §6.1.6: one retry with the new configurations.
+                    let retry_configs = rejected.retry_configs().filter(|_| rejected.can_retry());
+                    match retry_configs {
+                        Some(list) if o.ech_retry && !retried => {
+                            retried = true;
+                            let mut next = (*config).clone();
+                            next.ech_mode = o.ech_client(Some(list))?;
+                            config = Arc::new(next);
+                            continue;
+                        }
+                        _ => return Err(format!("connection {index}: ECH rejected")),
+                    }
+                }
+                Some(err) => return Err(format!("connection {index}: {e}: {err}")),
+                None => return Err(format!("connection {index}: {e}")),
+            },
+        };
+        let mut fields = vec![
+            ("event", "connection".into()),
+            ("role", "client".into()),
+            ("index", Value::Num(index)),
+        ];
+        fields.extend(negotiated(&tls.conn));
+        if let Some(field) = zstd_compression_diagnostic(o) {
+            fields.push(field);
+        }
+        fields.push((
+            "delegated_credential",
+            Value::Bool(tls.conn.delegated_credential().is_some()),
+        ));
+        fields.push((
+            "record_size_limit_configured",
+            configured_record_size_limit(o),
+        ));
+        fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
+        fields.push(("sent", message.into()));
+        fields.push(("received", reply.clone().into()));
+        fields.push((
+            "service_identity_matched",
+            Value::Bool(tls.conn.matched_service_identity().is_some()),
+        ));
+        emit(&fields);
+        close(&mut tls);
+        if let Some(expected) = o.expect_reply.as_ref().filter(|e| **e != reply) {
+            return Err(format!(
+                "connection {index}: reply {reply:?}, expected {expected:?}"
+            ));
+        }
+        index += 1;
+    }
+    Ok(())
+}

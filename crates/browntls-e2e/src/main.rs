@@ -23,7 +23,8 @@
 //!         --record-size-limit N|none, --delegated-credentials, --grease,
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
-//!         --zstd-cert-compression (only when built with browntls/zstd)
+//!         --zstd-cert-compression (only when built with browntls/zstd),
+//!         --ml-dsa
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
@@ -41,14 +42,23 @@
 //! `--dtls12-resumption session-id|ticket` with `--tls 1.2` performs a full
 //! then a resumed exchange; use `--connections 2` or `--accept 2`.
 //! `--dtls-rebind basic|enhanced` selects the Kubernetes rebind scenario,
-//! with two exchanges on one CID/RRC association.
+//! with two exchanges on one CID/RRC association. `--post-handshake-auth`
+//! makes the client offer post-handshake authentication and the server
+//! request the client's certificate before its reply (`--tls 1.3` alone).
+//! `--early-data` (`--tls 1.3` alone, `--connections 2` or `--accept 2`)
+//! makes the client send its second request as 0-RTT data on a resumed
+//! connection and the server accept it without the cookie exchange.
+//! `--ech-config`/`--ech-key`, `--ech-config-list` and `--ech-grease` apply.
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
 //! ClientHello, a server in its TLS 1.3 CertificateRequest and
 //! NewSessionTicket messages); `--ticket-request` sends the RFC 9149
 //! extension; `--padding` pads the ClientHello to at least N bytes (RFC
-//! 7685). `--async` runs TLS connections through the buffered `browntls-tokio`
+//! 7685). `--ml-dsa` opts into TLS 1.3 authentication with ML-DSA keys
+//! (`draft-ietf-tls-mldsa-06`): it verifies and offers the `mldsa44`,
+//! `mldsa65` and `mldsa87` schemes and loads ML-DSA private keys. `--async`
+//! runs TLS connections through the buffered `browntls-tokio`
 //! adapters and `--unbuffered` through its unbuffered adapters, both on a
 //! single-threaded Tokio runtime. For DTLS, `--async` selects the Tokio
 //! UDP client and server and reports `"io":"tokio-dtls"`. It cannot be
@@ -106,6 +116,8 @@ mod ech_options;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
 mod output;
+mod svcb_client;
+mod tls_client;
 mod unbuffered_io;
 
 use std::io::{Read, Write};
@@ -114,7 +126,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use browntls::client::{ClientHelloPadding, TicketRequest};
+use browntls::client::TicketRequest;
 use browntls::crypto::hash::HashAlgorithm;
 use browntls::crypto::hpke::HpkeKem;
 use browntls::crypto::native::delegated_credential;
@@ -126,9 +138,8 @@ use browntls::psk::ExternalPsk;
 use browntls::server::{ClientHello, ResolvesServerCert, WebPkiClientVerifier};
 use browntls::sign::CertifiedKey;
 use browntls::{
-    ClientConfig, ClientConnection, ConnectionCommon, Error, RootCertStore, ServerConfig,
-    ServerConnection, SideData, StreamOwned, SupportedCipherSuite, SupportedProtocolVersion,
-    version,
+    ConnectionCommon, RootCertStore, ServerConfig, ServerConnection, SideData, StreamOwned,
+    SupportedCipherSuite, SupportedProtocolVersion, version,
 };
 
 use client_facing::client_facing;
@@ -203,13 +214,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
         Some((cmd, rest)) if cmd == "server" => Options::parse(rest, cmd).and_then(|o| server(&o)),
-        Some((cmd, rest)) if cmd == "client" => Options::parse(rest, cmd).and_then(|o| client(&o)),
+        Some((cmd, rest)) if cmd == "client" => {
+            Options::parse(rest, cmd).and_then(|o| tls_client::client(&o))
+        }
         Some((cmd, rest)) if cmd == "dtls-server" => {
             Options::parse(rest, cmd).and_then(|o| dtls::server(&o))
         }
         Some((cmd, rest)) if cmd == "dtls-client" => {
             Options::parse(rest, cmd).and_then(|o| dtls::client(&o))
         }
+        Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
@@ -225,7 +239,7 @@ fn main() {
         }
         _ => Err(concat!(
             "usage: browntls-e2e info | ech-keygen | server | client-facing | client",
-            " | dtls-server | dtls-client | early-data-server | early-data-client [OPTIONS]"
+            " | dtls-server | dtls-client | svcb-client | early-data-server | early-data-client [OPTIONS]"
         )
         .into()),
     };
@@ -290,10 +304,14 @@ struct Options {
     /// Client and server I/O through `browntls-tokio::unbuffered`.
     unbuffered_io: bool,
     dtls_cid: bool,
+    post_handshake_auth: bool,
+    early_data: bool,
     external_psk_file: Option<String>,
     external_psk_identity: Option<String>,
     zstd_cert_compression: bool,
     key_log: bool,
+    /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
+    ml_dsa: bool,
 }
 
 impl Options {
@@ -323,8 +341,13 @@ impl Options {
                 "--async" => Some(&mut o.async_io),
                 "--unbuffered" => Some(&mut o.unbuffered_io),
                 "--dtls-cid" => Some(&mut o.dtls_cid),
+                "--post-handshake-auth" if command.starts_with("dtls-") => {
+                    Some(&mut o.post_handshake_auth)
+                }
+                "--early-data" if command.starts_with("dtls-") => Some(&mut o.early_data),
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
+                "--ml-dsa" => Some(&mut o.ml_dsa),
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -430,9 +453,15 @@ impl Options {
         Ok(o)
     }
 
-    /// The native provider restricted to the requested suites and groups.
+    /// The native provider restricted to the requested suites and groups,
+    /// with the ML-DSA opt-in when requested.
     fn provider(&self) -> Arc<CryptoProvider> {
         let mut provider = native::default_provider();
+        if self.ml_dsa {
+            provider.signature_verification_algorithms =
+                native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+            provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
+        }
         if !self.suites.is_empty() {
             provider.cipher_suites.clone_from(&self.suites);
         }
@@ -774,158 +803,6 @@ fn serve(
     fields.push(("sent", reply.into()));
     emit(&fields);
     close(&mut tls);
-    Ok(())
-}
-
-// ------------------------------------------------------------------- client
-
-fn client(o: &Options) -> Result<()> {
-    let connect = required(o.connect.as_ref(), "--connect")?;
-    let name = required(o.server_name.as_ref(), "--server-name")?;
-    let ca = required(o.ca.as_ref(), "--ca")?;
-    let message = o.message.as_deref().unwrap_or("hello from browntls");
-    let builder = ClientConfig::builder_with_provider(o.provider())
-        .with_protocol_versions(o.versions())
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots(ca)?);
-    let mut config = match o.chain()? {
-        Some((chain, key)) if o.delegated_credentials => {
-            let provider = o.provider();
-            let certified = certified_key_with_credential(
-                browntls::Side::Client,
-                chain,
-                key,
-                provider.as_ref(),
-            )?;
-            builder.with_client_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(
-                certified,
-            )))
-        }
-        Some((chain, key)) => builder
-            .with_client_auth_cert(chain, key)
-            .map_err(|e| e.to_string())?,
-        None => builder.with_no_client_auth(),
-    };
-    config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
-    if let Some(limit) = o.record_size_limit {
-        config.record_size_limit = limit;
-    }
-    config.enable_grease = o.grease;
-    config.enable_delegated_credentials = o.delegated_credentials;
-    if o.key_log {
-        config.key_log = Arc::new(browntls::KeyLogFile::new());
-    }
-    if o.zstd_cert_compression {
-        #[cfg(feature = "zstd")]
-        {
-            config.cert_compressors = vec![&browntls::compress::ZSTD];
-            config.cert_decompressors = vec![&observed_zstd::OBSERVED_ZSTD];
-        }
-    }
-    if let Some(psk) = o.external_psk()? {
-        config.external_psks.push(psk);
-        config.cert_with_extern_psk = true;
-        config.require_cert_with_extern_psk = true;
-        config.require_external_psk = true;
-    }
-    config.tls13_ticket_request = o.ticket_request;
-    if let Some(n) = o.padding {
-        config.client_hello_padding = ClientHelloPadding::AtLeast(n);
-    }
-    config.ech_mode = o.ech_client(None)?;
-    let mut config = Arc::new(config);
-    let server_name = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
-    let identity = service_identity(&o.reference_ids)?;
-    if o.async_io && o.unbuffered_io {
-        return Err("--async and --unbuffered are mutually exclusive".into());
-    }
-    if o.unbuffered_io {
-        return unbuffered_io::client(o, config, server_name, identity, message);
-    }
-    if o.async_io {
-        return async_io::client(o, config, server_name, identity, message);
-    }
-
-    let mut retried = false;
-    let mut index = 0;
-    while index < o.connections {
-        #[cfg(feature = "zstd")]
-        observed_zstd::reset();
-        let sock = connect_with_retry(connect, o.wait)?;
-        set_timeouts(&sock)?;
-        let conn = match &identity {
-            Some(identity) => ClientConnection::new_with_identity(
-                config.clone(),
-                browntls::ClientServerIdentity::new(server_name.clone(), identity.clone()),
-            ),
-            None => ClientConnection::new(config.clone(), server_name.clone()),
-        }
-        .map_err(|e| e.to_string())?;
-        let mut tls = StreamOwned::new(conn, sock);
-        let reply = tls
-            .write_all(format!("{message}\n").as_bytes())
-            .and_then(|()| tls.flush())
-            .map_err(|e| format!("write: {e}"))
-            .and_then(|()| read_line(&mut tls));
-        let reply = match reply {
-            Ok(reply) => reply,
-            Err(e) => match tls_error(&mut tls.conn) {
-                Some(Error::RejectedEch(rejected)) => {
-                    emit(&[
-                        ("event", "ech-rejected".into()),
-                        ("index", Value::Num(index)),
-                        ("retry_configs", Value::Bool(rejected.can_retry())),
-                    ]);
-                    // RFC 9849 §6.1.6: one retry with the new configurations.
-                    let retry_configs = rejected.retry_configs().filter(|_| rejected.can_retry());
-                    match retry_configs {
-                        Some(list) if o.ech_retry && !retried => {
-                            retried = true;
-                            let mut next = (*config).clone();
-                            next.ech_mode = o.ech_client(Some(list))?;
-                            config = Arc::new(next);
-                            continue;
-                        }
-                        _ => return Err(format!("connection {index}: ECH rejected")),
-                    }
-                }
-                Some(err) => return Err(format!("connection {index}: {e}: {err}")),
-                None => return Err(format!("connection {index}: {e}")),
-            },
-        };
-        let mut fields = vec![
-            ("event", "connection".into()),
-            ("role", "client".into()),
-            ("index", Value::Num(index)),
-        ];
-        fields.extend(negotiated(&tls.conn));
-        if let Some(field) = zstd_compression_diagnostic(o) {
-            fields.push(field);
-        }
-        fields.push((
-            "delegated_credential",
-            Value::Bool(tls.conn.delegated_credential().is_some()),
-        ));
-        fields.push((
-            "record_size_limit_configured",
-            configured_record_size_limit(o),
-        ));
-        fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
-        fields.push(("sent", message.into()));
-        fields.push(("received", reply.clone().into()));
-        fields.push((
-            "service_identity_matched",
-            Value::Bool(tls.conn.matched_service_identity().is_some()),
-        ));
-        emit(&fields);
-        close(&mut tls);
-        if let Some(expected) = o.expect_reply.as_ref().filter(|e| **e != reply) {
-            return Err(format!(
-                "connection {index}: reply {reply:?}, expected {expected:?}"
-            ));
-        }
-        index += 1;
-    }
     Ok(())
 }
 

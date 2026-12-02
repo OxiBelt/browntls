@@ -1,20 +1,28 @@
 //! The session operation of the `crypto_hpke` target: a sender and a
-//! recipient context driven by a sub-program of steps, byte for byte
-//! against the `hpke` oracle.
+//! recipient context, in any of the four modes, driven by a sub-program of
+//! steps, byte for byte against the `hpke` oracle.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
 
 use browntls_crypto::Error;
-use browntls_crypto::hpke::{Aead, Kdf, Kem, RecipientContext, SenderContext, Suite, TAG_LEN};
+use browntls_crypto::hpke::{
+    Aead, EncapsulatedKey, Kdf, Kem, MIN_PSK_LEN, Mode, PrivateKey, Psk, PublicKey,
+    RecipientContext, SenderContext, Suite, TAG_LEN,
+};
 use browntls_crypto::rand::FixedRng;
+use browntls_crypto::rand::SecureRandom;
 use hpke::{Deserializable as _, Serializable as _};
 
+use super::kem_secret::KemSecrets;
 use super::{
-    MAX_STEPS, STEP_EXPORT, STEP_OPEN, STEP_OPEN_FUZZED, STEP_OUT_OF_ORDER, STEP_SEAL,
-    STEP_SEAL_IN_PLACE, STEPS, exact, mutate, suite,
+    MAX_STEPS, SETUP_AUTH, SETUP_PSK, STEP_EXPORT, STEP_OPEN, STEP_OPEN_FUZZED,
+    STEP_OTHER_RECIPIENT, STEP_OUT_OF_ORDER, STEP_SEAL, STEP_SEAL_IN_PLACE, STEPS, exact, mutate,
+    suite,
 };
 use crate::input::Input;
+
+mod other;
 
 /// A deterministic `rand_core` source for the oracle: replays bytes, then
 /// zeros.
@@ -46,14 +54,133 @@ impl hpke::rand_core::TryRng for ReplayRng {
 
 impl hpke::rand_core::TryCryptoRng for ReplayRng {}
 
+/// A pre-shared key and its identifier (or an aad and a ciphertext), as
+/// slices.
+type Pair<'a> = Option<(&'a [u8], &'a [u8])>;
+
+/// `Psk::new(key, id)`, which must refuse exactly a key shorter than
+/// `MIN_PSK_LEN` or an empty identifier, with `InvalidLength`. The oracle's
+/// `PskBundle::new` only requires both or neither: it must accept what we
+/// accept and refuse an identifier missing from a key.
+fn checked_psk<'a>(key: &'a [u8], id: &'a [u8]) -> Option<Psk<'a>> {
+    let theirs = hpke::PskBundle::new(key, id).is_ok();
+    assert_eq!(theirs, key.is_empty() == id.is_empty());
+    match Psk::new(key, id) {
+        Ok(psk) => {
+            assert!(key.len() >= MIN_PSK_LEN && !id.is_empty());
+            assert!(theirs, "the oracle refuses a PSK we accept");
+            assert_eq!(psk.id(), id);
+            assert_eq!(format!("{psk:?}"), "Psk(..)");
+            Some(psk)
+        }
+        Err(e) => {
+            assert_eq!(e, Error::InvalidLength);
+            assert!(key.len() < MIN_PSK_LEN || id.is_empty(), "PSK refused");
+            None
+        }
+    }
+}
+
+/// The mode of a setup with a PSK if `psk` and a sender key if `auth`.
+fn mode_of(psk: bool, auth: bool) -> Mode {
+    let mode = match (psk, auth) {
+        (false, false) => Mode::Base,
+        (true, false) => Mode::Psk,
+        (false, true) => Mode::Auth,
+        (true, true) => Mode::AuthPsk,
+    };
+    assert_eq!((mode.uses_psk(), mode.uses_sender_key()), (psk, auth));
+    mode
+}
+
+/// The oracle's PSK bundle for a PSK we accepted.
+fn bundle<'a>(psk: (&'a [u8], &'a [u8])) -> hpke::PskBundle<'a> {
+    hpke::PskBundle::new(psk.0, psk.1).expect("a PSK we accept")
+}
+
+/// The oracle's sender mode: a PSK we accepted if `psk`, and the sender key
+/// pair derived from `ikm_s` if given.
+fn op_mode_s<'a, K: hpke::Kem>(psk: Pair<'a>, ikm_s: Option<&[u8]>) -> hpke::OpModeS<'a, K> {
+    match (psk, ikm_s.map(K::derive_keypair)) {
+        (None, None) => hpke::OpModeS::Base,
+        (Some(psk), None) => hpke::OpModeS::Psk(bundle(psk)),
+        (None, Some(pair)) => hpke::OpModeS::Auth(pair),
+        (Some(psk), Some(pair)) => hpke::OpModeS::AuthPsk(pair, bundle(psk)),
+    }
+}
+
+/// The oracle's recipient mode, as [`op_mode_s`] with the sender's public
+/// key `pk_s`; `None` if the oracle cannot deserialize it.
+fn op_mode_r<'a, K: hpke::Kem>(psk: Pair<'a>, pk_s: Option<&[u8]>) -> Option<hpke::OpModeR<'a, K>> {
+    let pk_s = match pk_s {
+        Some(pk) => Some(K::PublicKey::from_bytes(pk).ok()?),
+        None => None,
+    };
+    Some(match (psk, pk_s) {
+        (None, None) => hpke::OpModeR::Base,
+        (Some(psk), None) => hpke::OpModeR::Psk(bundle(psk)),
+        (None, Some(pk)) => hpke::OpModeR::Auth(pk),
+        (Some(psk), Some(pk)) => hpke::OpModeR::AuthPsk(pk, bundle(psk)),
+    })
+}
+
+/// Our sender setup in the mode `psk` and `sk_s` select.
+pub(super) fn setup_sender(
+    suite: Suite,
+    pk_r: &PublicKey,
+    info: &[u8],
+    psk: Option<&Psk<'_>>,
+    sk_s: Option<&PrivateKey>,
+    rng: &dyn SecureRandom,
+) -> Result<(EncapsulatedKey, SenderContext), Error> {
+    let out = match (psk, sk_s) {
+        (None, None) => suite.setup_sender(pk_r, info, rng),
+        (Some(psk), None) => suite.setup_sender_psk(pk_r, info, psk, rng),
+        (None, Some(sk_s)) => suite.setup_sender_auth(pk_r, info, sk_s, rng),
+        (Some(psk), Some(sk_s)) => suite.setup_sender_auth_psk(pk_r, info, psk, sk_s, rng),
+    }?;
+    assert_eq!(out.1.mode(), mode_of(psk.is_some(), sk_s.is_some()));
+    assert_eq!(out.1.sequence_number(), 0);
+    Ok(out)
+}
+
+/// Our recipient setup in the mode `psk` and `pk_s` select.
+pub(super) fn setup_recipient(
+    suite: Suite,
+    enc: &[u8],
+    sk: &PrivateKey,
+    info: &[u8],
+    psk: Option<&Psk<'_>>,
+    pk_s: Option<&PublicKey>,
+) -> Result<RecipientContext, Error> {
+    let r = match (psk, pk_s) {
+        (None, None) => suite.setup_recipient(enc, sk, info),
+        (Some(psk), None) => suite.setup_recipient_psk(enc, sk, info, psk),
+        (None, Some(pk_s)) => suite.setup_recipient_auth(enc, sk, info, pk_s),
+        (Some(psk), Some(pk_s)) => suite.setup_recipient_auth_psk(enc, sk, info, psk, pk_s),
+    }?;
+    assert_eq!(r.mode(), mode_of(psk.is_some(), pk_s.is_some()));
+    assert_eq!(r.sequence_number(), 0);
+    Ok(r)
+}
+
 /// The `hpke` crate's sender and recipient for one session.
 trait SessionOracle {
     fn seal(&mut self, aad: &[u8], pt: &[u8]) -> Vec<u8>;
     fn open(&mut self, aad: &[u8], ct: &[u8]) -> Option<Vec<u8>>;
     fn export(&self, ctx: &[u8], len: usize) -> Option<Vec<u8>>;
-    /// Exports from a recipient set up with `enc`, or `None` if the setup
-    /// fails.
-    fn recipient_export(&self, enc: &[u8], ctx: &[u8], len: usize) -> Option<Vec<u8>>;
+    /// A recipient set up with `enc`, with `psk` and the sender's public
+    /// key `pk_s` if given: its export and what it opens of `first` (aad and
+    /// ciphertext of the first message), or `None` if the setup fails.
+    fn recipient(
+        &self,
+        enc: &[u8],
+        psk: Pair<'_>,
+        pk_s: Option<&[u8]>,
+        ctx: &[u8],
+        len: usize,
+        first: Pair<'_>,
+    ) -> Option<(Vec<u8>, Option<Vec<u8>>)>;
 }
 
 struct SessionO<A: hpke::aead::Aead, F: hpke::kdf::Kdf, K: hpke::Kem> {
@@ -81,13 +208,22 @@ impl<A: hpke::aead::Aead, F: hpke::kdf::Kdf, K: hpke::Kem> SessionOracle for Ses
         sa
     }
 
-    fn recipient_export(&self, enc: &[u8], ctx: &[u8], len: usize) -> Option<Vec<u8>> {
+    fn recipient(
+        &self,
+        enc: &[u8],
+        psk: Pair<'_>,
+        pk_s: Option<&[u8]>,
+        ctx: &[u8],
+        len: usize,
+        first: Pair<'_>,
+    ) -> Option<(Vec<u8>, Option<Vec<u8>>)> {
         let enc = K::EncappedKey::from_bytes(enc).ok()?;
-        let r = hpke::setup_receiver::<A, F, K>(&hpke::OpModeR::Base, &self.sk, &enc, &self.info)
-            .ok()?;
+        let mode = op_mode_r::<K>(psk, pk_s)?;
+        let mut r = hpke::setup_receiver::<A, F, K>(&mode, &self.sk, &enc, &self.info).ok()?;
         let mut out = vec![0u8; len];
         r.export(ctx, &mut out).ok()?;
-        Some(out)
+        let opened = first.and_then(|(aad, ct)| r.open(ct, aad).ok());
+        Some((out, opened))
     }
 }
 
@@ -96,6 +232,8 @@ fn session_oracle<A, F, K>(
     ikm_e: &[u8],
     info: &[u8],
     enc: &[u8],
+    psk: Pair<'_>,
+    ikm_s: Option<&[u8]>,
 ) -> Box<dyn SessionOracle>
 where
     A: hpke::aead::Aead + 'static,
@@ -104,7 +242,7 @@ where
 {
     let (sk, pk) = K::derive_keypair(ikm_r);
     let (their_enc, sender) = hpke::setup_sender_with_rng::<A, F, K>(
-        &hpke::OpModeS::Base,
+        &op_mode_s::<K>(psk, ikm_s),
         &pk,
         info,
         &mut ReplayRng(ikm_e.to_vec()),
@@ -115,8 +253,10 @@ where
         enc,
         "enc differs from the oracle"
     );
-    let recipient = hpke::setup_receiver::<A, F, K>(&hpke::OpModeR::Base, &sk, &their_enc, info)
-        .expect("oracle setup");
+    let pk_s = ikm_s.map(|ikm| K::derive_keypair(ikm).1.to_bytes());
+    let mode = op_mode_r::<K>(psk, pk_s.as_ref().map(|b| &b[..])).expect("own public key");
+    let recipient =
+        hpke::setup_receiver::<A, F, K>(&mode, &sk, &their_enc, info).expect("oracle setup");
     Box::new(SessionO {
         sender,
         recipient,
@@ -125,30 +265,32 @@ where
     })
 }
 
-/// The oracle session for `suite`, if the oracle supports its KEM.
+/// The oracle session for `suite`, if the oracle supports its KEM. `keys`
+/// are `ikm_r`, `ikm_e`, `info` and `enc`; `ikm_s` derives the sender's key
+/// pair of the authenticated modes.
 fn make_session_oracle(
     suite: Suite,
-    ikm_r: &[u8],
-    ikm_e: &[u8],
-    info: &[u8],
-    enc: &[u8],
+    keys: [&[u8]; 4],
+    psk: Pair<'_>,
+    ikm_s: Option<&[u8]>,
 ) -> Option<Box<dyn SessionOracle>> {
+    let [ikm_r, ikm_e, info, enc] = keys;
     macro_rules! aeads {
         ($f:ty, $k:ty) => {
             match suite.aead {
                 Aead::Aes128Gcm => Some(session_oracle::<hpke::aead::AesGcm128, $f, $k>(
-                    ikm_r, ikm_e, info, enc,
+                    ikm_r, ikm_e, info, enc, psk, ikm_s,
                 )),
                 Aead::Aes256Gcm => Some(session_oracle::<hpke::aead::AesGcm256, $f, $k>(
-                    ikm_r, ikm_e, info, enc,
+                    ikm_r, ikm_e, info, enc, psk, ikm_s,
                 )),
                 Aead::ChaCha20Poly1305 => {
                     Some(session_oracle::<hpke::aead::ChaCha20Poly1305, $f, $k>(
-                        ikm_r, ikm_e, info, enc,
+                        ikm_r, ikm_e, info, enc, psk, ikm_s,
                     ))
                 }
                 Aead::ExportOnly => Some(session_oracle::<hpke::aead::ExportOnlyAead, $f, $k>(
-                    ikm_r, ikm_e, info, enc,
+                    ikm_r, ikm_e, info, enc, psk, ikm_s,
                 )),
                 _ => None,
             }
@@ -173,7 +315,8 @@ fn make_session_oracle(
     }
 }
 
-/// A sealed message not yet opened.
+/// A sealed message.
+#[derive(Clone)]
 struct Sealed {
     aad: Vec<u8>,
     pt: Vec<u8>,
@@ -181,21 +324,29 @@ struct Sealed {
 }
 
 /// Both of our contexts and the oracle's, with the expected sequence
-/// numbers.
+/// numbers, the mode, PSK and sender key, the messages not yet opened and
+/// the first message sealed.
 struct Session {
     suite: Suite,
+    mode: Mode,
+    psk: Option<(Vec<u8>, Vec<u8>)>,
+    sk_s: Option<PrivateKey>,
     sender: SenderContext,
     recipient: RecipientContext,
     oracle: Option<Box<dyn SessionOracle>>,
     sent: u64,
     received: u64,
     pending: VecDeque<Sealed>,
+    first: Option<Sealed>,
 }
 
 impl Session {
     fn check_state(&self) {
         assert_eq!(self.sender.suite(), self.suite);
         assert_eq!(self.recipient.suite(), self.suite);
+        assert_eq!(self.sender.mode(), self.mode);
+        assert_eq!(self.recipient.mode(), self.mode);
+        assert_eq!(self.mode, mode_of(self.psk.is_some(), self.sk_s.is_some()));
         assert_eq!(self.sender.sequence_number(), self.sent);
         assert_eq!(self.recipient.sequence_number(), self.received);
     }
@@ -225,11 +376,31 @@ impl Session {
             );
         }
         self.sent += 1;
-        self.pending.push_back(Sealed {
+        let sealed = Sealed {
             aad: aad.to_vec(),
             pt: pt.to_vec(),
             ct,
-        });
+        };
+        if self.first.is_none() {
+            self.first = Some(sealed.clone());
+        }
+        self.pending.push_back(sealed);
+    }
+
+    /// The session's PSK, if it is in PSK mode.
+    fn psk(&self) -> Option<Psk<'_>> {
+        let (key, id) = self.psk.as_ref()?;
+        Some(Psk::new(key, id).expect("accepted at setup"))
+    }
+
+    /// The session's PSK as slices, for the oracle.
+    fn psk_pair(&self) -> Pair<'_> {
+        self.psk.as_ref().map(|(k, i)| (k.as_slice(), i.as_slice()))
+    }
+
+    /// The sender's public key, in the authenticated modes.
+    fn pk_s(&self) -> Option<&PublicKey> {
+        self.sk_s.as_ref().map(PrivateKey::public_key)
     }
 
     /// Opens with our recipient (in place or not) and the oracle; both must
@@ -323,10 +494,35 @@ pub(super) fn session(input: &mut Input<'_>) {
     let kem = suite.kem;
     let nsk = kem.private_key_len();
     let ikm_r = input.short_field().to_vec();
-    let short_rng = input.choose(8) == 0;
+    let setup = input.byte();
+    let short_rng = setup.is_multiple_of(8);
     let ikm_e_len = if short_rng { input.choose(nsk) } else { nsk };
     let ikm_e = exact(input, ikm_e_len);
     let info = input.short_field().to_vec();
+    // A PSK that `Psk::new` refuses leaves the session without one, and so
+    // does sender key material too short for `DeriveKeyPair` without a
+    // sender key.
+    let psk = if setup & SETUP_PSK == 0 {
+        None
+    } else {
+        let (key, id) = (input.short_field(), input.short_field());
+        checked_psk(key, id).map(|_| (key.to_vec(), id.to_vec()))
+    };
+    let ikm_s = (setup & SETUP_AUTH != 0).then(|| input.short_field().to_vec());
+    let sk_s = ikm_s
+        .as_ref()
+        .and_then(|ikm| match kem.derive_key_pair(ikm) {
+            Ok(sk_s) => Some(sk_s),
+            Err(e) => {
+                assert_eq!(e, Error::InvalidLength);
+                assert!(ikm.len() < nsk);
+                None
+            }
+        });
+    let ikm_s = ikm_s.filter(|_| sk_s.is_some());
+    let mode = mode_of(psk.is_some(), sk_s.is_some());
+    let psk_pair: Pair<'_> = psk.as_ref().map(|(k, i)| (k.as_slice(), i.as_slice()));
+    let our_psk = psk_pair.map(|(k, i)| Psk::new(k, i).expect("checked"));
 
     let sk = match kem.derive_key_pair(&ikm_r) {
         Ok(sk) => sk,
@@ -336,7 +532,16 @@ pub(super) fn session(input: &mut Input<'_>) {
             return;
         }
     };
-    let (enc, sender) = match suite.setup_sender(sk.public_key(), &info, &FixedRng::new(&ikm_e)) {
+    let rng = FixedRng::new(&ikm_e);
+    let sent = setup_sender(
+        suite,
+        sk.public_key(),
+        &info,
+        our_psk.as_ref(),
+        sk_s.as_ref(),
+        &rng,
+    );
+    let (enc, sender) = match sent {
         Ok(out) => out,
         Err(e) => {
             assert!(short_rng);
@@ -348,18 +553,26 @@ pub(super) fn session(input: &mut Input<'_>) {
     assert_eq!(enc.as_bytes(), ephemeral.public_key().as_bytes());
     assert_eq!(enc.as_ref(), enc.as_bytes());
     assert_eq!(enc.as_bytes().len(), kem.enc_len());
-    let recipient = suite
-        .setup_recipient(enc.as_bytes(), &sk, &info)
+    let pk_s = sk_s.as_ref().map(PrivateKey::public_key);
+    let recipient = setup_recipient(suite, enc.as_bytes(), &sk, &info, our_psk.as_ref(), pk_s)
         .expect("genuine enc");
-    let oracle = make_session_oracle(suite, &ikm_r, &ikm_e, &info, enc.as_bytes());
+    let keys = [&ikm_r[..], &ikm_e, &info, enc.as_bytes()];
+    let oracle = make_session_oracle(suite, keys, psk_pair, ikm_s.as_deref());
+    // The key-log entry points are base-mode only; with the same ephemeral
+    // key they give the same `enc` in every mode.
+    let kem_secrets = KemSecrets::new(suite, &sk, &ikm_r, &ikm_e, &info, enc.as_bytes());
     let mut s = Session {
         suite,
+        mode,
+        psk,
+        sk_s,
         sender,
         recipient,
         oracle,
         sent: 0,
         received: 0,
         pending: VecDeque::new(),
+        first: None,
     };
     s.check_state();
 
@@ -442,8 +655,18 @@ pub(super) fn session(input: &mut Input<'_>) {
                     );
                 }
             }
+            STEP_OTHER_RECIPIENT => {
+                let keys = other::Keys {
+                    sk: &sk,
+                    enc: enc.as_bytes(),
+                    info: &info,
+                    ikm_e: &ikm_e,
+                };
+                s.other_recipient(input, &keys);
+            }
             _ => {
-                // A recipient for a fuzzed or mutated enc.
+                // A recipient for a fuzzed or mutated enc, in the session's
+                // mode.
                 let mut fuzzed = if input.bool() {
                     enc.as_bytes().to_vec()
                 } else {
@@ -451,8 +674,8 @@ pub(super) fn session(input: &mut Input<'_>) {
                 };
                 mutate(input, &mut fuzzed);
                 let ctx = input.short_field();
-                let ours = suite.setup_recipient(&fuzzed, &sk, &info).map(|r| {
-                    assert_eq!(r.sequence_number(), 0);
+                let ours = setup_recipient(suite, &fuzzed, &sk, &info, s.psk().as_ref(), s.pk_s());
+                let ours = ours.map(|r| {
                     let mut out = [0u8; 48];
                     r.export(ctx, &mut out).expect("short export");
                     out
@@ -463,8 +686,12 @@ pub(super) fn session(input: &mut Input<'_>) {
                         "{e:?}"
                     );
                 }
+                kem_secrets.recipient(&fuzzed, ours.is_ok());
                 if let Some(oracle) = &s.oracle {
-                    let theirs = oracle.recipient_export(&fuzzed, ctx, 48);
+                    let pk_s = s.pk_s().map(PublicKey::as_bytes);
+                    let theirs = oracle
+                        .recipient(&fuzzed, s.psk_pair(), pk_s, ctx, 48, None)
+                        .map(|(out, _)| out);
                     assert_eq!(
                         ours.ok().map(|o| o.to_vec()),
                         theirs,

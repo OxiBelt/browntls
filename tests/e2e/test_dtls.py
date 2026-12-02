@@ -56,6 +56,146 @@ class DtlsTest(unittest.TestCase):
             passed = dtls.exchange(runner, role, versions, group=group, mode=mode)
         return passed, runner
 
+    def run_feature(self, role, feature, fields=None, marker=None, peer_exit=0, copies=1,
+                    at=None):
+        """Runs a feature case; fields override every connection, or only the
+        connection with index at."""
+        runner = Run(ARCHES["amd64"], dtls.FEATURE_SUITE, "brown:test")
+        runner.start_server = mock.Mock()
+        runner.wait_for_log = mock.Mock(return_value=True)
+        runner.run_client = mock.Mock()
+        runner.finish_server = mock.Mock()
+        server = role == "server"
+        base = {
+            "event": "connection", "role": role, "version": "DTLSv1_3",
+            "handshake": "FullWithHelloRetryRequest", "peer_certificates": 1, "closed": True,
+            "sent": dtls.REPLY if server else dtls.REQUEST,
+            "received": dtls.REQUEST if server else dtls.REPLY,
+        }
+        lines = "".join(
+            json.dumps({**base, **expected, **(fields or {} if at in (None, index) else {})})
+            + "\n"
+            for index, expected in enumerate(dtls.FEATURES[feature].records[role]))
+        brown = Container("brown", 0, lines * copies, "")
+        oracle = Container("peer", peer_exit, dtls.FEATURES[feature].marker[role]
+                           if marker is None else marker, "")
+        runner.run_client.return_value = oracle if server else brown
+        runner.finish_server.return_value = brown if server else oracle
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            passed = dtls.feature_exchange(runner, role, feature)
+        return passed, runner
+
+    def test_dtls13_features_run_both_roles_with_evidence_from_both_sides(self):
+        self.assertEqual(dtls.FEATURE_CASES, (
+            ("post-handshake-auth", "client"), ("post-handshake-auth", "server"),
+            ("ech-grease", "client"), ("ech-grease", "server"),
+            ("early-data", "client"), ("early-data", "server"),
+        ))
+        for feature, role in dtls.FEATURE_CASES:
+            with self.subTest(feature=feature, role=role):
+                passed, runner = self.run_feature(role, feature)
+                self.assertTrue(passed)
+                server = runner.start_server.call_args.args
+                client = runner.run_client.call_args.args
+                brown, peer = (server, client) if role == "server" else (client, server)
+                self.assertEqual((brown[0], peer[0]), (runner.image, runner.peer))
+                self.assertEqual(peer[1], ["wolfssl-dtls",
+                                           "client" if role == "server" else "server",
+                                           dtls.SERVER_NAME, dtls.PORT,
+                                           *dtls.FEATURES[feature].peer])
+                command = brown[1]
+                self.assertEqual(command[0], f"dtls-{role}")
+                self.assertEqual(command[command.index("--tls") + 1], "1.3")
+                self.assertEqual(command.count("--tls"), 1)
+                for option in dtls.FEATURES[feature].browntls[role]:
+                    self.assertIn(option, command)
+                # Mutual authentication: a verifier on the server, a
+                # certificate on the client (needed to answer the request).
+                self.assertIn("--client-ca" if role == "server" else "--cert", command)
+                keys = {key for record in dtls.FEATURES[feature].records[role]
+                        for key in record}
+                for fields in ({key: None for key in keys}, {"version": "DTLSv1_2"},
+                               {"handshake": "Resumed"}, {"peer_certificates": 0},
+                               {"closed": False}, {"received": "wrong"}, {"role": "wrong"}):
+                    self.assertFalse(self.run_feature(role, feature, fields=fields)[0])
+                for overrides in ({"marker": ""}, {"peer_exit": 1}, {"copies": 0},
+                                  {"copies": 2},
+                                  {"marker": "verified DTLSv1.3, payloads and close_notify"}):
+                    self.assertFalse(self.run_feature(role, feature, **overrides)[0])
+
+    def test_feature_cases_need_their_own_evidence(self):
+        pha, grease = dtls.FEATURES["post-handshake-auth"], dtls.FEATURES["ech-grease"]
+        self.assertEqual(pha.records["server"], ({"post_handshake_auth": "Authenticated"},))
+        self.assertEqual(pha.records["client"], ({"post_handshake_auth_responses": 1},))
+        self.assertEqual(grease.records["server"],
+                         ({"ech": "Rejected", "server_name": dtls.SERVER_NAME},))
+        self.assertIn(f"{dtls.ECH_DIR}/ech-key", grease.browntls["server"])
+        for role in ("client", "server"):
+            with self.subTest(role=role):
+                # The other feature's success line is not evidence.
+                self.assertFalse(self.run_feature(role, "post-handshake-auth",
+                                                  marker=grease.marker[role])[0])
+                self.assertFalse(self.run_feature(role, "ech-grease",
+                                                  marker=pha.marker[role])[0])
+                self.assertFalse(self.run_feature(
+                    role, "post-handshake-auth",
+                    fields={"post_handshake_auth": "Declined",
+                            "post_handshake_auth_responses": 0})[0])
+
+    def test_early_data_needs_a_resumed_accepted_second_connection(self):
+        early = dtls.FEATURES["early-data"]
+        self.assertEqual(early.peer, ("--early-data",))
+        self.assertEqual(early.browntls["client"], ("--early-data", "--connections", "2"))
+        self.assertEqual(early.browntls["server"], ("--early-data", "--accept", "2"))
+        for role in ("client", "server"):
+            with self.subTest(role=role):
+                self.assertTrue(self.run_feature(role, "early-data")[0])
+                # The first connection is a full handshake; the second one
+                # resumes without a HelloRetryRequest and accepts 0-RTT data.
+                for at, fields in ((0, {"handshake": "Resumed"}),
+                                   (1, {"handshake": "FullWithHelloRetryRequest"}),
+                                   (1, {"handshake": "ResumedWithHelloRetryRequest"}),
+                                   (1, {"early_data_accepted": False}),
+                                   (1, {"index": 0}), (1, {"received": "wrong"})):
+                    self.assertFalse(self.run_feature(role, "early-data", fields=fields,
+                                                      at=at)[0])
+                self.assertFalse(self.run_feature(
+                    role, "early-data", marker="verified DTLSv1.3, payloads and close_notify")[0])
+        self.assertFalse(self.run_feature("client", "early-data", fields={"early_data_sent": 0},
+                                          at=1)[0])
+        self.assertFalse(self.run_feature("server", "early-data", fields={"early_data": None},
+                                          at=1)[0])
+        # The success line of the other direction is not evidence.
+        self.assertFalse(self.run_feature("client", "early-data",
+                                          marker=early.marker["server"])[0])
+        self.assertFalse(self.run_feature("server", "early-data",
+                                          marker=early.marker["client"])[0])
+
+    def test_feature_suite_is_explicit_and_generates_ech_keys(self):
+        with mock.patch.object(dtls, "Run") as factory, \
+             mock.patch.object(dtls, "image_exists", return_value=True), \
+             mock.patch.object(dtls, "build_peer_image") as build, \
+             mock.patch.object(dtls, "feature_exchange", return_value=True) as exchange, \
+             mock.patch("sys.argv", ["dtls.py", "--arch", "amd64", "--suite",
+                                     "wolfssl-features"]):
+            self.assertEqual(dtls.main(), 0)
+            factory.assert_called_once_with(ARCHES["amd64"], dtls.FEATURE_SUITE, mock.ANY)
+            build.assert_called_once_with("wolfssl")
+            runner = factory.return_value
+            runner.generate_pki.assert_called_once_with(dtls.SERVER_NAME)
+            runner.generate_ech_keys.assert_called_once_with()
+            self.assertEqual(exchange.call_args_list, [
+                mock.call(runner, role, feature) for feature, role in dtls.FEATURE_CASES
+            ])
+        with mock.patch.object(dtls, "Run"), \
+             mock.patch.object(dtls, "image_exists", return_value=True), \
+             mock.patch.object(dtls, "build_peer_image"), \
+             mock.patch.object(dtls, "feature_exchange",
+                               side_effect=[True, False, True, True, True, True]), \
+             mock.patch("sys.argv", ["dtls.py", "--arch", "amd64", "--suite",
+                                     "wolfssl-features"]):
+            self.assertEqual(dtls.main(), 1)
+
     def test_both_openssl_roles_and_explicit_mixed_versions(self):
         for versions in dtls.version_sets(dtls.SUITES["openssl"]):
             for role in ("client", "server"):
@@ -234,6 +374,7 @@ class DtlsTest(unittest.TestCase):
              mock.patch.object(dtls, "image_exists", return_value=True), \
              mock.patch.object(dtls, "build_peer_image") as build, \
              mock.patch.object(dtls, "exchange", side_effect=[False, True, True, True, True, True]) as exchange, \
+             mock.patch.object(dtls, "feature_exchange") as features, \
              mock.patch("sys.argv", ["dtls.py", "--arch", "amd64"]):
             runner = factory.return_value
             self.assertEqual(dtls.main(), 1)
@@ -247,6 +388,8 @@ class DtlsTest(unittest.TestCase):
             self.assertEqual(runner.generate_pki.call_args_list,
                              [mock.call(dtls.SERVER_NAME), mock.call(dtls.SERVER_NAME)])
             self.assertEqual(runner.__exit__.call_count, 2)
+            features.assert_not_called()
+            runner.generate_ech_keys.assert_not_called()
 
     def test_openssl_only_reuses_image_when_requested(self):
         with mock.patch.object(dtls, "Run") as factory, \

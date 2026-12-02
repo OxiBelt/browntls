@@ -7,6 +7,7 @@ use alloc::vec::Vec;
 
 use browntls_pki::ServerName;
 
+use self::grease::add_grease;
 use super::super::common::ClientHelloDetails;
 use super::super::{ClientConfig, ClientHelloPadding, ClientSessionStore, tls13};
 use super::{
@@ -15,9 +16,8 @@ use super::{
 };
 use crate::common_state::KxState;
 use crate::crypto::ActiveKeyExchange;
-use crate::ech::EchMode;
-use crate::ech::client::ClientEch;
-use crate::enums::{CertificateType, CipherSuite, ProtocolVersion, SignatureScheme};
+use crate::ech::client::{ClientEch, OfferKeyLogRecords};
+use crate::enums::{CertificateType, CipherSuite, ProtocolVersion};
 use crate::error::Error;
 use crate::hash_hs::HandshakeHashBuffer;
 use crate::log::{debug, trace};
@@ -64,13 +64,15 @@ fn find_session(
     // ID went out in the clear next to the hidden server name, so any use
     // of it in the outer ClientHello would link the two connections.
     #[cfg(feature = "tls12")]
-    let ech_offer = matches!(config.ech_mode, Some(EchMode::Enable(_)));
+    let ech_offer = matches!(config.ech_mode, Some(crate::ech::EchMode::Enable(_)));
 
-    let found = (if cx
-        .common
-        .dtls
-        .as_ref()
-        .is_none_or(|d| d.allows(ProtocolVersion::TLSv1_3))
+    // Taking a ticket removes it from the store, which other clients may share.
+    let found = (if config.supports_version(ProtocolVersion::TLSv1_3)
+        && cx
+            .common
+            .dtls
+            .as_ref()
+            .is_none_or(|d| d.allows(ProtocolVersion::TLSv1_3))
     {
         take_tls13_ticket(
             &*config.resumption.store,
@@ -305,30 +307,20 @@ pub(in crate::client) fn start_handshake(
 
     // RFC 9849 §6.1: an ECH offer needs TLS 1.3. `find_session` already
     // left out TLS 1.2 sessions, before the session ID above was chosen.
-    let ech = match &config.ech_mode {
-        Some(EchMode::Enable(ech_config)) => {
-            if !supports_tls13 {
-                return Err(Error::general(
-                    "Encrypted Client Hello requires TLS 1.3 to be enabled",
-                ));
-            }
-            #[cfg(feature = "tls12")]
-            debug_assert!(!matches!(
-                &resuming,
-                Some(Retrieved {
-                    value: ClientSessionValue::Tls12(_),
-                    ..
-                })
-            ));
-            Some(ClientEch::offer(
-                ech_config,
-                config.provider.secure_random,
-                config.client_auth_cert_resolver.has_certs(),
-            )?)
-        }
-        Some(EchMode::Grease(grease)) => Some(ClientEch::GreasePending(grease.clone())),
-        None => None,
-    };
+    let mut ech_records = OfferKeyLogRecords::new();
+    let ech = ClientEch::start(
+        config.ech_mode.as_ref(),
+        supports_tls13,
+        config.provider.secure_random,
+        config.client_auth_cert_resolver.has_certs(),
+        &*config.key_log,
+        &mut ech_records,
+    )?;
+    #[cfg(feature = "tls12")]
+    debug_assert!(
+        !(ech.as_ref().is_some_and(ClientEch::restricts_to_tls13)
+            && matches!(&resuming, Some(r) if matches!(r.value, ClientSessionValue::Tls12(_))))
+    );
     if let Some(ech) = &ech {
         cx.data.ech_status = ech.initial_status();
     }
@@ -351,14 +343,24 @@ pub(in crate::client) fn start_handshake(
         ech,
         grease,
     };
-    emit_client_hello_for_retry(
+    // RFC 9850 §2.3: the ECH records are for a client that offered ECH, so
+    // they wait until the ClientHello with the offer is on its way. The
+    // KEM secret stays in this function's `ech_records` meanwhile.
+    #[cfg(feature = "key-log")]
+    let ech_key_log = ech_records.is_pending().then(|| Arc::clone(&input.config));
+    let next = emit_client_hello_for_retry(
         transcript_buffer,
         None,
         key_share.map(OfferedKeyShare::Full),
         None,
         input,
         cx,
-    )
+    )?;
+    #[cfg(feature = "key-log")]
+    if let Some(config) = &ech_key_log {
+        ech_records.emit(&*config.key_log, config.ech_mode.as_ref());
+    }
+    Ok(next)
 }
 
 /// Builds and sends a ClientHello (the first, or the answer to a
@@ -378,8 +380,8 @@ pub(super) fn emit_client_hello_for_retry(
     // RFC 9001 §4.2: a QUIC client MUST NOT offer TLS versions older than 1.3.
     let quic = cx.common.is_quic();
     // Endpoint version policy is independent of the shared TLS config.
-    // No middlebox compatibility, 0-RTT, record size limit extension or
-    // post-handshake authentication over DTLS.
+    // No middlebox compatibility or certificate URLs over DTLS, but 0-RTT
+    // (RFC 9147 §5.6) and post-handshake authentication (§5.8.4).
     let dtls = cx.common.is_dtls();
     let supports_tls13 = config.supports_version(ProtocolVersion::TLSv1_3)
         && cx
@@ -417,7 +419,10 @@ pub(super) fn emit_client_hello_for_retry(
         _ => None,
     };
 
-    let offered_sigschemes = config.verifier().supported_verify_schemes();
+    let offered_sigschemes = ClientHelloDetails::sigschemes_to_offer(
+        config.verifier().supported_verify_schemes(),
+        supported_versions.contains(&ProtocolVersion::TLSv1_3),
+    );
 
     // Only groups usable with an offered version: a TLS 1.2-only hello must
     // not offer TLS 1.3-only groups such as FFDHE (RFC 10015 §3, RFC 7919
@@ -504,7 +509,6 @@ pub(super) fn emit_client_hello_for_retry(
         // RFC 9001 §4.4: never in QUIC.
         post_handshake_auth: (supports_tls13
             && !quic
-            && !dtls
             && config.enable_post_handshake_auth
             && config.client_auth_cert_resolver.has_certs())
         .then_some(()),
@@ -666,7 +670,6 @@ pub(super) fn emit_client_hello_for_retry(
         && config.external_binding.is_none()
         && retryreq.is_none()
         && !ech_tls13_only
-        && !dtls
     {
         let (max_early_data_size, alpn) = match (&first.external, &tls13_session) {
             (Some(psk), _)
@@ -754,8 +757,8 @@ pub(super) fn emit_client_hello_for_retry(
         input.check_cert_with_extern_psk_retry(cx.common, cert_with_extern_psk)?;
     }
     // RFC 5746 §3.3: signal secure renegotiation support (we never
-    // renegotiate); a TLS 1.3-only hello has nothing to signal.
-    if supports_tls12 || !ech_tls13_only {
+    // renegotiate); a hello that offers no TLS 1.2 has nothing to signal.
+    if supports_tls12 {
         cipher_suites.push(CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV);
     }
 
@@ -817,7 +820,13 @@ pub(super) fn emit_client_hello_for_retry(
     // server answer it without keeping state. If our key shares make it
     // too large, it goes without any: the server's HelloRetryRequest
     // (which a DTLS server sends for its cookie anyway) then names the
-    // group it wants.
+    // group it wants. With an ECH offer, what is sent is the outer hello.
+    let sent_len = |chp: &ClientHelloPayload| match &input.ech {
+        Some(ClientEch::Offer(offer)) => offer
+            .outer_len(chp, false, |_| None, config.provider.secure_random)
+            .unwrap_or(usize::MAX),
+        _ => chp.get_encoding().len(),
+    };
     if retryreq.is_none()
         && let Some(engine) = cx.common.dtls.as_deref()
         && chp
@@ -825,10 +834,15 @@ pub(super) fn emit_client_hello_for_retry(
             .key_shares
             .as_ref()
             .is_some_and(|shares| !shares.is_empty())
-        && HANDSHAKE_HEADER_LEN + chp.get_encoding().len() > engine.max_unfragmented_handshake()
+        && HANDSHAKE_HEADER_LEN + sent_len(&chp) > engine.max_unfragmented_handshake()
     {
         debug!("ClientHello too large for one datagram: offering no key share");
+        let before = chp.get_encoding().len();
         chp.extensions.key_shares = Some(Vec::new());
+        let removed = before - chp.get_encoding().len();
+        if let Some(ech) = &mut input.ech {
+            ech.shrink_grease(&mut chp.extensions, removed);
+        }
         key_share = None;
         cx.common.kx_state = KxState::Start;
     }
@@ -875,7 +889,11 @@ pub(super) fn emit_client_hello_for_retry(
             let outer = offer.seal_outer(
                 inner,
                 retryreq.is_some(),
-                |len| padding_len(config.client_hello_padding, HANDSHAKE_HEADER_LEN + len),
+                // No middlebox workaround in DTLS, as above.
+                |len| match dtls {
+                    true => None,
+                    false => padding_len(config.client_hello_padding, HANDSHAKE_HEADER_LEN + len),
+                },
                 config.provider.secure_random,
             )?;
             let outer = Message {
@@ -928,43 +946,6 @@ pub(super) fn emit_client_hello_for_retry(
 /// The four-byte handshake message header: type and 24-bit length.
 const HANDSHAKE_HEADER_LEN: usize = 4;
 
-/// Puts the GREASE values (RFC 8701 §3) into the ClientHello, each first in
-/// its list. After a HelloRetryRequest that names a group, the key share
-/// list must hold exactly one share for that group (RFC 9846 §4.2.2), so no
-/// GREASE share goes into that second ClientHello.
-fn add_grease(
-    grease: &GreaseValues,
-    retryreq: Option<&HelloRetryRequest>,
-    cipher_suites: &mut Vec<CipherSuite>,
-    exts: &mut ClientExtensions,
-) {
-    cipher_suites.insert(0, CipherSuite::Unknown(grease.cipher_suite));
-    if let Some(groups) = &mut exts.named_groups {
-        groups.insert(0, NamedGroup::Unknown(grease.group));
-    }
-    let hrr_named_group = retryreq.is_some_and(|rr| rr.extensions.key_share.is_some());
-    if let Some(shares) = &mut exts.key_shares
-        && !hrr_named_group
-    {
-        // RFC 8701 §3: a GREASE key share carries a single byte.
-        shares.insert(
-            0,
-            KeyShareEntry::new(NamedGroup::Unknown(grease.group), &[0]),
-        );
-    }
-    if let Some(schemes) = &mut exts.signature_schemes {
-        schemes.insert(0, SignatureScheme::Unknown(grease.signature_scheme));
-    }
-    if let Some(versions) = &mut exts.supported_versions {
-        versions.insert(0, ProtocolVersion::Unknown(grease.version));
-    }
-    if let Some(modes) = &mut exts.psk_modes {
-        modes.insert(0, PskKeyExchangeMode::Unknown(grease.psk_mode));
-    }
-    exts.grease_first = Some(grease.first_extension);
-    exts.grease_last = Some(grease.last_extension);
-}
-
 /// The length of the `padding` extension body (RFC 7685) for a ClientHello
 /// handshake message of `unpadded` bytes, or `None` for no extension.
 ///
@@ -991,5 +972,6 @@ fn padding_len(policy: ClientHelloPadding, unpadded: usize) -> Option<usize> {
     body
 }
 
+mod grease;
 #[cfg(test)]
 mod tests;

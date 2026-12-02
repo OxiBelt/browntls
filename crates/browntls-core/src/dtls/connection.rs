@@ -26,14 +26,26 @@ use crate::sync::Arc;
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Received {
     app_data: Vec<Range<usize>>,
+    early_data: Vec<Range<usize>>,
     authenticated_records: Vec<AuthenticatedRecord>,
 }
 
 impl Received {
     /// The application data the datagram carried: one range of the
-    /// datagram buffer per record, where it was decrypted, in order.
+    /// datagram buffer per record, where it was decrypted, in order. Only
+    /// 1-RTT data (epoch 3 and later), never 0-RTT data.
     pub fn app_data(&self) -> &[Range<usize>] {
         &self.app_data
+    }
+
+    /// The 0-RTT data the datagram carried (RFC 9147 §6.1, epoch 1), on a
+    /// server that accepted early data: one range of the datagram buffer
+    /// per record, in order, as for [`Self::app_data`]. Early data can be
+    /// replayed by an attacker: act on it only where that is safe. It is
+    /// read until the client's Finished, within the server's
+    /// `max_early_data_size`, and never acknowledged.
+    pub fn early_data(&self) -> &[Range<usize>] {
+        &self.early_data
     }
 
     /// Records checked for this association, traffic-key authentication
@@ -88,6 +100,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     pub fn read_datagram(&mut self, datagram: &mut [u8], now: Duration) -> Result<Received, Error> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
+        self.dtls_mut().note_received_datagram(datagram.len());
         self.dtls_mut().begin_input();
         let mut at = 0;
         loop {
@@ -122,6 +135,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
                     version: ProtocolVersion::TLSv1_3,
                     payload: MessagePayload::Alert(AlertMessagePayload { level, description }),
                 }),
+                Incoming::EarlyData(range) => {
+                    received.early_data.push(range);
+                    None
+                }
                 Incoming::ApplicationData(range) => {
                     let message = Message {
                         version: ProtocolVersion::TLSv1_3,
@@ -172,6 +189,13 @@ impl<Data: SideData> ConnectionCommon<Data> {
     fn fail(&mut self, err: Error) -> Error {
         self.dtls_mut().abandon();
         self.core.fail(err)
+    }
+
+    fn check_output_limit(&mut self) -> Result<(), Error> {
+        match self.core.common_state.check_dtls_output_limit() {
+            Ok(()) => Ok(()),
+            Err(err) => Err(self.fail(err)),
+        }
     }
 
     /// Hands the peer's complete handshake messages, in order, to the
@@ -258,6 +282,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 Ok(next) => next,
                 Err(err) => return Err(self.fail(err)),
             };
+            self.check_output_limit()?;
         }
     }
 
@@ -275,6 +300,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         {
             self.core.maybe_send_key_update()?;
         }
+        self.check_output_limit()?;
         let handshaking = self.core.common_state.is_handshaking();
         self.dtls_mut().end_input(handshaking, now);
         Ok(())
@@ -285,6 +311,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ///
     /// This works after the connection failed too, to send its alert.
     pub fn write_datagram(&mut self, out: &mut Vec<u8>, now: Duration) -> Result<bool, Error> {
+        self.check_output_limit()?;
+        let start = out.len();
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
@@ -295,6 +323,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 || self.core.common_state.refresh_traffic_keys_pending)
         {
             self.core.maybe_send_key_update()?;
+        }
+        if let Err(err) = self.check_output_limit() {
+            out.truncate(start);
+            return Err(err);
         }
         result
     }
@@ -317,7 +349,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
 
     /// Seals `data` as one application data record, appended to `out` as
     /// a datagram of its own. Application data is never fragmented: it
-    /// must fit one datagram ([`Self::max_application_data`]).
+    /// must fit one datagram ([`Self::max_application_data`]). Until the
+    /// client's address is validated, a server that skipped the cookie
+    /// exchange refuses (half-RTT) data while its handshake flight or a
+    /// retransmission of it waits for [`Self::write_datagram`], and data
+    /// beyond its amplification limit (see
+    /// [`Settings::with_early_data_without_cookie`]).
     pub fn send(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
         if let Err(err) = &self.core.state {
             return Err(err.clone());
@@ -326,7 +363,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
         if !common.may_send_application_data || common.has_sent_close_notify() {
             return Err(Error::HandshakeNotComplete);
         }
-        if dtls_of(common).seal_application_data(out, data)? {
+        let dtls = dtls_of(common);
+        dtls.check_application_allowance(data.len())?;
+        let start = out.len();
+        let refresh = dtls.seal_application_data(out, data)?;
+        dtls.note_sent_datagram(out.len() - start);
+        if refresh {
             common.refresh_traffic_keys_pending = true;
         }
         Ok(())
@@ -362,7 +404,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         usage: ConnectionIdUsage,
     ) -> Result<usize, Error> {
         self.check_cid_rotation_ready()?;
-        self.dtls_mut().issue_cids(count, usage)
+        let issued = self.dtls_mut().issue_cids(count, usage)?;
+        self.check_output_limit()?;
+        Ok(issued)
     }
 
     /// Requests at most [`super::MAX_CONNECTION_IDS`] peer IDs. A new
@@ -370,7 +414,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// response, which may contain fewer IDs, including none.
     pub fn request_connection_ids(&mut self, count: u8) -> Result<(), Error> {
         self.check_cid_rotation_ready()?;
-        self.dtls_mut().request_cids(count)
+        self.dtls_mut().request_cids(count)?;
+        self.check_output_limit()
     }
 
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
@@ -452,7 +497,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
             self.core.common_state.refresh_traffic_keys_pending = true;
             return Ok(());
         }
-        self.core.refresh_traffic_keys()
+        self.core.refresh_traffic_keys()?;
+        self.check_output_limit()
     }
 
     /// Supplies the result of the current OCSP query and continues the
@@ -503,7 +549,7 @@ impl<Data> fmt::Debug for ConnectionCommon<Data> {
 
 /// A DTLS client connection, using DTLS 1.3 by default.
 pub struct ClientConnection {
-    inner: ConnectionCommon<crate::client::ClientConnectionData>,
+    pub(super) inner: ConnectionCommon<crate::client::ClientConnectionData>,
 }
 
 impl ClientConnection {
@@ -512,9 +558,10 @@ impl ClientConnection {
     ///
     /// The configuration must allow TLS 1.3 and contain a cipher suite
     /// usable with DTLS 1.3 (every TLS 1.3 suite but
-    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT, Encrypted
-    /// Client Hello and post-handshake client authentication are not
-    /// supported over DTLS.
+    /// TLS_AES_128_CCM_8_SHA256); only those are offered. 0-RTT works as
+    /// in TLS when the configuration enables it and a ticket allows it
+    /// ([`Self::send_early_data`]); Encrypted Client Hello is supported
+    /// (RFC 9849), in shared mode.
     pub fn new(config: Arc<crate::ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
         Self::new_with_versions(config, name, super::Versions::default())
     }
@@ -564,14 +611,33 @@ impl ClientConnection {
         let mut dtls = Dtls::new(Side::Client, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
         let core = ConnectionCore::for_dtls_client(config, name, identity, dtls)?;
-        Ok(Self {
+        let mut connection = Self {
             inner: ConnectionCommon::new(core),
-        })
+        };
+        connection.inner.check_output_limit()?;
+        Ok(connection)
     }
 
     /// How many TLS 1.3 tickets the server has sent so far.
     pub fn tls13_tickets_received(&self) -> u32 {
         self.inner.core.data.tls13_tickets_received
+    }
+
+    /// How many post-handshake CertificateRequests this client answered
+    /// (RFC 9147 §5.8.4), with a certificate or declining.
+    ///
+    /// The client offers post-handshake authentication when its
+    /// configuration sets `enable_post_handshake_auth` and has client
+    /// credentials, and answers each request as it is processed.
+    pub fn post_handshake_auth_responses(&self) -> u32 {
+        self.inner.core.data.post_handshake_auth_responses
+    }
+
+    /// Where Encrypted Client Hello (RFC 9849) stands. A rejection also
+    /// ends the handshake with [`Error::RejectedEch`], which holds the
+    /// server's retry configurations.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech_status
     }
 }
 
@@ -598,7 +664,7 @@ impl fmt::Debug for ClientConnection {
 
 /// A DTLS server connection, using DTLS 1.3 by default.
 pub struct ServerConnection {
-    inner: ConnectionCommon<crate::server::ServerConnectionData>,
+    pub(super) inner: ConnectionCommon<crate::server::ServerConnectionData>,
 }
 
 impl ServerConnection {
@@ -638,9 +704,11 @@ impl ServerConnection {
         let mut dtls = Dtls::new(Side::Server, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
         let core = ConnectionCore::for_dtls_server(config, dtls)?;
-        Ok(Self {
+        let mut connection = Self {
             inner: ConnectionCommon::new(core),
-        })
+        };
+        connection.inner.check_output_limit()?;
+        Ok(connection)
     }
 
     /// Like [`Self::new`], but without the cookie exchange: for paths
@@ -673,15 +741,35 @@ impl ServerConnection {
         dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry();
     }
 
-    /// Whether all this server has to say is a HelloRetryRequest.
-    pub(crate) fn answered_with_retry(&self) -> bool {
+    /// Whether all this server has sent is a hello-retry flight (a DTLS 1.3
+    /// HelloRetryRequest or a DTLS 1.2 HelloVerifyRequest), so that it
+    /// waits for the ClientHello that answers it. With the cookie exchange
+    /// that ClientHello returns the cookie, which verifies the client's
+    /// address: a connection from [`crate::dtls::Accepted::EchRetry`]
+    /// keeps an unverified address until this turns false (it then has
+    /// sent its ServerHello flight).
+    pub fn answered_with_retry(&self) -> bool {
         self.inner.dtls().is_hrr_only()
     }
 
+    /// Whether that HelloRetryRequest needs this connection for the second
+    /// ClientHello: it confirmed an Encrypted Client Hello offer, whose
+    /// HPKE context a cookie cannot carry (RFC 9849 §7.1).
+    pub(crate) fn retry_keeps_state(&self) -> bool {
+        self.answered_with_retry() && self.inner.core.data.ech.is_accepted()
+    }
+
     /// The server name the client indicated, once its ClientHello was
-    /// processed.
+    /// processed: with an accepted Encrypted Client Hello, the name in the
+    /// encrypted one.
     pub fn server_name(&self) -> Option<&str> {
         self.inner.core.data.server_name()
+    }
+
+    /// What the server made of the client's Encrypted Client Hello (RFC
+    /// 9849), once its ClientHello was processed.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech.status()
     }
 
     /// Application data stored with a resumed session, once resumed.
@@ -693,6 +781,64 @@ impl ServerConnection {
     /// Call before the handshake completes.
     pub fn set_resumption_data(&mut self, data: &[u8]) {
         self.inner.core.data.set_resumption_data(data);
+    }
+
+    /// Whether the client offered post-handshake authentication
+    /// (`post_handshake_auth`, RFC 9846 §4.3.6), once its ClientHello has
+    /// been processed.
+    pub fn post_handshake_auth_offered(&self) -> bool {
+        self.inner.core.data.post_handshake_auth_offered
+    }
+
+    /// Asks the client for a certificate after the handshake (RFC 9846
+    /// §4.7.2, RFC 9147 §5.8.4): queues a CertificateRequest with a fresh,
+    /// unpredictable `certificate_request_context` for
+    /// [`ConnectionCommon::write_datagram`].
+    ///
+    /// It needs a completed DTLS 1.3 handshake with a client that offered
+    /// `post_handshake_auth`, a client certificate verifier that offers
+    /// client authentication, no request still unanswered and no
+    /// close_notify sent or received. The request is retransmitted until
+    /// the client's answer (or an ACK) arrives; the answer is checked with
+    /// the configured verifier and acknowledged. Follow it with
+    /// [`Self::post_handshake_auth_status`]; once it is
+    /// [`Authenticated`](crate::server::PostHandshakeAuthStatus::Authenticated),
+    /// `peer_certificates` returns the client's chain. A refused
+    /// certificate, a bad signature or Finished, or a missing certificate
+    /// when the verifier makes it mandatory ends the connection with the
+    /// corresponding alert.
+    ///
+    /// Application data and KeyUpdates may arrive while the answer is under
+    /// way, and DTLS reorders datagrams: data read while the status is
+    /// `Requested`, or soon after it became `Authenticated`, may have been
+    /// sent on either side of the answer. While a live revocation lookup
+    /// of the answer's certificate is pending (see
+    /// [`CommonState::pending_revocation`](crate::CommonState::pending_revocation)),
+    /// handshake messages that arrive are acknowledged but wait for it: a
+    /// close_notify read meanwhile ends the authentication unfinished, and
+    /// data under the keys of a client KeyUpdate read meanwhile is lost.
+    /// Resolve such lookups promptly, or fail the connection.
+    ///
+    /// Session tickets record the client's certificates when they are
+    /// issued, and none is issued after this authentication: a connection
+    /// that resumes from an earlier ticket has no client certificate.
+    pub fn request_client_auth(&mut self) -> Result<(), Error> {
+        self.inner.core.request_client_auth()?;
+        self.inner.check_output_limit()
+    }
+
+    /// The state of the most recent [`Self::request_client_auth`], or
+    /// `None` if none was made.
+    pub fn post_handshake_auth_status(&self) -> Option<crate::server::PostHandshakeAuthStatus> {
+        self.inner.core.data.post_handshake_auth
+    }
+
+    /// The delegated credential (RFC 9345 §4.1.2) the client
+    /// authenticated with, during or after the handshake.
+    pub fn client_delegated_credential(
+        &self,
+    ) -> Option<&crate::delegated_credential::DelegatedCredential> {
+        self.inner.core.data.client_delegated_credential.as_ref()
     }
 }
 

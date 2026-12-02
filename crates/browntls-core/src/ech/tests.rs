@@ -1,6 +1,8 @@
 //! Tests of the inner ClientHello encoding (RFC 9849 §5.1) and of the
 //! server's checks on what it decrypts.
 
+#[cfg(feature = "native")]
+use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -94,7 +96,7 @@ fn ext(typ: u16, body: &[u8]) -> Vec<u8> {
 
 fn decode(outer: &[u8], encoded: &[u8]) -> Result<Vec<u8>, Error> {
     let session_id = SessionId::from_slice(&[9; 32]).unwrap();
-    decode_inner(ProtocolVersion::TLSv1_0, outer, &session_id, encoded)
+    decode_inner(ProtocolVersion::TLSv1_0, outer, &session_id, encoded, false)
         .map(|m| match m.payload {
             MessagePayload::Handshake { encoded, .. } => encoded.bytes().to_vec(),
             _ => Vec::new(),
@@ -126,6 +128,62 @@ fn inner_round_trips_through_compression() {
             HandshakeMessagePayload(HandshakePayload::ClientHello(inner.clone())).get_encoding();
         assert_eq!(decoded, expected);
     }
+}
+
+/// RFC 9849 §5.1 over DTLS: the inner hello is a DTLS 1.3 ClientHello,
+/// with its empty `legacy_cookie` and DTLS versions, in the encoded inner
+/// hello and once rebuilt; the outer extensions are found past the outer
+/// hello's own `legacy_cookie`.
+#[test]
+fn dtls_inner_round_trips_through_compression() {
+    let mut inner = inner_hello();
+    inner.legacy_cookie = Some(crate::msgs::base::PayloadU8::empty());
+    let outer_exts = outer_extensions(&inner);
+    let encoded = encode_inner(&inner, &outer_exts, 0);
+    assert_eq!(encoded.len() % 32, 0);
+    // The DTLS 1.2 legacy_version, then an empty session ID and cookie.
+    assert_eq!(encoded[..2], [0xfe, 0xfd]);
+    assert_eq!(encoded[34..36], [0, 0]);
+
+    let session_id = SessionId::from_slice(&[9; 32]).unwrap();
+    let outer = ClientHelloPayload {
+        client_version: ProtocolVersion::TLSv1_2,
+        random: Random::from([4; 32]),
+        session_id,
+        legacy_cookie: Some(crate::msgs::base::PayloadU8::empty()),
+        cipher_suites: vec![CipherSuite::TLS13_AES_128_GCM_SHA256],
+        compression_methods: vec![Compression::Null],
+        extensions: outer_exts.clone(),
+    }
+    .get_encoding();
+    let decoded = decode_inner(
+        ProtocolVersion::TLSv1_0,
+        &outer,
+        &session_id,
+        &encoded,
+        true,
+    )
+    .map_err(|fatal| fatal.1)
+    .unwrap();
+    let MessagePayload::Handshake { parsed, encoded } = decoded.payload else {
+        panic!("not a handshake message");
+    };
+    let expected = HandshakeMessagePayload(HandshakePayload::ClientHello(inner.clone()));
+    assert_eq!(encoded.bytes(), expected.get_encoding());
+    let HandshakeMessagePayload(HandshakePayload::ClientHello(parsed)) = parsed else {
+        panic!("not a ClientHello");
+    };
+    assert_eq!(parsed, inner);
+    // A TLS encoding does not pass for a DTLS one.
+    let tls = encoded_for_tls(&inner, &outer_exts);
+    assert!(decode_inner(ProtocolVersion::TLSv1_0, &outer, &session_id, &tls, true).is_err());
+}
+
+/// A TLS-encoded inner hello for `inner`, which a DTLS reader must refuse.
+fn encoded_for_tls(inner: &ClientHelloPayload, outer: &ClientExtensions) -> Vec<u8> {
+    let mut tls = inner.clone();
+    tls.legacy_cookie = None;
+    encode_inner(&tls, outer, 0)
 }
 
 #[test]
@@ -262,13 +320,39 @@ fn candidate_selection_and_public_name_check() {
         outer.extensions.encrypted_client_hello = Some(EchClientHello::Outer(ech));
         outer
     };
+    // Every decryption below runs with a key log that takes everything.
+    // With the `key-log` feature, `expect_records` then checks what the
+    // call wrote: one `ECH_SECRET` and one `ECH_CONFIG` under the outer
+    // random for an accepted offer, naming the configuration of the key
+    // that decrypted, and nothing otherwise.
+    let sink = Records::default();
     let open = |config: &EchServerConfig, outer: &ClientHelloPayload| {
+        sink.0.lock().unwrap().clear();
         open_first(
             config,
             outer,
             &outer.get_encoding(),
             ProtocolVersion::TLSv1_0,
+            &sink,
         )
+    };
+    let expect_records = |config: Option<&EchServerKey>| {
+        let records = core::mem::take(&mut *sink.0.lock().unwrap());
+        let (Some(key), true) = (config, cfg!(feature = "key-log")) else {
+            assert!(records.is_empty(), "{records:?}");
+            return;
+        };
+        let [secret, logged_config] = &records[..] else {
+            panic!("{records:?}");
+        };
+        assert_eq!(secret.0, "ECH_SECRET");
+        assert_eq!(secret.1, [4; 32]);
+        // X25519: `Nsecret` is 32 bytes.
+        assert_eq!(secret.2.len(), 32);
+        assert_eq!(
+            *logged_config,
+            (String::from("ECH_CONFIG"), vec![4; 32], key.encoded.clone())
+        );
     };
     let accepted = |r: &Result<Opened, _>| matches!(r, Ok(Opened::Accepted(..)));
     let rejected = |r: &Result<Opened, _>| matches!(r, Ok(Opened::Rejected));
@@ -284,18 +368,29 @@ fn candidate_selection_and_public_name_check() {
     // The configuration's identifier.
     let good = seal("public.example", 7);
     assert!(accepted(&open(&by_id, &good)));
+    expect_records(Some(&key));
     assert!(accepted(&open(&trial, &good)));
+    // Trial decryption tried `other` first: its failed context left no
+    // record, and the configuration logged is the second key's.
+    expect_records(Some(&key));
     assert!(accepted(&open(&checked, &good)));
+    expect_records(Some(&key));
     // Another identifier: only trial decryption finds the key.
     for id in [8, 9] {
         let moved = seal("public.example", id);
+        // Identifier 8 selects `other`, which sets a context up from the
+        // client's `enc` but cannot open the payload.
         assert!(rejected(&open(&by_id, &moved)), "{id}");
+        expect_records(None);
         assert!(accepted(&open(&trial, &moved)), "{id}");
+        expect_records(Some(&key));
     }
     // The outer name differs from the public name: refused only when
-    // checked, ignoring ASCII case.
+    // checked, ignoring ASCII case. The refusal comes after the payload
+    // opened, and still writes nothing.
     let renamed = seal("other.example", 7);
     assert!(accepted(&open(&by_id, &renamed)));
+    expect_records(Some(&key));
     assert!(matches!(
         open(&checked, &renamed),
         Err(super::server::Fatal(
@@ -303,5 +398,68 @@ fn candidate_selection_and_public_name_check() {
             Error::PeerMisbehaved(PeerMisbehaved::EchPublicNameMismatch)
         ))
     ));
+    expect_records(None);
     assert!(accepted(&open(&checked, &seal("Public.EXAMPLE", 7))));
+    expect_records(Some(&key));
+
+    // No ECH extension, and one of type `inner`: nothing to log.
+    let mut plain = good.clone();
+    plain.extensions.encrypted_client_hello = None;
+    assert!(matches!(open(&by_id, &plain), Ok(Opened::NotOffered)));
+    expect_records(None);
+    plain.extensions.encrypted_client_hello = Some(EchClientHello::Inner);
+    assert!(open(&by_id, &plain).is_err());
+    expect_records(None);
+}
+
+/// A key log that takes every label and keeps what it is given.
+#[cfg(feature = "native")]
+#[derive(Debug, Default)]
+struct Records(std::sync::Mutex<Vec<Record>>);
+
+/// A label, the random that identifies the connection, and the value.
+#[cfg(feature = "native")]
+type Record = (String, Vec<u8>, Vec<u8>);
+
+#[cfg(feature = "native")]
+impl crate::KeyLog for Records {
+    fn log(&self, label: &str, client_random: &[u8], secret: &[u8]) {
+        self.0
+            .lock()
+            .unwrap()
+            .push((label.into(), client_random.to_vec(), secret.to_vec()));
+    }
+}
+
+/// RFC 9849 §7.2: over DTLS 1.3 the confirmation uses the "dtls13" label
+/// prefix (RFC 9147 §5.9), so it differs from the TLS one.
+#[cfg(feature = "native")]
+#[test]
+fn dtls_accept_confirmation_uses_the_dtls_label_prefix() {
+    use crate::tls13::key_schedule::{Protocol, hkdf_expand_label_with_prefix};
+
+    let suite = crate::crypto::native::cipher_suite::TLS13_AES_128_GCM_SHA256
+        .tls13()
+        .unwrap();
+    let random = [5; 32];
+    let hash = [6; 32];
+    let confirm = |protocol| {
+        super::accept_confirmation(
+            suite.hkdf_provider,
+            &random,
+            super::ACCEPT_LABEL,
+            &hash,
+            protocol,
+        )
+    };
+    let mut expected = [0u8; 8];
+    hkdf_expand_label_with_prefix(
+        &*suite.hkdf_provider.extract_from_secret(None, &random),
+        b"dtls13",
+        super::ACCEPT_LABEL,
+        &hash,
+        &mut expected,
+    );
+    assert_eq!(confirm(Protocol::Dtls13), expected);
+    assert_ne!(confirm(Protocol::Tls13), expected);
 }

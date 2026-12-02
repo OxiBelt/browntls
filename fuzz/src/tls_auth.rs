@@ -24,7 +24,13 @@
 //!   or declined, spontaneous server authenticators, tampered and replayed
 //!   authenticators, and fuzzed request and authenticator bytes;
 //! * RFC 6066 §5 client certificate URLs (`certificate_url`): see
-//!   its module for what it reaches and checks.
+//!   its module for what it reaches and checks;
+//! * TLS 1.3 client authentication, in or after the handshake, with the
+//!   experimental ML-DSA identities (`draft-ietf-tls-mldsa-06`) or an
+//!   RFC 9963 legacy RSA key (`client_auth::identity`), with or without the
+//!   server verifier's opt-in from either provider: the scheme the server
+//!   saw, the peer chain and the status follow a model, and a client facing
+//!   a server without the opt-in always declines.
 //!
 //! Checked properties: decoding matches an independent parser of RFC 9345
 //! §4 and re-encodes byte for byte; issuance succeeds exactly when the
@@ -307,16 +313,28 @@ fn fixture() -> &'static Fixture {
 // ------------------------------------------------------------------- model
 
 /// `SignatureScheme::supported_in_tls13`: no hash below SHA-256 and no
-/// RSA PKCS#1, DSA or anonymous signature.
+/// RSA PKCS#1, DSA or anonymous signature. The legacy schemes of RFC 9963
+/// (0x0420, 0x0520, 0x0620) are RSA PKCS#1 under other code points, for a
+/// client's `CertificateVerify` alone: not TLS 1.3 schemes for a
+/// credential, an authenticator or a server.
 fn tls13_scheme(scheme: SignatureScheme) -> bool {
     let [hash, sign] = u16::from(scheme).to_be_bytes();
-    !matches!(hash, 0..=3) && !matches!(sign, 0..=2)
+    !matches!(hash, 0..=3)
+        && !matches!(sign, 0..=2)
+        && !matches!(u16::from(scheme), 0x0420 | 0x0520 | 0x0620)
+}
+
+/// The ML-DSA schemes (`draft-ietf-tls-mldsa-06`), which no specification
+/// defines for delegated credentials.
+fn ml_dsa_scheme(scheme: SignatureScheme) -> bool {
+    matches!(u16::from(scheme), 0x0904..=0x0906)
 }
 
 /// RFC 9345 §4: a TLS 1.3 scheme that does not need an `rsaEncryption`
-/// key.
+/// key; and never ML-DSA.
 fn credential_scheme_ok(scheme: SignatureScheme) -> bool {
     tls13_scheme(scheme)
+        && !ml_dsa_scheme(scheme)
         && !matches!(
             scheme,
             SignatureScheme::RSA_PSS_SHA256
@@ -438,6 +456,7 @@ fn expected_validation(dc: &DelegatedCredential, offer: &Offer<'_>) -> Option<u6
     )
     .is_ok();
     let valid = credential_scheme_ok(scheme)
+        && !ml_dsa_scheme(dc.algorithm)
         && offer.dc_schemes.contains(&scheme)
         && offer.sig_schemes.contains(&dc.algorithm)
         && offer.now < expiry

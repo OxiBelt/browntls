@@ -580,7 +580,8 @@ fn rewrapping_a_client_keeps_its_clock_and_services_an_overdue_retransmission() 
 
 /// Checks the normal cookie-sealing path without altering its encryption
 /// or sending a cookie from a different source. The encoded source is the
-/// last length-prefixed field, followed by the group_named flag.
+/// last length-prefixed field, followed by the group_named flag and the
+/// ECH rejection flag (0 without an ECH offer).
 #[derive(Debug)]
 struct SourceBoundCookies {
     inner: Arc<dyn ProducesTickets>,
@@ -598,7 +599,9 @@ impl ProducesTickets for SourceBoundCookies {
     }
 
     fn encrypt(&self, plain: &[u8]) -> Option<Vec<u8>> {
-        let (flag, body) = plain.split_last().unwrap();
+        let (ech_rejected, rest) = plain.split_last().unwrap();
+        assert_eq!(*ech_rejected, 0);
+        let (flag, body) = rest.split_last().unwrap();
         assert!(*flag <= 1);
         assert!(body.ends_with(&self.address));
         self.sealed.fetch_add(1, Ordering::Relaxed);
@@ -619,8 +622,9 @@ fn ipv6_loopback_exchanges_data_with_a_source_bound_cookie() {
     let SocketAddr::V6(peer) = socket.local_addr().unwrap() else {
         panic!("expected an IPv6 source");
     };
-    let mut address = vec![0, 19, 6];
+    let mut address = vec![0, 23, 6];
     address.extend_from_slice(&peer.ip().octets());
+    address.extend_from_slice(&peer.scope_id().to_be_bytes());
     address.extend_from_slice(&peer.port().to_be_bytes());
     let cookies = Arc::new(SourceBoundCookies {
         inner: prov::Ticketer::new().unwrap(),

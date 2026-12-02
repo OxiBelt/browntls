@@ -180,6 +180,34 @@ fn server_value_dtls_version_roundtrip() {
     assert_ne!(tls.version, back.version);
 }
 
+/// RFC 9147 §5.1: a DTLS 1.3 session records the client's address in the
+/// optional tail; TLS sessions and empty addresses are refused.
+#[test]
+fn server_value_peer_address_roundtrip() {
+    let mut v = sample();
+    v.version = ProtocolVersion::DTLSv1_3;
+    let plain = v.get_encoding();
+    v.peer_address = Some(alloc::vec![192, 0, 2, 1]);
+    let encoded = v.get_encoding();
+    assert_eq!(encoded.len(), plain.len() + 1 + 1 + 4);
+    let back = ServerSessionValue::read_bytes(&encoded).unwrap();
+    assert_eq!(back.peer_address.as_deref(), Some(&[192, 0, 2, 1][..]));
+    assert!(ServerSessionValue::read_bytes(&encoded[..encoded.len() - 1]).is_err());
+    assert_eq!(
+        ServerSessionValue::read_bytes(&plain).unwrap().peer_address,
+        None
+    );
+
+    // The flags byte announces the address alone.
+    assert_eq!(encoded[plain.len()], 4);
+
+    v.peer_address = Some(Vec::new());
+    assert!(ServerSessionValue::read_bytes(&v.get_encoding()).is_err());
+    v.peer_address = Some(alloc::vec![1]);
+    v.version = ProtocolVersion::TLSv1_3;
+    assert!(ServerSessionValue::read_bytes(&v.get_encoding()).is_err());
+}
+
 #[test]
 fn client_value_protocol() {
     let v = tls13_client_value(1);

@@ -15,7 +15,11 @@
 //! records (plaintext headers, unified headers with every flag
 //! combination, ACK bodies, fragmented handshake headers) and replays of
 //! earlier datagrams. Fuzzed datagrams also go to fresh clients, fresh
-//! servers and the `Acceptor`.
+//! servers and the `Acceptor`. Inputs with the `pha` prefix run
+//! post-handshake client authentication programs instead (see [`pha`]),
+//! those with the `ech` prefix Encrypted Client Hello handshakes (see
+//! [`ech`]), those with the `0rtt` prefix 0-RTT resumptions (see
+//! [`early`]), and those with the `cid_api` prefix connection ID programs.
 //!
 //! Checked properties: nothing panics; a connection is refused exactly
 //! when its configuration cannot do DTLS 1.3 (no TLS 1.3, only CCM_8, a
@@ -46,8 +50,11 @@ use browntls_core::{CipherSuite, Error, HandshakeKind, PeerMisbehaved, ProtocolV
 use crate::input::Input;
 
 mod cid_api;
+mod early;
+mod ech;
 mod migration;
 mod net;
+mod pha;
 mod seeds;
 pub(crate) mod setup;
 pub(crate) mod shape;
@@ -132,6 +139,18 @@ pub fn run(data: &[u8]) {
     crate::init();
     if let Some(program) = data.strip_prefix(cid_api::PREFIX) {
         cid_api::run(program);
+        return;
+    }
+    if let Some(program) = data.strip_prefix(pha::PREFIX) {
+        pha::run(program);
+        return;
+    }
+    if let Some(program) = data.strip_prefix(ech::PREFIX) {
+        ech::run(program);
+        return;
+    }
+    if let Some(program) = data.strip_prefix(early::PREFIX) {
+        early::run(program);
         return;
     }
     let mut input = Input::new(data);
@@ -755,6 +774,7 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                         feed(&mut server, datagrams.collect(), now);
                         return;
                     }
+                    Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),
                     Err(err) => panic!("the acceptor failed: {err:?}"),
                 }
             }

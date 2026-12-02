@@ -9,6 +9,7 @@ use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::time::Instant;
 
+use crate::svcb::PreparedAttempt;
 use browntls_pki::ServerName;
 
 use super::connection::{ClientConnection, ConnectionCommon};
@@ -43,6 +44,45 @@ const LAST_LOOKS: usize = 64;
 /// the connection asks. Each [`Self::send`] is one datagram, and each
 /// [`Self::recv`] returns one: DTLS keeps datagram boundaries and, like
 /// UDP, does not deliver lost or replayed application data.
+///
+/// A client whose configuration offers post-handshake authentication
+/// (`ClientConfig::enable_post_handshake_auth` and client credentials)
+/// answers the server's CertificateRequests (RFC 9147 §5.8.4) by itself as
+/// it reads them: the answer is sent by the same call, or by the next one
+/// that does I/O when that call returns first with data read alongside the
+/// request, and retransmitted while calls block until the server
+/// acknowledges it. Keep calling [`Self::recv`] while the server may ask.
+/// [`ClientConnection::post_handshake_auth_responses`] counts the answers.
+///
+/// A client resuming a session whose ticket allows it can send 0-RTT
+/// ("early") data before the handshake completes: create it with
+/// [`Self::from_connection`], call [`Self::send_early_data`], then
+/// [`Self::complete_handshake`], and check
+/// [`Self::is_early_data_accepted`]. Early data the server did not accept
+/// is not sent again by itself: send it with [`Self::send`] if it still
+/// matters.
+///
+/// ```no_run
+/// # fn run(
+/// #     config: std::sync::Arc<browntls_core::ClientConfig>,
+/// #     name: browntls_core::pki_types::ServerName<'static>,
+/// #     socket: std::net::UdpSocket,
+/// # ) -> std::io::Result<()> {
+/// use browntls_core::dtls::{ClientConnection, UdpClient};
+///
+/// let conn = ClientConnection::new(config, name)
+///     .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidInput, err))?;
+/// let mut client = UdpClient::from_connection(conn, socket);
+/// // Only a request that is safe to repeat: early data can be replayed.
+/// let request = b"GET /time";
+/// let early = client.send_early_data(request).is_ok();
+/// client.complete_handshake()?;
+/// if !early || !client.is_early_data_accepted() {
+///     client.send(request)?;
+/// }
+/// # Ok(())
+/// # }
+/// ```
 pub struct UdpClient {
     conn: ClientConnection,
     socket: UdpSocket,
@@ -52,9 +92,28 @@ pub struct UdpClient {
     buf: Vec<u8>,
     out: Vec<u8>,
     paths: Option<UdpPathValidation>,
+    /// Bytes sent as 0-RTT data.
+    early_sent: usize,
 }
 
 impl UdpClient {
+    /// Connects over a connected UDP socket using a prepared and validated
+    /// service binding attempt. The TLS configuration is the attempt's own:
+    /// the `ClientConfig` given to the `Resolution`, with the ECH mode,
+    /// resumption, 0-RTT and ALPN adjusted for the attempt. `settings`
+    /// controls the DTLS endpoint policy.
+    /// The socket is put in blocking mode, as with the other `connect`
+    /// constructors.
+    pub fn connect_prepared(
+        attempt: &PreparedAttempt,
+        socket: UdpSocket,
+        settings: super::Settings,
+    ) -> io::Result<Self> {
+        socket.set_nonblocking(false)?;
+        let conn = attempt.dtls_connection(settings).map_err(io_error)?;
+        Self::connect_prepared_connection(conn, socket)
+    }
+
     /// Connects to `name` over `socket`, which must be connected (with
     /// [`UdpSocket::connect`]) to the server's address, and completes the
     /// handshake.
@@ -97,7 +156,7 @@ impl UdpClient {
     ) -> io::Result<Self> {
         socket.set_nonblocking(false)?;
         let conn = ClientConnection::new_with_settings(config, name, settings).map_err(io_error)?;
-        Self::connect_prepared(conn, socket)
+        Self::connect_prepared_connection(conn, socket)
     }
 
     /// Completes a blocking DTLS handshake for the explicit identity.
@@ -124,10 +183,10 @@ impl UdpClient {
         socket.set_nonblocking(false)?;
         let conn = ClientConnection::new_with_identity_and_settings(config, identity, settings)
             .map_err(io_error)?;
-        Self::connect_prepared(conn, socket)
+        Self::connect_prepared_connection(conn, socket)
     }
 
-    fn connect_prepared(conn: ClientConnection, socket: UdpSocket) -> io::Result<Self> {
+    fn connect_prepared_connection(conn: ClientConnection, socket: UdpSocket) -> io::Result<Self> {
         let mut client = Self::from_connection(conn, socket);
         client.complete_handshake()?;
         Ok(client)
@@ -165,6 +224,7 @@ impl UdpClient {
             buf: alloc::vec![0; MAX_DATAGRAM],
             out: Vec::new(),
             paths: None,
+            early_sent: 0,
         }
     }
 
@@ -261,6 +321,78 @@ impl UdpClient {
                 }
             }
         }
+    }
+
+    /// Sends `data` as one datagram of 0-RTT ("early") data, before the
+    /// handshake completes, after the ClientHello (which this sends first
+    /// if it is still queued).
+    ///
+    /// Early data is possible when the configuration sets
+    /// `enable_early_data` and the client resumes with a ticket that
+    /// allows it (`max_early_data_size`), until the server's answer to the
+    /// ClientHello arrives: in practice, right after
+    /// [`Self::from_connection`] and before [`Self::complete_handshake`].
+    /// Fails with [`io::ErrorKind::Unsupported`] when early data is not
+    /// possible (now), and with [`io::ErrorKind::InvalidInput`] when
+    /// `data` does not fit one datagram
+    /// ([`ClientConnection::max_early_data`]) or what the server allows
+    /// ([`ClientConnection::early_data_bytes_left`]), and with
+    /// [`io::ErrorKind::BrokenPipe`] after [`Self::close`]; nothing is
+    /// sent then.
+    ///
+    /// Early data can be replayed by an attacker: send only requests that
+    /// are safe to repeat. Like other datagrams it is never retransmitted
+    /// and may be lost. Nothing is sent again by itself when the server
+    /// rejects it: check [`Self::is_early_data_accepted`] once the
+    /// handshake completes, and send again with [`Self::send`] what
+    /// still matters.
+    pub fn send_early_data(&mut self, data: &[u8]) -> io::Result<()> {
+        if self.conn.local_close_notify_queued() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DTLS client is closed",
+            ));
+        }
+        // The ClientHello goes first: early data ahead of it is dropped.
+        self.flush()?;
+        let Some(max) = self.conn.max_early_data() else {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "DTLS early data is not possible now",
+            ));
+        };
+        if data.len() > max.min(self.conn.early_data_bytes_left()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "DTLS early data does not fit one datagram or the server's allowance",
+            ));
+        }
+        let mut datagram = Vec::new();
+        self.conn
+            .send_early_data(data, &mut datagram)
+            .map_err(io_error)?;
+        // Sealed and charged against the server's allowance: counted even
+        // if the socket then fails.
+        self.early_sent += data.len();
+        self.socket.send(&datagram)?;
+        Ok(())
+    }
+
+    /// How many bytes [`Self::send_early_data`] sealed as early data
+    /// (charged against the server's allowance), whether or not their
+    /// datagrams then left the socket.
+    pub fn early_data_sent(&self) -> usize {
+        self.early_sent
+    }
+
+    /// Whether the server accepted our early data, once the handshake
+    /// completed (see [`ClientConnection::is_early_data_accepted`]).
+    /// `false` after [`Self::send_early_data`] means that the server
+    /// ignored that data: send it again with [`Self::send`] if it still
+    /// matters. Accepted early data may still have been lost, like any
+    /// datagram.
+    pub fn is_early_data_accepted(&self) -> bool {
+        self.conn.is_early_data_accepted()
     }
 
     /// Sends `close_notify`. The server is not obliged to answer it, and
@@ -512,10 +644,22 @@ fn flush<Data: SideData>(
 ) -> io::Result<()> {
     loop {
         out.clear();
-        if !conn.write_datagram(out, now).map_err(io_error)? {
-            return Ok(());
+        match conn.write_datagram(out, now) {
+            Ok(true) => send(out)?,
+            Ok(false) => return Ok(()),
+            Err(err) => {
+                // The connection failed while writing (its output limit,
+                // say) and queued its fatal alert: send that, then report.
+                out.clear();
+                while let Ok(true) = conn.write_datagram(out, now) {
+                    if send(out).is_err() {
+                        break;
+                    }
+                    out.clear();
+                }
+                return Err(io_error(err));
+            }
         }
-        send(out)?;
     }
 }
 
@@ -554,10 +698,10 @@ fn io_error(err: Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, err)
 }
 
-/// The bytes a cookie binds a client to: its address family, address and
-/// port.
+/// The bytes a cookie binds a client to: its address family, address,
+/// IPv6 scope identifier (when present), and port.
 fn address_bytes(addr: &SocketAddr) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(19);
+    let mut bytes = Vec::with_capacity(23);
     match addr {
         SocketAddr::V4(v4) => {
             bytes.push(4);
@@ -566,6 +710,7 @@ fn address_bytes(addr: &SocketAddr) -> Vec<u8> {
         SocketAddr::V6(v6) => {
             bytes.push(6);
             bytes.extend_from_slice(&v6.ip().octets());
+            bytes.extend_from_slice(&v6.scope_id().to_be_bytes());
         }
     }
     bytes.extend_from_slice(&addr.port().to_be_bytes());
@@ -575,6 +720,7 @@ fn address_bytes(addr: &SocketAddr) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::{Ipv6Addr, SocketAddrV6};
 
     #[test]
     fn waits_for_the_earliest_deadline() {
@@ -604,6 +750,23 @@ mod tests {
         let v6: SocketAddr = "[::ffff:1.2.3.4]:5".parse().unwrap();
         assert_eq!(address_bytes(&v4), [4, 1, 2, 3, 4, 0, 5]);
         assert_ne!(address_bytes(&v4), address_bytes(&v6));
-        assert_eq!(address_bytes(&v6).len(), 19);
+        assert_eq!(address_bytes(&v6).len(), 23);
+    }
+
+    #[test]
+    fn address_bytes_bind_ipv6_scope() {
+        let ip: Ipv6Addr = "fe80::1234".parse().unwrap();
+        let scoped = |scope_id| SocketAddr::V6(SocketAddrV6::new(ip, 5000, 0, scope_id));
+        let scope_zero = address_bytes(&scoped(0));
+        let scope_two = address_bytes(&scoped(2));
+        let scope_three = address_bytes(&scoped(3));
+
+        assert_ne!(scoped(2), scoped(3));
+        assert_ne!(scope_zero, scope_two);
+        assert_ne!(scope_two, scope_three);
+        assert_eq!(scope_two[0], 6);
+        assert_eq!(&scope_two[1..17], &ip.octets());
+        assert_eq!(&scope_two[17..21], &2_u32.to_be_bytes());
+        assert_eq!(&scope_two[21..], &5000_u16.to_be_bytes());
     }
 }

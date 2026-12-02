@@ -18,6 +18,7 @@ use super::{
 use crate::dtls::{Accepted, Acceptor, ServerConnection};
 use crate::error::Error;
 use crate::log::debug;
+use crate::server::PostHandshakeAuthStatus;
 use crate::sync::Arc;
 
 /// How many handshakes [`UdpServer`] runs at once by default.
@@ -25,6 +26,19 @@ const DEFAULT_MAX_HANDSHAKES: usize = 256;
 
 /// How long a handshake may take by default.
 const DEFAULT_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How many unverified Encrypted Client Hello retries [`UdpServer`] keeps
+/// by default.
+const DEFAULT_MAX_ECH_RETRIES: usize = 16;
+
+/// How long an unverified Encrypted Client Hello retry waits for the
+/// second ClientHello by default (never longer than the handshake
+/// timeout). A client retransmitting from a one-second timer that doubles
+/// (as browntls clients do) sends its first ClientHello again after 1, 3
+/// and 7 seconds, which the retry answers again: this rides out three lost
+/// datagrams, and holds an address nobody verified for a third of the
+/// default handshake time.
+const ECH_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What [`UdpServer::next_event`] reports.
 /// Addresses are stable handles: the source admitted by the cookie exchange,
@@ -39,8 +53,49 @@ pub enum ServerEvent {
     Received(SocketAddr, Vec<u8>),
     /// A connected client sent `close_notify`; its connection is gone.
     Closed(SocketAddr),
-    /// The connection of a connected client failed, and is gone.
+    /// The connection of a connected client failed, and is gone. Also
+    /// reported for a client whose [`Self::EarlyData`] was reported when
+    /// its handshake fails, times out or is dropped before
+    /// [`Self::Connected`].
     Failed(SocketAddr, Error),
+    /// A connected client completed its answer to a post-handshake
+    /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
+    /// once per request: [`PostHandshakeAuthStatus::Authenticated`] (its
+    /// certificate is now the connection's `peer_certificates`) or
+    /// [`PostHandshakeAuthStatus::Declined`]. An answer that fails the
+    /// checks ends the connection with [`Self::Failed`] instead.
+    ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
+    /// A record of 0-RTT ("early") data, possibly empty, that the
+    /// connection with this client accepted (RFC 9147 §5.6, §6.1),
+    /// reported as it arrives, before [`Self::Connected`] and apart from
+    /// [`Self::Received`]. Only a server whose settings carry
+    /// [`Settings::with_early_data_without_cookie`] accepts early data:
+    /// see [`UdpServer`] for when.
+    ///
+    /// The handshake has not completed yet: [`UdpServer::connection`]
+    /// shows its parameters (server name, ALPN, resumption data), and
+    /// [`Self::Connected`] follows once the client's Finished arrives. If
+    /// the handshake fails, times out or is dropped instead,
+    /// [`Self::Failed`] reports it.
+    ///
+    /// # Replay
+    ///
+    /// Early data is **replayable**. Until [`Self::Connected`], nothing
+    /// shows that the client takes part in this connection now, rather
+    /// than an attacker sending again a ClientHello and early data it
+    /// recorded, from the client's address. The single-use ticket (taken
+    /// out of the session storage) makes each ticket good for one
+    /// connection on servers that share that storage, but an attacker who
+    /// keeps the client's datagrams from the server can deliver them
+    /// itself, and the client, seeing its handshake fail or its early
+    /// data rejected, sends the request again. Act on early data only for
+    /// requests that are safe to repeat (RFC 9846 §2.3 and §8; for HTTP,
+    /// RFC 8470); wait for [`Self::Connected`] before acting on others.
+    /// Early data also lacks forward secrecy with respect to the
+    /// resumption secret.
+    ///
+    /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
+    EarlyData(SocketAddr, Vec<u8>),
 }
 
 /// A DTLS 1.3 server for many clients over one UDP socket.
@@ -72,12 +127,55 @@ pub enum ServerEvent {
 /// using many ports can take the place of others' handshakes; filter
 /// such hosts before the server if that matters.
 ///
+/// A first ClientHello whose Encrypted Client Hello offer the
+/// configuration accepts is the exception to the stateless cookie
+/// exchange ([`crate::dtls::Accepted::EchRetry`]): the connection that
+/// sent its HelloRetryRequest holds the HPKE context of the second
+/// ClientHello, so it is kept, and gets that address's datagrams, before
+/// the address is verified. These unverified ECH retries have a separate,
+/// small bound ([`Self::set_max_ech_retries`], 16 by default; a new one
+/// replaces the oldest) and expire after 10 seconds
+/// ([`Self::set_ech_retry_timeout`]), or the handshake timeout if that is
+/// shorter, so that they can neither count against nor
+/// replace ordinary handshakes. Once the second ClientHello arrives, which
+/// verifies the address, the retry becomes an ordinary handshake under the
+/// handshake limit and timeout. A rejected or GREASE offer keeps nothing.
+///
+/// 0-RTT is the other exception, and only with settings that carry
+/// [`Settings::with_early_data_without_cookie`] ([`Self::new_with_settings`])
+/// and a configuration that allows early data (a nonzero
+/// `max_early_data_size`, and `ticketer` disabled so that tickets are
+/// single-use): a resuming client's first ClientHello that offers early
+/// data with a ticket issued to its address is answered without the
+/// cookie exchange. Its connection is kept as an ordinary handshake, under
+/// the handshake limit and timeout ([`Self::handshakes`] counts it),
+/// before the address is validated: each such connection uses up a ticket
+/// from the session storage that only the client holding its resumption
+/// secret can present, and that names this very address, so they are
+/// bounded like the handshakes of verified addresses. Until a record under
+/// the client's handshake keys validates the address, the connection sends
+/// at most three times the bytes it received (RFC 9147 §5.1); its
+/// retransmission timer keeps running meanwhile, and it sends again once
+/// the address is validated. Such a pending connection never migrates: a
+/// datagram for it from another address is dropped. The early data it
+/// accepted is reported as [`ServerEvent::EarlyData`], as it arrives and
+/// before [`ServerEvent::Connected`]; read the replay warning there.
+/// Without the setting every 0-RTT offer gets a HelloRetryRequest, which
+/// rejects its early data, and nothing changes.
+///
+/// [`Self::request_client_auth`] asks a connected client for a
+/// certificate after the handshake (RFC 9147 §5.8.4), and
+/// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
+///
 /// Live OCSP checks ([`crate::revocation`]) are not supported: a
-/// handshake that would wait for one fails.
+/// handshake, or a post-handshake client authentication, that would wait
+/// for one fails.
 ///
 /// While a client's connection exists, a new ClientHello from its address
 /// (a client restarted on the same port) is ignored: remove the old
 /// connection to let it connect again.
+///
+/// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 pub struct UdpServer {
     socket: UdpSocket,
     acceptor: Acceptor,
@@ -90,8 +188,13 @@ pub struct UdpServer {
     events: VecDeque<ServerEvent>,
     /// Peers changed through [`Self::connection_mut`], to flush.
     touched: Vec<SocketAddr>,
+    /// Ordinary handshakes (not connected, not ECH retries).
     handshakes: usize,
     max_handshakes: usize,
+    /// Unverified ECH retries (peers whose `ech_retry` is set).
+    ech_retries: usize,
+    max_ech_retries: usize,
+    ech_retry_timeout: Duration,
     handshake_timeout: Duration,
     path_selection: crate::dtls::rrc::Selection,
     read_timeout: Option<Duration>,
@@ -108,8 +211,18 @@ struct Peer {
     expires: Duration,
     /// Whether [`ServerEvent::Connected`] was reported for it.
     connected: bool,
+    /// Whether it is an unverified ECH retry: its connection answered the
+    /// first ClientHello and waits for the second (counted in
+    /// `ech_retries`, not in `handshakes`).
+    ech_retry: bool,
     /// The due time of its entry in the timer queue, if it has one.
     scheduled: Option<Duration>,
+    /// Whether a post-handshake client authentication is under way whose
+    /// outcome [`ServerEvent::ClientAuthCompleted`] has yet to report.
+    client_auth: bool,
+    /// Whether [`ServerEvent::EarlyData`] was reported for it: its end is
+    /// reported even before it connected.
+    early: bool,
     active: SocketAddr,
     paths: Option<Paths>,
 }
@@ -182,6 +295,9 @@ impl UdpServer {
             touched: Vec::new(),
             handshakes: 0,
             max_handshakes: DEFAULT_MAX_HANDSHAKES,
+            ech_retries: 0,
+            max_ech_retries: DEFAULT_MAX_ECH_RETRIES,
+            ech_retry_timeout: ECH_RETRY_TIMEOUT,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             path_selection: crate::dtls::rrc::Selection::Enhanced,
             read_timeout: None,
@@ -196,8 +312,26 @@ impl UdpServer {
         self.max_handshakes = max.max(1);
     }
 
+    /// Sets how many unverified Encrypted Client Hello retries are kept at
+    /// once (16 by default, at least 1): connections that answered a first
+    /// ClientHello with an accepted ECH offer and wait for the second. A
+    /// new one replaces the oldest. They do not count against
+    /// [`Self::set_max_handshakes`].
+    pub fn set_max_ech_retries(&mut self, max: usize) {
+        self.max_ech_retries = max.max(1);
+    }
+
+    /// Sets how long an unverified Encrypted Client Hello retry waits for
+    /// the second ClientHello (10 seconds by default, or the handshake
+    /// timeout if that is shorter), from the next retry on. Once the
+    /// second ClientHello arrives, the handshake timeout applies afresh.
+    pub fn set_ech_retry_timeout(&mut self, timeout: Duration) {
+        self.ech_retry_timeout = timeout;
+    }
+
     /// Sets how long a handshake may take (30 seconds by default), from
-    /// the next handshake on.
+    /// the next handshake on. An unverified ECH retry waits at most
+    /// [`Self::set_ech_retry_timeout`], or this timeout if it is shorter.
     pub fn set_handshake_timeout(&mut self, timeout: Duration) {
         self.handshake_timeout = timeout;
     }
@@ -267,17 +401,43 @@ impl UdpServer {
     pub fn send_to(&mut self, data: &[u8], peer: SocketAddr) -> io::Result<()> {
         let entry = match self.peers.get_mut(&peer) {
             Some(entry) if entry.connected => entry,
-            _ => {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotConnected,
-                    "no DTLS connection with this address",
-                ));
-            }
+            _ => return Err(not_connected()),
         };
         let mut datagram = Vec::new();
         entry.conn.send(data, &mut datagram).map_err(io_error)?;
         self.socket.send_to(&datagram, entry.active)?;
         // The confidentiality limit may have queued a KeyUpdate.
+        self.flush_peer(peer);
+        Ok(())
+    }
+
+    /// Asks the connected client `peer` for a certificate after the
+    /// handshake (post-handshake client authentication, RFC 9147 §5.8.4)
+    /// and sends the request at once; see
+    /// [`ServerConnection::request_client_auth`] for what it needs.
+    ///
+    /// [`Self::next_event`] retransmits the request and reads the answer,
+    /// then reports [`ServerEvent::ClientAuthCompleted`]; an answer that
+    /// fails the checks ends the connection with [`ServerEvent::Failed`].
+    /// Fails with [`io::ErrorKind::NotConnected`] when `peer` is not a
+    /// connected client, and with [`io::ErrorKind::InvalidData`] when the
+    /// connection refuses the request (for example when the client did not
+    /// offer post-handshake authentication, or a request is still
+    /// unanswered), which leaves the connection as it was. An exhausted
+    /// retained-output budget instead fails the association and sends its
+    /// fatal alert.
+    pub fn request_client_auth(&mut self, peer: SocketAddr) -> io::Result<()> {
+        let entry = match self.peers.get_mut(&peer) {
+            Some(entry) if entry.connected => entry,
+            _ => return Err(not_connected()),
+        };
+        if let Err(err) = entry.conn.request_client_auth() {
+            if err == Error::DtlsHandshakeOutputLimitExceeded {
+                self.fail(peer, err.clone());
+            }
+            return Err(io::Error::new(io::ErrorKind::InvalidData, err));
+        }
+        entry.client_auth = true;
         self.flush_peer(peer);
         Ok(())
     }
@@ -298,23 +458,28 @@ impl UdpServer {
             ServerEvent::Connected(addr)
             | ServerEvent::Received(addr, _)
             | ServerEvent::Closed(addr)
-            | ServerEvent::Failed(addr, _) => *addr != peer,
+            | ServerEvent::Failed(addr, _)
+            | ServerEvent::ClientAuthCompleted(addr, _)
+            | ServerEvent::EarlyData(addr, _) => *addr != peer,
         });
         self.touched.retain(|addr| *addr != peer);
         let entry = self.peers.remove(&peer)?;
         self.physical.remove(&entry.active);
         self.cids.remove(peer);
-        if !entry.connected {
-            self.handshakes -= 1;
+        match (entry.connected, entry.ech_retry) {
+            (true, _) => {}
+            (false, true) => self.ech_retries -= 1,
+            (false, false) => self.handshakes -= 1,
         }
         Some(entry.conn)
     }
 
-    /// The connection with `peer`, once it connected.
+    /// The connection with `peer`, once it connected, or once it reported
+    /// [`ServerEvent::EarlyData`] (while its handshake is in progress).
     pub fn connection(&self, peer: SocketAddr) -> Option<&ServerConnection> {
         self.peers
             .get(&peer)
-            .filter(|entry| entry.connected)
+            .filter(|entry| entry.connected || entry.early)
             .map(|entry| &entry.conn)
     }
 
@@ -347,9 +512,16 @@ impl UdpServer {
             .map(|entry| entry.active)
     }
 
-    /// How many handshakes are in progress.
+    /// How many handshakes are in progress, not counting unverified ECH
+    /// retries ([`Self::ech_retries`]).
     pub fn handshakes(&self) -> usize {
         self.handshakes
+    }
+
+    /// How many unverified Encrypted Client Hello retries are kept: see
+    /// [`Self::set_max_ech_retries`].
+    pub fn ech_retries(&self) -> usize {
+        self.ech_retries
     }
 
     /// The socket.
@@ -416,7 +588,10 @@ impl UdpServer {
                         entry.paths =
                             Some(Paths::new(&entry.conn, entry.active, self.path_selection)?);
                     }
-                    if let Some(paths) = &mut entry.paths {
+                    // 0-RTT data comes from the admission address only:
+                    // a handshake does not migrate.
+                    let early = received.early_data().to_vec();
+                    let app = if let Some(paths) = &mut entry.paths {
                         paths.input(
                             &mut entry.conn,
                             &received,
@@ -428,10 +603,11 @@ impl UdpServer {
                                     debug!("DTLS: could not send an RRC reply: {err}");
                                 }
                             },
-                        )
+                        )?
                     } else {
-                        Ok(received.app_data().to_vec())
-                    }
+                        received.app_data().to_vec()
+                    };
+                    Ok(Input { early, app })
                 });
             self.after_input(peer, result);
             return;
@@ -452,59 +628,89 @@ impl UdpServer {
                     debug!("DTLS: could not send a HelloRetryRequest: {err}");
                 }
             }
-            Ok(Accepted::Connection(conn)) => {
-                while self.handshakes >= self.max_handshakes {
-                    if !self.drop_oldest_handshake() {
-                        break;
-                    }
+            Ok(Accepted::Connection(conn)) => self.admit(peer, *conn, false, now),
+            // An accepted ECH offer's connection keeps the HPKE context for
+            // the second ClientHello (RFC 9849 §7.1): it is kept apart from
+            // ordinary handshakes until that ClientHello verifies the
+            // address.
+            Ok(Accepted::EchRetry(conn)) => {
+                if let Err(err) = self.socket.send_to(&self.out, peer) {
+                    debug!("DTLS: could not send a HelloRetryRequest: {err}");
                 }
-                self.handshakes += 1;
-                self.peers.insert(
-                    peer,
-                    Peer {
-                        conn: *conn,
-                        started: now,
-                        expires: now.saturating_add(self.handshake_timeout),
-                        connected: false,
-                        scheduled: None,
-                        active: peer,
-                        paths: None,
-                    },
-                );
-                self.physical.insert(peer, peer);
-                // The acceptor processed the datagram, which cannot hold
-                // application data yet.
-                self.after_input(peer, Ok(Vec::new()));
+                self.admit(peer, *conn, true, now);
             }
             Ok(Accepted::Ignored) => {}
             Err(err) => debug!("DTLS: datagram not accepted: {err}"),
         }
     }
 
+    /// Keeps the connection of a new handshake with `peer`, or of an
+    /// unverified ECH retry, making room under its bound.
+    fn admit(&mut self, peer: SocketAddr, conn: ServerConnection, ech_retry: bool, now: Duration) {
+        let timeout = if ech_retry {
+            while self.ech_retries >= self.max_ech_retries {
+                if !self.drop_oldest_handshake(true) {
+                    break;
+                }
+            }
+            self.ech_retries += 1;
+            self.handshake_timeout.min(self.ech_retry_timeout)
+        } else {
+            while self.handshakes >= self.max_handshakes {
+                if !self.drop_oldest_handshake(false) {
+                    break;
+                }
+            }
+            self.handshakes += 1;
+            self.handshake_timeout
+        };
+        self.peers.insert(
+            peer,
+            Peer {
+                conn,
+                started: now,
+                expires: now.saturating_add(timeout),
+                connected: false,
+                ech_retry,
+                scheduled: None,
+                client_auth: false,
+                early: false,
+                active: peer,
+                paths: None,
+            },
+        );
+        self.physical.insert(peer, peer);
+        // The acceptor processed the datagram, which cannot hold 1-RTT
+        // data yet; early data in it waits in the connection.
+        self.after_input(peer, Ok(Input::default()));
+    }
+
     /// Reports what reading a datagram from `peer` did, and sends what its
     /// connection queued in response.
-    fn after_input(
-        &mut self,
-        peer: SocketAddr,
-        result: Result<Vec<core::ops::Range<usize>>, Error>,
-    ) {
+    fn after_input(&mut self, peer: SocketAddr, result: Result<Input, Error>) {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        let app_data = match result {
-            Ok(app_data) => app_data,
+        let input = match result {
+            Ok(input) => input,
             Err(err) => {
                 self.fail(peer, err);
                 return;
             }
         };
-        if !entry.connected && entry.conn.pending_revocation().is_some() {
-            // Nothing here would answer the query.
+        if entry.conn.pending_revocation().is_some() {
+            // Nothing here would answer the query, whether a handshake or
+            // a post-handshake client authentication waits for it.
             self.fail(
                 peer,
                 Error::General("live OCSP checks are not supported by UdpServer".into()),
             );
             return;
+        }
+        if entry.ech_retry && !entry.conn.answered_with_retry() {
+            // The second ClientHello returned the cookie: the address is
+            // verified, before the flush schedules the new expiry.
+            self.promote(peer);
         }
         // Flush before announcing new events: a sealing failure removes
         // the peer, so no event may promise its connection afterwards.
@@ -512,14 +718,40 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
+        // Early data precedes the client's Finished, even within one
+        // datagram: report it first. That which shared the ClientHello's
+        // datagram was kept by the acceptor, and comes before the rest.
+        let held = entry.conn.take_acceptor_early_data();
+        let read = input
+            .early
+            .into_iter()
+            .map(|range| self.buf[range].to_vec());
+        for data in held.into_iter().chain(read) {
+            entry.early = true;
+            self.events.push_back(ServerEvent::EarlyData(peer, data));
+        }
         if !entry.connected && !entry.conn.is_handshaking() {
             entry.connected = true;
-            self.handshakes -= 1;
+            if core::mem::take(&mut entry.ech_retry) {
+                self.ech_retries -= 1;
+            } else {
+                self.handshakes -= 1;
+            }
             self.events.push_back(ServerEvent::Connected(peer));
         }
-        for range in app_data {
+        for range in input.app {
             self.events
                 .push_back(ServerEvent::Received(peer, self.buf[range].to_vec()));
+        }
+        if entry.client_auth
+            && let Some(status) = entry
+                .conn
+                .post_handshake_auth_status()
+                .filter(|status| *status != PostHandshakeAuthStatus::Requested)
+        {
+            entry.client_auth = false;
+            self.events
+                .push_back(ServerEvent::ClientAuthCompleted(peer, status));
         }
         if entry.conn.peer_has_closed() {
             if entry.connected {
@@ -527,7 +759,7 @@ impl UdpServer {
                 // connection. pop_event removes it when returning Closed.
                 self.events.push_back(ServerEvent::Closed(peer));
             } else {
-                self.remove(peer);
+                self.forget_handshake(peer, "the client closed during the handshake");
             }
         }
     }
@@ -540,9 +772,9 @@ impl UdpServer {
         }
         self.flush_peer(peer);
         if let Some(entry) = self.peers.get(&peer) {
-            let connected = entry.connected;
+            let reported = entry.connected || entry.early;
             self.remove(peer);
-            if connected {
+            if reported {
                 self.events.push_back(ServerEvent::Failed(peer, err));
             } else {
                 debug!("DTLS: handshake with a client failed: {err}");
@@ -557,6 +789,10 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
+        // A request made through `connection_mut` is reported too.
+        if entry.conn.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Requested) {
+            entry.client_auth = true;
+        }
         let socket = &self.socket;
         let result = (|| {
             if let Some(paths) = &mut entry.paths {
@@ -592,15 +828,20 @@ impl UdpServer {
             }
         }
         if let Err(err) = result {
-            // Only a connection that cannot seal fails here.
+            // A connection that cannot seal, or one that reached its
+            // output limit while writing, fails here (after sending its
+            // alert); the connection's own error is reported when it has
+            // one.
             debug!("DTLS: connection failed while sending: {err}");
-            let connected = entry.connected;
+            let reported = entry.connected || entry.early;
             self.remove(peer);
-            if connected {
-                self.events.push_back(ServerEvent::Failed(
-                    peer,
-                    Error::General(alloc::format!("{err}")),
-                ));
+            if reported {
+                let error = err
+                    .get_ref()
+                    .and_then(|inner| inner.downcast_ref::<Error>())
+                    .cloned()
+                    .unwrap_or_else(|| Error::General(alloc::format!("{err}")));
+                self.events.push_back(ServerEvent::Failed(peer, error));
             }
         }
         if scheduled {
@@ -627,7 +868,7 @@ impl UdpServer {
             entry.scheduled = None;
             if !entry.connected && entry.expires <= now {
                 debug!("DTLS: handshake timed out");
-                self.remove(peer);
+                self.forget_handshake(peer, "the DTLS handshake timed out");
                 continue;
             }
             match entry.conn.handle_timeout(now) {
@@ -651,22 +892,69 @@ impl UdpServer {
             .collect();
     }
 
-    /// Makes room for one more handshake; returns whether there was one
-    /// to drop.
-    fn drop_oldest_handshake(&mut self) -> bool {
+    /// Turns the unverified ECH retry `peer` into an ordinary handshake,
+    /// which starts now, replacing the oldest one when the handshake limit
+    /// is reached.
+    fn promote(&mut self, peer: SocketAddr) {
+        while self.handshakes >= self.max_handshakes {
+            // `peer` is still an ECH retry, which this does not drop.
+            if !self.drop_oldest_handshake(false) {
+                break;
+            }
+        }
+        let now = self.now();
+        let Some(entry) = self.peers.get_mut(&peer) else {
+            return;
+        };
+        entry.ech_retry = false;
+        entry.started = now;
+        entry.expires = now.saturating_add(self.handshake_timeout);
+        self.ech_retries -= 1;
+        self.handshakes += 1;
+    }
+
+    /// Makes room for one more handshake, or ECH retry with `ech_retry`;
+    /// returns whether there was one to drop.
+    fn drop_oldest_handshake(&mut self, ech_retry: bool) -> bool {
         let oldest = self
             .peers
             .iter()
-            .filter(|(_, entry)| !entry.connected)
+            .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
             .min_by_key(|(_, entry)| entry.started)
             .map(|(addr, _)| *addr);
         let Some(peer) = oldest else {
             return false;
         };
-        debug!("DTLS: too many handshakes, dropping the oldest");
-        self.remove(peer);
+        debug!("DTLS: too many handshakes or ECH retries, dropping the oldest");
+        self.forget_handshake(peer, "too many DTLS handshakes: dropped the oldest");
         true
     }
+
+    /// Forgets the handshake with `peer`, reporting it as failed when it
+    /// reported early data.
+    fn forget_handshake(&mut self, peer: SocketAddr, why: &str) {
+        let early = self.peers.get(&peer).is_some_and(|entry| entry.early);
+        self.remove(peer);
+        if early {
+            self.events
+                .push_back(ServerEvent::Failed(peer, Error::General(why.into())));
+        }
+    }
+}
+
+/// What a datagram read by a connection holds for the application: the
+/// ranges of its 0-RTT data and of its 1-RTT data in the receive buffer.
+#[derive(Default)]
+struct Input {
+    early: Vec<core::ops::Range<usize>>,
+    app: Vec<core::ops::Range<usize>>,
+}
+
+fn not_connected() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::NotConnected,
+        "no DTLS connection with this address",
+    )
 }
 
 impl fmt::Debug for UdpServer {
@@ -675,6 +963,10 @@ impl fmt::Debug for UdpServer {
             .field("socket", &self.socket)
             .field("peers", &self.peers.len())
             .field("handshakes", &self.handshakes)
+            .field("ech_retries", &self.ech_retries)
             .finish_non_exhaustive()
     }
 }
+
+#[cfg(all(test, feature = "native"))]
+mod tests;

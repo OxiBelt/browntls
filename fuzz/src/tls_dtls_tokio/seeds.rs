@@ -48,6 +48,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for constructor in 0..4 {
         seeds.push(vec![constructor, 0x40, 2]);
     }
+    seeds.extend(pha_seeds());
+    seeds.extend(ech_seeds());
+    seeds.extend(early_seeds());
     seeds
 }
 
@@ -82,6 +85,71 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
             14, // cancel a queued close, then prove the session is open
         ]);
         seed.extend_from_slice(tail);
+        seed
+    })
+    .collect()
+}
+
+/// Post-handshake client authentication: one to three requests on either
+/// provider, and a client that does not offer.
+pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
+    [(0, 0x80), (1, 0x81), (2, 0x80), (0, 0x91)]
+        .into_iter()
+        .map(|(constructor, flags)| vec![constructor, flags, 0])
+        .collect()
+}
+
+/// Encrypted Client Hello (see `ech.rs`): the offer (none, accepted,
+/// stale, GREASE) as the constructor, then the ECH retry limit, the
+/// handshake limit, flooding clients and flags (a pending handshake, a
+/// retransmitted first ClientHello, a lowered retry limit, an expiring
+/// retry). Accepted offers flood past the retry limit next to a pending
+/// handshake, also on RustCrypto; one replaces the pending handshake at
+/// the handshake limit; stale keys, GREASE and no offer keep nothing.
+pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
+    [
+        (1, 0xa0, [2, 1, 4, 0x0f]),
+        (1, 0xa1, [3, 0, 2, 0x03]),
+        (2, 0xa0, [1, 2, 0, 0x02]),
+        (3, 0xa1, [4, 1, 1, 0x01]),
+        (0, 0xa0, [0, 0, 0, 0x00]),
+    ]
+    .into_iter()
+    .map(|(offer, flags, ech)| {
+        let mut seed = vec![offer, flags, 0];
+        seed.extend_from_slice(&ech);
+        seed
+    })
+    .collect()
+}
+
+/// 0-RTT (see `early.rs`): the mode (the setting and the ticket's address,
+/// no setting, another address, stateless tickets) as the constructor,
+/// then early datagrams and flags (the session listener, an abandoned
+/// low-level handshake, its early data in the ClientHello's datagram).
+/// Each mode through the event server and the sessions, on both providers,
+/// and abandoned handshakes with and without early data, also sharing the
+/// ClientHello's datagram.
+pub(super) fn early_seeds() -> Vec<Vec<u8>> {
+    [
+        (0, 0xc0, [2, 0]),
+        (0, 0xc1, [1, 1]),
+        (1, 0xc0, [1, 0]),
+        (1, 0xc1, [2, 1]),
+        (2, 0xc1, [1, 0]),
+        (2, 0xc0, [1, 1]),
+        (3, 0xc0, [1, 0]),
+        (3, 0xc1, [1, 1]),
+        (0, 0xc1, [2, 2]),
+        (0, 0xc0, [0, 2]),
+        (1, 0xc0, [1, 2]),
+        (0, 0xc0, [2, 6]),
+        (1, 0xc1, [2, 6]),
+    ]
+    .into_iter()
+    .map(|(mode, flags, early)| {
+        let mut seed = vec![mode, flags, 0];
+        seed.extend_from_slice(&early);
         seed
     })
     .collect()

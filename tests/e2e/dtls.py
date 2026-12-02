@@ -2,6 +2,7 @@
 """Run full mutual DTLS exchanges with wolfSSL, OpenSSL and Pion in containers."""
 
 import argparse
+import dataclasses
 import ipaddress
 import sys
 from urllib.parse import urlsplit
@@ -26,6 +27,8 @@ SUITES = {
 PQC_SUITE = Suite("dtls13-pqc", "wolfSSL DTLS 1.3 RFC 10024", "wolfssl-pqc", "wolfssl", frozenset())
 CID_SUITE = Suite("dtls-cid", "wolfSSL DTLS CID", "wolfssl-cid", "wolfssl", frozenset())
 PION_SUITE = Suite("dtls-migration", "Pion DTLS migration", "pion", "pion", frozenset())
+FEATURE_SUITE = Suite("dtls13-features", "wolfSSL DTLS 1.3 features", "wolfssl-features",
+                      "wolfssl", frozenset())
 # Pion v4.0.2 can validate a remote move with both versions. AddPath is DTLS 1.3.
 PION_CASES = (("client", "1.2", "basic"), ("client", "1.3", "basic"),
               ("server", "1.3", "basic"), ("server", "1.3", "enhanced"))
@@ -37,6 +40,69 @@ SERVER_NAME = "dtls-server.test"
 PKI = "/pki/ecdsa-p256"
 REQUEST = "hello from browntls"
 REPLY = REQUEST[::-1]
+ECH_DIR = "/pki/ech/current"
+
+
+@dataclasses.dataclass(frozen=True)
+class Feature:
+    """A DTLS 1.3 feature case of the wolfSSL peer, run in both browntls roles."""
+
+    browntls: dict[str, tuple[str, ...]]  # options by browntls role
+    peer: tuple[str, ...]  # wolfssl-dtls options in either role
+    # Fields of each connection browntls reports, in order, by its role. A
+    # connection without a "handshake" field must be a full handshake.
+    records: dict[str, tuple[dict, ...]]
+    marker: dict[str, str]  # wolfssl-dtls success line, by browntls role
+
+
+def verified(what: str) -> str:
+    return f"verified DTLSv1.3, {what}, payloads and close_notify"
+
+
+# wolfSSL 5.9.4 cannot complete an accepted Encrypted Client Hello over
+# DTLS 1.3, so ECH is checked with GREASE offers only.
+FEATURES = {
+    # RFC 9147 §5.8.4: the server asks for the client certificate after an
+    # application datagram, and replies once it has been verified.
+    "post-handshake-auth": Feature(
+        browntls={"client": ("--post-handshake-auth",), "server": ("--post-handshake-auth",)},
+        peer=("--post-handshake-auth",),
+        records={"client": ({"post_handshake_auth_responses": 1},),
+                 "server": ({"post_handshake_auth": "Authenticated"},)},
+        marker={"client": verified("post-handshake client authentication requested"),
+                "server": verified("post-handshake client authentication offered")},
+    ),
+    # RFC 9849 §6.2: a server with ECH keys rejects a GREASE offer. Retry
+    # configurations are not checked; a GREASE client ignores them.
+    "ech-grease": Feature(
+        browntls={"client": ("--ech-grease",),
+                  "server": ("--ech-config", f"{ECH_DIR}/ech-config",
+                             "--ech-key", f"{ECH_DIR}/ech-key")},
+        peer=("--ech-grease",),
+        records={"client": ({"ech": "Grease"},),
+                 "server": ({"ech": "Rejected", "server_name": SERVER_NAME},)},
+        marker={"client": verified("ECH GREASE rejected by a server with an ECH key"),
+                "server": verified("ECH GREASE offered")},
+    ),
+    # RFC 9147 §5.6: the second connection resumes the first one's ticket and
+    # carries the request as 0-RTT data. wolfSSL skips its resumption
+    # HelloRetryRequest and browntls its cookie exchange (RFC 9147 §5.1), so
+    # the peer address is not validated before the early data is accepted.
+    "early-data": Feature(
+        browntls={"client": ("--early-data", "--connections", "2"),
+                  "server": ("--early-data", "--accept", "2")},
+        peer=("--early-data",),
+        records={"client": ({"index": 0, "early_data_accepted": False},
+                            {"index": 1, "handshake": "Resumed", "early_data_sent": len(REQUEST),
+                             "early_data_accepted": True}),
+                 "server": ({"index": 0},
+                            {"index": 1, "handshake": "Resumed", "early_data": REQUEST,
+                             "early_data_accepted": True})},
+        marker={"client": verified("0-RTT request received, resumption"),
+                "server": verified("0-RTT request accepted, resumption")},
+    ),
+}
+FEATURE_CASES = tuple((feature, role) for feature in FEATURES for role in ("client", "server"))
 
 
 def version_sets(suite: Suite) -> tuple[tuple[str, ...], ...]:
@@ -224,11 +290,70 @@ def exchange(run: Run, browntls_role: str, versions: tuple[str, ...],
     return passed
 
 
+def feature_exchange(run: Run, browntls_role: str, name: str) -> bool:
+    """One mutually authenticated DTLS 1.3 exchange with a FEATURES case."""
+    feature = FEATURES[name]
+    browntls_server = browntls_role == "server"
+    browntls_args = ["--tls", "1.3", "--group", "secp256r1", *feature.browntls[browntls_role]]
+    peer_role = "client" if browntls_server else "server"
+    peer_command = ["wolfssl-dtls", peer_role, SERVER_NAME, PORT, *feature.peer]
+    server_command, client_command = (
+        (["dtls-server", "--listen", f"0.0.0.0:{PORT}", "--cert", f"{PKI}/server.pem",
+          "--key", f"{PKI}/server.key", "--client-ca", f"{PKI}/ca.pem", *browntls_args],
+         peer_command)
+        if browntls_server else
+        (peer_command,
+         ["dtls-client", "--connect", f"{SERVER_NAME}:{PORT}", "--server-name", SERVER_NAME,
+          "--ca", f"{PKI}/ca.pem", "--cert", f"{PKI}/client.pem", "--key", f"{PKI}/client.key",
+          *browntls_args])
+    )
+    print(f"{run.suite.description}, browntls {browntls_role}, {name}", flush=True)
+    server = run.start_server(run.image if browntls_server else run.peer, server_command, {},
+                              alias=SERVER_NAME)
+    if not run.wait_for_log(server, "listening", 10):
+        server = run.finish_server(server, 1)
+        print(f"server did not become ready (exit {server.exit_code})", file=sys.stderr)
+        print(output_tail(server.stdout, server.stderr), file=sys.stderr)
+        return False
+    client = run.run_client(run.peer if browntls_server else run.image, client_command, {})
+    server = run.finish_server(server, 8)
+    brown, peer = (server, client) if browntls_server else (client, server)
+    records = [record for record in events(brown.stdout) if record.get("event") == "connection"]
+    sent, received = (REPLY, REQUEST) if browntls_server else (REQUEST, REPLY)
+    expected = feature.records[browntls_role]
+    passed = (
+        brown.exit_code == peer.exit_code == 0
+        and feature.marker[browntls_role] in peer.stdout.splitlines()
+        and len(records) == len(expected)
+        and all(
+            record.get("role") == browntls_role
+            and record.get("version") == "DTLSv1_3"
+            and record.get("handshake") in (
+                (fields["handshake"],) if "handshake" in fields
+                else ("Full", "FullWithHelloRetryRequest"))
+            and record.get("peer_certificates", 0) > 0
+            and record.get("sent") == sent
+            and record.get("received") == received
+            and record.get("closed") is True
+            and all(record.get(key) == value for key, value in fields.items())
+            for record, fields in zip(records, expected))
+    )
+    for role, container in (("server", server), ("client", client)):
+        if passed:
+            print(f"{role}: {summarize(container, role) if container is brown else 'wolfSSL'}",
+                  flush=True)
+        else:
+            print(f"{role} (exit {container.exit_code})", file=sys.stderr)
+            print(output_tail(container.stdout, container.stderr), file=sys.stderr)
+    return passed
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=sorted(ARCHES))
     parser.add_argument("--image", help="browntls E2E image for the selected architecture")
-    parser.add_argument("--suite", choices=["all", *SUITES, "wolfssl-cid", "wolfssl-pqc", "pion"], default="all")
+    parser.add_argument("--suite", choices=["all", *SUITES, "wolfssl-cid", "wolfssl-pqc",
+                                            "wolfssl-features", "pion"], default="all")
     parser.add_argument("--resumption", action="store_true",
                         help="only four DTLS 1.2 ID/ticket resumption cases (requires --suite openssl)")
     parser.add_argument("--skip-peer-build", action="store_true")
@@ -242,7 +367,8 @@ def main() -> int:
     suites = (list(SUITES.values()) if args.suite == "all" else
               [PION_SUITE if args.suite == "pion" else
                CID_SUITE if args.suite == "wolfssl-cid" else
-               PQC_SUITE if args.suite == "wolfssl-pqc" else SUITES[args.suite]])
+               PQC_SUITE if args.suite == "wolfssl-pqc" else
+               FEATURE_SUITE if args.suite == "wolfssl-features" else SUITES[args.suite]])
     try:
         if not image_exists(image):
             raise DockerError(f"browntls image {image} is missing; build it with e2e.py")
@@ -264,6 +390,10 @@ def main() -> int:
                 elif suite == PION_SUITE:
                     results.extend(exchange(run, role, (version,), mode=mode)
                                    for role, version, mode in PION_CASES)
+                elif suite == FEATURE_SUITE:
+                    run.generate_ech_keys()
+                    results.extend(feature_exchange(run, role, feature)
+                                   for feature, role in FEATURE_CASES)
                 elif suite == PQC_SUITE:
                     results.extend(exchange(run, role, ("1.3",), group=group)
                                    for group in PQC_GROUPS

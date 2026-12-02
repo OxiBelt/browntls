@@ -104,6 +104,7 @@ jobs:
           python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --resumption --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-cid --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-pqc --skip-peer-build
+          python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-features --skip-peer-build
 
   e2e:
     name: E2E ${{ matrix.label }} vs ${{ matrix.description }}
@@ -127,7 +128,23 @@ jobs:
         run: |
           uname -m
           grep -m1 -E '^(model name|flags|Features|isa|uarch)' /proc/cpuinfo || true
-          docker version --format 'Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})'
+
+      # Jobs on the RISE riscv64 runners have started while the Docker daemon
+      # did not answer on its socket, and failed before any scenario ran. Give
+      # the daemon two minutes, and show the state of the service when it is
+      # still unreachable, so that such a failure names its cause.
+      - name: Wait for the Docker daemon
+        run: |
+          for _ in $(seq 60); do
+            if timeout 10 docker version --format '{{.Server.Version}}' > /dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+          if ! timeout 10 docker version --format 'Docker {{.Server.Version}} ({{.Server.Os}}/{{.Server.Arch}})'; then
+            systemctl --no-pager --lines=30 status docker.service docker.socket containerd.service || true
+            exit 1
+          fi
 
       - name: Set up QEMU user-mode emulation
         if: matrix.emulated
@@ -157,14 +174,20 @@ jobs:
       # build no peer image at all.
       - name: Peer image cache key
         id: peer-key
-        run: echo "week=$(date -u +%G-W%V)" >> "${GITHUB_OUTPUT}"
+        run: |
+          # The checked-out Git tree identifies the peer build context.
+          peer_tree="$(git rev-parse --verify HEAD:tests/e2e/peer)"
+          {
+            printf 'tree=%s\n' "${peer_tree}"
+            printf 'week=%s\n' "$(date -u +%G-W%V)"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Restore peer image
         id: peer-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/browntls-e2e-peer.tar
-          key: browntls-e2e-peer-${{ matrix.peer_image }}-${{ matrix.runner }}-${{ hashFiles('tests/e2e/peer/**') }}-${{ steps.peer-key.outputs.week }}
+          key: browntls-e2e-peer-${{ matrix.peer_image }}-${{ matrix.runner }}-${{ steps.peer-key.outputs.tree }}-${{ steps.peer-key.outputs.week }}
 
       - name: Load peer image
         if: steps.peer-cache.outputs.cache-hit == 'true'

@@ -10,14 +10,15 @@ use super::codec::{
     EchClientHello, EchOuter, find_extension, raw_extensions, server_hello_extensions_offset,
 };
 use super::{
-    ACCEPT_LABEL, EchConfig, EchGreaseConfig, EchStatus, HRR_ACCEPT_LABEL, accept_confirmation,
-    hpke_info,
+    ACCEPT_LABEL, EchConfig, EchGreaseConfig, EchMode, EchStatus, HRR_ACCEPT_LABEL,
+    accept_confirmation, hpke_info,
 };
 use crate::crypto::SecureRandom;
 use crate::crypto::hpke::{HpkeSealer, HpkeSymmetricCipherSuite};
 use crate::ct::constant_time_eq;
 use crate::error::Error;
 use crate::hash_hs::HandshakeHashBuffer;
+use crate::key_log::KeyLog;
 use crate::msgs::base::{PayloadU8, PayloadU16};
 use crate::msgs::codec::{Codec, encode_vec_u8, encode_vec_u16};
 use crate::msgs::enums::ExtensionType;
@@ -26,6 +27,7 @@ use crate::msgs::handshake::{
     PresharedKeyOffer, Random, ServerNamePayload, SessionId,
 };
 use crate::tls13::Tls13CipherSuite;
+use crate::tls13::key_schedule::Protocol;
 
 const ECH: u16 = 0xfe0d;
 const OUTER_EXTENSIONS: u16 = 0xfd00;
@@ -69,17 +71,105 @@ pub(crate) enum ClientEch {
     },
 }
 
+/// The key log records owed for an offer (RFC 9850 §2.3: `ECH_SECRET` and
+/// `ECH_CONFIG`, under the outer ClientHello's random).
+///
+/// [`ClientEch::offer`] fills it and the function that starts the handshake
+/// writes it out once the ClientHello carrying the offer is on its way: a
+/// client that offered nothing logs nothing. It stays a local of that
+/// function, so the offer that outlives it, and with it the connection,
+/// never holds the KEM secret. Without the `key-log` feature it is empty.
+pub(crate) struct OfferKeyLogRecords {
+    #[cfg(feature = "key-log")]
+    kem_secret: crate::crypto::hpke::KemSecret,
+    /// The outer random, once an offer was made.
+    #[cfg(feature = "key-log")]
+    outer_random: Option<[u8; 32]>,
+}
+
+impl OfferKeyLogRecords {
+    /// Nothing to write.
+    pub(crate) const fn new() -> Self {
+        Self {
+            #[cfg(feature = "key-log")]
+            kem_secret: crate::crypto::hpke::KemSecret::empty(),
+            #[cfg(feature = "key-log")]
+            outer_random: None,
+        }
+    }
+
+    /// Whether an offer left records to write.
+    #[cfg(feature = "key-log")]
+    pub(crate) const fn is_pending(&self) -> bool {
+        self.outer_random.is_some()
+    }
+
+    /// Writes the records of the offer made under `mode`, if one was made.
+    #[cfg(feature = "key-log")]
+    pub(crate) fn emit(&self, key_log: &dyn KeyLog, mode: Option<&EchMode>) {
+        if let (Some(outer_random), Some(EchMode::Enable(config))) = (&self.outer_random, mode) {
+            super::key_log::emit(key_log, outer_random, &self.kem_secret, &config.encoded);
+        }
+    }
+}
+
 impl ClientEch {
+    /// The ECH state of a new handshake under `mode`: an offer, GREASE, or
+    /// none. The other arguments are those of [`offer`](Self::offer).
+    ///
+    /// # Errors
+    ///
+    /// RFC 9849 §6.1: an offer needs TLS 1.3 (`supports_tls13`).
+    pub(crate) fn start(
+        mode: Option<&EchMode>,
+        supports_tls13: bool,
+        rng: &dyn SecureRandom,
+        client_auth_enabled: bool,
+        key_log: &dyn KeyLog,
+        records: &mut OfferKeyLogRecords,
+    ) -> Result<Option<Self>, Error> {
+        match mode {
+            Some(EchMode::Enable(_)) if !supports_tls13 => Err(Error::general(
+                "Encrypted Client Hello requires TLS 1.3 to be enabled",
+            )),
+            Some(EchMode::Enable(config)) => {
+                Self::offer(config, rng, client_auth_enabled, key_log, records).map(Some)
+            }
+            Some(EchMode::Grease(grease)) => Ok(Some(Self::GreasePending(grease.clone()))),
+            None => Ok(None),
+        }
+    }
+
     /// Starts an offer with `config`: sets up the HPKE context.
-    pub(crate) fn offer(
+    ///
+    /// With the `key-log` feature, `records` receives what `key_log` is
+    /// owed for the offer: the KEM secret, if the sink takes it and the
+    /// suite can hand it out, and the outer ClientHello's random. The
+    /// caller writes them after sending the ClientHello. A GREASE extension
+    /// is not an offer and comes from elsewhere ([`grease_extension`]).
+    fn offer(
         config: &EchConfig,
         rng: &dyn SecureRandom,
         client_auth_enabled: bool,
+        key_log: &dyn KeyLog,
+        records: &mut OfferKeyLogRecords,
     ) -> Result<Self, Error> {
         let info = hpke_info(&config.encoded);
         let public_key =
             crate::crypto::hpke::HpkePublicKey(config.contents.key_config.public_key.0.clone());
-        let (enc, sealer) = config.hpke.setup_sealer(&info, &public_key)?;
+        #[cfg(feature = "key-log")]
+        let (enc, sealer) = super::key_log::setup_sealer(
+            config.hpke,
+            key_log,
+            &info,
+            &public_key,
+            &mut records.kem_secret,
+        )?;
+        #[cfg(not(feature = "key-log"))]
+        let (enc, sealer) = {
+            let _ = (key_log, records);
+            config.hpke.setup_sealer(&info, &public_key)?
+        };
         let mut outer_transcript = HandshakeHashBuffer::new();
         if client_auth_enabled {
             outer_transcript.set_client_auth_enabled();
@@ -91,12 +181,17 @@ impl ClientEch {
         } else {
             config.contents.key_config.config_id
         };
+        let outer_random = Random::new(rng)?;
+        #[cfg(feature = "key-log")]
+        {
+            records.outer_random = Some(outer_random.0);
+        }
         Ok(Self::Offer(Box::new(EchOffer {
             config: config.clone(),
             config_id,
             sealer,
             enc: enc.0,
-            outer_random: Random::new(rng)?,
+            outer_random,
             outer_transcript,
             outer_sent_extensions: Vec::new(),
             first_outer_ext: None,
@@ -117,6 +212,23 @@ impl ClientEch {
     /// real offer and for what follows its rejection.
     pub(crate) fn restricts_to_tls13(&self) -> bool {
         matches!(self, Self::Offer(_) | Self::RejectedAtRetry { .. })
+    }
+
+    /// Shortens a GREASE payload sized for a ClientHello (`exts`) that has
+    /// since lost `removed` bytes of key shares, to within 32 bytes of what
+    /// [`grease_extension`] would have made without them (the padded
+    /// length is all it keeps): a DTLS first ClientHello does so to fit one
+    /// datagram (RFC 9147 §5.1).
+    pub(crate) fn shrink_grease(&mut self, exts: &mut ClientExtensions, removed: usize) {
+        let Self::Grease(EchClientHello::Outer(outer)) = self else {
+            return;
+        };
+        let tag_len = outer.cipher_suite.aead_id.tag_len().unwrap_or(16);
+        let len = outer.payload.0.len().saturating_sub(tag_len);
+        // Still a multiple of 32 (§6.1.3), and not empty.
+        let len = len.saturating_sub(removed).max(1).div_ceil(32) * 32;
+        outer.payload.0.truncate(len + tag_len);
+        exts.encrypted_client_hello = Some(EchClientHello::Outer(outer.clone()));
     }
 
     /// Adds this state's extensions to a ClientHello about to be built.
@@ -161,6 +273,50 @@ impl EchOffer {
         padding: impl FnOnce(usize) -> Option<usize>,
         rng: &dyn SecureRandom,
     ) -> Result<ClientHelloPayload, Error> {
+        let (mut outer, encoded_inner, mut ech) =
+            self.unsealed_outer(inner, retry, padding, rng)?;
+        let payload_len = ech.payload.0.len();
+        let aad = outer.get_encoding();
+        let payload = self.sealer.seal(&aad, &encoded_inner)?;
+        if payload.len() != payload_len {
+            return Err(Error::general("ECH ciphertext has an unexpected length"));
+        }
+        ech.payload = PayloadU16::new(payload);
+        let ext = EchClientHello::Outer(ech);
+        if !retry {
+            self.first_outer_ext = Some(ext.clone());
+        }
+        outer.extensions.encrypted_client_hello = Some(ext);
+        self.outer_sent_extensions = outer.extensions.present_types();
+        Ok(outer)
+    }
+
+    /// The encoded length of the outer ClientHello that [`Self::seal_outer`]
+    /// would build for `inner`, without sealing anything.
+    pub(crate) fn outer_len(
+        &self,
+        inner: &ClientHelloPayload,
+        retry: bool,
+        padding: impl FnOnce(usize) -> Option<usize>,
+        rng: &dyn SecureRandom,
+    ) -> Result<usize, Error> {
+        Ok(self
+            .unsealed_outer(inner, retry, padding, rng)?
+            .0
+            .get_encoding()
+            .len())
+    }
+
+    /// The outer ClientHello for `inner` with a zeroed ECH payload (its
+    /// AAD), the EncodedClientHelloInner to seal into it, and its ECH
+    /// extension.
+    fn unsealed_outer(
+        &self,
+        inner: &ClientHelloPayload,
+        retry: bool,
+        padding: impl FnOnce(usize) -> Option<usize>,
+        rng: &dyn SecureRandom,
+    ) -> Result<(ClientHelloPayload, Vec<u8>, EchOuter), Error> {
         let mut outer = inner.clone();
         outer.random = self.outer_random;
         let exts = &mut outer.extensions;
@@ -194,7 +350,7 @@ impl EchOffer {
             .ok_or_else(|| Error::general("ECH AEAD has no known tag length"))?;
         let payload_len = encoded_inner.len() + tag_len;
         let enc = if retry { Vec::new() } else { self.enc.clone() };
-        let mut ech = EchOuter {
+        let ech = EchOuter {
             cipher_suite: self.config.cipher_suite,
             config_id: self.config_id,
             enc: PayloadU16::new(enc),
@@ -205,32 +361,25 @@ impl EchOffer {
         // is part of the AAD, so it is decided before sealing.
         outer.extensions.padding = None;
         outer.extensions.padding = padding(outer.get_encoding().len());
-        let aad = outer.get_encoding();
-        let payload = self.sealer.seal(&aad, &encoded_inner)?;
-        if payload.len() != payload_len {
-            return Err(Error::general("ECH ciphertext has an unexpected length"));
-        }
-        ech.payload = PayloadU16::new(payload);
-        let ext = EchClientHello::Outer(ech);
-        if !retry {
-            self.first_outer_ext = Some(ext.clone());
-        }
-        outer.extensions.encrypted_client_hello = Some(ext);
-        self.outer_sent_extensions = outer.extensions.present_types();
-        Ok(outer)
+        Ok((outer, encoded_inner, ech))
     }
 }
 
 /// `EncodedClientHelloInner` (§5.1): `inner` with an empty session ID, the
 /// longest run of extensions identical in `outer` replaced by
-/// `ech_outer_extensions`, and padding (§6.1.3).
+/// `ech_outer_extensions`, and padding (§6.1.3). A DTLS `inner` is
+/// encoded as a DTLS 1.3 ClientHello, with its (empty) `legacy_cookie`
+/// and the DTLS encoding of its extensions (RFC 9849 §5.1).
 pub(super) fn encode_inner(
     inner: &ClientHelloPayload,
     outer: &ClientExtensions,
     maximum_name_length: u8,
 ) -> Vec<u8> {
-    let inner_block = inner.extensions.get_encoding();
-    let outer_block = outer.get_encoding();
+    let dtls = inner.is_dtls();
+    let mut inner_block = Vec::new();
+    inner.extensions.encode_with(&mut inner_block, dtls);
+    let mut outer_block = Vec::new();
+    outer.encode_with(&mut outer_block, dtls);
     let inner_exts = raw_extensions(&inner_block).unwrap_or_default();
     let outer_exts = raw_extensions(&outer_block).unwrap_or_default();
 
@@ -268,9 +417,12 @@ pub(super) fn encode_inner(
     }
 
     let mut out = Vec::new();
-    inner.client_version.encode(&mut out);
+    inner.wire_version().encode(&mut out);
     inner.random.encode(&mut out);
     SessionId::empty().encode(&mut out);
+    if let Some(cookie) = &inner.legacy_cookie {
+        cookie.encode(&mut out);
+    }
     encode_vec_u16(&mut out, &inner.cipher_suites);
     encode_vec_u8(&mut out, &inner.compression_methods);
     let mut block = Vec::new();
@@ -377,6 +529,7 @@ pub(crate) fn server_hello_accepts(
     suite: &'static Tls13CipherSuite,
     inner_random: &Random,
     server_hello: &[u8],
+    protocol: Protocol,
 ) -> bool {
     // Handshake header (4), legacy_version (2), random (32).
     const CONF: core::ops::Range<usize> = 4 + 2 + 24..4 + 2 + 32;
@@ -391,6 +544,7 @@ pub(crate) fn server_hello_accepts(
         &inner_random.0,
         ACCEPT_LABEL,
         hash.as_ref(),
+        protocol,
     );
     constant_time_eq(&expected, received)
 }
@@ -403,6 +557,7 @@ pub(crate) fn retry_request_accepts(
     suite: &'static Tls13CipherSuite,
     inner_random: &Random,
     hrr: &[u8],
+    protocol: Protocol,
 ) -> bool {
     let Some(body) = hrr.get(4..) else {
         return false;
@@ -422,6 +577,7 @@ pub(crate) fn retry_request_accepts(
         &inner_random.0,
         HRR_ACCEPT_LABEL,
         hash.as_ref(),
+        protocol,
     );
     constant_time_eq(&expected, &hrr[range])
 }

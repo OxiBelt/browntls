@@ -16,6 +16,7 @@ use browntls_core::ech::pem::{EchPem, EchPemError};
 use browntls_core::ech::{EchConfig, EchMode, EchServerConfig};
 use browntls_core::pki_types::ServerName;
 use browntls_core::server::UnbufferedServerConnection;
+use browntls_core::svcb::PreparedAttempt;
 use browntls_core::unbuffered::UnbufferedConnectionCommon;
 use browntls_core::{ClientConfig, ClientServerIdentity, ServerConfig, SideData};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -122,6 +123,21 @@ pub struct TlsConnector {
 }
 
 impl TlsConnector {
+    /// Connects using a prepared and validated DNS service binding attempt.
+    ///
+    /// The TLS configuration is the attempt's own: the `ClientConfig` given
+    /// to the `Resolution`, with the ECH mode, resumption, 0-RTT and ALPN
+    /// adjusted for the attempt. This connector's `ClientConfig` is not
+    /// consulted. This connector's early-data, rejected-early-data and
+    /// revocation settings and the normal unbuffered handshake and
+    /// cancellation behavior apply.
+    pub fn connect_prepared<IO>(&self, attempt: &PreparedAttempt, stream: IO) -> Connect<IO>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin,
+    {
+        self.finish_connect(stream, attempt.unbuffered_client_connection(), |_| ())
+    }
+
     /// Enables returning before the handshake to write eligible 0-RTT
     /// data. Also enable it in [`ClientConfig`]. Off by default.
     ///

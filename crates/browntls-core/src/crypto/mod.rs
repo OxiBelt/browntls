@@ -41,12 +41,15 @@ pub mod tls13;
 pub mod native;
 #[cfg(feature = "rustcrypto")]
 pub mod rustcrypto;
+#[cfg(any(feature = "native", feature = "rustcrypto"))]
+mod verify_list;
 
 pub use crate::msgs::handshake::KeyExchangeAlgorithm;
 pub use crate::rand::GetRandomFailed;
 pub use crate::suites::CipherSuiteCommon;
 pub use crate::webpki::{
     WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls12_signature_with_raw_key,
+    verify_tls13_client_signature, verify_tls13_client_signature_with_raw_key,
     verify_tls13_signature, verify_tls13_signature_with_raw_key,
 };
 

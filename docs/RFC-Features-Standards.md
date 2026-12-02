@@ -23,7 +23,7 @@ qualified only for the behavior it actually exercises.
 | **5. TLS version policy** · configuration and facade maintainer | [RFC 9852][9852] §4 and [RFC 9851][9851] §4. TLS 1.3 uses the existing `supported_versions` extension and `0x0304` version value. | Exact version selection exists. Defaults prefer TLS 1.3 and include TLS 1.2 where compiled. Document explicit TLS 1.3 selection and assess a convenience preset. | Applies to both client and server builders, both providers and alloc. Adapters consume shared configuration. QUIC already requires TLS 1.3. These policies leave DTLS version selection to its own rules. | Local opt-in and refusal tests on both sides. The OpenSSL matrix establishes connectivity for the configured TLS 1.2 and TLS 1.3 cases. |
 | **6. HPKE modes** · crypto maintainer | [RFC 9180][9180] §5 and Appendix A. Modes `0x00` base, `0x01` PSK, `0x02` Auth, `0x03` AuthPSK. Check the [IANA HPKE registries][hpke-iana] and [successor draft][hpke-draft]. | Base only. A separately justified primitive could add explicit modes. ECH stays on base. | Native primitive and provider adapter. Preserve alloc for public HPKE contexts. RustCrypto provider coverage and the independent dev-only `hpke` crate are separate. | Existing base vectors and differential checks. RFC vectors for extra modes and a version-pinned oracle that exercises them are required for the approved scope. |
 | **7. DTLS 1.3 options** · DTLS transport maintainer | [RFC 9147][9147] §§5.3, 5.6, 5.8.4, 5.9, 6.1 and 7 with [RFC 9853][9853]. ECH uses [RFC 9849][9849]. Each feature has its own mapping below. | Early data, ECH and post-handshake client auth are absent. Plan explicit opt-ins per feature, retaining DTLS 1.3 defaults and separately enabled DTLS 1.2. | Core datagram/acceptor APIs, blocking UDP, Tokio events and sessions, facade. Preserve alloc for core and keep socket effects in the `std` adapters. ECH needs an HPKE suite. | Existing wolfSSL, Pion and OpenSSL harnesses cover other DTLS behavior. No exact external scenario was established for these options. Use deterministic loss/reorder tests and confirm any peer used. |
-| **8. HTTPS/SVCB integration** · client configuration maintainer | [RFC 9460][9460] §§2.2, 2.4, 3, 7–9 and [RFC 9848][9848] §§3–5. [IANA SvcParamKeys][svcb-iana] include `mandatory` 0, `alpn` 1, `no-default-alpn` 2, `port` 3, and `ech` 5. DNS RR types SVCB/HTTPS are 64/65. | ECH parameter extraction exists. Generic selection and resolver policy are absent. Any new integration is caller-controlled and consumes validated resolution results. | Parser uses alloc and is provider-independent. Using extracted ECH config requires a compatible HPKE suite. Facade and Tokio have shared core access. | Existing wire/presentation parser cases and Go ECH exchanges. The latter start after service discovery. Add RFC-derived RRset selection fixtures and verify a DNS oracle separately. |
+| **8. HTTPS/SVCB integration** · client configuration maintainer | [RFC 9460][9460] §§2.2, 2.4, 3, 7–9 and [RFC 9848][9848] §§3–5. [IANA SvcParamKeys][svcb-iana] include `mandatory` 0, `alpn` 1, `no-default-alpn` 2, `port` 3, and `ech` 5. DNS RR types SVCB/HTTPS are 64/65. | ECH extraction and caller-fed RRset processing are implemented. The caller validates and resolves DNS, supplies generic scheme policy, and dials the selected target. | Parser uses alloc and is provider-independent. Using extracted ECH config requires a compatible HPKE suite. Facade and Tokio have shared core access. | RFC-derived RRset fixtures, authoritative BIND HTTPS/SVCB RDATA, Go stream TLS ECH, and TLS/DTLS Service harnesses. See the recorded qualification for executed coverage. |
 | **9. Integration qualification** · integration maintainer | Use the exact standards and wire IDs from each completed phase. | Validation and public handoff. Record tested configurations and explicit deferrals. | Cover each affected provider, API, transport, facade feature and platform. | Fixed peers and known-answer vectors, real kTLS where affected, scoped Docker/minikube/QEMU evidence and bounded fuzz tests selected from changed surfaces. |
 
 ## Cryptography, authentication, and secret handling
@@ -92,7 +92,12 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   proposes to obsolete RFC 9180 and specifies Base and PSK only. It
   reserves Auth and AuthPSK IDs for the RFC 9180 variants. Resolve the
   target specification and real application use before implementing
-  any mode.
+  any mode. Resolved on 2026-11-28: the target is RFC 9180 with the
+  verified errata, for all three modes, and `draft-ietf-hpke-hpke-06`
+  agrees on PSK. The users are applications of the HPKE primitive and
+  of the core provider API; no browntls protocol uses the new modes,
+  and ECH stays on base mode. See
+  [Architecture](Architecture.md#primitive-backends).
 - **Phase 7.** RFC 9147 §5.6 omits EndOfEarlyData, including in the
   transcript. Section 6.1 assigns early data to epoch 1. The TLS
   `early_data` extension uses ID 42. Add cross-connection replay
@@ -107,6 +112,24 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   CID, authenticated migration and resource budgets. RFC 9147 verified
   erratum 8100 clarifies the ACK code point. Technical reports 8047,
   8048, 8050, 8051, 8066, 8067, 8107, 8108 and 8141 remain Reported.
+  Rechecked on 2026-11-28 against the RFC 9147 and RFC 9849 texts: all
+  three features have a DTLS mapping, so none is deferred as
+  unspecified. Post-handshake authentication follows §5.8.4 and §7.1:
+  the answer acknowledges the CertificateRequest, the answer itself is
+  ACKed, and its messages may be reordered with application data and
+  KeyUpdates. See
+  [Architecture](Architecture.md#post-handshake-client-authentication-rfc-9846-472).
+  ECH over DTLS follows §§5.1-5.2 (DTLS ClientHello structure, AAD
+  without the 12-byte handshake header), §7.2 (the `dtls13` label for
+  both confirmations) and §7.1 (an accepted offer keeps its HPKE context
+  across the HelloRetryRequest). See
+  [Architecture](Architecture.md#encrypted-client-hello-rfc-9849).
+  0-RTT over DTLS follows §5.6 (no EndOfEarlyData), §6.1 (epoch 1) and
+  §5.1 (the cookie exchange skipped only for a single-use ticket bound to
+  the same address, opt-in, with the three-times limit until the address
+  is validated). Cross-connection replay is prevented by accepting only
+  single-use stateful tickets. See
+  [Architecture](Architecture.md#dtls-13-rfc-9147).
 - **Phase 8.** Audit whole-RRset handling separately from extracting
   an `ech` value. Check AliasMode and ServiceMode, priority, mandatory
   keys, ALPN, port, duplicate/truncated input and fallback. RFC 9848
@@ -116,6 +139,11 @@ erratum 9272 on header protection, held 9231 and rejected 7785.
   validation. Preserve the origin reference identifier
   for certificate verification regardless of a DNS-selected alternative
   target. RFC 9460 errata 7871, 8168 and 8787 are Rejected.
+- **Phase 9.** The errata index was rechecked on 2026-12-01 against the
+  integrated revision, and `tlswg/tls-mldsa` has no tag after revision 06
+  (the Datatracker was not reachable); nothing changed for the pinned
+  standards. The [integration report](RFC-Features-Integration.md)
+  records the cross-phase tests, the defects found and the review.
 
 [errata]: https://www.rfc-editor.org/errata.json
 [fips204]: https://csrc.nist.gov/pubs/fips/204/final

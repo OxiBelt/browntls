@@ -7,6 +7,9 @@ all-features = true
 [advisories]
 version = 2
 yanked = "deny"
+# Report unmaintained crates anywhere in the graph, not only direct
+# dependencies of workspace crates (the default since cargo-deny 0.22.0).
+unmaintained = "all"
 ignore = []
 
 [licenses]

@@ -14,7 +14,7 @@ use super::*;
 
 // Keep one driver future alive across operations without spawning a task.
 // Completion is permitted only after the listener and all handles drop.
-async fn drive<F: Future<Output = io::Result<()>>, A: Future>(
+pub(super) async fn drive<F: Future<Output = io::Result<()>>, A: Future>(
     mut driver: Pin<&mut F>,
     application: A,
 ) -> A::Output {

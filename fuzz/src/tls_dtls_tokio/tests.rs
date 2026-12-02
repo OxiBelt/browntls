@@ -17,7 +17,7 @@ fn seeds_reach_public_api_sequences() {
     REACHED.with(|reached| reached.borrow_mut().clear());
     for seed in super::seeds()
         .into_iter()
-        .filter(|seed| seed[1] & 0x20 == 0)
+        .filter(|seed| seed[1] & 0xa0 == 0)
     {
         super::run(&seed);
     }
@@ -91,6 +91,75 @@ fn session_seeds_reach_public_api_contracts() {
         "session handle drop",
         "driver cancellation",
         "driver shutdown",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}
+
+#[test]
+fn pha_seeds_reach_client_authentication() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::pha_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "event server auth",
+        "event server auth refused",
+        "session auth",
+        "session auth refused",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}
+
+#[test]
+fn ech_seeds_reach_ech_retries() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::ech_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "ech flood",
+        "ech retransmitted",
+        "ech rejected",
+        "ech handshake",
+        "ech pending handshake kept",
+        "ech retry evicted",
+        "ech limit lowered",
+        "ech retry expired",
+        "ech session",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}
+
+#[test]
+fn early_seeds_reach_early_data() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::early_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "early accepted",
+        "early without the setting",
+        "early from another address",
+        "early stateless",
+        "early session",
+        "early amplification limit",
+        "early abandoned",
+        "early in the hello datagram",
     ] {
         assert!(
             reached.contains(expected),

@@ -48,9 +48,10 @@ pub trait StoresServerSessions: fmt::Debug + Send + Sync {
 
     /// Reads the protocol version without consuming the stored session.
     ///
-    /// RFC 9973 can call this once per distinct PSK identity. The default
-    /// fetches the value using [`Self::get`]. Stores can override this method
-    /// to read version metadata without fetching the full value.
+    /// RFC 9973 can call this once per distinct offered PSK identity, up to
+    /// the server's limit of 16 per ClientHello. The default fetches the value
+    /// using [`Self::get`]. Stores can override this method to read version
+    /// metadata without fetching the full value.
     fn session_version(&self, key: &[u8]) -> Option<ProtocolVersion> {
         let mut value = self.get(key)?;
         let version = crate::msgs::persist::ServerSessionValue::encoded_version(&value);
@@ -147,12 +148,21 @@ pub struct ServerConfig {
     pub send_half_rtt_data: bool,
 
     /// How many TLS 1.3 tickets to send after a handshake.
+    ///
+    /// A DTLS 1.3 server retains each ticket until the client acknowledges
+    /// it, so it sends at most 56 and only as many as fit its retained
+    /// handshake output with room left for later messages (see
+    /// [`crate::dtls::Settings::with_max_retained_handshake_bytes`]); larger
+    /// values send fewer tickets rather than failing the connection.
     pub send_tls13_tickets: usize,
 
-    /// Whether TLS 1.3 client authentication is left out of the handshake
-    /// when the client offered `post_handshake_auth`, for the application
-    /// to request later with [`ServerConnection::request_client_auth`]
-    /// (RFC 9846 §4.7.2). Off by default.
+    /// Whether TLS 1.3 and DTLS 1.3 client authentication is left out of
+    /// the handshake when the client offered `post_handshake_auth`, for the
+    /// application to request later with
+    /// [`ServerConnection::request_client_auth`] (RFC 9846 §4.7.2) or its
+    /// DTLS counterpart (RFC 9147 §5.8.4). Off by default. A configuration
+    /// shared by TLS and DTLS servers defers client authentication on
+    /// both.
     ///
     /// A client that did not offer `post_handshake_auth`, and every TLS 1.2
     /// client, is still asked during the handshake when the client
@@ -374,6 +384,22 @@ impl ServerConfig {
             .unwrap_or_else(|err| panic!("{err}"))
     }
 
+    /// Starts a builder with the process-default provider and TLS 1.3
+    /// alone: [`Self::builder_with_protocol_versions`] with
+    /// `&[&version::TLS13]`, for an application whose protocol requires
+    /// TLS 1.3 (RFC 9852 §4). See [`ConfigBuilder::with_tls13_only`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if no default provider is available, or if the provider has no
+    /// TLS 1.3 cipher suite or no key exchange groups; use
+    /// [`Self::builder_with_provider`] and
+    /// [`ConfigBuilder::with_tls13_only`] to avoid that.
+    #[cfg(feature = "std")]
+    pub fn builder_tls13_only() -> ConfigBuilder<Self, crate::WantsVerifier> {
+        Self::builder_with_protocol_versions(&[&crate::versions::TLS13])
+    }
+
     /// Starts a builder with `provider`.
     pub fn builder_with_provider(
         provider: Arc<CryptoProvider>,
@@ -408,8 +434,17 @@ impl ServerConfig {
         &self.provider
     }
 
-    pub(super) fn supports_version(&self, v: ProtocolVersion) -> bool {
-        self.versions.contains(v)
+    /// Whether the version list this configuration was built with holds
+    /// `version`: the way to check a configuration received from other
+    /// code against a policy, for instance that TLS 1.2 is not enabled.
+    ///
+    /// The list is what the builder was given, so a version of the default
+    /// list is reported even when the provider has no cipher suite for it
+    /// and it can never be negotiated. Only TLS versions are ever listed:
+    /// the answer for a DTLS version is `false`, and what a DTLS endpoint
+    /// speaks also depends on its [`dtls::Versions`](crate::dtls::Versions).
+    pub fn supports_version(&self, version: ProtocolVersion) -> bool {
+        self.versions.contains(version)
     }
 
     pub(super) fn find_cipher_suite(&self, suite: CipherSuite) -> Option<SupportedCipherSuite> {
@@ -527,7 +562,7 @@ pub struct ServerConnectionData {
     pub(super) delegated_credential_expiry: Option<UnixTime>,
     /// The delegated credential (RFC 9345 §4.1.2) the client's current
     /// identity was authenticated with on this connection.
-    pub(super) client_delegated_credential: Option<DelegatedCredential>,
+    pub(crate) client_delegated_credential: Option<DelegatedCredential>,
     /// The absolute expiry of the delegated credential that authenticated
     /// the client's current identity, on this TLS 1.3 connection or its
     /// resumed ancestor.
@@ -545,9 +580,9 @@ pub struct ServerConnectionData {
     /// State for exported authenticators (RFC 9261).
     pub(crate) authenticators: crate::exported_authenticator::ServerAuthenticatorState,
     /// Whether the TLS 1.3 ClientHello offered `post_handshake_auth`.
-    pub(super) post_handshake_auth_offered: bool,
+    pub(crate) post_handshake_auth_offered: bool,
     /// The most recent post-handshake client authentication, if any.
-    pub(super) post_handshake_auth: Option<PostHandshakeAuthStatus>,
+    pub(crate) post_handshake_auth: Option<PostHandshakeAuthStatus>,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846
@@ -647,11 +682,6 @@ impl ConnectionCore<ServerConnectionData> {
                 "post-handshake client authentication requires TLS 1.3".into(),
             ));
         }
-        if self.common_state.is_dtls() {
-            return Err(Error::General(
-                "post-handshake client authentication is not supported over DTLS".into(),
-            ));
-        }
         let state = match &mut self.state {
             Ok(state) => state,
             Err(err) => return Err(err.clone()),
@@ -736,9 +766,11 @@ impl ConnectionCore<ServerConnectionData> {
                     .into(),
             ));
         }
-        if config.ech.is_some() || config.ech_backend {
+        // RFC 9849 over DTLS 1.3 in shared mode only: split mode forwards
+        // ClientHellos over a stream.
+        if config.ech_backend {
             return Err(Error::General(
-                "Encrypted Client Hello is not supported over DTLS".into(),
+                "the back-end server of split-mode ECH is not supported over DTLS".into(),
             ));
         }
         if dtls.require_cookie() && config.hello_retry_cookies.is_none() {

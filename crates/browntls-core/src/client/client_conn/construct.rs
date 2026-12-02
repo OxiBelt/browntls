@@ -56,8 +56,8 @@ impl ConnectionCore<ClientConnectionData> {
         Self::for_client_with(config, name, identity, alpn_protocols, Some(quic), None)
     }
 
-    /// A DTLS client with an explicit endpoint version policy, a matching
-    /// suite, and no Encrypted Client Hello. Queue the first ClientHello.
+    /// A DTLS client with an explicit endpoint version policy and a matching
+    /// suite. Queue the first ClientHello.
     pub(crate) fn for_dtls_client(
         config: Arc<ClientConfig>,
         name: ServerName<'static>,
@@ -80,11 +80,6 @@ impl ConnectionCore<ClientConnectionData> {
             return Err(Error::General(
                 "no cipher suite of the configuration is usable with the DTLS endpoint policy"
                     .into(),
-            ));
-        }
-        if config.ech_mode.is_some() {
-            return Err(Error::General(
-                "Encrypted Client Hello is not supported over DTLS".into(),
             ));
         }
         let alpn_protocols = config.alpn_protocols.clone();

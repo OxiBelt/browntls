@@ -4,6 +4,7 @@
 use super::super::cookie::RetryCookie;
 use super::super::tls13;
 use super::{ExpectClientHello, HandshakeHashOrBuffer, RetryChoice, ServerContext};
+use crate::ech::server::ServerEch;
 use crate::enums::{AlertDescription, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
 use crate::hash_hs::HandshakeHashBuffer;
@@ -84,9 +85,17 @@ impl ExpectClientHello {
         let Some(state) = RetryCookie::open(sealer, cookie, now, dtls_peer_address) else {
             return Err(invalid(cx));
         };
-        // We issue no cookie when the first ClientHello offered ECH, so a
-        // second one may not offer it either (RFC 9849 §7.1.1).
-        if !matches!(cx.data.ech, crate::ech::server::ServerEch::NotOffered) {
+        // We issue no cookie when the first ClientHello's ECH offer was
+        // accepted, and over TLS none when it offered ECH at all; over DTLS
+        // the cookie says whether we rejected one. The second ClientHello
+        // must agree (RFC 9849 §7.1.1): a rejected offer stays rejected.
+        let ech_rejected = state.dtls.as_ref().and_then(|dtls| dtls.ech_rejected);
+        let agrees = match &cx.data.ech {
+            ServerEch::NotOffered => ech_rejected.is_none(),
+            ServerEch::Rejected => ech_rejected.is_some(),
+            ServerEch::Accepted(_) | ServerEch::Backend => false,
+        };
+        if !agrees {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 PeerMisbehaved::EchChangedOnRetry,
@@ -146,6 +155,7 @@ impl ExpectClientHello {
             group_named.then(|| group.name()),
             Some(cookie.to_vec()),
             cx.common.is_dtls(),
+            ech_rejected,
         ));
         debug!("continuing a stateless HelloRetryRequest from its cookie");
         self.transcript = HandshakeHashOrBuffer::Hash(transcript);

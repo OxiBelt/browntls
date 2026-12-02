@@ -8,6 +8,145 @@
 //!   `rsa` releases before 0.10.0, which are affected by RUSTSEC-2023-0071
 //!   (the Marvin timing attack on private-key operations).
 //! * Nothing here claims FIPS validation.
+//!
+//! # ML-DSA certificates (opt-in)
+//!
+//! [`default_provider`] does not verify ML-DSA signatures (RFC 9881): a
+//! certificate or CRL signed with an ML-DSA key fails as an unsupported
+//! signature algorithm. To accept them in X.509 validation, use
+//! [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`], which adds [`verify::ML_DSA_44`],
+//! [`verify::ML_DSA_65`] and [`verify::ML_DSA_87`] (backed by the RustCrypto
+//! `ml-dsa` crate) to the certificate path algorithms and leaves the TLS
+//! signature scheme mapping as it is. This does not enable TLS
+//! authentication with ML-DSA keys, which is a separate opt-in (below);
+//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists exactly which signatures
+//! this one covers. The native provider has the same opt-in
+//! (`crypto::native::SUPPORTED_SIG_ALGS_WITH_ML_DSA`).
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use browntls_core::crypto::rustcrypto;
+//! use browntls_core::{ClientConfig, RootCertStore};
+//!
+//! let mut provider = rustcrypto::default_provider();
+//! provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
+//! let provider = Arc::new(provider);
+//!
+//! # let roots = Arc::new(RootCertStore::empty());
+//! let config = ClientConfig::builder_with_provider(provider)
+//!     .with_safe_default_protocol_versions()?
+//!     .with_root_certificates(roots)
+//!     .with_no_client_auth();
+//! # let _ = config;
+//! # Ok::<(), browntls_core::Error>(())
+//! ```
+//!
+//! # ML-DSA in TLS 1.3 (opt-in, experimental)
+//!
+//! TLS 1.3 authentication with ML-DSA keys follows
+//! `draft-ietf-tls-mldsa-06` ("Use of ML-DSA in TLS 1.3"), an
+//! Internet-Draft and not a published RFC: the schemes `mldsa44`,
+//! `mldsa65` and `mldsa87` (0x0904 to 0x0906, registered with
+//! "Recommended: N") sign `CertificateVerify` with pure ML-DSA and the
+//! empty context string, under an end-entity key of the same parameter
+//! set. [`default_provider`] neither offers nor accepts these schemes and
+//! loads no ML-DSA private key. Two independent provider fields opt in, as
+//! in the native provider (`crypto::native`), whose items of the same names
+//! behave the same way on the wire; the key loader differs in one key form,
+//! in its stack use and in what it zeroises (below):
+//!
+//! * [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] as
+//!   `signature_verification_algorithms` verifies a peer's ML-DSA
+//!   `CertificateVerify` (and ML-DSA certificate paths, as above). The
+//!   schemes are then listed, after the default ones, in the
+//!   `signature_algorithms` of every ClientHello that offers TLS 1.3 and
+//!   every TLS 1.3 CertificateRequest the configuration sends: the opt-in
+//!   is visible on the wire.
+//! * [`KEY_PROVIDER_WITH_ML_DSA`] as `key_provider` loads ML-DSA private
+//!   keys (RFC 9881 PKCS #8), so that a certified key can sign with its
+//!   scheme when the peer offers it ([`sign::MlDsaSigningKey`], backed by
+//!   the `ml-dsa` crate; signing is hedged with the operating system's
+//!   random source). It takes the RFC 9881 `seed`, `expandedKey` and
+//!   `both` forms, as the native provider does; an `expandedKey`, which
+//!   the `ml-dsa` crate decodes unchecked, is first checked by the
+//!   provider (see [`sign::any_ml_dsa_type`]). Loading a key needs far
+//!   more stack than in the native provider (for ML-DSA-87, up to about
+//!   430 KiB in an optimised build and 1.25 MiB in an unoptimised one, as
+//!   measured on x86-64), and the crate does not wipe its signing
+//!   temporaries: see [`sign::MlDsaSigningKey`].
+//!
+//! The schemes are used in TLS 1.3 (and with it QUIC and DTLS 1.3) only:
+//! TLS 1.2 handshake signatures never use them, whichever side holds the
+//! key, while ML-DSA-signed certificate paths validate in every protocol
+//! version (as above). Delegated credentials (RFC 9345) and exported
+//! authenticators (RFC 9261), for which no specification defines them,
+//! never use them. A peer without
+//! the opt-in fails the handshake with an ML-DSA-only peer as it would
+//! with any unsupported key type; nothing falls back to another algorithm
+//! unless the application configures another certified key.
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use browntls_core::crypto::rustcrypto;
+//!
+//! let mut provider = rustcrypto::default_provider();
+//! // Verify peers that authenticate with ML-DSA, and say so in
+//! // `signature_algorithms`.
+//! provider.signature_verification_algorithms =
+//!     rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+//! // Load our own ML-DSA private keys (`with_single_cert`,
+//! // `with_client_auth_cert`, `CertifiedKey::from_der`).
+//! provider.key_provider = rustcrypto::KEY_PROVIDER_WITH_ML_DSA;
+//! let provider = Arc::new(provider);
+//! # let _ = provider;
+//! ```
+//!
+//! # Legacy RSA client authentication in TLS 1.3 (opt-in)
+//!
+//! TLS 1.3 signs handshakes with RSASSA-PSS, which some RSA keys cannot
+//! do: keys in hardware tokens or operating system key stores that offer
+//! RSASSA-PKCS1-v1_5 only. RFC 9963 defines `rsa_pkcs1_sha256_legacy`,
+//! `rsa_pkcs1_sha384_legacy` and `rsa_pkcs1_sha512_legacy` (0x0420,
+//! 0x0520, 0x0620) so that such a key can still authenticate a TLS 1.3
+//! *client*, and for nothing else. As its §3 asks, they are disabled by
+//! default, and each side opts in separately:
+//!
+//! * A server sets [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`] as the
+//!   `signature_verification_algorithms` of the provider its client
+//!   certificate verifier is built with. Its TLS 1.3 CertificateRequest
+//!   then lists the three schemes after the others, and it accepts a
+//!   client's `CertificateVerify` signed with one, in the handshake or in
+//!   post-handshake authentication: the opt-in is visible on the wire.
+//! * A client gives its certificate a key that chooses these schemes.
+//!   This provider has none (it does not sign with RSA at all): the key
+//!   is the application's own `SigningKey`, typically for a key held in a
+//!   token, or `crypto::native::sign::RsaPkcs1LegacySigningKey` of the
+//!   native provider.
+//!
+//! Nothing else changes, whatever is configured. A ClientHello never lists
+//! the schemes, no server signs with them and no client accepts them from
+//! a server, so server authentication with an RSA key still requires
+//! RSASSA-PSS. TLS 1.2 handshakes, delegated credentials (RFC 9345) and
+//! exported authenticators (RFC 9261) never use them. A signature verifies
+//! only in the exact encoding of RFC 8017 §8.2, `DigestInfo` with its
+//! NULL parameters.
+//!
+//! ```
+//! use std::sync::Arc;
+//!
+//! use browntls_core::crypto::rustcrypto;
+//!
+//! // A server that also accepts clients whose RSA key signs with
+//! // RSASSA-PKCS1-v1_5 only: build its `WebPkiClientVerifier` with this
+//! // provider (`builder_with_provider`).
+//! let mut provider = rustcrypto::default_provider();
+//! provider.signature_verification_algorithms =
+//!     rustcrypto::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY;
+//! let provider = Arc::new(provider);
+//! # let _ = provider;
+//! ```
 
 use browntls_pki::PrivateKeyDer;
 
@@ -31,7 +170,22 @@ pub use ticketer::Ticketer;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12;
 pub(crate) mod tls13;
-pub(crate) mod verify;
+pub mod verify;
+mod verify_mldsa;
+
+mod rsa_pkcs1_legacy;
+mod sign_mldsa;
+pub use rsa_pkcs1_legacy::{
+    RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING, SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY,
+    VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY,
+};
+pub use sign_mldsa::{
+    KEY_PROVIDER_WITH_ML_DSA, ML_DSA_VERIFICATION_ALG_MAPPING, RustCryptoWithMlDsa,
+    SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13, VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+};
+pub use verify_mldsa::{
+    ALL_VERIFICATION_ALGS_WITH_ML_DSA, ML_DSA_VERIFICATION_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA,
+};
 
 /// The provider with every supported suite and group enabled.
 pub fn default_provider() -> CryptoProvider {
@@ -141,7 +295,9 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::SECP521R1,
 ];
 
-/// The signature verification algorithms and their TLS scheme mapping.
+/// The signature verification algorithms and their TLS scheme mapping, as
+/// [`default_provider`] uses them. Without ML-DSA: see
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`].
 pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[
         &verify::ECDSA_P256_SHA256,

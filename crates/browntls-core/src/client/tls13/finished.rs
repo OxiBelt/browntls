@@ -208,6 +208,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         if cx.common.early_traffic && (cx.common.is_quic() || cx.common.is_dtls()) {
             cx.common.early_traffic = false;
             cx.data.early_data.finished();
+            super::discard_dtls_early_keys(cx.common);
         } else if cx.common.early_traffic {
             emit_end_of_early_data_tls13(&mut st.transcript, cx.common);
             cx.common.early_traffic = false;
@@ -224,6 +225,15 @@ impl State<ClientConnectionData> for ExpectFinished {
             cx.common,
         );
         traffic_pending.set_server_application_decrypter(cx.common);
+
+        // RFC 9849 §6.1.6: abort a handshake that only authenticated the
+        // rejection. A DTLS fatal alert stops our flight before it goes
+        // out, so the server would never get our Finished nor be able to
+        // read the alert under the application keys: send it under the
+        // handshake keys instead, without the flight.
+        if cx.data.ech_status == EchStatus::Rejected && cx.common.is_dtls() {
+            return Err(reject_ech(cx));
+        }
 
         // Our flight still goes under the handshake key.
         if let Some(client_auth) = st.client_auth {
@@ -270,11 +280,7 @@ impl State<ClientConnectionData> for ExpectFinished {
         // authenticates the rejection. Abort with ech_required before any
         // application data, handing back the retry configurations.
         if cx.data.ech_status == EchStatus::Rejected {
-            let retry_configs = cx.data.ech_retry_configs.take();
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::EncryptedClientHelloRequired,
-                Error::RejectedEch(RejectedEch { retry_configs }),
-            ));
+            return Err(reject_ech(cx));
         }
         cx.common.start_traffic();
 
@@ -533,6 +539,11 @@ impl ExpectTraffic {
             .key_schedule
             .sign_post_handshake_client_finish(transcript.current_hash().as_ref());
         emit_finished_tls13(&mut transcript, &verify_data, cx.common);
+        cx.common.check_dtls_output_limit()?;
+        // RFC 9147 §7.1: over DTLS, this answer acknowledges the request.
+        if let Some(dtls) = cx.common.dtls.as_deref_mut() {
+            dtls.skip_acks_of_answered_requests();
+        }
         cx.data.post_handshake_auth_responses =
             cx.data.post_handshake_auth_responses.saturating_add(1);
         Ok(())
@@ -641,4 +652,14 @@ impl State<ClientConnectionData> for ExpectTraffic {
         common.received_key_update_requests = 0;
         self.post_handshake_requests_since_data = 0;
     }
+}
+
+/// Aborts with ech_required, handing back the retry configurations (RFC
+/// 9849 §6.1.6).
+fn reject_ech(cx: &mut ClientContext<'_>) -> Error {
+    let retry_configs = cx.data.ech_retry_configs.take();
+    cx.common.send_fatal_alert(
+        AlertDescription::EncryptedClientHelloRequired,
+        Error::RejectedEch(RejectedEch { retry_configs }),
+    )
 }

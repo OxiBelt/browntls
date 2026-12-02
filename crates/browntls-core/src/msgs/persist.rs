@@ -487,6 +487,9 @@ pub(crate) struct ServerSessionValue {
     /// The effective server receive limit under stream TLS 1.3 0-RTT
     /// keys. Absent for older sessions and tickets without stream 0-RTT.
     pub(crate) early_data_record_size_limit: Option<u16>,
+    /// The client's transport address (opaque bytes, 1 to 255 of them) a
+    /// DTLS 1.3 session was issued to (RFC 9147 §5.1). Never set for TLS.
+    pub(crate) peer_address: Option<Vec<u8>>,
 }
 
 impl ServerSessionValue {
@@ -534,6 +537,7 @@ impl ServerSessionValue {
             client_delegated_credential_expiry: None,
             certificate_free: false,
             early_data_record_size_limit: None,
+            peer_address: None,
         }
     }
 
@@ -601,6 +605,7 @@ impl fmt::Debug for ServerSessionValue {
                 "client_delegated_credential_expiry",
                 &self.client_delegated_credential_expiry,
             )
+            .field("peer_address", &self.peer_address.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -660,11 +665,18 @@ impl Codec<'_> for ServerSessionValue {
         for expiry in deadlines.into_iter().flatten() {
             expiry.as_secs().encode(bytes);
         }
+        // An optional tail: flags, then the fields they announce.
+        let flags = u8::from(self.certificate_free)
+            | u8::from(self.early_data_record_size_limit.is_some()) << 1
+            | u8::from(self.peer_address.is_some()) << 2;
+        if flags != 0 {
+            flags.encode(bytes);
+        }
         if let Some(limit) = self.early_data_record_size_limit {
-            (2 | u8::from(self.certificate_free)).encode(bytes);
             limit.encode(bytes);
-        } else if self.certificate_free {
-            1u8.encode(bytes);
+        }
+        if let Some(address) = &self.peer_address {
+            PayloadU8::new(address.clone()).encode(bytes);
         }
     }
 
@@ -751,10 +763,11 @@ impl Codec<'_> for ServerSessionValue {
             return Err(InvalidMessage::IllegalEmptyValue);
         }
         // The optional tail used to encode only the certificate-free
-        // marker (1). Bit 1 introduces the stream 0-RTT cap.
+        // marker (1). Bit 1 introduces the stream 0-RTT cap, bit 2 the
+        // address of a DTLS 1.3 client.
         let flags = if r.any_left() {
             let flags = u8::read(r)?;
-            if !(1..=3).contains(&flags) {
+            if !(1..=7).contains(&flags) {
                 return Err(InvalidMessage::IllegalEmptyValue);
             }
             flags
@@ -783,6 +796,15 @@ impl Codec<'_> for ServerSessionValue {
         } else {
             None
         };
+        let peer_address = if flags & 4 != 0 {
+            let address = PayloadU8::read(r)?.0;
+            if version != ProtocolVersion::DTLSv1_3 || address.is_empty() {
+                return Err(InvalidMessage::IllegalEmptyValue);
+            }
+            Some(address)
+        } else {
+            None
+        };
         Ok(Self {
             sni,
             version,
@@ -800,6 +822,7 @@ impl Codec<'_> for ServerSessionValue {
             client_delegated_credential_expiry,
             certificate_free,
             early_data_record_size_limit,
+            peer_address,
         })
     }
 }

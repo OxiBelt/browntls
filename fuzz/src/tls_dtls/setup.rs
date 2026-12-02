@@ -7,14 +7,18 @@ use browntls_core::client::WebPkiServerVerifier;
 use browntls_core::client::danger::{
     HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier,
 };
+use browntls_core::crypto::native::hpke::{
+    ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
+};
 use browntls_core::crypto::{CryptoProvider, SupportedKxGroup};
+use browntls_core::ech::{EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey};
 use browntls_core::pki_types::{
     CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime,
 };
 use browntls_core::revocation::{
     PeerEvidence, RevocationCheck, RevocationResponse, RevocationStatus,
 };
-use browntls_core::server::ProducesTickets;
+use browntls_core::server::{ProducesTickets, WebPkiClientVerifier};
 use browntls_core::{
     CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, Error, RootCertStore,
     ServerConfig, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion, version,
@@ -81,7 +85,7 @@ pub(crate) fn provider(rustcrypto: bool) -> &'static CryptoProvider {
 
 /// The HelloRetryRequest cookie sealer and the ticketer: two keys, made
 /// once per process.
-fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>) {
+pub(super) fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>) {
     static SEALERS: OnceLock<(Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>)> =
         OnceLock::new();
     SEALERS.get_or_init(|| {
@@ -90,6 +94,42 @@ fn sealers() -> &'static (Arc<dyn ProducesTickets>, Arc<dyn ProducesTickets>) {
             browntls_core::crypto::rustcrypto::Ticketer::new().expect("ticketer"),
         )
     })
+}
+
+/// A client offering 0-RTT with an X25519 key share, which fits its first
+/// ClientHello, and a cookie-sealing server allowing up to `early_limit`
+/// bytes of early data on single-use tickets, or issuing stateless ones
+/// (which allow none).
+pub(crate) fn early_configs(
+    rustcrypto: bool,
+    stateless: bool,
+    early_limit: u32,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let mut provider = provider(rustcrypto).clone();
+    provider
+        .kx_groups
+        .retain(|group| group.name() == browntls_core::NamedGroup::X25519);
+    let provider = Arc::new(provider);
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_no_client_auth();
+    client.enable_early_data = true;
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    let (cookies, ticketer) = sealers();
+    server.hello_retry_cookies = Some(cookies.clone());
+    server.max_early_data_size = early_limit;
+    if stateless {
+        server.ticketer = ticketer.clone();
+    }
+    (Arc::new(client), Arc::new(server))
 }
 
 /// Whether DTLS 1.3 can use `suite`: every TLS 1.3 suite but CCM_8
@@ -246,6 +286,104 @@ pub(crate) fn configs(choice: &Choice) -> Configs {
         server_usable,
         cookies: choice.cookies,
     }
+}
+
+/// Configurations for post-handshake client authentication on one
+/// provider: a client with the `tls_conn` client certificate that offers it
+/// when `offer` is set, and a cookie-sealing server that verifies it after
+/// the handshake.
+pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let provider = Arc::new(provider(rustcrypto).clone());
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_client_auth_cert(pki.client_chain.clone(), pki.client_key())
+        .expect("client credentials");
+    client.enable_post_handshake_auth = offer;
+    let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots.clone(), provider.clone())
+        .build()
+        .expect("client verifier");
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    server.request_client_auth_after_handshake = true;
+    server.hello_retry_cookies = Some(sealers().0.clone());
+    (Arc::new(client), Arc::new(server))
+}
+
+/// What an Encrypted Client Hello client offers in [`ech_configs`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum EchOffer {
+    /// No ECH extension.
+    None,
+    /// The server's current keys: accepted.
+    Current,
+    /// Keys the server does not have: rejected.
+    Stale,
+    /// A GREASE extension.
+    Grease,
+}
+
+impl EchOffer {
+    pub(crate) const ALL: [Self; 4] = [Self::None, Self::Current, Self::Stale, Self::Grease];
+}
+
+/// The server's ECH keys and keys it does not have, made once per process.
+/// The public name is `localhost`, so that a client whose offer is
+/// rejected verifies the server's certificate and reports `RejectedEch`.
+fn ech_keys() -> &'static [Arc<EchServerConfig>; 2] {
+    static KEYS: OnceLock<[Arc<EchServerConfig>; 2]> = OnceLock::new();
+    KEYS.get_or_init(|| {
+        [1, 2].map(|config_id| {
+            let key = EchServerKey::generate(config_id, "localhost", 32, ALL_SUPPORTED_SUITES)
+                .expect("ECH key");
+            Arc::new(EchServerConfig::new(vec![key]).expect("ECH keys"))
+        })
+    })
+}
+
+/// Configurations for Encrypted Client Hello over DTLS 1.3 on one provider
+/// (HPKE is the native one's): a client making `offer` and a
+/// cookie-sealing server with the ECH keys, which presents the `tls_conn`
+/// `localhost` certificate.
+pub(crate) fn ech_configs(
+    rustcrypto: bool,
+    offer: EchOffer,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let provider = Arc::new(provider(rustcrypto).clone());
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_no_client_auth();
+    let [current, stale] = ech_keys();
+    let enable = |keys: &EchServerConfig| {
+        EchMode::Enable(EchConfig::new(keys.ech_config_list(), ALL_SUPPORTED_SUITES).expect("ECH"))
+    };
+    client.ech_mode = match offer {
+        EchOffer::None => None,
+        EchOffer::Current => Some(enable(current)),
+        EchOffer::Stale => Some(enable(stale)),
+        EchOffer::Grease => Some(EchMode::Grease(
+            EchGreaseConfig::generate(DH_KEM_X25519_HKDF_SHA256_AES_128).expect("GREASE"),
+        )),
+    };
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    server.ech = Some(current.clone());
+    server.hello_retry_cookies = Some(sealers().0.clone());
+    server.send_tls13_tickets = 0;
+    (Arc::new(client), Arc::new(server))
 }
 
 pub(crate) fn localhost() -> ServerName<'static> {

@@ -32,6 +32,7 @@ use crate::psk::OfferedPsk;
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::tls13::extensions::{Tls13Message, first_disallowed};
+use crate::tls13::key_schedule::Protocol;
 
 mod client_hello;
 
@@ -466,6 +467,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
                         suite,
                         &self.input.random,
                         handshake_bytes(&m),
+                        Protocol::of(cx.common),
                     ),
                     #[cfg(feature = "tls12")]
                     SupportedCipherSuite::Tls12(_) => false,
@@ -721,6 +723,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
                                 suite,
                                 &self.next.input.random,
                                 handshake_bytes(&m),
+                                Protocol::of(cx.common),
                             )
                     }
                     #[cfg(feature = "tls12")]
@@ -762,6 +765,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
         if let Some(quic) = cx.common.quic.as_mut() {
             quic.clear_early_secret();
         }
+        tls13::discard_dtls_early_keys(cx.common);
         cx.common.early_exporter = None;
 
         // The retry must repeat the PSK offer (with a new binder) or drop it;

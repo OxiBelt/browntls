@@ -988,3 +988,6 @@ mod record_size_limit;
 
 #[path = "dtls/recovery.rs"]
 mod recovery;
+
+#[path = "dtls/output_limit.rs"]
+mod output_limit;

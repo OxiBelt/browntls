@@ -34,7 +34,7 @@ use crate::msgs::handshake::SessionId;
 const COOKIE_LABEL: &[u8; 16] = b"browntls hrr ck2";
 
 /// The label of a DTLS 1.3 cookie.
-const DTLS_COOKIE_LABEL: &[u8; 16] = b"browntls dtls c2";
+const DTLS_COOKIE_LABEL: &[u8; 16] = b"browntls dtls c3";
 
 /// How long a cookie is accepted after it was issued, in seconds.
 pub(super) const COOKIE_LIFETIME_SECS: u64 = 60;
@@ -68,6 +68,12 @@ pub(super) struct DtlsRetry {
     /// extension. It does not when it only asked for the cookie, the first
     /// ClientHello's key share being acceptable.
     pub(super) group_named: bool,
+    /// When the first ClientHello offered ECH and we rejected it (or it
+    /// was GREASE): the random ECH extension of the HelloRetryRequest
+    /// (RFC 9849 §7.1). The second ClientHello's offer is then taken as
+    /// rejected without decrypting it (§7.1.1), and the encrypted
+    /// extensions carry retry configurations.
+    pub(super) ech_rejected: Option<[u8; 8]>,
 }
 
 impl RetryCookie {
@@ -90,6 +96,13 @@ impl RetryCookie {
             u16::try_from(dtls.peer_address.len()).ok()?;
             PayloadU16::encode_slice(&dtls.peer_address, &mut out);
             out.push(u8::from(dtls.group_named));
+            match &dtls.ech_rejected {
+                Some(random) => {
+                    out.push(1);
+                    out.extend_from_slice(random);
+                }
+                None => out.push(0),
+            }
         }
         Some(out)
     }
@@ -123,6 +136,11 @@ impl RetryCookie {
                 group_named: match u8::read(&mut r).ok()? {
                     0 => false,
                     1 => true,
+                    _ => return None,
+                },
+                ech_rejected: match u8::read(&mut r).ok()? {
+                    0 => None,
+                    1 => Some(r.take(8)?.try_into().ok()?),
                     _ => return None,
                 },
             }),
@@ -252,9 +270,19 @@ mod tests {
             dtls: Some(DtlsRetry {
                 peer_address: b"192.0.2.1:4433".to_vec(),
                 group_named,
+                ech_rejected: None,
             }),
             ..sample()
         }
+    }
+
+    /// A DTLS cookie after an ECH rejection.
+    fn dtls_ech_sample() -> RetryCookie {
+        let mut cookie = dtls_sample(true);
+        if let Some(dtls) = &mut cookie.dtls {
+            dtls.ech_rejected = Some([0xec; 8]);
+        }
+        cookie
     }
 
     #[test]
@@ -273,10 +301,16 @@ mod tests {
     #[test]
     fn malformed_plaintexts_are_refused() {
         let sealer = Toy(1);
+        let address = Some(&b"192.0.2.1:4433"[..]);
         for (cookie, address) in [
             (sample(), None),
-            (dtls_sample(true), Some(&b"192.0.2.1:4433"[..])),
+            (dtls_sample(true), address),
+            (dtls_ech_sample(), address),
         ] {
+            let ech_flag = cookie
+                .dtls
+                .as_ref()
+                .is_some_and(|d| d.ech_rejected.is_none());
             let plain = cookie.encode().unwrap();
             let open = |plain: &[u8]| {
                 let sealed = sealer.encrypt(plain).unwrap();
@@ -292,13 +326,14 @@ mod tests {
             let mut relabelled = plain.clone();
             relabelled[0] ^= 1;
             assert_eq!(open(&relabelled), None);
-            if address.is_some() {
-                // `group_named` is 0 or 1.
-                let mut flag = plain;
-                if let Some(last) = flag.last_mut() {
-                    *last = 2;
+            if ech_flag {
+                // The ECH flag, then `group_named`, are 0 or 1.
+                for back in [1, 2] {
+                    let mut flag = plain.clone();
+                    let at = flag.len() - back;
+                    flag[at] = 2;
+                    assert_eq!(open(&flag), None);
                 }
-                assert_eq!(open(&flag), None);
             }
         }
     }
@@ -345,7 +380,7 @@ mod tests {
 
         assert!(COOKIE_LABEL[0] > 1);
         assert!(DTLS_COOKIE_LABEL[0] > 1);
-        for cookie in [sample(), dtls_sample(true)] {
+        for cookie in [sample(), dtls_sample(true), dtls_ech_sample()] {
             let cookie = cookie.encode().unwrap();
             assert!(ServerSessionValue::read_bytes(&cookie).is_err());
         }

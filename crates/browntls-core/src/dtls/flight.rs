@@ -22,6 +22,9 @@ use crate::error::Error;
 use crate::log::trace;
 use crate::msgs::enums::AlertLevel;
 
+#[cfg(test)]
+mod output_limit_tests;
+
 /// The first retransmission timeout (RFC 9147 §5.8.2).
 pub(super) const INITIAL_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -34,6 +37,19 @@ const MAX_RETRANSMISSIONS: u32 = 9;
 
 /// How many sent records are remembered for matching acknowledgements.
 const MAX_SENT_RECORDS: usize = 256;
+
+/// Bound message metadata even when handshake bodies are empty or tiny.
+const MAX_RETAINED_HANDSHAKE_MESSAGES: usize = 64;
+
+/// Retained messages and body bytes that the session tickets of a
+/// handshake leave free for the messages the peer can make us send before
+/// it acknowledges them: a KeyUpdate, a NewConnectionId.
+const TICKET_RESERVE_MESSAGES: usize = 8;
+const TICKET_RESERVE_BYTES: usize = 8 * 1024;
+
+/// The most DTLS 1.3 session tickets a server sends after a handshake:
+/// each stays retained until acknowledged (RFC 9147 §7.1).
+pub(crate) const MAX_TICKETS: usize = MAX_RETAINED_HANDSHAKE_MESSAGES - TICKET_RESERVE_MESSAGES;
 
 /// A handshake message of ours awaiting acknowledgement.
 struct OutMessage {
@@ -65,6 +81,7 @@ struct SentRecord {
 pub(super) struct Outgoing {
     next_send_seq: u16,
     messages: Vec<OutMessage>,
+    retained_body_bytes: usize,
     sent: VecDeque<SentRecord>,
     initial_timeout: Duration,
     timeout: Duration,
@@ -92,6 +109,7 @@ impl Outgoing {
         Self {
             next_send_seq: 0,
             messages: Vec::new(),
+            retained_body_bytes: 0,
             sent: VecDeque::new(),
             initial_timeout,
             timeout: initial_timeout,
@@ -145,8 +163,22 @@ impl Outgoing {
     pub(super) fn abandon(&mut self) {
         self.abandoned = true;
         self.messages.clear();
+        self.retained_body_bytes = 0;
         self.sent.clear();
         self.deadline = None;
+    }
+
+    fn can_retain(&self, body_len: usize, max_bytes: usize) -> bool {
+        self.messages.len() < MAX_RETAINED_HANDSHAKE_MESSAGES
+            && self
+                .retained_body_bytes
+                .checked_add(body_len)
+                .is_some_and(|total| total <= max_bytes)
+    }
+
+    fn retain_messages(&mut self, keep: impl FnMut(&OutMessage) -> bool) {
+        self.messages.retain(keep);
+        self.retained_body_bytes = self.messages.iter().map(|m| m.body.len()).sum();
     }
 
     /// The peer sent the next message of the main handshake, so it has
@@ -154,7 +186,17 @@ impl Outgoing {
     pub(super) fn flight_acknowledged_implicitly(&mut self) {
         self.flight_closed = true;
         let before = self.messages.len();
-        self.messages.retain(|m| m.post_handshake);
+        self.retain_messages(|m| m.post_handshake);
+        if self.messages.len() != before {
+            self.progress();
+        }
+    }
+
+    /// Forgets the post-handshake messages of type `typ`, which the
+    /// peer's answer acknowledged implicitly (RFC 9147 §7.1).
+    pub(super) fn acknowledged_implicitly(&mut self, typ: HandshakeType) {
+        let before = self.messages.len();
+        self.retain_messages(|m| !(m.post_handshake && m.typ == u8::from(typ)));
         if self.messages.len() != before {
             self.progress();
         }
@@ -184,7 +226,9 @@ impl Outgoing {
         self.abandoned || self.closing || self.sending_last
     }
 
-    fn has_pending(&self) -> bool {
+    /// Whether handshake fragments wait to be written: a new flight or
+    /// one due for retransmission.
+    pub(super) fn has_pending(&self) -> bool {
         self.messages.iter().any(|m| !m.pending.is_empty())
     }
 }
@@ -198,9 +242,6 @@ impl Dtls {
     /// Queues a handshake message (in its TLS encoding: type, 24-bit
     /// length, body) under the current sending epoch.
     pub(crate) fn queue_handshake(&mut self, encoded: &[u8]) {
-        if encoded.first() == Some(&u8::from(HandshakeType::ClientHello)) {
-            self.client_hello = encoded.to_vec();
-        }
         let out = &mut self.out;
         let Some((&typ, rest)) = encoded.split_first() else {
             return;
@@ -225,7 +266,16 @@ impl Dtls {
             self.broken = true;
             return;
         };
+        if !out.can_retain(body.len(), self.settings.max_retained_handshake_bytes) {
+            self.output_limit_exceeded = true;
+            out.abandon();
+            return;
+        }
+        if typ == u8::from(HandshakeType::ClientHello) {
+            self.client_hello = encoded.to_vec();
+        }
         out.next_send_seq = next;
+        out.retained_body_bytes += body.len();
         trace!(
             "DTLS queued message {} type {} at epoch {}",
             message_seq, typ, epoch
@@ -242,8 +292,35 @@ impl Dtls {
         });
     }
 
+    /// Whether the session ticket `encoded` (in its TLS encoding) fits the
+    /// retained output with the reserve for later messages left free. A
+    /// ticket that does not is not issued, rather than failing the
+    /// connection.
+    pub(crate) fn has_room_for_ticket(&self, encoded: &[u8]) -> bool {
+        let body_len = encoded.len().saturating_sub(wire::TLS_HANDSHAKE_HEADER_LEN);
+        self.out.messages.len() + TICKET_RESERVE_MESSAGES < MAX_RETAINED_HANDSHAKE_MESSAGES
+            && self
+                .out
+                .retained_body_bytes
+                .saturating_add(body_len)
+                .saturating_add(TICKET_RESERVE_BYTES)
+                <= self.settings.max_retained_handshake_bytes
+    }
+
     #[cfg(feature = "tls12")]
     pub(crate) fn queue_v12_ccs(&mut self) {
+        if self.out.stopped() {
+            return;
+        }
+        if !self
+            .out
+            .can_retain(1, self.settings.max_retained_handshake_bytes)
+        {
+            self.output_limit_exceeded = true;
+            self.out.abandon();
+            return;
+        }
+        self.out.retained_body_bytes += 1;
         self.out.messages.push(OutMessage {
             message_seq: u16::MAX,
             epoch: 0,
@@ -263,12 +340,25 @@ impl Dtls {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<bool, Error> {
+        if self.output_limit_exceeded {
+            return Err(Error::DtlsHandshakeOutputLimitExceeded);
+        }
         if self.broken {
             return Err(Error::EncryptError);
         }
         self.check_cid_mtu(self.settings.mtu)?;
+        if self.amplification_blocked() {
+            // RFC 9147 §5.1: nothing more until the client sends more or
+            // its address is validated. The retransmission timer keeps
+            // running, so that an absent client is eventually given up.
+            if self.out.has_pending() && self.out.deadline.is_none() && !self.out.stopped() {
+                self.out.deadline = Some(now + self.out.timeout);
+            }
+            return Ok(false);
+        }
         let start = out.len();
-        let mtu = self.settings.mtu;
+        let mtu = self.datagram_limit();
+        let limited = mtu < self.settings.mtu;
         let space = |out: &Vec<u8>| mtu.saturating_sub(out.len() - start);
 
         if self.ack_due.is_some_and(|due| due <= now) {
@@ -295,7 +385,7 @@ impl Dtls {
             let fits = self
                 .record_len(epoch, 2)
                 .is_some_and(|len| len <= space(out));
-            if !fits && out.len() > start {
+            if !fits && (out.len() > start || limited) {
                 break;
             }
             if description == AlertDescription::CloseNotify
@@ -316,6 +406,7 @@ impl Dtls {
                 self.close_sent();
             }
         }
+        self.note_sent_datagram(out.len() - start);
         Ok(out.len() > start)
     }
 
@@ -326,7 +417,7 @@ impl Dtls {
     /// close_notify after it.
     fn close_sent(&mut self) {
         if self.holds_last_flight() && !self.out.sending_last {
-            self.out.messages.retain(|m| !m.post_handshake);
+            self.out.retain_messages(|m| !m.post_handshake);
             self.out.closing = true;
         } else {
             self.abandon_flights();
@@ -384,7 +475,7 @@ impl Dtls {
         let split = self.has_negotiated_record_size_limits();
         let mut remaining = numbers.as_slice();
         while !remaining.is_empty() {
-            let space = self.settings.mtu.saturating_sub(out.len() - start);
+            let space = self.datagram_limit().saturating_sub(out.len() - start);
             let Some(room) = self.record_room(epoch, space) else {
                 break;
             };
@@ -415,7 +506,7 @@ impl Dtls {
     /// Writes pending handshake fragments, one per record, until the
     /// datagram is full. Returns whether any was written.
     fn write_fragments(&mut self, out: &mut Vec<u8>, start: usize) -> Result<bool, Error> {
-        let mtu = self.settings.mtu;
+        let mtu = self.datagram_limit();
         let mut wrote = false;
         let mut index = 0;
         while index < self.out.messages.len() {
@@ -531,7 +622,7 @@ impl Dtls {
             return;
         };
         trace!("DTLS acknowledged up to {:?}", newest);
-        self.out.messages.retain(|m| !m.unacked.is_empty());
+        self.out.retain_messages(|m| !m.unacked.is_empty());
         // RFC 9147 §7.2: schedule earlier unacknowledged fragments once.
         // Keep the original record number in the bounded history: its own
         // ACK can still arrive and cancel the retry.
@@ -564,7 +655,9 @@ impl Dtls {
 
     /// When the engine next needs [`Self::handle_timeout`].
     pub(crate) fn next_timeout(&self) -> Option<Duration> {
-        let ack = self.ack_due.filter(|_| !self.acks.is_empty());
+        let ack = self
+            .ack_due
+            .filter(|_| !self.acks.is_empty() && !self.amplification_blocked());
         match (self.out.deadline, ack) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -604,6 +697,9 @@ impl Dtls {
 
     /// Whether something is waiting to be sent now.
     pub(crate) fn wants_write(&self, now: Duration) -> bool {
+        if self.amplification_blocked() {
+            return false;
+        }
         !self.alerts.is_empty()
             || self.out.has_pending()
             || (self.ack_due.is_some_and(|due| due <= now) && !self.acks.is_empty())

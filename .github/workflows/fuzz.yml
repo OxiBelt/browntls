@@ -42,7 +42,7 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
   # Instrumented builds need a nightly toolchain; pinned for reproducibility.
-  FUZZ_TOOLCHAIN: nightly-2026-11-14
+  FUZZ_TOOLCHAIN: nightly-2026-11-30
   CARGO_FUZZ_VERSION: '0.13.2'
 
 jobs:

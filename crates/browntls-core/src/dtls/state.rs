@@ -15,6 +15,7 @@ use core::ops::Range;
 use core::time::Duration;
 
 use super::cid::{AuthenticatedRecord, Cids, ConnectionIdPolicy};
+use super::early_data::{EARLY_EPOCH, EarlyData};
 use super::flight::Outgoing;
 use super::keys::RecordKeys;
 use super::reassembly::{Fragment, Reassembler};
@@ -56,9 +57,9 @@ pub(super) const MAX_ACKS: usize = 32;
 /// the largest messages.
 const MAX_REASSEMBLY_BUFFER: usize = 2 * MAX_HANDSHAKE_SIZE as usize;
 
-/// The first epoch of protected records in a connection without 0-RTT
-/// (RFC 9147 §6.1).
-const HANDSHAKE_EPOCH: u64 = 2;
+/// The epoch of the handshake traffic keys, the first protected epoch
+/// in a connection without 0-RTT (RFC 9147 §6.1).
+pub(super) const HANDSHAKE_EPOCH: u64 = 2;
 
 /// The epoch of the first application traffic keys (RFC 9147 §6.1).
 pub(super) const APPLICATION_EPOCH: u64 = 3;
@@ -72,12 +73,12 @@ pub(super) struct WriteEpoch {
 }
 
 /// The keys and replay state of one receiving epoch.
-struct ReadEpoch {
-    epoch: u64,
-    keys: RecordKeys,
-    window: ReplayWindow,
+pub(super) struct ReadEpoch {
+    pub(super) epoch: u64,
+    pub(super) keys: RecordKeys,
+    pub(super) window: ReplayWindow,
     /// Records that failed to authenticate under these keys.
-    failures: u64,
+    pub(super) failures: u64,
 }
 
 /// DTLS settings chosen when a low-level connection is created.
@@ -89,12 +90,14 @@ struct ReadEpoch {
 pub struct Settings {
     pub(crate) versions: super::Versions,
     pub(crate) mtu: usize,
+    pub(crate) max_retained_handshake_bytes: usize,
     pub(crate) initial_timeout: Duration,
     pub(crate) record_size_limit: Option<u16>,
     pub(crate) peer_address: Vec<u8>,
     pub(crate) require_cookie: bool,
     pub(crate) connection_ids: Option<ConnectionIdPolicy>,
     pub(super) return_routability_check: bool,
+    pub(super) early_data_without_cookie: bool,
 }
 
 impl Default for Settings {
@@ -102,12 +105,14 @@ impl Default for Settings {
         Self {
             versions: super::Versions::default(),
             mtu: DEFAULT_MTU,
+            max_retained_handshake_bytes: super::output_limit::DEFAULT_RETAINED_HANDSHAKE_BYTES,
             initial_timeout: super::flight::INITIAL_TIMEOUT,
             record_size_limit: None,
             peer_address: Vec::new(),
             require_cookie: true,
             connection_ids: None,
             return_routability_check: false,
+            early_data_without_cookie: false,
         }
     }
 }
@@ -125,6 +130,8 @@ pub(crate) enum Incoming {
     /// Application data: its plaintext, decrypted in place, within the
     /// datagram.
     ApplicationData(Range<usize>),
+    /// Accepted 0-RTT data (epoch 1), likewise.
+    EarlyData(Range<usize>),
     #[cfg(feature = "tls12")]
     ChangeCipherSpec,
 }
@@ -155,7 +162,9 @@ pub(crate) struct Dtls {
     /// queued before them is acknowledged (RFC 9147 §8).
     pub(super) pending_write: Option<WriteEpoch>,
     /// Keyed receiving epochs, oldest first; the last is the current one.
-    read: Vec<ReadEpoch>,
+    pub(super) read: Vec<ReadEpoch>,
+    /// 0-RTT keys and a server's amplification limit (`early_data`).
+    pub(super) early: EarlyData,
     /// Whether a record from the peer authenticated: from then on,
     /// unprotected alerts and acknowledgements are ignored.
     pub(super) peer_authenticated: bool,
@@ -173,6 +182,9 @@ pub(crate) struct Dtls {
     pub(super) acks: Vec<RecordNumber>,
     /// When the acknowledgements are to be sent.
     pub(super) ack_due: Option<Duration>,
+    /// A client's post-handshake records that held only CertificateRequest
+    /// fragments: our answer acknowledges them (RFC 9147 §7.1).
+    pub(super) request_records: Vec<RecordNumber>,
     /// Alerts to send, once each, under the current sending epoch.
     pub(super) alerts: VecDeque<(AlertLevel, AlertDescription)>,
     /// During the processing of one datagram: whether the peer
@@ -184,6 +196,7 @@ pub(crate) struct Dtls {
     /// The record key derivation failed (a suite without DTLS record
     /// protection); the connection cannot continue.
     pub(super) broken: bool,
+    pub(super) output_limit_exceeded: bool,
 }
 
 impl Dtls {
@@ -210,16 +223,19 @@ impl Dtls {
             }],
             pending_write: None,
             read: Vec::new(),
+            early: EarlyData::default(),
             peer_authenticated: false,
             client_hello_seq: None,
             peer_triggered_retransmission: None,
             reassembler: Reassembler::new(MAX_HANDSHAKE_SIZE as usize, MAX_REASSEMBLY_BUFFER),
             acks: Vec::new(),
             ack_due: None,
+            request_records: Vec::new(),
             alerts: VecDeque::new(),
             saw_retransmission: false,
             saw_handshake: false,
             broken: false,
+            output_limit_exceeded: false,
         }
     }
 
@@ -298,6 +314,7 @@ impl Dtls {
     /// The connection failed: nothing more is sent but queued alerts.
     pub(super) fn abandon(&mut self) {
         self.out.abandon();
+        self.output_limit_exceeded = false;
         self.acks.clear();
         self.ack_due = None;
     }
@@ -331,6 +348,7 @@ impl Dtls {
             None if current == 0 => HANDSHAKE_EPOCH,
             None => current + 1,
         };
+        self.end_early_write(epoch);
         let next = WriteEpoch {
             epoch,
             keys: Some(keys),
@@ -359,6 +377,7 @@ impl Dtls {
             Some(last) => last.epoch + 1,
             None => HANDSHAKE_EPOCH,
         };
+        self.end_early_read(epoch);
         self.read.push(ReadEpoch {
             epoch,
             keys,
@@ -394,6 +413,7 @@ impl Dtls {
     pub(crate) fn begin_input(&mut self) {
         self.saw_retransmission = false;
         self.saw_handshake = false;
+        self.request_records.clear();
         self.out.begin_input();
     }
 
@@ -581,6 +601,10 @@ impl Dtls {
             seq: opened.seq,
         };
         self.peer_authenticated = true;
+        if number.epoch >= HANDSHAKE_EPOCH {
+            // Keys that derive from our ServerHello: the client got it.
+            self.early.address_validated();
+        }
         self.authenticated_record = Some(AuthenticatedRecord::new(
             base..base + record.len(),
             number,
@@ -590,6 +614,9 @@ impl Dtls {
         let content = opened.content;
         trace!("DTLS read {:?} {:?}", number, opened.typ);
         match opened.typ {
+            typ if number.epoch == EARLY_EPOCH => {
+                self.read_early_record(typ, base + content.start..base + content.end)
+            }
             ContentType::ReturnRoutabilityCheck
                 if self.rrc_negotiated && !handshaking && number.epoch >= APPLICATION_EPOCH =>
             {
@@ -645,11 +672,13 @@ impl Dtls {
         let mut accepted = false;
         let mut old = false;
         let mut dropped = false;
+        let mut only_requests = authenticated && number.epoch >= APPLICATION_EPOCH;
         while !body.is_empty() {
             let Some((header, fragment, rest)) = HandshakeHeader::read(body) else {
                 return Err(InvalidMessage::MessageTooShort.into());
             };
             body = rest;
+            only_requests &= header.typ == u8::from(HandshakeType::CertificateRequest);
             if !authenticated && !self.buffers_plaintext(&header) {
                 // At most a sign that the peer repeats what we have.
                 if self.reassembler.is_old(header.message_seq) {
@@ -675,6 +704,9 @@ impl Dtls {
         if !dropped && (accepted || (old && authenticated)) {
             self.saw_handshake = true;
             self.note_ack(number);
+            if accepted && !old && only_requests {
+                self.note_request_record(number);
+            }
         }
         if old {
             self.saw_retransmission = true;

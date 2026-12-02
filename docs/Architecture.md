@@ -52,6 +52,23 @@ signature parameters semantically. They retain the original signed bytes.
 PSS certificate and signing-key pairing and path loop checks compare the
 actual key and its restrictions, including the exact minimum salt length.
 
+For ML-DSA (RFC 9881), `browntls-pki` has the `id-ml-dsa-44`, `-65` and
+`-87` identifiers (`alg_id::ML_DSA_*`), each naming both the key and the
+signature algorithm with parameters absent, and matches them byte for byte
+like any other identifier, so an encoding with parameters (NULL included)
+matches no algorithm. It also enforces the RFC 9881 §5 key usage rule: a
+`keyUsage` extension on a certificate with an ML-DSA key must assert at
+least one of digitalSignature, nonRepudiation, keyCertSign and cRLSign, and
+none of keyEncipherment, dataEncipherment, keyAgreement, encipherOnly and
+decipherOnly. Path validation checks it for the end entity and every
+intermediate (not for trust anchors) and reports
+`Error::KeyUsageNotPermittedForPublicKey`; a delegated OCSP responder
+certificate that breaks it is refused with `OcspError::DelegateKeyUsage`.
+The crate ships no ML-DSA verifier: the signatures are checked by the
+provider's algorithms, which in the built-in providers means the native
+provider's opt-in table (see
+[ML-DSA certificate verification][ml-dsa-verification]).
+
 ### Facade crate (`browntls`)
 
 `browntls` is the one dependency of an application. It exists as a separate
@@ -589,7 +606,8 @@ negotiated when a peer shares nothing earlier.
 | TLS 1.3 suites | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
 | TLS 1.2 suites | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
 | Groups | X25519MLKEM768, X25519, P-256, P-384 | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the other ML-KEM groups and P-521 |
-| Signature schemes | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | |
+| Signature schemes | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `mldsa44`, `mldsa65`, `mldsa87` after every default scheme (TLS 1.3 only, experimental: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-opt-in-experimental)); `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
+| Certificate and CRL signatures only (no TLS scheme) | the algorithms of the signature schemes above | | ML-DSA-44, -65, -87 (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider-opt-in)) |
 
 A browntls server applies the same ranking whatever the client's order:
 within each tier it follows the client's order of suites (or its own with
@@ -604,6 +622,435 @@ records have failed authentication under the client handshake key (RFC 9147
 Appendix B.3), including the client's own early-data records.
 
 The RustCrypto provider does not implement the non-preferred tier.
+
+### ML-DSA certificate verification (native provider, opt-in)
+
+`crypto::native::verify` has ML-DSA verification algorithms (`ML_DSA_44`,
+`ML_DSA_65`, `ML_DSA_87`, type `MlDsaVerify`) over `browntls_crypto::mldsa`:
+pure ML-DSA with the empty context (RFC 9881 §3), the public key being the
+FIPS 204 encoding in the `subjectPublicKey` BIT STRING, and both identifiers
+the RFC 9881 `id-ml-dsa-*` identifier with absent parameters, matched byte
+for byte. A key or signature of the wrong length, and every other failure,
+is an invalid signature; verification does not allocate.
+
+They are not in the defaults: `ALL_VERIFICATION_ALGS`, `SUPPORTED_SIG_ALGS`
+and `default_provider()` are unchanged, so a default configuration rejects
+an ML-DSA-signed certificate or CRL as an unsupported signature algorithm
+(alert `bad_certificate` from a TLS 1.3 client, since the failing signature
+is inside the chain). An application opts in with
+`SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list is
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA` (the default list, computed at compile
+time, followed by `ML_DSA_VERIFICATION_ALGS`) and whose `mapping` is the
+unchanged `VERIFICATION_ALG_MAPPING`. Set as a provider's
+`signature_verification_algorithms`, it makes ML-DSA signatures verify
+wherever the library verifies with the `all` list: certificate paths in
+`WebPkiServerVerifier` and `WebPkiClientVerifier` (with or without a
+revocation policy), the CRLs checked in them, OCSP response and delegated
+responder signatures (stapled responses under a `RevocationPolicy` and the
+initial staple of `ServerStapleResolver`, both tested; responses that
+resolver installs later, live-fetched responses and those read for the
+Certificate Transparency 2.0 requirements use the same list but are not
+tested with ML-DSA) and the server chain `ServerStapleResolver`
+validates. Certificate Transparency logs cannot have ML-DSA keys (version 1
+SCTs name no ML-DSA algorithm, version 2 logs are P-256 or Ed25519).
+
+Opting in has a cost per signature: one ML-DSA verification took about 73,
+113 and 180 µs for ML-DSA-44, -65 and -87 in a measurement on one x86-64
+machine (on the order of 0.1 ms), and path building stays bounded by the
+existing budget of 100 signature checks per validation
+(`crates/browntls-pki/src/path.rs`).
+
+With this table the TLS side does not change. The `signature_algorithms`
+lists a browntls peer sends come from the verifier's scheme mapping, which
+here has no ML-DSA scheme, so they are identical with and without the
+opt-in, and a `CertificateVerify` or `ServerKeyExchange` signed with an
+ML-DSA scheme is refused as unadvertised. Nothing on the wire tells a peer
+that ML-DSA chains are accepted, and `KEY_PROVIDER` loads no ML-DSA private
+key. The opt-in is for X.509 validation through the verifiers and
+`browntls_pki`: chains with ML-DSA certificates anywhere validate, including
+an ML-DSA end entity certificate, but only a classical end entity key can
+then authenticate a TLS handshake. TLS 1.3 authentication with ML-DSA keys
+is a further, separate opt-in
+([ML-DSA TLS 1.3 authentication][ml-dsa-tls13]). The RFC 9881 §5 key usage
+rules for
+ML-DSA keys are enforced by `browntls-pki` with or without the opt-in; a
+violation is reported as `CertificateError::Other` (alert
+`certificate_unknown`), like other key usage failures. The RustCrypto
+provider has the same opt-in, described below; its default provider does not
+verify ML-DSA either.
+
+Whichever verifier or algorithm table names the ML-DSA signature
+schemes (`mldsa44`, `mldsa65`, `mldsa87`; `draft-ietf-tls-mldsa-06`
+specifies them for TLS 1.3 `CertificateVerify` and certificate signatures),
+the library uses them for handshake signatures in TLS 1.3 only
+(`SignatureScheme::is_ml_dsa`, crate-private, which goes by the code point).
+A TLS 1.2 handshake does not list them in a CertificateRequest or pass them
+to a certificate resolver or key (a TLS 1.2 ClientHello that names no other
+scheme fails with `handshake_failure`), and both sides refuse them in
+`ServerKeyExchange` and `CertificateVerify` whatever the cipher suite and
+the verifier say (`verify_tls12_signature` and
+`verify_tls12_signature_with_raw_key` also reject them before looking at
+the table). A key whose signer names one of them in a TLS 1.2 handshake,
+against the list it was given, fails the handshake with `internal_error`.
+A ClientHello that does not offer TLS 1.3 leaves them out of
+`signature_algorithms`. Delegated credentials (RFC 9345) are not issued,
+loaded or accepted with an ML-DSA credential key or delegation signature,
+and exported authenticators (RFC 9261) do not request, offer or accept the
+schemes: no specification defines ML-DSA for either, so the combinations
+are not enabled by assumption. All of this is about handshake signatures
+and what `signature_algorithms` says. Certificate path signatures are
+verified with the table's `all` list in every protocol version, so a chain
+with ML-DSA-signed certificates and a classical end entity also validates
+in TLS 1.2 under the opt-in.
+`crates/browntls-core/tests/mldsa_tls13_only_rules.rs` checks these rules
+with test doubles (verifiers, keys and cipher suites that name the schemes)
+and with rewritten handshake messages.
+
+`crates/browntls-core/tests/native_mldsa.rs` checks the algorithms against
+the RustCrypto `ml-dsa` crate (signatures of each verified by the other, and
+identical deterministic signatures), the RFC 9881 Appendix C certificates,
+paths, CRLs, stapled OCSP responses and TLS 1.3 handshakes with both tables.
+
+### ML-DSA certificate verification (RustCrypto provider, opt-in)
+
+`crypto::rustcrypto::verify` has the same three algorithms (`ML_DSA_44`,
+`ML_DSA_65`, `ML_DSA_87`, type `MlDsaVerify`) backed by the RustCrypto
+`ml-dsa` crate, an optional dependency enabled by the `rustcrypto` feature
+(see [Maintenance](Maintenance.md#rustcrypto-ml-dsa-dependency)): pure
+ML-DSA with the empty context, the same identifiers matched byte for byte,
+the raw FIPS 204 key, and every failure an invalid signature. Unlike the
+native algorithms they allocate (the `ml-dsa` crate keeps the expanded
+public matrix and the decoded signature on the heap) and need more stack,
+because the matrix is built there first: about 64 to 80 KiB for one
+ML-DSA-87 verification against under 32 KiB, measured on one x86-64 host.
+The tables mirror the
+native ones: `rustcrypto::SUPPORTED_SIG_ALGS` and `default_provider()` are
+unchanged; `ML_DSA_VERIFICATION_ALGS`, `ALL_VERIFICATION_ALGS_WITH_ML_DSA`
+(the `all` list of `SUPPORTED_SIG_ALGS`, computed at compile time with the
+helper the native tables use, followed by the ML-DSA algorithms) and
+`SUPPORTED_SIG_ALGS_WITH_ML_DSA` (with the unchanged `mapping`) are the
+opt-in. Everything said above about where the opt-in applies and the
+unchanged `signature_algorithms` lists holds for it too, and TLS 1.3
+authentication with ML-DSA keys is likewise a separate opt-in
+([ML-DSA TLS 1.3 authentication][ml-dsa-tls13]).
+
+`crates/browntls-core/tests/rustcrypto_mldsa.rs` checks the RustCrypto
+algorithms with signatures by `browntls_crypto::mldsa` and by the `ml-dsa`
+crate, signatures with a non-empty context, the RFC 9881 Appendix C
+certificates, agreement with the native algorithms on valid and mutated
+inputs (including malformed hint encodings) for every parameter set, paths
+and a TLS 1.3 handshake with an ML-DSA CA chain and an ECDSA end entity,
+with the opt-in table and with the default provider.
+
+### ML-DSA TLS 1.3 authentication (opt-in, experimental)
+
+TLS 1.3 authentication with ML-DSA keys follows `draft-ietf-tls-mldsa-06`
+("Use of ML-DSA in TLS 1.3"), pinned at that revision: an Internet-Draft,
+not a published RFC, whose code points `mldsa44` (0x0904), `mldsa65`
+(0x0905) and `mldsa87` (0x0906) are registered with "Recommended: N". A
+`CertificateVerify` under one of these schemes is pure ML-DSA (FIPS 204
+ML-DSA.Sign and ML-DSA.Verify) over the RFC 9846 §4.5.2 content with the
+empty FIPS 204 context string, and the end-entity key must be the ML-DSA
+key of the same parameter set (§3.2 of the draft). The support is
+experimental and off by default: `default_provider()` neither offers nor
+accepts the schemes and loads no ML-DSA private key. A later revision or
+the published RFC may change the behaviour; the opt-in items are the only
+entry points, so nothing else in a configuration depends on the draft.
+
+A provider opts in through two independent fields, here for the native
+provider:
+
+- `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` as
+  `signature_verification_algorithms`. Its `all` list is
+  `ALL_VERIFICATION_ALGS_WITH_ML_DSA` (as for certificate paths above) and
+  its `mapping` is `VERIFICATION_ALG_MAPPING_WITH_ML_DSA`: the default
+  mapping followed, in a list computed at compile time, by
+  `ML_DSA_VERIFICATION_ALG_MAPPING`, which maps each scheme to the one
+  algorithm of its parameter set. A verifier built from it lists the three
+  schemes, after every default scheme, in the `signature_algorithms` of
+  each ClientHello that offers TLS 1.3 and of each TLS 1.3
+  CertificateRequest, so the opt-in is visible on the wire, and it accepts
+  a TLS 1.3 `CertificateVerify` under one of them. Because a scheme maps
+  to one algorithm and algorithms are matched to the key's
+  `AlgorithmIdentifier` byte for byte, a signature under `mldsa65` verifies
+  only with an `id-ml-dsa-65` end-entity key. A key of another parameter
+  set, a classical key or an identifier with parameters is refused as an
+  unsupported signature algorithm for that key, and a signature that does
+  not verify (one made with a non-empty FIPS 204 context included) as a
+  bad signature, both with a `decrypt_error` alert. The browntls peers
+  never send `signature_algorithms_cert`, so the one list also states
+  which certificate signatures are accepted (RFC 9846 §4.3.3),
+  consistently with the `all` list.
+- `native::KEY_PROVIDER_WITH_ML_DSA` as `key_provider`. It loads what
+  `KEY_PROVIDER` loads and, for a PKCS #8 key that fails there, an ML-DSA
+  key (`sign::any_ml_dsa_type`: the RFC 9881 §6 encoding in the `seed`,
+  `expandedKey` or `both` form, with the §8.2 consistency check). The key
+  (`sign::MlDsaSigningKey`) offers a signer only for the scheme of its own
+  parameter set and only when the peer listed it, so the scheme a peer
+  signs with is fixed by its key and must have been offered by the
+  verifying side; there is no fallback to another scheme. Signing is
+  hedged with 32 bytes from the operating system for each signature and
+  fails without them (`FailedToGetRandomBytes`, alert `internal_error`).
+  HashML-DSA is not used. Signing needs about 42, 66 and 102 KiB of stack
+  for ML-DSA-44, -65 and -87 on the thread driving the handshake (release
+  builds on x86-64; unoptimised builds need more).
+
+A side may set either field alone: a client that only verifies ML-DSA
+servers needs the table, a server that only presents an ML-DSA certificate
+needs the key provider. The role checks are those of every scheme: a
+client accepts a server `CertificateVerify` only under a scheme it offered
+in its ClientHello, a server accepts a client `CertificateVerify` only
+under a scheme of its CertificateRequest (initial or post-handshake), and
+an unoffered scheme is refused with `illegal_parameter` before the
+`CertificateVerify` signature is checked. A TLS 1.3 server whose keys can
+sign with none of the client's schemes fails with `handshake_failure`
+(`NoSignatureSchemesInCommon`), which is what a client without the opt-in
+gets from a server that has only an ML-DSA key.
+
+An ML-DSA key reports `SignatureAlgorithm::Unknown(255)`, a value the
+TLS 1.2 `SignatureAlgorithm` registry does not assign, as its key family,
+so no TLS 1.2 cipher suite and no TLS 1.2 client certificate type matches
+it: a server holding only an ML-DSA key completes no TLS 1.2 handshake
+(`NoCipherSuitesInCommon`, alert `handshake_failure`).
+Together with the rules of the previous section, ML-DSA appears in
+TLS 1.3 handshakes (and so in QUIC and DTLS 1.3) only, never in TLS 1.2 or
+DTLS 1.2, in delegated credentials or in exported authenticators. A peer
+without the opt-in fails the handshake with an ML-DSA-only peer as with
+any key type it does not support; nothing falls back to another algorithm
+unless the application configures a second certified key and a resolver
+that chooses by the offered schemes.
+
+The RustCrypto provider has the same opt-in under the same names
+(`rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`,
+`rustcrypto::KEY_PROVIDER_WITH_ML_DSA`, `rustcrypto::sign::any_ml_dsa_type`
+and `MlDsaSigningKey`), backed by the RustCrypto `ml-dsa` crate (see
+[Maintenance](Maintenance.md#rustcrypto-ml-dsa-dependency)), with the same
+table order, scheme binding, hedged signing from the operating system's
+random source and TLS 1.2 behaviour. It loads the same RFC 9881 private
+keys: the `seed`, `expandedKey` and `both` forms (the `both` form only
+when its expanded key is the one its seed derives), from a PKCS #8
+structure the provider parses itself, in strict DER, to the same rules as
+`browntls_crypto::mldsa`. The crate has no checked decoding of an expanded
+key, so the provider checks an `expandedKey` before the crate decodes it
+(`crypto/rustcrypto/sign_mldsa/expanded.rs`): the `s1` and `s2`
+coefficients are in range, and `t0` and `tr` are the values that `rho`,
+`s1` and `s2` determine, recomputed with the provider's own constant-time
+arithmetic and the `shake` crate; a key loads only if the crate then
+derives the same public key. These are the native provider's checks, and
+the loaders are tested and fuzzed for agreement. It differs in two ways.
+It needs more stack, above all to load a key: for ML-DSA-87 on x86-64,
+about 100 to 145 KiB to sign and 260 to 430 KiB to load a key in
+optimised builds, and up to about 512 KiB and 1.25 MiB in an unoptimised
+one (the native provider: about 102 KiB and 20 KiB, optimised). And the
+crate wipes the stored key
+on drop but not the temporaries of key derivation and signing, which the
+native implementation wipes (the native one, in turn, does not wipe its
+SHAKE states, which the crate does).
+
+A handshake between the two providers works
+in both directions; `crates/browntls-core/tests/mldsa_tls13.rs` runs the
+same cases as the native target with the RustCrypto provider, and
+`tests/rustcrypto_mldsa.rs` checks that both providers load the same keys
+to the same `SubjectPublicKeyInfo`, verify each other's signatures and
+agree on the RFC 9881 Appendix C keys and on malformed encodings.
+
+The transports that carry the TLS 1.3 handshake use the opt-in unchanged.
+QUIC (RFC 9001) carries the larger flight in CRYPTO frames (about 10, 14
+and 19 kB at the Handshake level for an ML-DSA-44, -65 and -87 server
+chain of two certificates). DTLS 1.3 fragments and reassembles it (an
+ML-DSA-87 mutual handshake is about 22 kB of handshake-epoch datagrams in
+each direction at the default MTU, within the reassembly limits) and
+retransmits lost fragments; at a small MTU a flight of more than 32
+records is acknowledged in parts, which costs extra retransmissions.
+DTLS 1.2 follows the TLS 1.2 rules above. The unbuffered API, the Tokio
+streams and the `browntls` facade need nothing beyond the provider fields
+(a Tokio worker's default 2 MiB stack is ample for either provider), and
+kernel TLS offload starts after authentication, a later post-handshake
+authentication being handled in user space.
+`crates/browntls-core/tests/mldsa_transports.rs`,
+`crates/browntls-tokio/tests/mldsa.rs` and `crates/browntls/tests/mldsa.rs`
+cover these with the native provider.
+
+Resumption needs nothing specific: a resumed handshake has no
+`CertificateVerify`. As with every algorithm, a client's sessions are bound
+to its verifier, so a configuration without the opt-in does not resume a
+session made with it, while a server resumes a ticket its ticketer can
+open whatever table its client verifier has by then. Tickets issued after
+mutual authentication carry the client's chain and grow with it (two
+tickets take about 35 kB after an ML-DSA-87 chain of two certificates).
+
+`crates/browntls-core/tests/mldsa_tls13_native.rs` runs the cases of
+`tests/cases/mldsa_tls13.rs` with the native provider: server, client and
+mutual authentication for every parameter set with the exact scheme of
+each `CertificateVerify`, mixed classical and ML-DSA chains, each opt-in
+alone, peers without the scheme, keys and signers that break the rules
+(another parameter set, a classical scheme for an ML-DSA key and the
+reverse, an unoffered scheme, damaged signatures, a non-empty context),
+a server with a classical and an ML-DSA key, HelloRetryRequest,
+resumption, post-handshake authentication, certificate compression, raw
+public keys, and the delegated credential and exported authenticator
+refusals.
+
+Interoperability is tested with OpenSSL 3.5 and nothing else:
+`crates/browntls-core/tests/openssl_interop.rs` (`mldsa`, skipped where
+the `openssl` tool lists no ML-DSA TLS scheme) and the Docker end-to-end
+scenarios `tls13-mldsa*` ([end-to-end tests](../tests/e2e/README.md)), in
+both roles, with client authentication, with the scheme fixed on the
+OpenSSL side, and with the `seed`, `expandedKey` and `both` private key
+forms OpenSSL writes (`both` by default). No other implementation has
+been tried: the Go peer of the end-to-end tests implements the schemes
+but its harness is limited to Encrypted Client Hello and reads only
+`seed` keys, and the GnuTLS, wolfSSL, BoringSSL and pion peers there are
+not built with ML-DSA authentication. The draft publishes no handshake
+test vectors. Not covered by any test: Encrypted Client Hello with an
+ML-DSA server, the Tokio DTLS adapter, a real kernel offload, a failing
+randomness source during a handshake, and fuzzing of server
+authentication with ML-DSA identities (the `tls_auth` target fuzzes ML-DSA
+client authentication, in and after the handshake). The
+support stays experimental until the draft is published and these gaps
+are closed.
+
+### Legacy RSA client authentication in TLS 1.3 (RFC 9963, opt-in)
+
+TLS 1.3 signs handshakes with RSASSA-PSS, which some RSA keys cannot make:
+keys in hardware tokens or operating system key stores that offer
+RSASSA-PKCS1-v1_5 only.
+[RFC 9963](https://www.rfc-editor.org/rfc/rfc9963.html) registers
+`rsa_pkcs1_sha256_legacy` (0x0420), `rsa_pkcs1_sha384_legacy` (0x0520) and
+`rsa_pkcs1_sha512_legacy` (0x0620), with "Recommended: N", for one use:
+the signature in a TLS 1.3 client's `CertificateVerify`. browntls
+implements that use, with an `rsaEncryption` certificate key, and refuses
+every other. As §3 of the RFC asks, the schemes are off by default:
+`default_provider()` lists none of them and its key provider loads no key
+that chooses one, so a configuration that names none of the items below
+behaves as before.
+
+Each side opts in separately, here for the native provider:
+
+- A server sets `native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY` as the
+  `signature_verification_algorithms` of the provider its client
+  certificate verifier is built with. Its `mapping` is
+  `VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`: the default mapping
+  followed by `RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING`, which maps each
+  legacy scheme to the RSASSA-PKCS1-v1_5 algorithm of its hash. Its `all`
+  list is the default one, since the schemes add no certificate signature
+  algorithm. The TLS 1.3 CertificateRequest of such a server, in the
+  handshake and in post-handshake authentication, lists the three schemes
+  after every default scheme (0x0620, 0x0520, 0x0420), so the opt-in is
+  visible on the wire, and the server accepts a client `CertificateVerify`
+  under one of them. `WebPkiClientVerifier` checks it with
+  `crypto::verify_tls13_client_signature`, which a custom
+  `ClientCertVerifier` calls for the same behaviour (there is a raw public
+  key variant). `verify_tls13_signature`, which checks every other TLS 1.3
+  signature, refuses the legacy schemes whatever table it is given.
+- A client gives its certificate a key that chooses a legacy scheme.
+  `native::sign::any_rsa_pkcs1_legacy_type` loads an `rsaEncryption`
+  private key (PKCS #8 or PKCS #1, 2048 to 8192 bits) as an
+  `RsaPkcs1LegacySigningKey`, which signs with RSASSA-PKCS1-v1_5 alone:
+  in a TLS 1.3 CertificateRequest, `rsa_pkcs1_sha512_legacy`,
+  `rsa_pkcs1_sha384_legacy` or `rsa_pkcs1_sha256_legacy`, the first of
+  these, in that order, that the request lists; in TLS 1.2,
+  `rsa_pkcs1_sha512`, `rsa_pkcs1_sha384` or `rsa_pkcs1_sha256`.
+  It stands for a key that cannot do better. A key that lives in a token
+  is used through the application's own `SigningKey`, which chooses a
+  legacy scheme from the list it is offered by its own rule; browntls adds
+  no token or key store interface. No key provider loads the type, so the
+  choice is made per key, and the other RSA keys never choose a legacy
+  scheme: a key that can make RSASSA-PSS signatures keeps making them
+  when the request lists the legacy schemes too (RFC 9963 §3).
+
+The client needs no table and the server no key. A legacy key whose
+server did not opt in finds no scheme to sign with, and the client sends
+an empty Certificate message, which a server that requires a certificate
+answers with `certificate_required`.
+
+The rules hold by code point, whatever a verifier, a resolver or a key
+says:
+
+- A ClientHello never lists a legacy scheme, in TLS or DTLS, even when the
+  client's server verifier advertises one.
+- A client refuses a server `CertificateVerify` under a legacy scheme with
+  `illegal_parameter`, before a signature is checked. A TLS 1.3 server's
+  key is never offered one, and a server whose key returns a legacy signer
+  anyway fails with `internal_error` before it signs. Server
+  authentication with an RSA key still requires RSASSA-PSS.
+- A server accepts a legacy scheme only if its CertificateRequest listed
+  it. A server without the opt-in answers a client that signs with one
+  with `illegal_parameter`, before its verifier is called. A browntls
+  client sends no such message: a key that names a legacy scheme the
+  request did not list is treated as one that cannot sign.
+- TLS 1.2 and DTLS 1.2 never use the schemes: no CertificateRequest lists
+  them, no key is offered them, and a ServerKeyExchange or
+  CertificateVerify under one is refused. Like the ML-DSA schemes they
+  are TLS 1.3 only.
+- Delegated credentials (RFC 9345) and exported authenticators (RFC 9261)
+  never use them, in either role.
+
+A legacy signature verifies only as RSASSA-PKCS1-v1_5 in the encoding of
+RFC 8017 §8.2 with the scheme's hash, over the RFC 9846 §4.5.2 content.
+The native provider builds the expected encoded message, the DER
+`DigestInfo` with its NULL parameters included, and compares it in full
+with the one the signature opens to; it parses nothing. With either
+provider a `DigestInfo` without the NULL, with a BER length or with
+another hash's identifier, a bare digest, and a signature shorter or
+longer than the modulus are bad signatures (`decrypt_error`), as are an
+RSASSA-PSS signature named as a legacy scheme and the reverse. The
+certificate key must be an `rsaEncryption` key: with an `id-RSASSA-PSS`,
+ECDSA or EdDSA key the scheme is refused as unsupported for that key.
+
+The RustCrypto provider has the same table under the same names
+(`rustcrypto::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY` and the two
+mappings), so a server using it accepts legacy clients. It has no key
+type, because it does not sign with RSA; a client using it supplies its
+own `SigningKey`.
+
+The transports that carry the TLS 1.3 handshake use the opt-in unchanged:
+QUIC (RFC 9001), DTLS 1.3 (which retransmits a lost client flight with
+its legacy `CertificateVerify`), the unbuffered API, the Tokio streams
+and the `browntls` facade need nothing beyond the provider field and the
+key. Kernel TLS offload starts after authentication, and a later
+post-handshake authentication with a legacy scheme is handled in user
+space in either role. DTLS 1.2 follows the TLS 1.2 rules above.
+Resumption needs nothing specific: a resumed handshake has no
+`CertificateVerify`.
+`crates/browntls-core/tests/rsa_pkcs1_legacy_transports.rs`,
+`crates/browntls-tokio/tests/rsa_pkcs1_legacy.rs` and
+`crates/browntls/tests/rsa_pkcs1_legacy.rs` cover these with the native
+provider's key.
+
+`crates/browntls-core/tests/rsa_pkcs1_legacy_rules.rs` drives the rules
+with test doubles: verifiers that advertise the legacy schemes, keys that
+claim them and handshake messages rewritten on the wire.
+In the same directory, `rsa_pkcs1_legacy_native.rs` and
+`rsa_pkcs1_legacy.rs` run the cases of `cases/rsa_pkcs1_legacy.rs` with
+the native and the RustCrypto provider: each scheme in the handshake and
+after it, the CertificateRequest with and without the opt-in, an
+unchanged ClientHello, RSASSA-PSS for a capable key and for an RSA server,
+the malformed encodings above, scheme and key mismatches, and TLS 1.2. In
+the shared cases the client's legacy key is a double on the `rsa` crate,
+so the signatures the providers verify are made by an independent RSA
+implementation; the native target adds cases with its own key. The fuzz
+target `tls_config` checks the key, the verification functions and a
+model of client authentication over fuzz-chosen keys, schemes and
+signature forms, and `tls_auth` that an exported authenticator refuses
+the schemes ([fuzz targets](../fuzz/README.md)).
+
+Interoperability is tested with rustls 0.23 and nothing else, in memory
+in the same test targets. rustls does not implement the schemes, but it
+sends whatever scheme a custom signer names, so it is an independent
+implementation of the handshake and of the signed content: an opted-in
+browntls server accepts a rustls client that signs with 0x0420, a server
+without the opt-in refuses it, and browntls clients refuse a rustls
+server that signs its own `CertificateVerify` with 0x0420. No
+implementation of RFC 9963 itself has been tried. Of the peers of the
+[end-to-end tests](../tests/e2e/README.md), the OpenSSL and Go sources
+examined in November 2026 name none of the code points, and GnuTLS and
+wolfSSL were not examined. BoringSSL, a peer of the delegated credential
+harness only, implements `rsa_pkcs1_sha256_legacy` alone in its current
+sources; the revision that harness pins was not checked, and no handshake
+with it has been tried. The RFC publishes no test vectors. Not covered by
+any test: a key in a real token or key store, Encrypted Client Hello with
+a legacy client, and a real kernel offload.
 
 ### Post-quantum hybrid key agreement (RFC 10024)
 
@@ -630,6 +1077,131 @@ datagram budget, the client offers the group with an empty key-share
 list. The HelloRetryRequest selects the group, and the second ClientHello
 can carry the share across fragments after the cookie in its first
 fragment. This keeps the stateless acceptor's address-validation policy.
+
+### Protocol version policy (RFC 9852, RFC 9851)
+
+A configuration enables a list of protocol versions, fixed when it is built.
+`ClientConfig::builder()`, `ServerConfig::builder()` and
+`with_safe_default_protocol_versions()` take `DEFAULT_VERSIONS`: every
+version of the build, which is TLS 1.3 and, with the `tls12` feature,
+TLS 1.2. `builder_with_protocol_versions(&[..])` and
+`with_protocol_versions(&[..])` take exactly the versions they are given.
+The order of a list means nothing: two peers that both have TLS 1.3
+negotiate it.
+
+RFC 9852 §4 requires a new protocol that uses TLS to specify TLS 1.3 as its
+default, and lets it name TLS 1.2 as an additional, non-default option. That
+is a requirement on the protocol and on the application that implements it.
+browntls is a general-purpose library and keeps its default list for the
+deployed protocols that still meet TLS 1.2 peers: TLS 1.3 is preferred and
+TLS 1.2 stays enabled where it is built. An application of a new protocol
+lists TLS 1.3 itself and does not rely on the default:
+
+```rust
+use browntls::{ClientConfig, ProtocolVersion, ServerConfig, version};
+
+let client = ClientConfig::builder_with_protocol_versions(&[&version::TLS13])
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+let server = ServerConfig::builder_with_protocol_versions(&[&version::TLS13])
+    .with_no_client_auth()
+    .with_single_cert(chain, key)?;
+
+// After the handshake, on either side:
+assert_eq!(conn.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+```
+
+`with_tls13_only()` on a builder and `ClientConfig::builder_tls13_only()` /
+`ServerConfig::builder_tls13_only()` are that list under a name: they do
+what `&[&version::TLS13]` does and nothing more. `supports_version()` on
+either configuration reports whether its list holds a version, so that code
+which receives a configuration can check it against a policy
+(`!config.supports_version(ProtocolVersion::TLSv1_2)`). It reports the
+list, not what the provider can negotiate: a version of the default list is
+reported even when the provider has no cipher suite for it.
+
+A protocol that keeps TLS 1.2 as its non-default option lists both versions
+(`&[&version::TLS13, &version::TLS12]`, which needs the `tls12` feature):
+TLS 1.3 is then used with every peer that has it.
+
+The list is the policy; the `tls12` Cargo feature is not. It is a default
+feature, and Cargo builds one `browntls-core` with every feature that any
+crate of the application asked for, so a dependency can bring TLS 1.2 back
+into the `DEFAULT_VERSIONS` of an application that turned the feature off.
+Turning it off removes the TLS 1.2 code from a build that nothing else
+needs it in. What a connection may negotiate is decided by the list in
+either build.
+
+With TLS 1.3 alone in the list:
+
+- A client names `0x0304` alone in `supported_versions`, offers the
+  provider's TLS 1.3 suites and no TLS 1.2 suite (the signalling value of
+  RFC 5746 §3.3 is left out too; a GREASE value still leads the list when
+  `enable_grease` is set), sends none of the extensions that only TLS 1.2
+  reads, and does not offer a TLS 1.2 session of its resumption store.
+- A client that is answered with TLS 1.2 fails with
+  `PeerIncompatible::ServerTlsVersionIsDisabledByOurConfig` and a
+  `protocol_version` alert.
+- A server refuses a ClientHello that does not offer TLS 1.3 with a
+  `protocol_version` alert: `PeerIncompatible::Tls12NotOfferedOrEnabled`
+  when `supported_versions` lists older versions only,
+  `SupportedVersionsExtensionRequired` when the extension is absent and
+  `legacy_version` is TLS 1.2 or higher, and `Tls12NotOffered` when it is
+  absent and `legacy_version` is lower. The version is checked before
+  `TLS_FALLBACK_SCSV`, so a fallback probe gets the same answer, which
+  RFC 7507 §3 allows in place of `inappropriate_fallback`.
+- Neither side tries again with another version. The refusal is the
+  application's error to report, and a retry over TLS 1.2 could only come
+  from the application building a second configuration.
+- The configuration fields that concern TLS 1.2 alone
+  (`allow_mac_then_encrypt`, `require_ems`, `require_secure_renegotiation`,
+  `trusted_ca_keys`, client certificate URLs) have no effect on the
+  handshake. `require_ems` still enters `fips()`, whatever the list.
+- A provider without a TLS 1.3 suite is refused when the configuration is
+  built (`no usable cipher suites configured`).
+
+A configuration with both versions keeps the downgrade protection of
+RFC 9846 §4.1.3: a client that offered TLS 1.3 and is answered with
+TLS 1.2 by a server whose random carries the sentinel fails with
+`PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported` and an
+`illegal_parameter` alert, and a server answers `TLS_FALLBACK_SCSV` in a
+hello below its highest version with `inappropriate_fallback`.
+
+The policy belongs to the configuration, wherever it is handed over.
+`server::Acceptor` and `browntls_tokio::LazyConfigAcceptor` read a
+ClientHello before any configuration exists, so they apply no version
+policy themselves: the configuration passed to `into_connection` or
+`into_stream` accepts or refuses the hello. The buffered and unbuffered
+connections, the Tokio streams and the kernel TLS handoff all run the
+handshake of `browntls-core` over the same configuration types. A QUIC
+connection offers and accepts TLS 1.3 alone whatever the list holds, and a
+configuration without TLS 1.3 cannot be used for one (RFC 9001 §4.2).
+
+Neither RFC covers DTLS. A DTLS endpoint speaks a DTLS version only when
+its own `dtls::Versions` policy and the configuration's list both have the
+matching TLS version, so a configuration that lists TLS 1.3 alone never
+speaks DTLS 1.2 (see [DTLS 1.3](#dtls-13-rfc-9147)).
+
+#### TLS 1.2 compatibility
+
+Nothing changes for an application that uses TLS 1.2 today: the default
+list still enables it wherever the `tls12` feature is built, `tls12`
+remains a default feature, and a list of `&[&version::TLS12]` still makes a
+TLS 1.2-only configuration. With both versions enabled, TLS 1.2 is used
+only with a peer that does not have TLS 1.3.
+
+RFC 9851 freezes TLS 1.2 in the IETF: apart from urgent security fixes,
+new exporter labels and new ALPN protocol IDs, new work is specified and
+registered for TLS 1.3 or later. That binds the specifications, not a
+library, and browntls takes the same position for its own work: TLS 1.2
+support is kept for compatibility and receives security fixes, and new
+protocol features are added for TLS 1.3. Of the features here, the hybrid
+post-quantum groups (RFC 10024), ML-DSA authentication, Encrypted Client
+Hello, delegated credentials and certificate compression are TLS 1.3 only
+by their specifications, and external PSKs are implemented for TLS 1.3
+alone. An application that needs one of them, or post-quantum key
+agreement at all, needs TLS 1.3 with every peer, which is what a
+TLS 1.3-only list states.
 
 ### TLS 1.2 record protection
 
@@ -971,6 +1543,45 @@ must request and check it. RFC 8740 forbids post-handshake authentication
 over HTTP/2; the library does not tie either setting to ALPN, the
 application chooses.
 
+DTLS 1.3 (RFC 9147 §5.8.4) uses the same offer, state and checks through
+`dtls::ServerConnection::{post_handshake_auth_offered, request_client_auth,
+post_handshake_auth_status, client_delegated_credential}` and
+`dtls::ClientConnection::post_handshake_auth_responses`; DTLS 1.2 has no
+post-handshake authentication. The blocking `dtls::UdpServer` and the Tokio
+`UdpServer` add `request_client_auth(peer)`, which sends the request at once,
+and a `ServerEvent::ClientAuthCompleted` per completed request; a Tokio
+`UdpSession` has `request_client_auth`, `client_auth_completed` and
+`client_auth_status`. Their clients answer while they read (see
+[DTLS 1.3](#dtls-13-rfc-9147) and
+[Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp)). The
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks
+both directions against wolfSSL 5.9.4 with the blocking adapters.
+The datagram engine adds the reliability
+rules of §7.1. The CertificateRequest is retransmitted until the client's
+answer arrives: the server drops it once the answer's Certificate is read,
+an implicit acknowledgement. An explicit ACK of it also counts. The client
+does not ACK a record that held only CertificateRequest fragments when it
+answers it at once. A request that arrives again, because the answer is
+still on its way, is acknowledged, so the server stops repeating it. The
+answer is a post-handshake flight that the server ACKs and the client
+retransmits until then. Each category of post-handshake message has its
+own state machine (§5.8.4), and datagrams are reordered, so over DTLS
+application data and KeyUpdates that arrive in the middle of an answer are
+processed as usual instead of failing it. A KeyUpdate and the answer's
+Finished take the same order on both sides, from their message sequence
+numbers: the Finished uses the application secret current at that point.
+One request at a time remains the rule, although §5.8.4 allows several.
+`ServerConfig::request_client_auth_after_handshake` applies to DTLS 1.3 as
+to TLS 1.3: a configuration shared by TLS and DTLS servers defers client
+authentication on both, so a DTLS handshake with a client that offered
+`post_handshake_auth` completes without a client certificate even when
+the verifier makes it mandatory. While a live revocation lookup of an
+answer is pending, the DTLS engine acknowledges handshake records that it
+cannot process yet: a close_notify read meanwhile leaves the
+authentication unfinished, and data under the keys of a client KeyUpdate
+read meanwhile is lost, so lookups should be resolved promptly or the
+connection failed.
+
 ### Stateless HelloRetryRequest cookies (RFC 9846 §4.3.2)
 
 `ServerConfig::hello_retry_cookies` (default `None`) holds a
@@ -1120,9 +1731,11 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   `tls_cert_with_extern_psk`, 0x0021) is opt-in on both sides
   (`cert_with_extern_psk`). The client prefers a fresh handshake when it has
   an eligible key. Its offer excludes resumption tickets and 0-RTT. The
-  server scans the full wire-bounded list for recognizable tickets, checking
-  each distinct identity once without consuming stateful tickets. A
-  recognizable ticket or a bad binder for the selected external PSK triggers
+  server refuses an offer with more than 16 distinct identities before any
+  session-store lookup or ticket decryption. For an accepted offer it scans
+  every distinct identity for recognizable tickets without consuming stateful
+  tickets; repeated identities count once. An over-limit offer, a recognizable
+  ticket or a bad binder for the selected external PSK triggers
   `illegal_parameter`. External key resolution
   and selection remain limited to the first 16 identities. An opaque identity
   the server cannot recognize is handled as an unknown external identity.
@@ -2005,10 +2618,54 @@ available as an inactive sink on other platforms. Custom callbacks do not
 require `std`.
 
 The log contains TLS 1.2 master secrets and TLS 1.3 traffic and exporter
-secrets. Access can defeat confidentiality and integrity for recorded and
-active sessions, including applications relying on exporters. Use synthetic
-test traffic and enforce access control and retention for any sink. This
-feature is independent of the ordinary telemetry controlled by `logging`.
+secrets, and for Encrypted Client Hello the records below. Access can defeat
+confidentiality and integrity for recorded and active sessions, including
+applications relying on exporters. Use synthetic test traffic and enforce
+access control and retention for any sink. This feature is independent of
+the ordinary telemetry controlled by `logging`.
+
+#### ECH records (RFC 9850 §2.3)
+
+With `key-log`, a connection that uses Encrypted Client Hello also hands its
+sink `ECH_SECRET`, the KEM shared secret of the HPKE context that seals the
+inner ClientHello, and `ECH_CONFIG`, the serialized `ECHConfig` that context
+is bound to. Both are identified by the random of the outer ClientHello. The
+TLS labels keep their identifier: the inner ClientHello's random when ECH is
+accepted, the outer one otherwise. Whoever reads `ECH_SECRET` can decrypt the
+inner ClientHello of a capture, and so learns the server name that ECH
+hides.
+
+| Party | Writes the two records |
+|---|---|
+| Client | Once, when the ClientHello carrying a real offer is on its way, whatever the server answers. Never for a handshake that fails before that, never for GREASE, and not again for a second ClientHello. |
+| Server, shared mode | Once, for an offer it accepts: the payload opened, the outer name matched the public name where that is checked, and the inner ClientHello decoded. The configuration is that of the key that decrypted. Nothing for a candidate that fails (another key, trial decryption, GREASE) or for a second ClientHello. |
+| Client-facing server, split mode | Only after `ech::split::ClientFacing::with_key_log`, and only for a connection it forwards. It has no configuration and reads no environment variable, so without that call it logs nothing. It never holds a TLS secret of the connection. |
+| Back-end server, split mode | Never. Its TLS secrets are identified by the inner ClientHello's random. |
+
+The secret leaves the HPKE implementation only when three things hold: the
+feature is compiled in (`browntls-core`'s `key-log` enables the feature of
+the same name in `browntls-crypto`, without which that crate has no
+interface that returns it), the sink answers `will_log("ECH_SECRET")`, and
+the suite is the built-in provider's. The hook on `crypto::hpke::Hpke` is
+hidden and its trait cannot be named outside the crate, so an HPKE suite of
+another library cannot supply a value: such a connection logs `ECH_CONFIG`
+alone. Inside the crate the capturing setup takes a `KeyLogAuthorisation`,
+which only the sink's answer makes, so no code path reaches it without
+asking. The value is the output of the KEM's `Encap` or `Decap`
+(`shared_secret` in RFC 9180 §5.1.1), never a key, nonce or exporter secret
+of the context. It is a local of the function that writes the record, in a
+buffer zeroised on drop; the state kept for the connection does not hold it.
+
+`KeyLogFile` writes `ECH_SECRET` values of 32, 48 or 64 bytes (the `Nsecret`
+of the KEMs of RFC 9180) and `ECH_CONFIG` values that are one well-formed
+`ECHConfig`. The integration tests read such a file back together with the
+captured outer ClientHello and decrypt the inner ClientHello with an HPKE
+key schedule written over independent primitives
+(`crates/browntls-core/tests/ech_native/key_log_fixture.rs`), for a buffered
+connection and one HPKE suite (X25519, HKDF-SHA256, AES-128-GCM). The tests
+of the unbuffered, Tokio and facade entry points check the labels and the
+identifier, not the values. No Wireshark run and no other implementation's
+log has been compared yet.
 
 ### Linux kernel TLS (`browntls-ktls`)
 
@@ -2586,6 +3243,56 @@ back-end server that terminates it.
 - `ech::svcb` reads the `ech` SvcParam (RFC 9848) from SVCB/HTTPS record
   data or its Base64 presentation form; the crate does no DNS lookups.
 
+Callers that want endpoint selection can use `browntls::svcb`. Its
+`Resolution` consumes complete, caller-approved HTTPS or SVCB RRsets and
+returns the next AliasMode query or a `ConnectionPlan`. Resolve and validate
+each lookup with the application's DNS policy. Keep the verified origin
+separate from the alternative endpoint, and check destination policy again
+against each resolved address before dialing.
+
+Use `PreparedAttempt` with buffered or unbuffered TLS, QUIC-TLS, low-level
+DTLS, the Tokio TLS and DTLS adapters, or the blocking UDP client. On Linux,
+the prepared userspace TLS connection can use the existing kTLS handoff.
+Each attempt carries its own `ClientConfig`: a copy of the configuration
+given to `Resolution`, of which only the ECH mode, session resumption, 0-RTT
+and the ALPN list differ. The adapters' `connect_prepared` and
+`new_prepared` methods and `browntls_ktls::ech::prepare_client_from_attempt`
+use that configuration, never the connector's own (versions, verifier,
+provider, client certificates and key log all come from the `Resolution`).
+The Tokio connectors still apply their own early-data write,
+rejected-early-data and revocation fetcher settings, and the DTLS clients
+their `Settings`.
+
+HTTPS supplies the HTTP ALPN mapping. An HTTPS client without configured
+ALPN is taken to speak HTTP/1.1 over TLS without sending ALPN: it uses a
+ServiceMode record whose ALPN set (RFC 9460 §7.1.2, which includes
+`http/1.1` unless `no-default-alpn` is present) contains `http/1.1`, and
+falls back over TLS. A client whose ALPN list holds IDs that map to TLS
+(`h2`, say) falls back over TLS offering them; one whose list holds none
+(only `h3`) has no authority fallback. Other SVCB schemes specify their own
+ALPN, transport and mandatory-key mapping. At most keys 0 to 6 are
+understood (the address hints only with `use_address_hints`, `ech` only with
+DNS ECH): a record that lists another key in `mandatory` is skipped, and
+the values of unknown keys reach no plan. Address hints are opt-in and
+subordinate to A/AAAA answers. The application also owns DNS expiry and
+connection scheduling. It should request fresh discovery before retrying
+with expired answers.
+
+`Policy::new` fails closed: it is SVCB-reliant and returns no fallback
+attempts. RFC 9460 §3 requires HTTPS clients to be SVCB-optional, and §3.1
+requires fallback after the alias hop limit (loops are treated alike), so a
+conforming HTTPS caller sets `Policy::allow_fallback`.
+
+A prepared discovered connection disables session resumption and 0-RTT.
+Optional authority fallback retains the caller's session policy. DNS ECH
+requires explicit HPKE suites and a choice of preservation or override for
+a preconfigured setting. Fallback is blocked after a protected DNS failure
+and for ECH-only eligible alternatives, including when no transport matches
+an otherwise ECH-only set. The application receives the existing ECH retry
+error from the handshake. Stream TLS and DTLS 1.3 can apply ECH, and QUIC
+can use eligible records without ECH. The API forwards handshake errors to
+the application, which should abandon the plan on authentication failure.
+
 Tests: shared and split mode in-process
 (`crates/browntls-core/tests/ech_native.rs`: acceptance with and without a
 HelloRetryRequest, input fed byte by byte, an inner ClientHello spanning
@@ -2597,9 +3304,63 @@ target (split mode in fuzz-chosen pieces), and the Docker E2E matrix (`ech-*`
 scenarios: browntls in every role, and Go crypto/tls 1.27 as client and
 shared-mode server, also as the client of the browntls split-mode servers).
 
-Not implemented: ECH with DTLS or QUIC, and a client-facing server that
-inspects anything after the back-end server's ServerHello (by design: it
-relays the encrypted handshake unmodified).
+Over DTLS 1.3 (RFC 9849 §§5.1-5.2, §7.2) shared mode works with the same
+configuration: the encoded inner ClientHello is a DTLS 1.3 ClientHello, with
+its empty `legacy_cookie` and DTLS versions, the outer AAD is the DTLS
+ClientHello body without the 12-byte DTLS handshake header, and both
+acceptance confirmations use the `dtls13` label prefix. A server that asks
+for a cookie (RFC 9147 §5.1) cannot put an accepted offer's HPKE context in
+the cookie (§7.1), so the connection that confirmed the offer in its
+HelloRetryRequest keeps it and checks a random cookie of its own;
+`dtls::Acceptor::accept` hands that connection back as `Accepted::EchRetry`
+before the address is verified. A rejected or GREASE offer stays stateless:
+the DTLS cookie records the rejection and the HelloRetryRequest's random
+ECH extension. The connection that continues from the second ClientHello
+does not decrypt its offer (§7.1.1) but takes it as rejected, which the
+cookie must confirm, rebuilds the transcript exactly and sends the retry
+configurations in its encrypted extensions. The cookie format changed with
+this (its label too), so servers sharing a cookie sealer should not mix
+versions across an upgrade: a cookie from the other version is refused and
+that client times out. A DTLS client that offers ECH sizes its first ClientHello
+by the outer one, dropping key shares (and shortening a GREASE payload to
+match) when it would not fit one datagram, and a rejecting DTLS client
+sends `ech_required` under its handshake keys without its last flight,
+which a DTLS fatal alert would stop anyway. Tests:
+`crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
+`tls_dtls` fuzz target's ECH programs. Against wolfSSL 5.9.4 the
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks
+GREASE offers in both roles, with the server's ECH key rejecting them (retry
+configurations are not checked). wolfSSL cannot complete an accepted offer over
+DTLS 1.3, even with itself, so no independent peer checks the DTLS encodings
+of an accepted offer yet.
+
+Such a kept connection is the one exception to stateless DTLS admission, so the
+blocking `dtls::UdpServer` and the Tokio `dtls::UdpServer` (and with it
+`UdpListener`) hold these unverified ECH retries in a separate small bound
+(`set_max_ech_retries`, 16 by default, oldest evicted first, counted by
+`ech_retries`) that never counts against or evicts pending handshakes, so a
+flood of spoofed ECH first ClientHellos cannot displace handshakes the cookie
+exchange has verified. A retry expires after 10 seconds
+(`set_ech_retry_timeout`), or the handshake timeout if shorter: that survives
+three lost datagrams of a client retransmitting from a one-second timer while
+keeping unverified state short-lived. Datagrams from its address go to its
+connection, which answers a retransmitted first ClientHello with the same
+HelloRetryRequest. So an off-path attacker who spoofs an accepted ECH first
+ClientHello from a client's address and port makes that client's own handshake
+fail until the retry expires (inherent in keeping the RFC 9849 §7.1 state; a
+retry timeout bounds it). Once that connection has read the second ClientHello
+(`ServerConnection::answered_with_retry` turns false), the address is verified
+and the entry becomes an ordinary pending handshake under the handshake limit,
+its eviction rule and the full handshake timeout. `UdpSession::ech_status`
+reports the outcome to Tokio applications. Tests:
+`crates/browntls-core/tests/cases/dtls_udp_ech.rs`,
+`crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
+`tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
+
+Not implemented: ECH with QUIC, split mode over DTLS (the back-end server
+of split mode refuses DTLS), and a client-facing server that inspects
+anything after the back-end server's ServerHello (by design: it relays the
+encrypted handshake unmodified).
 
 ### ECH configuration files (RFC 9934)
 
@@ -2737,8 +3498,29 @@ record and handshake details describe DTLS 1.3.
   65507 bytes, 1200 by default), reassembled out of order within bounded
   windows, acknowledged per §7 and retransmitted on a timer that starts at
   one second, doubles up to 60 seconds and gives up after nine
-  retransmissions. The keys of a KeyUpdate are used only once it is
-  acknowledged (§8), and no second KeyUpdate is sent meanwhile. Nothing
+  retransmissions. Each connection retains at most 64 outgoing handshake
+  messages and 1 MiB of their bodies by default.
+  `dtls::Settings::with_max_retained_handshake_bytes` accepts 128 KiB
+  through 4 MiB. This limit includes DTLS 1.2 CCS and is independent of
+  `set_buffer_limit`.
+  A new message that exceeds either ceiling fails the connection with
+  `DtlsHandshakeOutputLimitExceeded` and a fatal `internal_error` alert
+  where an alert can be sent; the blocking and Tokio UDP adapters send
+  that alert even when the limit is met while writing. A DTLS 1.3
+  server's session tickets never meet a ceiling: it sends at most 56,
+  and stops before one that would leave less than 8 messages or 8 KiB
+  of the budget free for later messages (`send_tls13_tickets`); the
+  RFC 9149 `ticket_request` count it reports is capped at 56 but not
+  lowered when the byte budget stops tickets earlier. The reserve fits
+  a KeyUpdate and a NewConnectionId, not a post-handshake
+  CertificateRequest larger than 8 KiB, which can still meet the
+  ceiling. Partial
+  ACKs and retransmission keep the full body charged until every
+  fragment is acknowledged or the flight is abandoned. This bounds
+  retained flight output per connection, not total process memory or
+  the number of connections. The keys of a
+  KeyUpdate are used only once it is acknowledged (§8), and no second
+  KeyUpdate is sent meanwhile. Nothing
   sent after a close_notify is read (RFC 9846 §6.1). A close_notify of
   ours is sent after everything queued before it, and nothing is
   retransmitted after it, except a client's last flight: it is
@@ -2759,7 +3541,19 @@ record and handshake details describe DTLS 1.3.
   cookie with a HelloRetryRequest whose cookie is bound to the
   caller-provided address of the client (opaque bytes, §5.1), so that a
   spoofed address costs the server one small datagram and one connection
-  object; `dtls::Acceptor` (below) keeps no state at all. It needs
+  object; `dtls::Acceptor` (below) keeps no state at all. The blocking UDP
+  server and Tokio `UdpServer` encode a socket peer using its address family,
+  IP octets, IPv6 scope ID, and port, so IPv6 peers with the same IP and port
+  but different scopes have distinct cookies. Callers of the low-level
+  `ServerConnection` and `Acceptor` APIs provide opaque address bytes and must
+  include the scope ID when it is part of the peer identity; an IP-only value
+  does not distinguish scoped IPv6 peers. The blocking adapter's former
+  IPv6 encoding omitted four scope bytes, so old and new instances reject
+  each other's in-flight cookies even when they share sealing keys. Keep a
+  retry on an instance with the same encoding during a rolling upgrade, or
+  restart the handshake. Numeric scope IDs are local to each host; shared
+  keys do not make link-local retries portable across differing interface
+  indices. The cookie mechanism needs
   `ServerConfig::hello_retry_cookies`; the exchange is on by default and
   `new_without_cookie_exchange` turns it off for paths whose address is
   already verified. `dtls::Acceptor` answers first ClientHellos without
@@ -2821,8 +3615,68 @@ record and handshake details describe DTLS 1.3.
   A server handle stays bound to the originally admitted address and its
   current validated address is reported separately. See
   [Tokio DTLS](../crates/browntls-tokio/README.md#dtls-over-udp).
-- DTLS currently omits 0-RTT, Encrypted Client Hello, and post-handshake
-  client authentication.
+- Post-handshake client authentication works over DTLS 1.3 (see
+  [its section](#post-handshake-client-authentication-rfc-9846-472)), and
+  so does Encrypted Client Hello in shared mode (see
+  [its section](#encrypted-client-hello-rfc-9849)), and so does 0-RTT.
+
+DTLS 1.3 supports 0-RTT through the low-level API (RFC 9147 §5.6, §6.1: no
+EndOfEarlyData, early data in epoch 1): `ClientConnection::send_early_data`,
+`max_early_data`, `early_data_bytes_left` and `is_early_data_accepted`, and
+`Received::early_data` on the server, apart from the 1-RTT `app_data`. A server
+accepts early data under the TLS 1.3 rules: the first PSK, a fresh ticket from
+the stateful single-use cache (stateless tickets and external PSKs never
+qualify, which is the anti-replay protection across connections, apart from the
+per-epoch record replay window), the same version, suite and ALPN, and a nonzero
+`max_early_data_size`. Early records carry an empty connection ID, so early data
+is refused when the server selects a nonempty receiving CID. Early data is
+limited to `max_early_data_size`, never acknowledged, and dropped once the
+client's Finished is processed. The client never retransmits early data and
+discards its epoch 1 keys on rejection, on a HelloRetryRequest, or after the
+server's Finished; the client early traffic secret is key-logged. Each ticket
+records the peer address it was issued to. With the opt-in
+`Settings::with_early_data_without_cookie` (RFC 9147 §5.1), a server that
+otherwise requires a cookie skips the HelloRetryRequest for a ClientHello that
+offers early data with a first PSK from the cache bound to the current address,
+and `dtls::Acceptor::accept` returns that connection at once
+(`Accepted::Connection`), keeping early data that shared the ClientHello's
+datagram for `ServerConnection::take_acceptor_early_data`; if the ticket taken
+turns out not to qualify, the cookie exchange takes place after all and the
+ticket stays used up. The cookie is skipped on these conditions alone, before
+the early data decision: a qualifying offer whose early data is then rejected (a
+connection ID the server selects, a stale ticket age, another suite or ALPN
+protocol) still resumes without the cookie exchange, under the same limit. Until
+the client's address is validated, by its first authenticated record in epoch 2
+or later or by the handshake completing, such a server sends at most three times
+the bytes it received, retransmissions and half-RTT data included; meanwhile
+writes wait, and the retransmission timer backs off rather than spinning.
+Half-RTT data waits for the handshake flight: `send` refuses it while the flight
+or a retransmission of it is still to be written, so it cannot use up the
+allowance first. Tests: `crates/browntls-core/tests/cases/dtls_early_data.rs`
+(loss, duplication and reordering, replayed and stateless tickets, another
+address, a selected connection ID, the amplification limit with half-RTT data,
+the `Acceptor`), a unit test pinning that a stateless ticket gets neither early
+data nor the cookie skip, and the `tls_dtls` fuzz target's early data program,
+whose network model checks the three-times limit. With that setting, the
+blocking and Tokio UDP adapters deliver early data (without it every 0-RTT offer
+gets a HelloRetryRequest, as before): `dtls::UdpServer` and the Tokio
+`UdpServer` report each accepted record as `ServerEvent::EarlyData` as it
+arrives, records that shared the ClientHello's datagram first, before
+`Connected` and apart from `Received`; they count such a connection as a pending
+handshake (the single-use, address-bound ticket bounds how many an attacker can
+open) and report `Failed` if its handshake ends before `Connected`.
+`UdpSession::recv_early_data` hands early data over once the handshake
+completes. `UdpClient::send_early_data` (blocking and Tokio) sends it after the
+ClientHello, and `is_early_data_accepted` reports the outcome; rejected early
+data is not sent again automatically. Tests:
+`crates/browntls-core/tests/cases/dtls_udp_early.rs`,
+`crates/browntls-tokio/tests/dtls_early_data.rs`, and the `tls_dtls_udp` and
+`tls_dtls_tokio` fuzz programs. The
+[Docker DTLS suite](../tests/e2e/README.md#dtls-interoperability) checks 0-RTT
+with the blocking adapters against wolfSSL 5.9.4 in both roles: a browntls
+client's early data accepted by a wolfSSL server that skips its resumption
+HelloRetryRequest, and a wolfSSL client's early data accepted by a browntls
+server with `with_early_data_without_cookie`.
 
 With the `std` feature, `dtls::UdpClient` and `dtls::UdpServer` run these
 connections over `std::net::UdpSocket` with blocking calls. While a call
@@ -2844,14 +3698,28 @@ clock origin.
   the original `Instant`, so retained retransmission and acknowledgement
   deadlines include time spent outside the wrapper. Low-level I/O between
   wrappers must use durations measured as `start.elapsed()`. Neither parts
-  method transfers the read timeout or buffered application data.
+  method transfers the read timeout or buffered application data. A client
+  that offers post-handshake authentication answers the server's
+  CertificateRequest as it reads it: the call that read it sends the answer,
+  or the next call doing I/O when the first returns with data from the same
+  datagram, and calls retransmit it until the server acknowledges it.
 - `UdpServer` holds many clients on one socket and tells them apart by their
   address only. `next_event` returns the next `ServerEvent`, and only for
   clients that completed a handshake: `Connected`, `Received` (one datagram of
   application data, empty ones included), `Closed` (the client's close_notify;
-  the connection is gone) or `Failed` (likewise). `send_to`, `close`
-  (close_notify, then the connection is forgotten), `remove` (forgotten without
-  a word) and `connection_mut` act on a connected client. A ClientHello from the
+  the connection is gone), `Failed` (likewise) or `ClientAuthCompleted`.
+  `send_to`, `request_client_auth`, `close` (close_notify, then the connection
+  is forgotten), `remove` (forgotten without a word) and `connection_mut` act on
+  a connected client. For any other peer `send_to` and `request_client_auth`
+  fail with `io::ErrorKind::NotConnected`, `close` does nothing, and `remove`
+  and `connection_mut` return `None`.
+  `request_client_auth` sends a post-handshake CertificateRequest at once, and
+  `ClientAuthCompleted` reports, once per request, when the connection's status
+  leaves `Requested` (`Authenticated` or `Declined`), also for a request made
+  through `connection_mut`; a refused answer ends the connection with `Failed`.
+  A request the connection refuses (no offer from the client, or one still
+  unanswered) fails with `io::ErrorKind::InvalidData` and changes nothing.
+  A ClientHello from the
   address of an existing connection, such as a client restarted on the same
   port, is ignored until that connection is removed. Queued events precede
   further socket or timer work. If Finished, data and close_notify arrive
@@ -2887,7 +3755,9 @@ clock origin.
   call.
 - Live OCSP checks (`browntls_core::revocation`) are not supported: a
   client's handshake that would wait for one fails with
-  `io::ErrorKind::Unsupported`, and a server's is dropped.
+  `io::ErrorKind::Unsupported`, and a server's is dropped. A connected client
+  whose post-handshake authentication would wait for one fails with `Failed`
+  and is forgotten without an alert.
 
 Evidence: in-memory handshakes between browntls endpoints over a simulated
 network with loss, duplication, reordering, corruption and small datagrams
@@ -2895,18 +3765,29 @@ on both providers (`crates/browntls-core/tests/cases/dtls.rs`), unit tests
 of the record, reassembly, replay and hello codecs, and the `tls_dtls` fuzz
 target ([`fuzz/`](../fuzz/README.md)). The blocking API has tests over IPv4
 and IPv6 loopback sockets on both providers
-(`crates/browntls-core/tests/cases/dtls_udp.rs`). The `tls_dtls_udp` fuzz
+(`crates/browntls-core/tests/cases/dtls_udp.rs`). Shared DTLS 1.3 and 1.2
+cookie cases distinguish IPv6 peers with the same address and port but
+different scope IDs; Tokio has a matching serializer regression. These are
+deterministic identity and cookie tests, not a multi-interface socket test.
+The `tls_dtls_udp` fuzz
 target drives a server and several clients over loopback through fuzz-chosen
 calls and junk datagrams. Targeted blocking regressions
 cover combined Finished/data/close events, explicit peer removal and a
 retained overdue retransmission after client rewrapping; the IPv6 test
-asserts the cookie contains the source address and port. Scoped IPv6
-addresses are not covered. Loopback neither loses nor reorders datagrams;
+asserts the cookie contains the source address, scope ID and port.
+Post-handshake authentication through both blocking adapters is tested on
+both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
+requests, one made through `connection_mut`, a declined request, requests
+refused for an unknown address, a handshake under way and a client that did
+not offer, a refused certificate and a live OCSP lookup failing the peer.
+Loopback neither loses nor reorders datagrams;
 broader loss recovery is exercised by the simulated network of the
 sans-I/O tests. The
 [Docker DTLS suite](../tests/e2e/README.md#dtls-13-interoperability)
 covers mutually authenticated full DTLS 1.3 handshakes against wolfSSL in
-both roles, with ECDSA P-256, application data and `close_notify`.
+both roles, with ECDSA P-256, application data and `close_notify`, and with
+post-handshake client authentication, ECH GREASE offers and 0-RTT data on a
+resumed connection.
 The opt-in Pion suite checks RFC 9853 rebind after mutual authentication and
 an application exchange on one association. The simulated network checks
 ACK loss and ordering, timeout, epoch rollover and replay independently
@@ -2922,7 +3803,7 @@ of peer support for those scenarios.
 | `rustcrypto` | no | Provider backed by RustCrypto crates (RSA verification only) |
 | `tls12` | yes | TLS 1.2 support |
 | `logging` | yes | `log` crate diagnostics |
-| `key-log` | no | RFC 9850 key-log callbacks and, on Linux, the explicit-path file sink |
+| `key-log` | no | RFC 9850 key-log callbacks, including the ECH records, and, on Linux, the explicit-path file sink; enables `browntls-crypto`'s `key-log` |
 | `prefer-post-quantum` | yes | X25519MLKEM768 first in the default group list |
 | `zlib` | no | zlib certificate compression (RFC 8879), `miniz_oxide` |
 | `brotli` | no | Brotli certificate compression (RFC 8879), `brotli`; enables `std` |
@@ -3014,6 +3895,36 @@ reference for testing, plus accelerated backends selected at run time.
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
 | ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
+| ML-DSA (FIPS 204) | portable (scalar NTT; no SIMD backend) | portable | portable |
+
+ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,
+hedged and deterministic signing with a context string, verification and the
+FIPS 204 key and signature encodings) has the portable scalar backend alone
+and does not take part in load-aware routing. It also reads and writes the
+RFC 9881 key encodings: `VerifyingKey::{from_spki_der, to_spki_der}` for the
+`SubjectPublicKeyInfo` (§4), and `SigningKey::{from_pkcs8_der,
+to_pkcs8_der}` for the PKCS #8 `OneAsymmetricKey` (§6) in strict DER, with
+the private key in the `seed`, `expandedKey` or `both` form (a `both` key
+whose expanded key is not the one its seed derives, or a `publicKey` that
+is not the key's, is refused; §8.2). Comparing a loaded key's
+`SubjectPublicKeyInfo` with a certificate's associates the two
+(`crates/browntls-core/tests/native_mldsa_keys.rs` does so for the RFC 9881
+Appendix C keys and certificates). The `crypto_mldsa` fuzz target checks
+these decoders and the primitive against the RustCrypto `ml-dsa` crate
+([fuzz targets](../fuzz/README.md)). The native provider uses ML-DSA for
+opt-in certificate and CRL signature verification (see
+[ML-DSA certificate verification][ml-dsa-verification]) and, as a separate
+experimental opt-in, for TLS 1.3 handshake signatures: verification with
+`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` and hedged signing with keys loaded
+by `KEY_PROVIDER_WITH_ML_DSA` (see
+[ML-DSA TLS 1.3 authentication][ml-dsa-tls13]). The default `KEY_PROVIDER`
+loads no ML-DSA private key, and the RustCrypto provider does not use this
+module (its own opt-in uses the RustCrypto `ml-dsa` crate). HashML-DSA is
+not implemented. Its module documentation states which operations are constant
+time, the stack use and the key sizes.
+
+[ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider-opt-in
+[ml-dsa-tls13]: #ml-dsa-tls-13-authentication-opt-in-experimental
 
 GHASH is also available on its own as `browntls_crypto::gcm::Ghash` (SP
 800-38D section 6.4, keyed by the hash subkey `H`, the counterpart of the
@@ -3046,15 +3957,64 @@ MAC-then-encrypt, the padding check and the record MAC are constant time with
 respect to the padding (the Lucky Thirteen countermeasure): the number of hash
 compressions depends only on the record length.
 
-`browntls_crypto::hpke` implements RFC 9180 Hybrid Public Key Encryption in
-base mode for Encrypted Client Hello: DHKEM over X25519, X448, P-256, P-384
-and P-521, HKDF-SHA256/384/512, and AES-128-GCM, AES-256-GCM,
-ChaCha20-Poly1305 or export-only. It composes the crate's own primitives (and
-therefore their accelerated backends), adds no `unsafe`, and stays
-allocation-free: `seal`/`open` returning vectors exist only with `alloc`.
-NIST public keys must be uncompressed points on the curve, X25519/X448
-all-zero shared secrets are rejected, and a failed `open` leaves the sequence
-number unchanged. The PSK and authenticated modes are not implemented.
+`browntls_crypto::hpke` implements RFC 9180 Hybrid Public Key Encryption:
+DHKEM over X25519, X448, P-256, P-384 and P-521, HKDF-SHA256/384/512, and
+AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 or export-only. It composes the
+crate's own primitives (and therefore their accelerated backends), adds no
+`unsafe`, and stays allocation-free: `seal`/`open` returning vectors exist
+only with `alloc`. NIST public keys must be uncompressed points on the
+curve, X25519/X448 all-zero shared secrets are rejected, and a failed `open`
+leaves the sequence number unchanged.
+
+All four modes of RFC 9180 §5.1 are implemented, each with its own pair of
+setup functions on `Suite`: base (`setup_sender`, `setup_recipient`), PSK
+(`setup_sender_psk`, `setup_recipient_psk`), Auth (`setup_sender_auth`,
+`setup_recipient_auth`) and AuthPSK (`setup_sender_auth_psk`,
+`setup_recipient_auth_psk`). Encrypted Client Hello uses base mode only, and
+so does the `key-log` feature's KEM-secret capture. The other three modes
+are offered to applications as independent primitives (Phase 6 of the
+[RFC features plan](RFC-Features-Delivery.md), where the maintainer chose
+all three); no protocol inside browntls uses them. The contracts:
+
+- A `Psk` borrows a key of at least 32 bytes and a non-empty identifier, so
+  RFC 9180's `VerifyPSKInputs` holds by construction and the key is never
+  copied out of the caller's buffer. The length is a floor, not an entropy
+  check: §9.5 rules out passwords, since HKDF does not slow a dictionary
+  attack.
+- The authenticated modes use the DHKEM's `AuthEncap`/`AuthDecap` (§4.1):
+  `DH(skE, pkR) || DH(skS, pkR)` over the KEM context `enc || pkRm || pkSm`,
+  in a zeroised buffer. A sender key of another KEM is refused and an
+  all-zero result of either exchange fails the setup. They authenticate the
+  sender's key pair only; an identity belongs in `info` (§5.1.3). Holding
+  the recipient's private key suffices to forge Auth-mode messages, and the
+  PSK as well in AuthPSK mode (key-compromise impersonation, §9.1.1).
+- A wrong PSK, sender key or mode is never reported at setup: the setup
+  succeeds, the first `open` fails without advancing the sequence number,
+  and exports differ.
+- The proposed successor of RFC 9180, `draft-ietf-hpke-hpke-06`, specifies
+  base and PSK only. It reserves the identifiers of Auth and AuthPSK for the
+  RFC 9180 variants and states that it does not deprecate them, so browntls
+  follows RFC 9180 for those two.
+
+In `browntls-core` (and so the `browntls` facade), `crypto::hpke::HpkeModes`
+extends the ECH-facing `Hpke` trait with `setup_sealer_with_mode` and
+`setup_opener_with_mode`, which take an `HpkeSealMode` or `HpkeOpenMode`
+(base, PSK with an `HpkePsk`, Auth with the sender's private or public key,
+AuthPSK with both). `HpkeSealer` and `HpkeOpener` gain a provided `export`
+(RFC 9180 §5.3) that fails unless the implementation overrides it, as the
+native one does. `native::hpke::ALL_SUPPORTED_SUITES_WITH_MODES` lists the
+45 suites of `ALL_SUPPORTED_SUITES`, in the same order, and then the 15
+export-only suites that ECH cannot use. ECH keeps taking `&dyn Hpke` and
+calls only the base-mode setups; a test opens a real ClientHelloOuter
+payload with a base-mode recipient and checks that PSK, Auth and AuthPSK
+recipients with the same server key cannot. The RustCrypto provider still
+has no HPKE.
+
+The tests are the RFC 9180 Appendix A vectors of all four modes for the
+supported suites (32 per mode, X448 included; the CFRG file at commit
+`5f503c56`), differential runs against the `hpke` crate in both directions
+for every mode and every X25519 and NIST suite (the crate has no X448), and
+mismatch, foreign-key and all-zero cases.
 
 `browntls_crypto::nist::{p256, p384, p521}` expose, besides keys, ECDH and
 ECDSA, the curves' arithmetic for other protocols, named after the RustCrypto

@@ -16,7 +16,8 @@ pub use server_verifier::{ServerCertVerifierBuilder, WebPkiServerVerifier};
 pub use verify::{
     ParsedCertificate, WebPkiSupportedAlgorithms, verify_server_cert_signed_by_trust_anchor,
     verify_server_identity, verify_server_name, verify_tls12_signature,
-    verify_tls12_signature_with_raw_key, verify_tls13_signature,
+    verify_tls12_signature_with_raw_key, verify_tls13_client_signature,
+    verify_tls13_client_signature_with_raw_key, verify_tls13_signature,
     verify_tls13_signature_with_raw_key,
 };
 
@@ -155,5 +156,21 @@ mod tests {
             pki_error(browntls_pki::Error::MaximumPathDepthExceeded),
             Error::InvalidCertificate(CertificateError::Other(_))
         ));
+        // RFC 9881 §5: a key usage that an ML-DSA key may not assert is a
+        // key usage failure like `IssuerNotCertSigner`, kept in `Other` and
+        // sent as a `certificate_unknown` alert.
+        for e in [
+            browntls_pki::Error::KeyUsageNotPermittedForPublicKey,
+            browntls_pki::Error::IssuerNotCertSigner,
+        ] {
+            let Error::InvalidCertificate(cert_error) = pki_error(e.clone()) else {
+                panic!("{e:?}");
+            };
+            assert!(matches!(cert_error, CertificateError::Other(_)), "{e:?}");
+            assert_eq!(
+                crate::enums::AlertDescription::from(cert_error),
+                crate::enums::AlertDescription::CertificateUnknown
+            );
+        }
     }
 }

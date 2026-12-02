@@ -82,9 +82,9 @@ int main(int argc, char **argv)
         (!server && (argc != 6 || strcmp(argv[1], "client") != 0)))
         fail("usage: openssl-ech server ENDPOINT INNER ECH_PEM CERT KEY\n"
              "       openssl-ech client ENDPOINT INNER ECH_PEM CA");
-    if (OPENSSL_version_major() != 4 || OPENSSL_version_minor() != 0 ||
-        OPENSSL_version_patch() != 3)
-        fail("expected OpenSSL 4.0.3");
+    if (OPENSSL_version_major() != 4 || OPENSSL_version_minor() != 1 ||
+        OPENSSL_version_patch() != 1)
+        fail("expected OpenSSL 4.1.1");
     alarm(45);
     signal(SIGPIPE, SIG_IGN);
 

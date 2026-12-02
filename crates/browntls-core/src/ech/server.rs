@@ -7,13 +7,15 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use super::codec::{
-    EchClientHello, client_hello_extensions_offset, find_extension, raw_extensions,
+    EchClientHello, client_hello_extensions_offset, dtls_client_hello_extensions_offset,
+    find_extension, raw_extensions,
 };
 use super::{EchServerConfig, EchStatus, hpke_info};
 use crate::common_state::CommonState;
 use crate::crypto::hpke::{EncapsulatedSecret, HpkeOpener, HpkeSymmetricCipherSuite};
 use crate::enums::{AlertDescription, ProtocolVersion};
 use crate::error::{Error, PeerMisbehaved};
+use crate::key_log::KeyLog;
 use crate::msgs::base::Payload;
 use crate::msgs::codec::Reader;
 use crate::msgs::handshake::{
@@ -112,12 +114,16 @@ pub(crate) fn client_hello<'a>(m: &'a Message<'_>) -> Option<(&'a ClientHelloPay
 ///
 /// After a HelloRetryRequest (`done_retry`), only an accepted offer is
 /// processed again, with the same HPKE context (§7.1.1).
+///
+/// `key_log` receives the ECH records of an offer accepted in shared mode
+/// ([`open_first`]); no other role writes any.
 pub(crate) fn process_client_hello(
     role: Role<'_>,
     state: &mut ServerEch,
     common: &mut CommonState,
     m: &Message<'_>,
     done_retry: bool,
+    key_log: &dyn KeyLog,
 ) -> Result<Option<Message<'static>>, Error> {
     let Some((ch, body)) = client_hello(m) else {
         return Ok(None);
@@ -125,7 +131,7 @@ pub(crate) fn process_client_hello(
     let result = match role {
         Role::Off => check_outer_extensions(ch).map(|()| None),
         Role::Backend => backend(state, ch, done_retry).map(|()| None),
-        Role::Shared(config) => shared(config, state, ch, body, m.version, done_retry),
+        Role::Shared(config) => shared(config, state, ch, body, m.version, done_retry, key_log),
     };
     result.map_err(|fatal| fatal.send(common))
 }
@@ -145,8 +151,30 @@ fn shared(
     body: &[u8],
     version: ProtocolVersion,
     done_retry: bool,
+    key_log: &dyn KeyLog,
 ) -> Result<Option<Message<'static>>, Fatal> {
     check_outer_extensions(ch)?;
+    if is_dtls(ch) && ch.extensions.encrypted_client_hello.is_some() {
+        // RFC 9147 §5.3: checked here too, as an accepted offer replaces
+        // this ClientHello before the DTLS checks see it.
+        if ch.legacy_cookie.as_ref().is_some_and(|c| !c.0.is_empty()) {
+            return Err(Fatal::illegal(PeerMisbehaved::IllegalDtlsLegacyCookie));
+        }
+        // RFC 9849 §7.1.1: after a rejection the server does not decrypt
+        // the second ClientHello. A first message with a cookie continues
+        // a stateless DTLS retry: only a rejected (or GREASE) offer gets a
+        // sealed cookie, and the cookie must say so (`server::hs::retry`).
+        if !done_retry
+            && ch.extensions.cookie.is_some()
+            && matches!(
+                ch.extensions.encrypted_client_hello,
+                Some(EchClientHello::Outer(_))
+            )
+        {
+            *state = ServerEch::Rejected;
+            return Ok(None);
+        }
+    }
     if done_retry {
         let ServerEch::Accepted(accepted) = state else {
             // §7.1.1: after rejecting, the second ClientHello is processed
@@ -155,7 +183,7 @@ fn shared(
         };
         return open_retry(accepted, ch, body, version).map(Some);
     }
-    match open_first(config, ch, body, version)? {
+    match open_first(config, ch, body, version, key_log)? {
         Opened::NotOffered => Ok(None),
         Opened::Rejected => {
             *state = ServerEch::Rejected;
@@ -237,12 +265,26 @@ pub(crate) enum Opened {
 
 /// Decrypts the ECH extension of a first ClientHello (`ch`, encoded as
 /// `body`) with `config`'s keys (§7.1).
+///
+/// With the `key-log` feature this is the only place a server writes
+/// `ECH_SECRET` and `ECH_CONFIG` (RFC 9850 §2.3), and it does so only for
+/// an offer it accepts: after the context opened the payload, the public
+/// name matched where that is checked, and the inner ClientHello decoded.
+/// The records name the outer ClientHello's random and the configuration
+/// of the key that decrypted. The KEM secret of each candidate is a local
+/// of one loop iteration: a candidate that fails drops (and zeroises) it,
+/// and neither [`Accepted`] nor anything else kept for the connection
+/// holds it. A second ClientHello ([`open_retry`]) reuses the context and
+/// writes nothing.
 pub(crate) fn open_first(
     config: &EchServerConfig,
     ch: &ClientHelloPayload,
     body: &[u8],
     version: ProtocolVersion,
+    key_log: &dyn KeyLog,
 ) -> Result<Opened, Fatal> {
+    #[cfg(not(feature = "key-log"))]
+    let _ = key_log;
     let outer = match &ch.extensions.encrypted_client_hello {
         None => return Ok(Opened::NotOffered),
         Some(EchClientHello::Outer(outer)) => outer,
@@ -251,7 +293,7 @@ pub(crate) fn open_first(
             return Err(Fatal::illegal(PeerMisbehaved::IllegalEchClientHelloType));
         }
     };
-    let aad = outer_aad(body, outer.payload.0.len());
+    let aad = outer_aad(ch, body, outer.payload.0.len());
     let enc = EncapsulatedSecret(outer.enc.0.clone());
     // §7.1: candidates by configuration identifier, or every key when
     // configured to ignore identifiers (§10.4).
@@ -266,7 +308,20 @@ pub(crate) fn open_first(
             .iter()
             .filter(|s| s.suite().sym == outer.cipher_suite)
         {
-            let Ok(mut opener) = hpke.setup_opener(&enc, &info, &key.private_key) else {
+            #[cfg(feature = "key-log")]
+            let mut kem_secret = crate::crypto::hpke::KemSecret::empty();
+            #[cfg(feature = "key-log")]
+            let opener = super::key_log::setup_opener(
+                *hpke,
+                key_log,
+                &enc,
+                &info,
+                &key.private_key,
+                &mut kem_secret,
+            );
+            #[cfg(not(feature = "key-log"))]
+            let opener = hpke.setup_opener(&enc, &info, &key.private_key);
+            let Ok(mut opener) = opener else {
                 continue;
             };
             let Ok(inner) = opener.open(&aad, &outer.payload.0) else {
@@ -283,7 +338,9 @@ pub(crate) fn open_first(
             {
                 return Err(Fatal::illegal(PeerMisbehaved::EchPublicNameMismatch));
             }
-            let message = decode_inner(version, body, &ch.session_id, &inner)?;
+            let message = decode_inner(version, body, &ch.session_id, &inner, is_dtls(ch))?;
+            #[cfg(feature = "key-log")]
+            super::key_log::emit(key_log, &ch.random.0, &kem_secret, &key.encoded);
             let accepted = Box::new(Accepted {
                 opener,
                 config_id: outer.config_id,
@@ -319,22 +376,23 @@ pub(crate) fn open_retry(
     {
         return Err(Fatal::illegal(PeerMisbehaved::EchChangedOnRetry));
     }
-    let aad = outer_aad(body, outer.payload.0.len());
+    let aad = outer_aad(ch, body, outer.payload.0.len());
     let Ok(inner) = accepted.opener.open(&aad, &outer.payload.0) else {
         return Err(Fatal(
             AlertDescription::DecryptError,
             PeerMisbehaved::EchDecryptionFailedOnRetry.into(),
         ));
     };
-    decode_inner(version, body, &ch.session_id, &inner)
+    decode_inner(version, body, &ch.session_id, &inner, is_dtls(ch))
 }
 
-/// `ClientHelloOuterAAD` (§5.2): the outer ClientHello body as received,
-/// with the ECH payload (the last `payload_len` bytes of the extension)
-/// zeroed.
-fn outer_aad(body: &[u8], payload_len: usize) -> Vec<u8> {
+/// `ClientHelloOuterAAD` (§5.2): the outer ClientHello `ch`'s body as
+/// received, with the ECH payload (the last `payload_len` bytes of the
+/// extension) zeroed. Over DTLS that is the DTLS encoding, without the
+/// DTLS handshake header (RFC 9849 §5.2).
+fn outer_aad(ch: &ClientHelloPayload, body: &[u8], payload_len: usize) -> Vec<u8> {
     let mut aad = body.to_vec();
-    if let Some(range) = find_extension(body, client_hello_extensions_offset, ECH)
+    if let Some(range) = find_extension(body, extensions_offset(is_dtls(ch)), ECH)
         && let Some(start) = range.end.checked_sub(payload_len)
     {
         aad[start..range.end].fill(0);
@@ -342,14 +400,31 @@ fn outer_aad(body: &[u8], payload_len: usize) -> Vec<u8> {
     aad
 }
 
+/// Whether `ch` came in the DTLS 1.3 encoding, which has a
+/// `legacy_cookie` (RFC 9147 §5.3).
+fn is_dtls(ch: &ClientHelloPayload) -> bool {
+    ch.legacy_cookie.is_some()
+}
+
+/// Where the extensions of a ClientHello body start, in the DTLS 1.3
+/// encoding when `dtls`.
+fn extensions_offset(dtls: bool) -> fn(&[u8]) -> Option<usize> {
+    match dtls {
+        true => dtls_client_hello_extensions_offset,
+        false => client_hello_extensions_offset,
+    }
+}
+
 /// Rebuilds ClientHelloInner from `encoded` (§5.1), using the outer
 /// ClientHello `outer_body` for referenced extensions and its session ID,
-/// and checks it (§7.1).
+/// and checks it (§7.1). Over DTLS (`dtls`) both are in the DTLS 1.3
+/// encoding (RFC 9849 §5.1).
 pub(super) fn decode_inner(
     version: ProtocolVersion,
     outer_body: &[u8],
     outer_session_id: &SessionId,
     encoded: &[u8],
+    dtls: bool,
 ) -> Result<Message<'static>, Fatal> {
     let illegal = Fatal::illegal;
     let too_short = || {
@@ -358,7 +433,7 @@ pub(super) fn decode_inner(
             crate::error::InvalidMessage::MessageTooShort.into(),
         )
     };
-    let Some(parts) = split_inner(encoded) else {
+    let Some(parts) = split_inner(encoded, dtls) else {
         return Err(too_short());
     };
     if parts.padding.iter().any(|b| *b != 0) {
@@ -367,7 +442,7 @@ pub(super) fn decode_inner(
     let Some(inner_exts) = raw_extensions(parts.extensions) else {
         return Err(too_short());
     };
-    let outer_start = client_hello_extensions_offset(outer_body).unwrap_or(outer_body.len());
+    let outer_start = extensions_offset(dtls)(outer_body).unwrap_or(outer_body.len());
     let outer_block = &outer_body[outer_start..];
     let outer_exts = raw_extensions(outer_block).unwrap_or_default();
 
@@ -412,6 +487,7 @@ pub(super) fn decode_inner(
     body.extend_from_slice(parts.version_and_random);
     body.push(outer_session_id.as_ref().len() as u8);
     body.extend_from_slice(outer_session_id.as_ref());
+    body.extend_from_slice(parts.legacy_cookie);
     body.extend_from_slice(parts.suites_and_compression);
     body.extend_from_slice(&block_len.to_be_bytes());
     body.extend_from_slice(&block);
@@ -424,7 +500,11 @@ pub(super) fn decode_inner(
 
     let parsed = {
         let mut r = Reader::init(&bytes);
-        let parsed = HandshakeMessagePayload::read_version(&mut r, version)
+        let parsed = match dtls {
+            true => HandshakeMessagePayload::read_dtls(&mut r, version),
+            false => HandshakeMessagePayload::read_version(&mut r, version),
+        };
+        let parsed = parsed
             .and_then(|p| r.expect_empty("ClientHelloInner").map(|()| p))
             .map_err(|err| Fatal(AlertDescription::from(err), err.into()))?;
         parsed.into_owned()
@@ -450,17 +530,25 @@ pub(super) fn decode_inner(
 /// The parts of an EncodedClientHelloInner.
 struct InnerParts<'a> {
     version_and_random: &'a [u8],
+    /// DTLS only, with its length prefix; empty for TLS.
+    legacy_cookie: &'a [u8],
     suites_and_compression: &'a [u8],
     /// With its length prefix.
     extensions: &'a [u8],
     padding: &'a [u8],
 }
 
-fn split_inner(encoded: &[u8]) -> Option<InnerParts<'_>> {
+fn split_inner(encoded: &[u8], dtls: bool) -> Option<InnerParts<'_>> {
     let mut r = Reader::init(encoded);
     let version_and_random = r.take(34)?;
     let session_id_len = usize::from(*r.take(1)?.first()?);
     r.take(session_id_len)?;
+    let cookie_start = r.used();
+    if dtls {
+        let cookie_len = usize::from(*r.take(1)?.first()?);
+        r.take(cookie_len)?;
+    }
+    let legacy_cookie = &encoded[cookie_start..r.used()];
     let start = r.used();
     let suites_len = r.take(2)?;
     r.take(usize::from(u16::from_be_bytes([
@@ -476,6 +564,7 @@ fn split_inner(encoded: &[u8]) -> Option<InnerParts<'_>> {
     let extensions = &encoded[ext_start..r.used()];
     Some(InnerParts {
         version_and_random,
+        legacy_cookie,
         suites_and_compression,
         extensions,
         padding: r.rest(),

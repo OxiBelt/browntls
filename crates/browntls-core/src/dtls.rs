@@ -25,8 +25,20 @@
 //!
 //! A server answers a ClientHello without a cookie with a HelloRetryRequest
 //! carrying one, bound to the client's address (RFC 9147 §5.1), unless the
-//! cookie exchange is turned off. Over DTLS this version supports neither
-//! 0-RTT, Encrypted Client Hello nor post-handshake client authentication.
+//! cookie exchange is turned off. DTLS 1.3 supports post-handshake client
+//! authentication (RFC 9147 §5.8.4), Encrypted Client Hello in shared
+//! mode (RFC 9849) and 0-RTT with tickets (epoch 1, RFC 9147 §5.6, §6.1:
+//! [`ClientConnection::send_early_data`], [`Received::early_data`]). A
+//! server that accepts an ECH offer and asks for a cookie keeps the
+//! connection that sent its HelloRetryRequest, which holds the HPKE
+//! context ([`Accepted::EchRetry`]); [`UdpServer`] keeps those under a
+//! separate small bound ([`UdpServer::set_max_ech_retries`]). A server that
+//! requires cookies answers 0-RTT without one only when
+//! [`Settings::with_early_data_without_cookie`] allows it, for a single-use
+//! ticket issued to the same address, and then limits what it sends until
+//! that address is validated (§5.1); with it, [`UdpServer`] reports the
+//! early data as [`ServerEvent::EarlyData`], and [`UdpClient::send_early_data`]
+//! sends it.
 //! Connection IDs are opt-in through [`Settings::with_connection_ids`].
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine
@@ -34,14 +46,18 @@
 //!
 //! Internally: records and their headers are in `wire`, record protection
 //! in `keys`, replay windows in `replay`, handshake reassembly in
-//! `reassembly`, epochs and incoming records in `state`, and flights,
-//! acknowledgements and timers in `flight`.
+//! `reassembly`, epochs and incoming records in `state`, flights,
+//! acknowledgements and timers in `flight`, and 0-RTT with the
+//! amplification limit in `early_data`.
 
 mod acceptor;
 pub(crate) mod cid;
 mod connection;
+mod early_data;
 mod flight;
 mod keys;
+mod output_limit;
+mod post_handshake;
 mod reassembly;
 mod replay;
 pub mod rrc;
@@ -61,6 +77,7 @@ pub use versions::Versions;
 pub use acceptor::{Accepted, Acceptor};
 pub use cid::{AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdUsage, MAX_CONNECTION_IDS};
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
+pub(crate) use flight::MAX_TICKETS;
 pub(crate) use state::Dtls;
 pub use state::Settings;
 #[cfg(feature = "std")]

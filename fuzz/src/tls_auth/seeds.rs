@@ -315,6 +315,29 @@ pub fn seeds() -> Vec<Vec<u8>> {
     unbuffered[1] = 6;
     seeds.push(seed);
     seeds.push(unbuffered);
+    // ML-DSA is not for authenticators: a request for mldsa65 alone is
+    // refused whichever side asks, and one that also lists the default
+    // schemes is answered with those. Nor are the legacy schemes of
+    // RFC 9963 (rsa_pkcs1_sha256_legacy here), which are for a client's
+    // CertificateVerify in the handshake
+    for code in [[0x09, 0x05], [0x04, 0x20]] {
+        let mut seed = vec![6, 0];
+        for (exchange, identity) in [(0u8, 0u8), (1, 2)] {
+            if seed.len() > 2 {
+                seed.push(6);
+            }
+            seed.push(exchange);
+            put_short_field(&mut seed, &[b'm', exchange]);
+            // one scheme, a raw code point; no defaults, no authorities
+            seed.extend_from_slice(&[1, 1, 0, code[0], code[1], 0, 0]);
+            seed.extend_from_slice(&[identity, 0]);
+            seed.extend_from_slice(&[6, exchange]);
+            put_short_field(&mut seed, &[b'd', exchange]);
+            seed.extend_from_slice(&[1, 1, 0, code[0], code[1], 1, 0]);
+            seed.extend_from_slice(&[identity, 0]);
+        }
+        seeds.push(seed);
+    }
 
     // 7: client certificate URLs
     seeds.extend(super::certificate_url::seeds(7));
@@ -339,6 +362,28 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // P-256 only, Ed25519 only, P-256 with Ed25519 and RSA-PSS
     for (mask, key) in [(0x01u8, 1u8), (0x01, 0), (0x02, 1), (0x0b, 1)] {
         seeds.push(client_auth_seed(0, 6, 0, key, 5, Some(mask)));
+    }
+
+    // 8 with an ML-DSA (mode bit 5) or a legacy RSA (bit 6) identity: in
+    // and after the handshake, each end unbuffered, without the opt-in
+    // (bit 2), resumed; the RustCrypto verifier and key, optional
+    // authentication, each parameter set, and requests that list some
+    // schemes only
+    for kind in [0x20u8, 0x40] {
+        for mode in [0u8, 3, 4, 8, 11, 12, 16] {
+            seeds.push(vec![8, kind | mode, 0, 1]);
+        }
+        for flags in [1u8, 2, 5, 8, 0x10, 0x13] {
+            seeds.push(vec![8, kind, flags, 1]);
+            seeds.push(vec![8, kind | 8, flags, 1]);
+        }
+        // ML-DSA-65, -87 and the SHA-384 legacy scheme; ML-DSA-44 and the
+        // SHA-256 legacy scheme; every scheme but the legacy ones (with
+        // optional authentication).
+        for (flags, mask) in [(0u8, 0x16u8), (0, 0x21), (2, 0xc7)] {
+            seeds.push(vec![8, kind, flags, 0, mask]);
+            seeds.push(vec![8, kind | 8, flags, 0, mask]);
+        }
     }
 
     // 9: validation: sound credentials of both certificates and keys, then

@@ -246,7 +246,7 @@ impl ClientExtensions {
     /// `cookie` extension first, so that a stateless server finds it in
     /// the first fragment (RFC 9147 §5.1), and DTLS versions in
     /// `supported_versions` (RFC 9147 §5.3).
-    fn encode_with(&self, bytes: &mut Vec<u8>, dtls: bool) {
+    pub(crate) fn encode_with(&self, bytes: &mut Vec<u8>, dtls: bool) {
         let list = LengthPrefixedBuffer::new(ListLength::U16, bytes);
         let out = &mut *list.buf;
         let cookie_first = dtls && self.cookie.is_some();
@@ -645,6 +645,16 @@ impl ClientHelloPayload {
             compression_methods,
             extensions,
         })
+    }
+
+    /// Whether this is the DTLS 1.3 encoding (see `legacy_cookie`).
+    pub(crate) fn is_dtls(&self) -> bool {
+        self.legacy_cookie.is_some()
+    }
+
+    /// `legacy_version` as it goes on the wire.
+    pub(crate) fn wire_version(&self) -> ProtocolVersion {
+        dtls::on_wire(self.client_version, self.is_dtls())
     }
 
     /// The ALPN protocols offered, if any.

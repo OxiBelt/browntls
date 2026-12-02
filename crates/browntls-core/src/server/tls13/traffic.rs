@@ -76,7 +76,9 @@ impl State<ServerConnectionData> for ExpectFinished {
         // A ticket would let the client resume its certificate identity
         // without a fresh revocation evaluation.
         for _ in 0..st.send_tickets {
-            emit_ticket(&st.transcript, st.suite, cx, &key_schedule, &st.config)?;
+            if !emit_ticket(&st.transcript, st.suite, cx, &key_schedule, &st.config)? {
+                break;
+            }
         }
 
         cx.common.start_traffic();
@@ -236,6 +238,13 @@ impl PostHandshakeAuth {
         else {
             return Err(interleaved(cx.common));
         };
+        // RFC 9147 §7.1: over DTLS, the answer acknowledges our
+        // CertificateRequest, which is not retransmitted any more.
+        if let (ClientAuthStage::Certificate, Some(dtls)) =
+            (&pending.stage, cx.common.dtls.as_deref_mut())
+        {
+            dtls.drop_answered_certificate_requests();
+        }
         pending.stage = match (pending.stage, payload) {
             (ClientAuthStage::Certificate, HandshakePayload::CertificateTls13(certp)) => {
                 pending.transcript.add_message(m);
@@ -365,6 +374,21 @@ fn interleaved(common: &mut CommonState) -> Error {
     )
 }
 
+/// Over DTLS, application data and KeyUpdates may arrive in the middle of
+/// a post-handshake authentication answer: datagrams are reordered, and
+/// each category of post-handshake message has its own state machine
+/// (RFC 9147 §5.8.4). They are processed as usual meanwhile.
+fn independent_of_answer(m: &Message<'_>) -> bool {
+    matches!(
+        m.payload,
+        MessagePayload::ApplicationData(_)
+            | MessagePayload::Handshake {
+                parsed: HandshakeMessagePayload(HandshakePayload::KeyUpdate(_)),
+                ..
+            }
+    )
+}
+
 impl ExpectTraffic {
     fn handle_key_update(
         &mut self,
@@ -393,6 +417,7 @@ impl State<ServerConnectionData> for ExpectTraffic {
     fn handle(mut self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
         if let Some(auth) = &mut self.post_handshake_auth
             && auth.answer_in_progress()
+            && !(cx.common.is_dtls() && independent_of_answer(&m))
         {
             auth.handle(cx, &self.key_schedule, &m)?;
             return Ok(self);

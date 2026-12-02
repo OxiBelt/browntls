@@ -28,7 +28,7 @@ use crate::server::server_conn::ServerConfig;
 use crate::sign::CertifiedKey;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
-    KeyScheduleHandshake, KeyScheduleTrafficWithClientFinishedPending,
+    KeyScheduleHandshake, KeyScheduleTrafficWithClientFinishedPending, Protocol,
 };
 use crate::verify::DigitallySignedStruct;
 
@@ -78,6 +78,7 @@ pub(super) fn emit_server_hello(
             &randoms.client,
             crate::ech::ACCEPT_LABEL,
             hash.as_ref(),
+            Protocol::of(common),
         );
         payload.random.0[24..].copy_from_slice(&confirmation);
         randoms.server = payload.random.0;
@@ -144,20 +145,23 @@ pub(super) fn hello_retry_request(
 }
 
 /// The HelloRetryRequest of [`hello_retry_request`] as a stateless retry
-/// sends it (never with ECH). Also used to rebuild it for the transcript.
+/// sends it: never with an ECH confirmation, but over DTLS with the random
+/// ECH extension `ech_rejected` of a rejection. Also used to rebuild it for
+/// the transcript.
 pub(in crate::server) fn hello_retry_request_message(
     suite: &'static Tls13CipherSuite,
     session_id: SessionId,
     group: Option<NamedGroup>,
     cookie: Option<Vec<u8>>,
     dtls: bool,
+    ech_rejected: Option<[u8; 8]>,
 ) -> Message<'static> {
+    let mut hrr = hello_retry_request(suite, session_id, group, cookie, dtls);
+    hrr.extensions.encrypted_client_hello = ech_rejected;
     Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::HelloRetryRequest(hello_retry_request(
-                suite, session_id, group, cookie, dtls,
-            )),
+            HandshakePayload::HelloRetryRequest(hrr),
         )),
     }
 }
@@ -168,7 +172,7 @@ pub(super) enum HrrEch {
     None,
     /// ECH is rejected: 8 random bytes, so the message looks the same as
     /// an acceptance (§7.1, §10.10.4).
-    Random,
+    Random([u8; 8]),
     /// ECH is accepted: the confirmation, keyed by the first inner
     /// ClientHello's random (§7.2.1).
     Confirm([u8; 32]),
@@ -181,15 +185,10 @@ pub(super) fn emit_hello_retry_request(
     suite: &'static Tls13CipherSuite,
     ech: HrrEch,
     common: &mut CommonState,
-    rng: &dyn crate::crypto::SecureRandom,
 ) -> Result<(), Error> {
     match ech {
         HrrEch::None => {}
-        HrrEch::Random => {
-            let mut random = [0u8; 8];
-            rng.fill(&mut random)?;
-            hrr.extensions.encrypted_client_hello = Some(random);
-        }
+        HrrEch::Random(random) => hrr.extensions.encrypted_client_hello = Some(random),
         HrrEch::Confirm(inner_random) => {
             hrr.extensions.encrypted_client_hello = Some([0; 8]);
             let zeroed = HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(hrr.clone()));
@@ -199,6 +198,7 @@ pub(super) fn emit_hello_retry_request(
                 &inner_random,
                 crate::ech::HRR_ACCEPT_LABEL,
                 hash.as_ref(),
+                Protocol::of(common),
             ));
         }
     }
@@ -476,6 +476,16 @@ pub(super) fn emit_certificate_verify_tls13(
         )
     })?;
     let scheme = signer.scheme();
+    // RFC 9963 §3: a server never signs with a legacy RSASSA-PKCS1-v1_5
+    // scheme. The key chose from a list without them (the ClientHello's
+    // schemes that TLS 1.3 allows, or a credential's scheme); a signer
+    // naming one anyway ignored that list.
+    if scheme.is_rsa_pkcs1_legacy() {
+        return Err(common.send_fatal_alert(
+            AlertDescription::InternalError,
+            Error::general("signing key chose a signature scheme for client authentication only"),
+        ));
+    }
     let sig = signer.sign(&message)?;
     let cv = DigitallySignedStruct::new(scheme, sig);
     let m = Message {

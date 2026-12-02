@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use browntls_core::crypto::{
     WebPkiSupportedAlgorithms, native, rustcrypto, verify_tls12_signature,
-    verify_tls12_signature_with_raw_key, verify_tls13_signature,
+    verify_tls12_signature_with_raw_key, verify_tls13_client_signature,
+    verify_tls13_client_signature_with_raw_key, verify_tls13_signature,
     verify_tls13_signature_with_raw_key,
 };
 use browntls_core::delegated_credential::{Credential, DelegatedCredential};
@@ -80,10 +81,28 @@ pub(super) fn loadable(p: usize, k: usize) -> bool {
     p == 0 || fixtures::get().keys[k].rustcrypto
 }
 
-/// RFC 8446 §4.2.3: no SHA-1/SHA-224/MD5, no PKCS #1 v1.5, no DSA.
+/// RFC 8446 §4.2.3: no SHA-1/SHA-224/MD5, no PKCS #1 v1.5, no DSA. That
+/// leaves out the legacy schemes of RFC 9963, which are PKCS #1 v1.5 for a
+/// client's `CertificateVerify` alone.
 pub(super) fn tls13_scheme(scheme: SignatureScheme) -> bool {
     let [hash, sign] = u16::from(scheme).to_be_bytes();
-    hash > 3 && sign > 2
+    hash > 3 && sign > 2 && !LEGACY_SCHEMES.contains(&scheme)
+}
+
+/// The legacy RSASSA-PKCS1-v1_5 schemes of RFC 9963, in the order the
+/// opt-in tables and the native PKCS #1-only key prefer them.
+pub(super) const LEGACY_SCHEMES: [SignatureScheme; 3] = [
+    SignatureScheme::RSA_PKCS1_SHA512_LEGACY,
+    SignatureScheme::RSA_PKCS1_SHA384_LEGACY,
+    SignatureScheme::RSA_PKCS1_SHA256_LEGACY,
+];
+
+/// The opt-in table of provider `p` that maps [`LEGACY_SCHEMES`].
+pub(super) fn legacy_algs(p: usize) -> WebPkiSupportedAlgorithms {
+    [
+        native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY,
+        rustcrypto::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY,
+    ][p]
 }
 
 fn algs(p: usize) -> WebPkiSupportedAlgorithms {
@@ -123,6 +142,13 @@ pub(super) fn load(p: usize, k: usize) -> Option<Arc<dyn SigningKey>> {
             "{}",
             key.name
         );
+        // The PKCS #1-only loader takes `rsaEncryption` keys alone.
+        assert_eq!(
+            native::sign::any_rsa_pkcs1_legacy_type(&der).is_ok(),
+            rsa && k != RSA_PSS,
+            "{}",
+            key.name
+        );
         if let PrivateKeyDer::Pkcs8(pkcs8) = &der {
             assert_eq!(
                 native::sign::any_eddsa_type(pkcs8).is_ok(),
@@ -130,7 +156,18 @@ pub(super) fn load(p: usize, k: usize) -> Option<Arc<dyn SigningKey>> {
                 "{}",
                 key.name
             );
+            assert!(
+                native::sign::any_ml_dsa_type(pkcs8).is_err(),
+                "{}",
+                key.name
+            );
         }
+        // The ML-DSA opt-in loader loads every key the default one does.
+        let opt_in = native::KEY_PROVIDER_WITH_ML_DSA
+            .load_private_key(key.der())
+            .expect("the opt-in loader loads it");
+        assert_eq!(opt_in.algorithm(), key_algorithm(k), "{}", key.name);
+        ml_dsa_fixtures();
     } else {
         assert_eq!(
             rustcrypto::sign::any_supported_type(&der).is_ok(),
@@ -159,18 +196,29 @@ pub(super) fn load(p: usize, k: usize) -> Option<Arc<dyn SigningKey>> {
 /// Fuzzed private key encodings for every loader.
 pub(super) fn fuzzed_key(input: &mut Input<'_>) {
     let fx = fixtures::get();
+    let mut chosen = None;
     let mut bytes = if input.bool() {
-        let key = &fx.keys[input.choose(fx.keys.len())];
-        key.der().secret_der().to_vec()
+        let k = input.choose(fx.keys.len());
+        chosen = Some(k);
+        fx.keys[k].der().secret_der().to_vec()
     } else {
         Vec::new()
     };
     if bytes.is_empty() {
         bytes = input.field().to_vec();
     } else {
-        // Corrupt one byte of a genuine key.
-        let at = usize::from(input.u16()) % bytes.len();
-        bytes[at] ^= input.byte() | 1;
+        // Corrupt one byte of a genuine key, and the same way one of the
+        // ML-DSA keys (consuming no more input).
+        let at = usize::from(input.u16());
+        let flip = input.byte() | 1;
+        let len = bytes.len();
+        bytes[at % len] ^= flip;
+        if let Some(k) = chosen {
+            let mut ml_dsa = fx.ml_dsa[k % fx.ml_dsa.len()].clone();
+            let len = ml_dsa.len();
+            ml_dsa[at % len] ^= flip;
+            fuzzed_ml_dsa_key(&PrivatePkcs8KeyDer::from(ml_dsa));
+        }
     }
     let der = match input.choose(3) {
         0 => PrivateKeyDer::Pkcs1(PrivatePkcs1KeyDer::from(bytes)),
@@ -179,12 +227,29 @@ pub(super) fn fuzzed_key(input: &mut Input<'_>) {
     };
     let _ = native::sign::any_supported_type(&der);
     let _ = native::sign::any_ecdsa_type(&der);
+    // Whatever the PKCS #1-only loader takes, the RSA loader takes.
+    if let Ok(key) = native::sign::any_rsa_pkcs1_legacy_type(&der) {
+        let rsa = native::sign::any_rsa_type(&der).expect("an RSA key");
+        assert_eq!(
+            key.public_key().expect("public key").as_ref(),
+            rsa.public_key().expect("public key").as_ref()
+        );
+    }
     let _ = native::sign::any_rsa_type(&der);
     let _ = rustcrypto::sign::any_supported_type(&der);
     let _ = rustcrypto::sign::any_ecdsa_type(&der);
     if let PrivateKeyDer::Pkcs8(pkcs8) = &der {
         let _ = native::sign::any_eddsa_type(pkcs8);
         let _ = rustcrypto::sign::any_eddsa_type(pkcs8);
+        fuzzed_ml_dsa_key(pkcs8);
+    }
+    // The opt-in loader loads what the default one loads.
+    if native::sign::any_supported_type(&der).is_ok() {
+        assert!(
+            native::KEY_PROVIDER_WITH_ML_DSA
+                .load_private_key(der.clone_key())
+                .is_ok()
+        );
     }
     for p in 0..2 {
         if let Ok(key) = provider(p).key_provider.load_private_key(der.clone_key())
@@ -198,6 +263,247 @@ pub(super) fn fuzzed_key(input: &mut Input<'_>) {
                 verify_tls12_signature_with_raw_key(b"fuzzed key", &spki, &dss, &algs(0)).is_ok(),
                 "{:?}",
                 signer.scheme()
+            );
+        }
+    }
+}
+
+/// The schemes of `draft-ietf-tls-mldsa-06`, in the order of
+/// [`fixtures::Fixtures::ml_dsa`].
+const ML_DSA_SCHEMES: [SignatureScheme; 3] = [
+    SignatureScheme::ML_DSA_44,
+    SignatureScheme::ML_DSA_65,
+    SignatureScheme::ML_DSA_87,
+];
+
+/// The RustCrypto loaders on the key `native_key` is the native ML-DSA
+/// loader's result for: the two ML-DSA loaders agree, with one
+/// `SubjectPublicKeyInfo` (on the `expandedKey` form alone too, which the
+/// RustCrypto provider checks itself because the `ml-dsa` crate decodes it
+/// unchecked); the RustCrypto opt-in loader loads what either of its two
+/// loaders does, and the default one never an ML-DSA key.
+fn rustcrypto_ml_dsa_key(pkcs8: &PrivatePkcs8KeyDer<'_>, native_key: Option<&dyn SigningKey>) {
+    let der = PrivateKeyDer::Pkcs8(pkcs8.clone_key());
+    let default = rustcrypto::sign::any_supported_type(&der);
+    let opt_in = rustcrypto::KEY_PROVIDER_WITH_ML_DSA.load_private_key(der.clone_key());
+    let key = rustcrypto::sign::any_ml_dsa_type(pkcs8);
+    assert_eq!(opt_in.is_ok(), default.is_ok() || key.is_ok());
+    match (&key, native_key) {
+        (Ok(key), Some(native_key)) => {
+            assert!(default.is_err());
+            let spki = key.public_key().expect("public key");
+            assert_eq!(
+                spki.as_ref(),
+                native_key.public_key().expect("public key").as_ref()
+            );
+            let opt_in = opt_in.expect("the opt-in loader loads it");
+            assert_eq!(
+                opt_in.public_key().expect("public key").as_ref(),
+                spki.as_ref()
+            );
+            assert_eq!(key.algorithm(), native_key.algorithm());
+            for scheme in ML_DSA_SCHEMES {
+                assert_eq!(
+                    key.choose_scheme(&[scheme]).is_some(),
+                    native_key.choose_scheme(&[scheme]).is_some()
+                );
+            }
+            assert!(key.choose_scheme(KNOWN_SCHEMES).is_none());
+        }
+        (Ok(_), None) => panic!("only the RustCrypto loader loads the key"),
+        (Err(_), Some(_)) => panic!("only the native loader loads the key"),
+        (Err(_), None) => {}
+    }
+}
+
+/// `any_ml_dsa_type` on a fuzzed or corrupted PKCS #8 key: the opt-in
+/// loader agrees with it, the default loaders never load an ML-DSA key, and
+/// a key that loads has a well-formed `SubjectPublicKeyInfo`, no TLS 1.2
+/// family and exactly one (ML-DSA) scheme. The RustCrypto provider's
+/// loaders are held to the native result ([`rustcrypto_ml_dsa_key`]).
+fn fuzzed_ml_dsa_key(pkcs8: &PrivatePkcs8KeyDer<'_>) {
+    let der = PrivateKeyDer::Pkcs8(pkcs8.clone_key());
+    let default = native::sign::any_supported_type(&der);
+    let opt_in = native::KEY_PROVIDER_WITH_ML_DSA.load_private_key(der.clone_key());
+    let native_key = native::sign::any_ml_dsa_type(pkcs8);
+    rustcrypto_ml_dsa_key(pkcs8, native_key.as_deref().ok());
+    let Ok(key) = native_key else {
+        assert_eq!(opt_in.is_ok(), default.is_ok());
+        return;
+    };
+    assert!(default.is_err());
+    assert_eq!(key.algorithm(), SignatureAlgorithm::Unknown(0xff));
+    let spki = key.public_key().expect("public key");
+    assert!(RawPublicKeyEntity::try_from(&spki).is_ok());
+    let opt_in = opt_in.expect("the opt-in loader loads it");
+    assert_eq!(
+        opt_in.public_key().expect("public key").as_ref(),
+        spki.as_ref()
+    );
+    assert!(key.choose_scheme(KNOWN_SCHEMES).is_none());
+    let own: Vec<_> = ML_DSA_SCHEMES
+        .into_iter()
+        .filter(|scheme| key.choose_scheme(&[*scheme]).is_some())
+        .collect();
+    assert_eq!(own.len(), 1, "{own:?}");
+}
+
+/// The ML-DSA fixtures load only through the opt-in loaders and sign with
+/// their own scheme only; the signatures verify under the TLS 1.3 rules
+/// with the opt-in table, and neither under the TLS 1.2 rules nor with the
+/// default table. The RustCrypto provider loads them too, and its
+/// signatures verify with either provider's opt-in table. Once per
+/// process: ML-DSA signing is slow next to the other operations.
+fn ml_dsa_fixtures() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let opt_in = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+        let msg = b"ml-dsa fixture";
+        for (der, scheme) in fixtures::get().ml_dsa.iter().zip(ML_DSA_SCHEMES) {
+            let pkcs8 = PrivatePkcs8KeyDer::from(der.clone());
+            let key = native::sign::any_ml_dsa_type(&pkcs8).expect("an ML-DSA key");
+            let der = PrivateKeyDer::Pkcs8(pkcs8.clone_key());
+            assert!(native::KEY_PROVIDER.load_private_key(der).is_err());
+            fuzzed_ml_dsa_key(&pkcs8);
+            let signer = key.choose_scheme(&ML_DSA_SCHEMES).expect("its scheme");
+            assert_eq!(signer.scheme(), scheme);
+            let spki = key.public_key().expect("public key");
+            let dss = DigitallySignedStruct::new(scheme, signer.sign(msg).expect("signing"));
+            assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &opt_in).is_ok());
+            assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &algs(0)).is_err());
+            assert!(verify_tls12_signature_with_raw_key(msg, &spki, &dss, &opt_in).is_err());
+            let rustcrypto_key = rustcrypto::sign::any_ml_dsa_type(&pkcs8).expect("an ML-DSA key");
+            let signer = rustcrypto_key
+                .choose_scheme(&ML_DSA_SCHEMES)
+                .expect("its scheme");
+            assert_eq!(signer.scheme(), scheme);
+            let dss = DigitallySignedStruct::new(scheme, signer.sign(msg).expect("signing"));
+            for table in [opt_in, rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13] {
+                assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &table).is_ok());
+            }
+        }
+    });
+}
+
+/// The native PKCS #1-only RSA key (`any_rsa_pkcs1_legacy_type`) and the
+/// client `CertificateVerify` functions, by the rules of RFC 9963 §3. The
+/// key signs with RSASSA-PKCS1-v1_5 alone: the first of `rsa_pkcs1_*` and
+/// then of the legacy schemes that the offer holds. A legacy signature
+/// verifies with the client functions under an opt-in table of either
+/// provider and with nothing else; an `rsa_pkcs1_*` one under the TLS 1.2
+/// rules only. An ordinary key's signature verifies with the client
+/// functions exactly as with the TLS 1.3 ones.
+pub(super) fn rsa_pkcs1_legacy_op(input: &mut Input<'_>) {
+    let fx = fixtures::get();
+    let k = input.choose(fx.keys.len());
+    let key = &fx.keys[k];
+    let cert = key.chain.first().filter(|_| k != MISMATCHED);
+    let msg = input.field();
+    let mut offered = offered_schemes(input);
+    let mask = input.byte();
+    for (i, scheme) in LEGACY_SCHEMES.iter().enumerate() {
+        if mask & (1 << i) != 0 {
+            offered.push(*scheme);
+        }
+    }
+
+    let Ok(signing) = native::sign::any_rsa_pkcs1_legacy_type(&key.der()) else {
+        assert!(!matches!(k, RSA | RSA_PKCS1), "{}", key.name);
+        // Another key: the client functions follow the TLS 1.3 ones.
+        let Some(signing) = load(0, k) else { return };
+        let Some(signer) = signing.choose_scheme(&offered) else {
+            return;
+        };
+        let spki = signing.public_key().expect("public key");
+        let dss = DigitallySignedStruct::new(signer.scheme(), signer.sign(msg).expect("signing"));
+        for algs in [algs(0), algs(1), legacy_algs(0), legacy_algs(1)] {
+            let tls13 = verify_tls13_signature_with_raw_key(msg, &spki, &dss, &algs).is_ok();
+            assert_eq!(
+                verify_tls13_client_signature_with_raw_key(msg, &spki, &dss, &algs).is_ok(),
+                tls13,
+                "{} {:?}",
+                key.name,
+                dss.scheme
+            );
+            if let Some(cert) = cert {
+                assert_eq!(
+                    verify_tls13_client_signature(msg, cert, &dss, &algs).is_ok(),
+                    tls13
+                );
+            }
+        }
+        return;
+    };
+    assert!(matches!(k, RSA | RSA_PKCS1), "{}", key.name);
+    assert_eq!(signing.algorithm(), SignatureAlgorithm::RSA);
+    let spki = signing.public_key().expect("public key");
+    let ordinary = load(0, k).expect("an RSA key");
+    assert_eq!(
+        spki.as_ref(),
+        ordinary.public_key().expect("public key").as_ref()
+    );
+
+    let pkcs1 = &key_schemes(k)[3..];
+    let expected = pkcs1
+        .iter()
+        .chain(&LEGACY_SCHEMES)
+        .copied()
+        .find(|scheme| offered.contains(scheme));
+    let signer = signing.choose_scheme(&offered);
+    assert_eq!(signer.as_ref().map(|s| s.scheme()), expected, "{offered:?}");
+    let Some(signer) = signer else { return };
+    let scheme = signer.scheme();
+    let legacy = LEGACY_SCHEMES.contains(&scheme);
+    let sig = signer.sign(msg).expect("signing");
+    let dss = DigitallySignedStruct::new(scheme, sig.clone());
+    let cert = cert.expect("the RSA keys have a chain");
+    let mut bad = sig;
+    let at = usize::from(input.u16()) % bad.len();
+    bad[at] ^= 1 << input.choose(8);
+    let bad = DigitallySignedStruct::new(scheme, bad);
+
+    for q in 0..2 {
+        for (algs, opt_in) in [(algs(q), false), (legacy_algs(q), true)] {
+            let ctx = format!("{scheme:?} verified by {q}, opt-in {opt_in}");
+            // Never a TLS 1.3 scheme for a server, a credential or an
+            // authenticator; a TLS 1.2 scheme unless it is a legacy one.
+            assert!(
+                verify_tls13_signature_with_raw_key(msg, &spki, &dss, &algs).is_err(),
+                "{ctx}"
+            );
+            assert!(
+                verify_tls13_signature(msg, cert, &dss, &algs).is_err(),
+                "{ctx}"
+            );
+            assert_eq!(
+                verify_tls12_signature_with_raw_key(msg, &spki, &dss, &algs).is_ok(),
+                !legacy,
+                "{ctx}"
+            );
+            assert_eq!(
+                verify_tls12_signature(msg, cert, &dss, &algs).is_ok(),
+                !legacy,
+                "{ctx}"
+            );
+            // A client's CertificateVerify: the legacy schemes, opted in.
+            assert_eq!(
+                verify_tls13_client_signature_with_raw_key(msg, &spki, &dss, &algs).is_ok(),
+                legacy && opt_in,
+                "{ctx}"
+            );
+            assert_eq!(
+                verify_tls13_client_signature(msg, cert, &dss, &algs).is_ok(),
+                legacy && opt_in,
+                "{ctx}"
+            );
+            assert!(
+                verify_tls13_client_signature_with_raw_key(msg, &spki, &bad, &algs).is_err(),
+                "{ctx}: tampered signature"
+            );
+            let longer = [msg, b"!"].concat();
+            assert!(
+                verify_tls13_client_signature(&longer, cert, &dss, &algs).is_err(),
+                "{ctx}: other message"
             );
         }
     }

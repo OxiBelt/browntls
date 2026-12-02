@@ -176,10 +176,24 @@ state.
 
 `dtls::UdpServer` serves multiple peers on one unconnected Tokio UDP
 socket. Call `next_event` to receive `Connected`, `Received`, `Closed`,
-and `Failed` events. `send_to` and `close` address a peer by its socket
+`Failed` and other events. `send_to` and `close` address a peer by its socket
 address. The server requires a cookie sealer. It bounds pending handshakes,
 established peers, and queued datagrams. Poll an operation to drive both
 socket I/O and retransmission timers.
+
+Encrypted Client Hello (RFC 9849, shared mode) works with a server
+configuration that sets `ech` and a client configuration that sets
+`ech_mode`. An accepted offer is the one exception to stateless cookie
+admission: the connection that answered the first ClientHello holds the HPKE
+context of the second, so the event server keeps it before the address is
+verified. These unverified ECH retries have their own small bound
+(`set_max_ech_retries`, 16 by default, counted by `ech_retries`; a new one
+evicts the oldest) and expire after 10 seconds or the handshake timeout, if
+shorter. They never count against or evict pending handshakes. The second
+ClientHello verifies the address and makes the retry a pending handshake.
+Rejected and GREASE offers keep no state. `connection(peer).ech_status()`, the
+client's `connection().ech_status()` and `UdpSession::ech_status` report the
+outcome.
 
 For individually owned peers, `dtls::UdpListener::new` returns a listener
 and a `SessionDriver`. Run the driver in a task owned by the application.
@@ -202,6 +216,54 @@ before validation. An event server keeps its original peer handle and reports
 a validated address change through `ServerEvent::PeerAddressChanged`. An
 existing `UdpSession` stays usable and exposes its latest validated address
 through `peer_addr` and `peer_addr_changed`.
+
+DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
+client that offers it (`ClientConfig::enable_post_handshake_auth` and client
+credentials) and a server with a client certificate verifier; with
+`request_client_auth_after_handshake` the server leaves client
+authentication out of the handshake for such clients. The event server's
+`request_client_auth(peer)` sends a CertificateRequest to an established peer
+and `ServerEvent::ClientAuthCompleted` reports the outcome (`Authenticated`,
+after which `connection(peer)` returns the client's certificate, or
+`Declined`) once per request; a certificate the verifier refuses ends the
+association with `Failed`. An unknown or not yet established peer returns
+`NotConnected`, and a request the connection refuses (no offer from the
+client, or one still unanswered) returns `InvalidData`. A `UdpSession` sends
+its request through the command queue with `request_client_auth`, then
+`client_auth_completed` waits for the outcome and `client_auth_status`
+returns the latest one; a refused certificate ends the session with an error.
+The client answers by itself while a receive runs, so keep one running while
+the server may ask. A verifier that needs a live OCSP lookup fails the peer.
+
+DTLS connections share a per-connection budget for handshake bytes retained
+for retransmission. The default is 1 MiB;
+`Settings::with_max_retained_handshake_bytes` accepts 128 KiB through 4 MiB.
+At most 64 handshake messages are retained regardless of the byte budget.
+Exceeding either limit fails the association with `internal_error`. This is
+separate from `CommonState::set_buffer_limit`, which governs TLS send buffers.
+
+DTLS 1.3 0-RTT (RFC 9147 §5.6) works with tickets. A client whose
+configuration sets `enable_early_data` and that resumes with a ticket allowing
+it calls `send_early_data` after `new` (or another constructor that does no
+I/O) and before `complete_handshake`; each call is one datagram, sent after
+the ClientHello. `is_early_data_accepted` tells after the handshake whether
+the server took it; nothing is sent again by itself, so send with `send` what
+was rejected and still matters. The servers require cookies, and a
+HelloRetryRequest rejects early data, so they accept it only with
+`Settings::with_early_data_without_cookie` (settings-based constructors), a
+nonzero `max_early_data_size` and single-use tickets (no `ticketer`): a
+ClientHello whose ticket was issued to the same address then skips the cookie
+exchange. Its connection counts as a pending handshake, and until the
+client's handshake keys validate the address it sends at most three times
+what it received (RFC 9147 §5.1) and does not migrate. The event server
+reports the early data as `ServerEvent::EarlyData` as it arrives, before
+`Connected` and apart from `Received`; `connection(peer)` shows the pending
+handshake, and `Failed` reports one that ends before `Connected`. A
+`UdpSession` hands it over after the handshake, through `recv_early_data`
+(and `is_early_data_accepted`), never through `recv`; the driver keeps it
+under a session slot, within `receive_queue` datagrams. Early data can be
+replayed by an attacker: act on it only for requests that are safe to repeat.
+Without the setting nothing changes: every 0-RTT offer is rejected.
 
 ## Choosing the configuration per ClientHello
 

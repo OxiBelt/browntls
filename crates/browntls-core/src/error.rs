@@ -47,6 +47,12 @@ pub enum Error {
     /// A record could not be encrypted (e.g. encryption not yet set up).
     EncryptError,
 
+    /// The configured DTLS retained-handshake byte limit is outside its range.
+    BadDtlsHandshakeOutputLimit,
+
+    /// A DTLS connection reached its retained-handshake output budget.
+    DtlsHandshakeOutputLimitExceeded,
+
     /// The peer does not support a feature we require.
     PeerIncompatible(PeerIncompatible),
 
@@ -420,6 +426,8 @@ pub enum PeerMisbehaved {
     CertWithExternPskChangedOnRetry,
     /// An RFC 9973 ClientHello offered a recognizable resumption ticket.
     ResumptionPskOfferedWithCertWithExternPsk,
+    /// An RFC 9973 offer exceeded the server's distinct-identity work limit.
+    TooManyCertWithExternPskIdentities,
     /// A DTLS 1.3 ClientHello whose `legacy_cookie` is not empty (RFC 9147
     /// §5.3).
     IllegalDtlsLegacyCookie,
@@ -770,6 +778,12 @@ impl fmt::Display for Error {
             Self::UnsupportedNameType => f.write_str("presented server name type wasn't supported"),
             Self::DecryptError => f.write_str("cannot decrypt peer's message"),
             Self::EncryptError => f.write_str("cannot encrypt message"),
+            Self::BadDtlsHandshakeOutputLimit => {
+                f.write_str("the DTLS retained-handshake byte limit is outside 128 KiB..=4 MiB")
+            }
+            Self::DtlsHandshakeOutputLimitExceeded => {
+                f.write_str("DTLS retained-handshake output limit exceeded")
+            }
             Self::PeerSentOversizedRecord => f.write_str("peer sent excess record size"),
             Self::HandshakeNotComplete => f.write_str("handshake not complete"),
             Self::NoApplicationProtocol => f.write_str("peer doesn't support any known protocol"),

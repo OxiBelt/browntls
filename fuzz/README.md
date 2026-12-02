@@ -17,7 +17,10 @@ offer `fuzzing`. It enables both the
 `native` and the `rustcrypto` providers, so the library has no implicit default
 provider; harnesses call `browntls_fuzz::init()` to install the native one.
 The crypto targets also depend on the RustCrypto crates that `browntls-crypto`
-uses as test oracles. No private key, corpus or crash artifact is committed.
+uses as test oracles. No private key, corpus or crash artifact is committed;
+the ML-DSA seeds read the published RFC 9881 Appendix C examples from the
+crates' test data (`crates/browntls-crypto/tests/data/rfc9881/`,
+`crates/browntls-pki/tests/data/rfc9881/`).
 
 ## Targets
 
@@ -52,24 +55,25 @@ and re-encoding stability.
 | `crypto_ecc` | crypto-asymmetric | X25519 (also with load-aware routing between its backends), X448, Ed25519, Ed448, P-256, P-384 and P-521 ECDH and ECDSA (public keys, agreement, signing and verification also with load-aware routing between their backends) and their field, scalar and point arithmetic (against num-bigint and the RustCrypto scalars, points and SEC 1 decoders, on both backends); key and signature decoding, agreement and verdicts against the oracles and between backends |
 | `crypto_rsa` | crypto-asymmetric | RSA public and private keys (DER, components), PKCS#1 v1.5 and PSS signing and verification on every backend (signing also with load-aware routing between them, for the 2048- and 3072-bit keys of the harness), against a num-bigint reference |
 | `crypto_kem` | crypto-asymmetric | ML-KEM-512/768/1024 key generation, encapsulation, decapsulation (implicit rejection) and key parsing against the `ml-kem` oracle, on every backend and with load-aware routing between them; FFDHE peer validation and agreement against num-bigint |
-| `crypto_hpke` | crypto-asymmetric | HPKE identifiers, keys and sessions (seal, open, export, sequence numbers) byte for byte against the `hpke` oracle; the TLS-side HPKE provider |
+| `crypto_mldsa` | crypto-asymmetric | ML-DSA-44/65/87 (FIPS 204) against the `ml-dsa` oracle: key generation, deterministic and hedged signing (byte for byte, with fuzzed seed, message, context and `rnd`), verification verdicts on fuzzed and mutated keys and signatures, expanded private keys (a flip outside `K` is refused); the RFC 9881 decoders: PKCS #8 and SPKI on fuzzed and mutated DER and the Appendix C keys (one parameter set at most, documented error kinds, re-encoding to the input or to the harness's own DER, the C.4 keys refused) and on `OneAsymmetricKey` values built from fuzzed choices against a model of the rules |
+| `crypto_hpke` | crypto-asymmetric | HPKE identifiers, keys and sessions in all four modes (seal, open, export, sequence numbers, PSK refusals, recipients with another mode, PSK or sender key, low-order sender keys) byte for byte against the `hpke` oracle (X448 sessions, which the oracle lacks, and foreign-KEM sender keys for consistency within the library only), with the KEM shared secret that `browntls-crypto`'s `key-log` feature hands out against the oracle's `Decap` (not for X448); the TLS-side HPKE provider, in base mode and through `HpkeModes` in every mode on every suite of `ALL_SUPPORTED_SUITES_WITH_MODES` (export-only included), with `HpkePsk` and the contexts' `export` against the crate |
 | `crypto_util` | crypto-util | The DER reader and writer against a reference TLV parser, constant-time helpers, zeroization, random sources, CPU feature detection, acceleration policies, the load-aware routing controls (`accel::load`: configurations, stream status, fixed shares) and kernel TLS in the routing order (`accel::load::kernel`: activation, placement of connections, reported writes, fixed shares) |
-| `pki_api` | pki | Server names and IP addresses against `std::net`, times, algorithm identifiers, RSASSA-PSS parameters, DER containers, PEM, certificates and path validation against a model, signatures and CRLs with real providers, certificate extensions, alternative names and X.501 names against an independent DER reading and a model of the `Name` parsing rules, `SignedData` against the algorithm model, path validation and `RawPublicKeyEntity` |
+| `pki_api` | pki | Server names and IP addresses against `std::net`, times, algorithm identifiers, RSASSA-PSS parameters, DER containers, PEM, certificates and path validation against a model, signatures and CRLs with real providers, the RFC 9881 ML-DSA certificates and signatures with the native default and opt-in tables, certificate extensions, alternative names and X.501 names against an independent DER reading and a model of the `Name` parsing rules, `SignedData` against the algorithm model, path validation and `RawPublicKeyEntity` |
 | `pki_revocation` | pki | Signed OCSP and SCT evidence, Clubcard snapshots and ordered deltas, revocation pause and resume over buffered TLS and QUIC, in-memory Tokio connections over both TLS drivers with live lookup, response caching, and staple refresh, RFC 9162 transparency lists, items, SCT v2 and tree head verification, and Merkle proofs, and the RFC 9162 `transparency_info` extension and CT 2.0 client policy over buffered and unbuffered TLS 1.2 and 1.3 handshakes |
-| `tls_config` | tls-config | Client and server configuration builders, providers and cipher suites, signers, verifiers and root stores, ticketers, certificate compression, key logs, session caches and certificate resolvers, `trusted_ca_keys` identifiers from fuzzed certificates and its resolver over TLS 1.2 and 1.3 handshakes |
+| `tls_config` | tls-config | Client and server configuration builders, providers and cipher suites, signers (the opt-in ML-DSA key loaders of both providers and the PKCS #1-only RSA key of RFC 9963 included), the handshake signature verification functions, verifiers and root stores, ticketers, certificate compression, key logs, session caches and certificate resolvers, `trusted_ca_keys` identifiers from fuzzed certificates and its resolver over TLS 1.2 and 1.3 handshakes, and RSA client authentication against a server with or without the RFC 9963 opt-in (fuzz-chosen keys, claimed schemes, signature forms and versions, against a model of RFC 9963 §3) |
 | `tls_conn` | tls-connection | An in-process client and server driven by API calls: transfers with damaged bytes, reader and writer, early data, close_notify, key updates, exporters, `complete_io`, `Stream`, `Acceptor`, accessors, secret extraction |
 | `tls_tokio` | tls-connection | `browntls-tokio`: connector entry points, acceptor, lazy acceptor (including refusals and `take_io`), fallible futures, client and server streams and their accessors, split halves and their reunion, 0-RTT on resumed connections (read by the server after the handshake, or before its end from a stream returned early, with 0.5-RTT answers), the kernel handoff of a stream (a ready stream has no blocker and its connection's handover succeeds; the plaintext set aside continues what was read, with a server's unread 0-RTT data counted in front; a server's stream returned early has its handshake completed first; refused, abandoned and turned-back streams carry on), over an in-memory transport with fuzzed chunk sizes, `Pending` patterns, damaged, inserted and ended bytes |
 | `tls_tokio_unbuffered` | tls-connection | `browntls_tokio::unbuffered`: connector entry points, acceptor, lazy acceptor (`into_stream`, `into_parts` and `from_parts`, refusals, `take_io`), fallible futures, client and server streams against each other and against the buffered streams of the crate root, plain and vectored writes, `poll_read` and `poll_fill_buf`, key updates, post-handshake authentication, 0-RTT data a server accepts, `into_parts` with the connection driven by hand afterwards, over an in-memory transport with fuzzed chunk sizes, `Pending` patterns, capacity, damaged, inserted and ended bytes and failing reads and writes; optionally with identity record protection, so that forged records (KeyUpdate requests, alerts, data) are accepted. On an undisturbed connection nothing may fail or stall and everything written must arrive; a failure must stay one; what a stream buffers must stay bounded |
 | `tls_unbuffered` | tls-connection | The unbuffered API of both sides with fuzzed buffer sizes, damaged delivery, early data, key updates and exporters |
 | `tls_kernel` | tls-connection | Kernel TLS offload (`browntls_core::kernel`): handover blockers against the handover's result (buffered and unbuffered API, both sides, both providers, suites with and without a kernel form), `bytes_to_record_boundary` against the record headers, then a `KernelConnection` driven through a stand-in for Linux kernel TLS that protects records with the extracted secrets: data, KeyUpdate, close_notify and post-handshake authentication from the peer, `records_sent` around the confidentiality limit, fuzzed `handle_record` input; output order (RxKeys, owed KeyUpdate then TxKeys), nothing but alerts after a failure, no key in `Debug` |
-| `tls_ech` | tls-extensions | ECH configuration lists, server keys, SVCB records, RFC 9934 PEM and PKCS #8, and handshakes (accepted, rejected with retry configurations, GREASE) in shared and split mode (client-facing server fed in fuzz-chosen pieces, back-end server, trial decryption with random identifiers) |
+| `tls_ech` | tls-extensions | ECH configuration lists, server keys, SVCB records, RFC 9934 PEM and PKCS #8, and handshakes (accepted, rejected with retry configurations, GREASE) in shared and split mode (client-facing server fed in fuzz-chosen pieces, back-end server, trial decryption with random identifiers); every party has a key log that must never be called, the fuzz build being one without `key-log`; caller-fed HTTPS and SVCB resolution with fuzz-chosen DNS ECH policies, client ECH modes and up to 65 records |
 | `tls_psk` | tls-extensions | External PSKs, the RFC 9258 importer and RFC 9973, with handshakes using matching and differing PSKs |
 | `tls_binding` | tls-extensions | RFC 8844 external identity and session binding: decoding and building the hash and session identifier against a model of their lengths, assertion hashes on both providers against an independent SHA-256, and handshakes (TLS 1.2 and 1.3) with fuzzed bindings, whose outcome and reported peer values must match a model of what each side sends and accepts |
 | `tls_quic` | tls-extensions | QUIC-TLS (RFC 9001): Initial keys, packet and header protection, key updates, Retry tags and CRYPTO_ERROR codes against their properties; in-process QUIC handshakes on both providers with fuzzed suites, groups, ALPN, transport parameters, resumption, 0-RTT, split and damaged CRYPTO data, and post-handshake bytes |
 | `tls_dtls` | tls-extensions | DTLS 1.3 (RFC 9147): in-process handshakes on both providers with fuzz-chosen versions, suites (CCM_8 refused), key types, groups and datagram sizes, the cookie exchange on or off, the stateless `Acceptor` (also with a cookie from another address), a deferred revocation check and resumption, over a network that drops, duplicates, reorders, damages and forges datagrams with a fuzz-driven clock; then data both ways, key updates, close_notify, exporters, MTU changes, and datagrams shaped like DTLS records (plaintext and unified headers, ACKs, handshake fragments) and replays fed to established connections, and to fresh clients, servers and the `Acceptor`. An undamaged handshake must complete with matching exporters and DTLS 1.3, data must arrive exactly once, datagrams must fit the MTU, and nothing forged or replayed may fail an established connection |
-| `tls_dtls_udp` | tls-extensions | The blocking DTLS 1.3 API, `dtls::UdpClient` and `dtls::UdpServer`, over loopback sockets: a server run with short read timeouts in the harness's thread, clients connected with `connect` (the server then on a scoped thread) or with `from_connection` and handshake rounds (also with small MTUs), then data both ways (short buffers, oversized data), close_notify from either side, key updates through `connection_mut`, `remove`, the handshake limit and timeout, read timeouts down to zero, `into_parts` and `from_connection`, a verifier asking for live OCSP, and datagrams shaped like DTLS records sent to the server from other sockets and from clients' sockets, and to clients from the server's socket. The server must report events only for connected clients and never `Failed`, data must arrive intact and once, `handshakes()` must keep to the limit, blocking calls must keep to their read timeout (also under a flood of junk), and junk must never fail a connection |
-| `tls_dtls_tokio` | tls-extensions | The real `browntls_tokio::dtls::{UdpClient, UdpServer, UdpListener, SessionLimits, SessionDriver, UdpSession}` public APIs over ephemeral loopback sockets on a bounded current-thread runtime: constructors, authenticated cookie handshakes, separate and empty datagrams, short-buffer retention, oversized rejection, operation deadlines, cancellation and resumption, traffic key updates, close from either side, removal, limits, session isolation, driver lifecycle and accessors; deterministic seed replay checks meaningful paths |
-| `tls_auth` | tls-extensions | Delegated credentials (decoding, issuing, validity windows, `validate` against an independent validation, handshakes with a server's credential, and client authentication with a client's credential in or after the handshake, against a buffered or unbuffered server that asks for one or not, with fuzz-chosen schemes, sides and clocks, and resumption) and exported authenticators between connected peers, and client certificate URLs (RFC 6066 §5): PkiPath decoding and encoding, URL entries and lists against a model, TLS 1.2 handshakes whose server pauses for the chain (buffered, unbuffered and the six Tokio acceptors with a fetcher) with fuzz-chosen policies, URLs and answers; a query surfaces exactly when the policy allows every URL, a paused server reads nothing and refuses a wrong id |
+| `tls_dtls_udp` | tls-extensions | The blocking DTLS 1.3 API, `dtls::UdpClient` and `dtls::UdpServer`, over loopback sockets: a server run with short read timeouts in the harness's thread, clients connected with `connect` (the server then on a scoped thread) or with `from_connection` and handshake rounds (also with small MTUs), then data both ways (short buffers, oversized data), close_notify from either side, key updates through `connection_mut`, `remove`, the handshake limit and timeout, read timeouts down to zero, `into_parts` and `from_connection`, a verifier asking for live OCSP, post-handshake client authentication (`request_client_auth`, `ClientAuthCompleted`), Encrypted Client Hello retries (`set_max_ech_retries`, `ech_retries`), 0-RTT (`send_early_data`, `EarlyData`, the cookie exchange skipped for an address-bound ticket within its amplification limit, replays), and datagrams shaped like DTLS records sent to the server from other sockets and from clients' sockets, and to clients from the server's socket. The server must report events only for connected clients (or, as `EarlyData` and then `Failed` for an abandoned handshake, ones whose early data it accepted) and never `Failed` otherwise, data must arrive intact and once, `handshakes()` and `ech_retries()` must keep to their limits, blocking calls must keep to their read timeout (also under a flood of junk), and junk must never fail a connection |
+| `tls_dtls_tokio` | tls-extensions | The real `browntls_tokio::dtls::{UdpClient, UdpServer, UdpListener, SessionLimits, SessionDriver, UdpSession}` public APIs over ephemeral loopback sockets on a bounded current-thread runtime: constructors, authenticated cookie handshakes, separate and empty datagrams, short-buffer retention, oversized rejection, operation deadlines, cancellation and resumption, traffic key updates, close from either side, removal, limits, session isolation, driver lifecycle, accessors, post-handshake client authentication through the event server and a session, Encrypted Client Hello retries next to pending handshakes with `UdpSession::ech_status`, and 0-RTT through the event server (`EarlyData`) and sessions (`recv_early_data`); deterministic seed replay checks meaningful paths |
+| `tls_auth` | tls-extensions | Delegated credentials (decoding, issuing, validity windows, `validate` against an independent validation, handshakes with a server's credential, and client authentication with a client's credential in or after the handshake, against a buffered or unbuffered server that asks for one or not, with fuzz-chosen schemes, sides and clocks, and resumption) and exported authenticators between connected peers, and client certificate URLs (RFC 6066 §5): PkiPath decoding and encoding, URL entries and lists against a model, TLS 1.2 handshakes whose server pauses for the chain (buffered, unbuffered and the six Tokio acceptors with a fetcher) with fuzz-chosen policies, URLs and answers; a query surfaces exactly when the policy allows every URL, a paused server reads nothing and refuses a wrong id; TLS 1.3 client authentication with ML-DSA (`draft-ietf-tls-mldsa-06`) and RFC 9963 legacy RSA identities, in or after the handshake, with or without either provider's opt-in, against a model of the scheme used and the decline |
 | `tls_codec` | tls-codec | The doc-hidden codec re-exports, record payload types, distinguished names and stored session values |
 
 The `tls_dtls` CID API programs select DTLS 1.2 or 1.3, either provider,
@@ -79,15 +83,109 @@ DTLS 1.3 also requests and issues IDs and checks immediate rotation. DTLS 1.2
 checks the negotiated AEAD capability and exercises CID record protection via
 the connection. The blocking server constructor is exercised when a loopback
 socket can be bound. These programs use a fixed address and do not model path
-migration or return routability checks.
+migration or return routability checks. They select a valid 128 KiB, 1 MiB or
+4 MiB retained-handshake output budget for both peers.
+
+The `tls_dtls` post-handshake authentication programs (RFC 9147 §5.8.4) pick
+either provider, the cookie exchange, no cookie exchange or the `Acceptor`, and
+whether the client offers `post_handshake_auth`. They then interleave
+requests, fuzz-driven network runs, client data, key updates on either side and
+a closing client. A request must succeed exactly when it was offered and none
+is unanswered; a run that loses at most three datagrams must complete every
+request with the client's certificate, one answer per request and no timer
+left, and data sent meanwhile must arrive.
+
+The `tls_dtls` Encrypted Client Hello programs (RFC 9849 over DTLS 1.3) pick
+the cookie exchange, no cookie exchange or the `Acceptor`, and an accepted,
+rejected (stale keys) or GREASE offer, then run the handshake over the
+fuzz-driven network. The `Acceptor` must keep the connection of an accepted
+offer and nothing for the others. An undamaged handshake must complete with
+the inner hello for an accepted offer and complete for a GREASE one, then
+carry data both ways; a rejection must fail the client with the server's
+retry configurations.
+
+The `tls_dtls` 0-RTT programs (RFC 9147 §5.6, §6.1) pick either provider,
+single-use or stateless tickets, and a server without the cookie exchange,
+with it (with or without `Settings::with_early_data_without_cookie`, from
+the ticket's address or another one) or an `Acceptor` with that setting.
+After a first handshake leaves tickets, the resuming ClientHello and up to
+three early data datagrams may first be replayed to another connection, then
+go over the fuzz-driven network. An undamaged handshake must complete and
+accept early data exactly when a single-use ticket is used once without the
+cookie exchange, or with it skipped for the ticket's address. Early data must
+arrive at most once over the replay and the real connection together, as sent,
+only through `Received::early_data` (or `take_acceptor_early_data`), and the
+server must never send more than three times what it received before the
+client's address is validated (RFC 9147 §5.1); seeds that lose the server's
+flight for a while drive its retransmissions into that limit.
+
+`tls_dtls_udp` header bits 7 and 6 together select a post-handshake
+authentication program over loopback (bit 0: RustCrypto, bit 1: a client that
+does not offer, bits 2-3: one to three requests, bit 4: the first through
+`connection_mut`): `UdpServer::request_client_auth` on a thread while a
+blocking `UdpClient` reads. `tls_dtls_tokio` flag bit 7 selects the same for
+the Tokio event server and a `UdpSession` (flag bit 0: RustCrypto, bit 4: a
+client that does not offer, the constructor selector: one to three requests),
+with `client_auth_completed` also cancelled before any outcome. Both check
+that a request for an address that is not a connected client fails with
+`NotConnected`, that one succeeds exactly when the client offered and none is
+unanswered (a refused one leaving the association usable), and that each is
+reported once as `Authenticated`, with the client's certificate, and answered
+once. A session's outcome wait fails with `NotConnected` after its close.
+
+`tls_dtls_udp` header bits 7 and 5 (bit 6 clear) select an Encrypted Client
+Hello program (`src/tls_dtls_udp/ech.rs`), and `tls_dtls_tokio` flag bits 7
+and 5 the same for the Tokio event server (`src/tls_dtls_tokio/ech.rs`, with
+the constructor selector as the offer and a final `UdpListener` session that
+reports `ech_status`). Low-level clients on their own loopback sockets offer
+ECH with the server's keys, with stale keys, as GREASE or not at all
+(`setup::ech_configs`, native HPKE, either provider for the rest), next to a
+fuzz-chosen ECH retry limit, handshake limit, number of clients flooding
+first ClientHellos with accepted offers, an optional pending handshake
+without ECH, a retransmitted first ClientHello, an expiring retry and (Tokio)
+a lowered retry limit. Only an accepted offer may leave state after the first
+ClientHello, as an ECH retry and never as a handshake; `ech_retries()` must
+keep to its limit and never evict a pending handshake, which still
+completes; a retransmitted first ClientHello must get the same
+HelloRetryRequest; the second ClientHello must turn the retry into a
+handshake under the handshake limit, while an evicted retry's is ignored; the
+handshake must end with the expected ECH status on both sides (`RejectedEch`
+on the client for stale keys), and an unanswered retry must expire. Five seeds
+per target reach these paths; `tls_dtls_udp::tests::seeds_reach_every_operation`
+and `tls_dtls_tokio::tests::ech_seeds_reach_ech_retries` assert it.
+
+`tls_dtls_udp` header bits 7 and 4 (bits 6 and 5 clear) select a 0-RTT
+program (`src/tls_dtls_udp/early.rs`), and `tls_dtls_tokio` flag bits 7 and 6
+(bit 5 clear) the same for the Tokio event server and sessions
+(`src/tls_dtls_tokio/early.rs`, with the constructor selector as the mode).
+A first handshake leaves the client tickets bound to its address
+(`setup::early_configs`, an X25519 key share, either provider); then a
+resumption sends up to three early datagrams through
+`UdpClient::send_early_data`, or as low-level datagrams (also with the early
+data in the ClientHello's datagram, which the acceptor keeps), to a server with
+`Settings::with_early_data_without_cookie` from the ticket's address, without
+it, from another address, or with stateless tickets. Early data must be
+possible on the client exactly when its ticket allows it and accepted only in
+the first case; the event servers must report it then, once each, in order,
+as `EarlyData` before `Connected` and never as `Received`, with the pending
+connection available and counted as a handshake; a session must hand it over
+only through `recv_early_data`; what a rejected client sends again must arrive
+as 1-RTT data; the server must send at most three times what it received
+before the client's handshake flight; a replayed ClientHello with early data
+must be refused (blocking target), and a handshake that reported early data
+and is abandoned must end with `Failed`. Fourteen seeds (`tls_dtls_udp`) and
+thirteen (`tls_dtls_tokio`) reach these paths;
+`tls_dtls_udp::tests::seeds_reach_every_operation` and
+`tls_dtls_tokio::tests::early_seeds_reach_early_data` assert it.
 
 The protocol targets generate certificates and keys once per process and
 handshake randomness comes from the operating system, as in the connection
 targets below.
 
 `browntls-pki` has no cryptography of its own, so `pki_cert` and `pki_crl`
-supply stand-in signature algorithms that accept everything, reject
-everything, or decide from a signature byte. Path building therefore runs to
+supply stand-in signature algorithms (ECDSA, RSA, RSASSA-PSS, Ed25519 and
+the three ML-DSA identifiers) that accept everything, reject everything, or
+decide from a signature byte. Path building therefore runs to
 its full depth on forged chains, which real providers would stop at the first
 signature.
 
@@ -131,11 +229,15 @@ these cooperative Tokio timers cannot preempt a synchronous poll that hangs.
 The positive API timeout checks elapsed time and the outer bound detects
 stalls. No paused-time auto-advance races real socket readiness.
 
-Four fixed seeds cover every selector and all 25 public functions in
-`crates/browntls-tokio/src/dtls/{client,server}.rs` by intended call paths.
+Four fixed seeds cover every selector and the public functions in
+`crates/browntls-tokio/src/dtls/{client,server}.rs` by intended call paths,
+except `UdpServer::request_client_auth`, which four post-handshake
+authentication seeds reach.
 `tls_dtls_tokio::tests::seeds_reach_public_api_sequences` asserts the
 constructor, authenticated handshake, data, cancellation, deadline and close
-milestones without depending on mutations. The shared seed smoke test also
+milestones without depending on mutations;
+`tls_dtls_tokio::tests::pha_seeds_reach_client_authentication` asserts the
+authentication milestones. The shared seed smoke test also
 runs their truncations and mutations. Actual public-function coverage is
 established by the LLVM coverage command below, after execution.
 

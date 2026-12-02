@@ -32,6 +32,50 @@ The items are the ones those crates define, not copies:
 library written against `browntls-core` or `browntls-tokio` works with an
 application that depends on `browntls`.
 
+## TLS 1.3 only
+
+RFC 9852 requires a new protocol that uses TLS to make TLS 1.3 its default.
+The default version list of browntls prefers TLS 1.3 and also enables
+TLS 1.2, for the deployed protocols that still meet peers without TLS 1.3.
+An application of a new protocol lists the version itself:
+
+```rust,no_run
+use browntls::pki_types::{CertificateDer, PrivateKeyDer};
+use browntls::{ClientConfig, RootCertStore, ServerConfig, version};
+
+# fn configure(
+#     roots: RootCertStore,
+#     chain: Vec<CertificateDer<'static>>,
+#     key: PrivateKeyDer<'static>,
+# ) -> Result<(ClientConfig, ServerConfig), browntls::Error> {
+let client = ClientConfig::builder_with_protocol_versions(&[&version::TLS13])
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+let server = ServerConfig::builder_with_protocol_versions(&[&version::TLS13])
+    .with_no_client_auth()
+    .with_single_cert(chain, key)?;
+# Ok((client, server))
+# }
+```
+
+`ClientConfig::builder_tls13_only()`, `ServerConfig::builder_tls13_only()`
+and `with_tls13_only()` after `builder_with_provider(..)` are the same list
+under a name, and `config.supports_version(ProtocolVersion::TLSv1_2)` tells
+whether a configuration built elsewhere still enables TLS 1.2.
+
+A handshake with a peer that has TLS 1.2 alone then fails, and nothing
+falls back: a browntls server answers with a `protocol_version` alert, and
+a client reports the alert of the server that refused it. After a
+handshake, `protocol_version()` on the connection is
+`Some(ProtocolVersion::TLSv1_3)`. The list is the policy: turning the
+`tls12` feature off is not, because another dependency can turn it on
+again through Cargo feature unification. The same configurations serve the
+Tokio streams and the handshake before a kTLS handoff. See
+[Protocol version policy][version-policy] for what a TLS 1.3-only hello
+holds, the errors of each refusal, and what stays the same for TLS 1.2.
+
+[version-policy]: ../../docs/Architecture.md#protocol-version-policy-rfc-9852-rfc-9851
+
 ## Key logging
 
 Configurations discard key-log events by default. For test traffic, enable
@@ -59,6 +103,127 @@ config.key_log = Arc::new(KeyLogFile::try_from_path("private/session.keys")?);
 The same configuration applies to core and Tokio TLS, QUIC-TLS, DTLS, and
 the userspace handshake before kTLS handoff. Treat the diagnostic file as
 secret material. Access can compromise both old and active connections.
+
+A connection that uses Encrypted Client Hello also logs `ECH_SECRET` and
+`ECH_CONFIG` (RFC 9850 §2.3), which let a reader of a capture decrypt the
+inner ClientHello and so see the server name that ECH hides. A client logs
+them for an offer and a shared-mode server for an offer it accepts;
+`ECH_SECRET` comes only from the built-in HPKE suites. The client-facing
+server of split mode has no configuration to take a sink from: it logs only
+after `ech::split::ClientFacing::with_key_log`, and the back-end server
+never logs them. See
+[Architecture](../../docs/Architecture.md#ech-records-rfc-9850-23).
+
+## HTTPS and SVCB service binding
+
+browntls does no DNS lookups. An application that already resolves HTTPS
+or SVCB records (RFC 9460) under its own DNS policy hands each complete,
+validated RRset to a `svcb::Resolution`, which answers with the next
+AliasMode question or a plan of prepared connection attempts. Every
+attempt authenticates the original origin, whatever name the DNS points
+at:
+
+```rust,no_run
+use std::sync::Arc;
+
+use browntls::ClientConfig;
+use browntls::pki_types::DnsName;
+use browntls::svcb::{DnsWireName, Lookup, Policy, Progress, Query, Resolution, Transport};
+
+# fn plan(
+#     config: Arc<ClientConfig>,
+#     resolve: impl Fn(&[u8]) -> Vec<Vec<u8>>,
+# ) -> Result<(), Box<dyn std::error::Error>> {
+// A real policy refuses names, ports and transports the application must
+// not reach.
+let allow = |_name: DnsWireName<'_>, _port: u16, _transport: Transport| true;
+let mut policy = Policy::new(&allow);
+// RFC 9460 §3: HTTPS clients fall back to the origin when discovery
+// fails. `Policy::new` alone fails closed.
+policy.allow_fallback = true;
+let origin = DnsName::try_from("example.com".to_owned())?;
+let mut resolution = Resolution::https(config, origin, 443, None, policy)?;
+let plan = loop {
+    let question = resolution.query().expect("a question is outstanding");
+    let (name, record_type) = (question.name.as_wire().to_vec(), question.record_type);
+    // Resolve and validate under the application's DNS policy.
+    let rdata = resolve(&name);
+    let records: Vec<&[u8]> = rdata.iter().map(Vec::as_slice).collect();
+    let name = DnsWireName::from_wire(&name)?;
+    let query = Query { name, record_type };
+    // `owner` is the RRset's canonical owner after CNAME traversal (the
+    // question's name here); answer `Lookup::NoData` or a failure variant
+    // when there is no RRset.
+    let answer = Lookup::Answer { owner: name, records: &records };
+    match resolution.advance(query, answer)? {
+        Progress::LookupAlias => continue,
+        Progress::Complete(plan) => break plan,
+    }
+};
+// Stop at the first connection that completes. Move on only after a
+// connectivity failure, never after a TLS authentication or ECH error.
+let attempts = plan.alternatives.iter().chain(&plan.alias_addresses);
+for attempt in attempts.chain(&plan.authority) {
+    // This client speaks TCP only; QUIC and DTLS attempts have
+    // `quic_connection` and `dtls_connection`.
+    if attempt.endpoint().transport == Transport::Tls {
+        // Resolve `attempt.endpoint().name()`, check the address, dial
+        // `attempt.endpoint().port` and drive this connection.
+        let _connection = attempt.client_connection()?;
+    }
+}
+# Ok(())
+# }
+```
+
+Discovered attempts never resume a session or send 0-RTT. The attempt
+carries the resolution's configuration, and a Tokio connector's
+`connect_prepared` uses it instead of the connector's own. ECH
+configurations from DNS are used only with `Policy::ech`. See
+[Architecture](../../docs/Architecture.md#encrypted-client-hello-rfc-9849)
+for fallback, ECH and the keys a generic SVCB scheme can use.
+
+## Experimental and opt-in signatures
+
+Two signature families are off unless a provider opts in, field by field:
+
+- ML-DSA in TLS 1.3 follows `draft-ietf-tls-mldsa-06`, an Internet-Draft:
+  experimental, and its wire format can change. Set
+  `signature_verification_algorithms` to
+  `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` to verify ML-DSA peers,
+  and `key_provider` to `native::KEY_PROVIDER_WITH_ML_DSA` to load an
+  ML-DSA key (the `rustcrypto` provider has the same items).
+- The RFC 9963 legacy RSA PKCS #1 schemes are for a TLS 1.3 client's
+  `CertificateVerify` only, for keys that cannot make RSA-PSS signatures.
+  A server that accepts them sets
+  `native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`. A client signs with
+  such a key through `native::sign::any_rsa_pkcs1_legacy_type` or its own
+  `SigningKey`, and needs no table.
+
+```rust
+# #[cfg(feature = "native")] {
+use std::sync::Arc;
+
+use browntls::crypto::native;
+
+let mut provider = native::default_provider();
+// Verify ML-DSA peers and offer the schemes in `signature_algorithms`.
+provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+// Load ML-DSA private keys, as well as the usual ones.
+provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
+let provider = Arc::new(provider);
+# let _ = provider;
+# }
+```
+
+Pass the provider to `ClientConfig::builder_with_provider` or
+`ServerConfig::builder_with_provider`. Neither family reaches TLS 1.2,
+DTLS 1.2, delegated credentials or exported authenticators. See
+[ML-DSA authentication][mldsa-tls] and
+[legacy RSA client authentication][legacy-rsa] in Architecture.
+
+[mldsa-tls]: ../../docs/Architecture.md#ml-dsa-tls-13-authentication-opt-in-experimental
+[legacy-rsa]: ../../docs/Architecture.md#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in
 
 ## Tokio
 
@@ -160,7 +325,7 @@ this one that have it. The default set is `browntls-core`'s plus `coop`.
 | `rustcrypto` | no | A provider backed by the RustCrypto crates. Together with `native` there is no implicit process default: install or pass a provider |
 | `tls12` | yes | TLS 1.2 |
 | `logging` | yes | Debug logging through the `log` crate |
-| `key-log` | no | Opt-in RFC 9850 traffic-secret callbacks and supported file sink |
+| `key-log` | no | Opt-in RFC 9850 traffic-secret and ECH callbacks and supported file sink |
 | `prefer-post-quantum` | yes | X25519MLKEM768 first in the default key exchange groups |
 | `zlib`, `brotli`, `zstd` | no | Built-in certificate compression (RFC 8879); `brotli` enables `std` |
 | `tokio` | no | `browntls::tokio`; enables `std` |

@@ -1,4 +1,4 @@
-//! Hybrid Public Key Encryption (RFC 9180), base mode.
+//! Hybrid Public Key Encryption (RFC 9180) in all four modes.
 //!
 //! A [`Suite`] names a KEM, a KDF and an AEAD by their IANA identifiers.
 //! [`Suite::setup_sender`] encapsulates to a recipient public key and returns
@@ -16,23 +16,53 @@
 //! | KDF | HKDF-SHA256, HKDF-SHA384, HKDF-SHA512 |
 //! | AEAD | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, export-only |
 //!
-//! Only `mode_base` (RFC 9180 §5.1.1) is implemented. The PSK and
-//! authenticated modes are not: Encrypted Client Hello (RFC 9849), the user
-//! of this module in browntls, needs base mode only.
+//! The modes ([`Mode`]):
+//!
+//! | Mode | Sender setup | Recipient setup |
+//! |---|---|---|
+//! | `mode_base` (§5.1.1) | [`Suite::setup_sender`] | [`Suite::setup_recipient`] |
+//! | `mode_psk` (§5.1.2) | [`Suite::setup_sender_psk`] | [`Suite::setup_recipient_psk`] |
+//! | `mode_auth` (§5.1.3) | [`Suite::setup_sender_auth`] | [`Suite::setup_recipient_auth`] |
+//! | `mode_auth_psk` (§5.1.4) | [`Suite::setup_sender_auth_psk`] | [`Suite::setup_recipient_auth_psk`] |
+//!
+//! The PSK modes mix a pre-shared key ([`Psk`]) into the key schedule, so
+//! the recipient learns that the sender held it. The authenticated modes
+//! replace `Encap` and `Decap` with the DHKEM's `AuthEncap` and `AuthDecap`
+//! (§4.1), so the recipient learns that the sender held the private key of
+//! a given public key; every supported KEM provides them. That assurance
+//! does not survive the compromise of the recipient's private key
+//! (key-compromise impersonation, §9.1.1): whoever holds `skR` can create
+//! messages that seem to come from any sender. Verified erratum 7790 to
+//! §9.1.2 records the matching result: DHKEM's `AuthEncap`/`AuthDecap` meet
+//! Outsider-CCA, Insider-CCA and Outsider-Auth, not Insider-Auth. The
+//! successor of RFC 9180, `draft-ietf-hpke-hpke-06`, no longer specifies the
+//! authenticated modes; it reserves their identifiers and does not deprecate
+//! them.
+//!
+//! Encrypted Client Hello (RFC 9849), the user of this module inside
+//! browntls, uses base mode only; the other modes are for applications.
 //!
 //! The module is allocation-free: encapsulated keys, public keys and secrets
 //! live in fixed-size buffers, and the AEAD operates in place.
+//!
+//! The KEM shared secret stays inside a setup function. The one exception is
+//! the non-default `key-log` feature, a diagnostic that production builds
+//! must leave out: it adds `KemSharedSecret` and two setup functions that
+//! copy the secret into it, for the `ECH_SECRET` label of an SSLKEYLOGFILE
+//! (RFC 9850).
 
 mod ber;
 mod context;
 mod kem;
 mod labeled;
+mod modes;
 mod pkcs8;
 #[cfg(all(test, feature = "alloc"))]
 mod tests;
 
 pub use context::{RecipientContext, SenderContext};
 pub use kem::{EncapsulatedKey, PrivateKey, PublicKey};
+pub use modes::{MIN_PSK_LEN, Mode, Psk};
 pub use pkcs8::MAX_PKCS8_DER_LEN;
 
 use crate::Error;
@@ -335,34 +365,84 @@ impl Suite {
         rng: &dyn SecureRandom,
     ) -> Result<(EncapsulatedKey, SenderContext), Error> {
         let ephemeral = self.kem.generate_key_pair(rng)?;
-        self.setup_sender_with_ephemeral(pk_r, info, &ephemeral)
+        self.setup_sender_with_ephemeral(pk_r, info, &ephemeral, None, None, None)
     }
 
-    /// `SetupBaseS` with the ephemeral key derived from `ikm_e` through
-    /// `DeriveKeyPair` (as RFC 9180's test vectors do). Test-only: a reused
-    /// `ikm_e` would reuse the ephemeral key.
+    /// [`Suite::setup_sender`] that also copies the KEM shared secret into
+    /// `kem_secret`, for a caller that writes it to a key log (RFC 9850
+    /// `ECH_SECRET`).
+    ///
+    /// Call it only when a key log is authorised to receive the secret; use
+    /// [`Suite::setup_sender`] otherwise, which never lets it leave this
+    /// module. `kem_secret` is cleared first, so after an error it is empty.
+    ///
+    /// # Errors
+    ///
+    /// As [`Suite::setup_sender`].
+    #[cfg(feature = "key-log")]
+    pub fn setup_sender_with_kem_secret(
+        self,
+        pk_r: &PublicKey,
+        info: &[u8],
+        rng: &dyn SecureRandom,
+        kem_secret: &mut KemSharedSecret,
+    ) -> Result<(EncapsulatedKey, SenderContext), Error> {
+        kem_secret.0.clear();
+        let ephemeral = self.kem.generate_key_pair(rng)?;
+        let capture = Some(&mut kem_secret.0);
+        self.setup_sender_with_ephemeral(pk_r, info, &ephemeral, None, None, capture)
+    }
+
+    /// A sender setup in any mode with the ephemeral key derived from
+    /// `ikm_e` through `DeriveKeyPair` (as RFC 9180's test vectors do).
+    /// Test-only: a reused `ikm_e` would reuse the ephemeral key. The KEM
+    /// shared secret is copied into `kem_secret`, so that the vectors'
+    /// `shared_secret` checks what the logging entry points hand out.
     #[cfg(all(test, feature = "alloc"))]
     pub(crate) fn setup_sender_derandomized(
         self,
         pk_r: &PublicKey,
         info: &[u8],
         ikm_e: &[u8],
+        psk: Option<&Psk<'_>>,
+        sk_s: Option<&PrivateKey>,
+        kem_secret: &mut labeled::Secret,
     ) -> Result<(EncapsulatedKey, SenderContext), Error> {
         let ephemeral = self.kem.derive_key_pair(ikm_e)?;
-        self.setup_sender_with_ephemeral(pk_r, info, &ephemeral)
+        self.setup_sender_with_ephemeral(pk_r, info, &ephemeral, psk, sk_s, Some(kem_secret))
     }
 
+    /// The common part of every sender setup. The mode follows from the
+    /// inputs: `psk` for the PSK modes, the sender's key `sk_s` for the
+    /// authenticated ones (`AuthEncap` in place of `Encap`). `capture`, when
+    /// present, receives a copy of the KEM shared secret: the output of the
+    /// KEM's `Encap`, which is the key schedule's input and none of its
+    /// outputs. Only [`Suite::setup_sender_with_kem_secret`] passes one
+    /// outside tests, and always in base mode.
     fn setup_sender_with_ephemeral(
         self,
         pk_r: &PublicKey,
         info: &[u8],
         ephemeral: &PrivateKey,
+        psk: Option<&Psk<'_>>,
+        sk_s: Option<&PrivateKey>,
+        capture: Option<&mut labeled::Secret>,
     ) -> Result<(EncapsulatedKey, SenderContext), Error> {
-        if pk_r.kem() != self.kem || ephemeral.kem() != self.kem {
+        if pk_r.kem() != self.kem
+            || ephemeral.kem() != self.kem
+            || sk_s.is_some_and(|k| k.kem() != self.kem)
+        {
             return Err(Error::InvalidKey);
         }
-        let (enc, shared_secret) = kem::encap(ephemeral, pk_r)?;
-        let ctx = context::key_schedule(self, &shared_secret, info)?;
+        let mode = Mode::of(psk.is_some(), sk_s.is_some());
+        let (enc, shared_secret) = match sk_s {
+            None => kem::encap(ephemeral, pk_r)?,
+            Some(sk_s) => kem::auth_encap(ephemeral, pk_r, sk_s)?,
+        };
+        let ctx = context::key_schedule(self, mode, &shared_secret, info, psk)?;
+        if let Some(capture) = capture {
+            capture.copy_from(&shared_secret);
+        }
         Ok((enc, SenderContext(ctx)))
     }
 
@@ -380,11 +460,106 @@ impl Suite {
         sk_r: &PrivateKey,
         info: &[u8],
     ) -> Result<RecipientContext, Error> {
-        if sk_r.kem() != self.kem {
+        self.setup_recipient_capturing(enc, sk_r, info, None, None, None)
+    }
+
+    /// [`Suite::setup_recipient`] that also copies the KEM shared secret
+    /// into `kem_secret`, for a caller that writes it to a key log (RFC 9850
+    /// `ECH_SECRET`).
+    ///
+    /// Call it only when a key log is authorised to receive the secret; use
+    /// [`Suite::setup_recipient`] otherwise. `kem_secret` is cleared first,
+    /// so after an error it is empty. A successful return does not mean that
+    /// `enc` came from an honest sender: only a ciphertext that the context
+    /// opens shows that, so a caller logs the secret after a successful
+    /// `open` and clears or drops it otherwise.
+    ///
+    /// # Errors
+    ///
+    /// As [`Suite::setup_recipient`].
+    #[cfg(feature = "key-log")]
+    pub fn setup_recipient_with_kem_secret(
+        self,
+        enc: &[u8],
+        sk_r: &PrivateKey,
+        info: &[u8],
+        kem_secret: &mut KemSharedSecret,
+    ) -> Result<RecipientContext, Error> {
+        kem_secret.0.clear();
+        let capture = Some(&mut kem_secret.0);
+        self.setup_recipient_capturing(enc, sk_r, info, None, None, capture)
+    }
+
+    /// The common part of every recipient setup; `psk` and `capture` are as
+    /// in [`Suite::setup_sender_with_ephemeral`], with `Decap` for `Encap`,
+    /// and the sender's public key `pk_s` selects `AuthDecap`.
+    fn setup_recipient_capturing(
+        self,
+        enc: &[u8],
+        sk_r: &PrivateKey,
+        info: &[u8],
+        psk: Option<&Psk<'_>>,
+        pk_s: Option<&PublicKey>,
+        capture: Option<&mut labeled::Secret>,
+    ) -> Result<RecipientContext, Error> {
+        if sk_r.kem() != self.kem || pk_s.is_some_and(|k| k.kem() != self.kem) {
             return Err(Error::InvalidKey);
         }
-        let shared_secret = kem::decap(enc, sk_r)?;
-        let ctx = context::key_schedule(self, &shared_secret, info)?;
+        let mode = Mode::of(psk.is_some(), pk_s.is_some());
+        let shared_secret = match pk_s {
+            None => kem::decap(enc, sk_r)?,
+            Some(pk_s) => kem::auth_decap(enc, sk_r, pk_s)?,
+        };
+        let ctx = context::key_schedule(self, mode, &shared_secret, info, psk)?;
+        if let Some(capture) = capture {
+            capture.copy_from(&shared_secret);
+        }
         Ok(RecipientContext(ctx))
+    }
+}
+
+/// The KEM shared secret of one HPKE setup (`shared_secret` in RFC 9180
+/// §5.1.1), `Nsecret` bytes long ([`Kem::shared_secret_len`]).
+///
+/// It exists only with the `key-log` feature, for the `ECH_SECRET` label of
+/// an SSLKEYLOGFILE (RFC 9850 §2.3), a diagnostic facility that must not be
+/// used in production. Together with the public `info` it yields the whole
+/// encryption context, so it is as sensitive as the context: whoever reads
+/// it can open everything the context sealed.
+///
+/// The caller owns the buffer and the setup functions fill it in place, so
+/// the secret is not moved around. The bytes are zeroised on drop, the type
+/// can be neither cloned nor compared, and its [`Debug`](core::fmt::Debug)
+/// form does not show them.
+#[cfg(feature = "key-log")]
+pub struct KemSharedSecret(labeled::Secret);
+
+#[cfg(feature = "key-log")]
+impl KemSharedSecret {
+    /// An empty buffer for [`Suite::setup_sender_with_kem_secret`] or
+    /// [`Suite::setup_recipient_with_kem_secret`] to fill.
+    #[must_use]
+    pub fn new() -> Self {
+        Self(labeled::Secret::zeroed(0))
+    }
+
+    /// The secret: empty until a setup function succeeded.
+    #[must_use]
+    pub fn as_bytes(&self) -> &[u8] {
+        self.0.as_bytes()
+    }
+}
+
+#[cfg(feature = "key-log")]
+impl Default for KemSharedSecret {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(feature = "key-log")]
+impl core::fmt::Debug for KemSharedSecret {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("KemSharedSecret(..)")
     }
 }

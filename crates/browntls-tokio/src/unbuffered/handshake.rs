@@ -486,8 +486,6 @@ impl TlsAcceptor {
     /// - a write waits for the handshake too, unless
     ///   [`ServerConfig::send_half_rtt_data`] is set: it is then encrypted
     ///   and sent at once, ahead of the client's Finished (0.5-RTT data).
-    ///   (The connection holds 0.5-RTT data back while a client
-    ///   certificate's revocation status is open; a write then waits.)
     ///
     /// A handshake that fails in this phase fails every later operation
     /// with its error. Every other connection is accepted as without this

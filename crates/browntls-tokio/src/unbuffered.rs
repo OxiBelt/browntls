@@ -70,7 +70,12 @@
 //! * **0-RTT.** A client can opt into early writes with
 //!   [`TlsConnector::early_data`]. It uses the same resend policy and
 //!   acknowledgement as the buffered client. A server that accepts early
-//!   data has it collected during the handshake in [`TlsStream::early_data`].
+//!   data keeps it apart from ordinary reads, in [`TlsStream::early_data`].
+//!   With [`TlsAcceptor::early_data`] the server's stream is returned before
+//!   the client's Finished: [`TlsStream::early_data_reader`] reads the early
+//!   data as it arrives, and with `ServerConfig::send_half_rtt_data` writes
+//!   go out at once, as 0.5-RTT data. Early data is replayable; see
+//!   [`TlsAcceptor::early_data`].
 //!
 //! Flushing, closing and errors are as described at the
 //! [crate root](crate). Clients support a native [`TlsStream::into_split`]
@@ -101,10 +106,12 @@ use crate::split::{self, ReadHalf, WriteHalf};
 
 mod buffers;
 mod driver;
+mod early_reader;
 mod handshake;
 mod lazy;
 
-use buffers::{Incoming, Outgoing};
+use buffers::{EarlyData, Incoming, Outgoing};
+pub use early_reader::EarlyDataReader;
 pub use handshake::{
     Accept, Connect, FallibleAccept, FallibleConnect, TlsAcceptor, TlsConnector,
     TlsConnectorWithAlpn,
@@ -128,8 +135,11 @@ pub struct TlsStream<IO, C> {
     incoming: Incoming,
     /// Encoded TLS bytes the transport has not taken yet.
     outgoing: Outgoing,
-    /// 0-RTT data a server accepted during the handshake.
-    early_data: Vec<u8>,
+    /// 0-RTT data a server accepted, not taken yet.
+    early_data: EarlyData,
+    /// An opt-in server early phase: the stream was handed out before its
+    /// handshake completed, to read early data and answer it.
+    server_early: Option<driver::ServerEarly<C>>,
     /// An opt-in client early write phase and its durable result.
     client_early: Option<driver::ClientEarly<C>>,
     client_early_result: EarlyResult,
@@ -179,7 +189,8 @@ impl<IO, C> TlsStream<IO, C> {
             conn,
             incoming,
             outgoing: Outgoing::new(),
-            early_data: Vec::new(),
+            early_data: EarlyData::default(),
+            server_early: None,
             client_early: None,
             client_early_result: EarlyResult::default(),
             gather: Vec::new(),
@@ -241,7 +252,7 @@ impl<IO, C> TlsStream<IO, C> {
             plaintext,
             incoming_tls,
             outgoing_tls: self.outgoing.into_unsent(),
-            early_data: self.early_data,
+            early_data: self.early_data.into_unread(),
             early_data_outcome: self.client_early_result.outcome,
         }
     }
@@ -302,8 +313,11 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> WriteHalf<ClientTlsStream<IO>> {
 }
 
 impl<IO> TlsStream<IO, UnbufferedServerConnection> {
-    /// The 0-RTT ("early") data the client sent and the server accepted
-    /// during the handshake, not taken yet; empty when there was none.
+    /// The 0-RTT ("early") data the client sent and the server accepted,
+    /// not read or taken yet; empty when there was none. On a stream
+    /// returned before its handshake completed (see
+    /// [`TlsAcceptor::early_data`]) it is what has arrived so far: read it as
+    /// it arrives with [`Self::early_data_reader`].
     ///
     /// Early data is **replayable** by an attacker: act on it only where
     /// repeating the request is harmless. It is kept apart from the data
@@ -312,12 +326,12 @@ impl<IO> TlsStream<IO, UnbufferedServerConnection> {
     ///
     /// [`ServerConfig::max_early_data_size`]: browntls_core::ServerConfig::max_early_data_size
     pub fn early_data(&self) -> &[u8] {
-        &self.early_data
+        self.early_data.unread()
     }
 
     /// Takes the accepted 0-RTT data out; see [`Self::early_data`].
     pub fn take_early_data(&mut self) -> Vec<u8> {
-        std::mem::take(&mut self.early_data)
+        self.early_data.take()
     }
 }
 
@@ -329,7 +343,8 @@ impl<IO: fmt::Debug, C: fmt::Debug> fmt::Debug for TlsStream<IO, C> {
             .field("conn", &self.conn)
             .field("incoming", &self.incoming)
             .field("outgoing", &self.outgoing)
-            .field("early_data", &self.early_data.len())
+            .field("early_data", &self.early_data.unread().len())
+            .field("early_phase", &self.server_early.is_some())
             .field("early_data_outcome", &self.client_early_result.outcome)
             .field("state", &self.state)
             .finish_non_exhaustive()

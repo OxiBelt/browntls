@@ -194,6 +194,56 @@ fn early() -> Vec<Vec<u8>> {
     seeds
 }
 
+/// The server's early phase: after a first connection leaves a ticket, the
+/// acceptor (plain, lazy with `into_stream`, lazy taken apart, and fed by
+/// hand) returns before the client's Finished, the early data reader
+/// takes the request, and the server answers it as 0.5-RTT data before an
+/// ordinary read completes the handshake. The last one is without the
+/// option: its stream comes after the handshake.
+fn early_phase() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for (server, transport) in [
+        (0x80u8, SMOOTH),
+        (0x82, SMOOTH),
+        // Chunks of 256 bytes, `Pending` writes, flushes and reads.
+        (0x83, [0, 0, 0, 0, 33, 0b0010_0100, 0b1001_0010, 16]),
+        (0x85, SMOOTH),
+        (0x00, SMOOTH),
+    ] {
+        // TLS 1.3, early data, 0.5-RTT data.
+        let mut s = header([0xc1, 0, 0, 0, 0], [0x18, server], SMOOTH);
+        op(&mut s, Op::Pump, 0);
+        write(&mut s, SERVER, false, b"ticket");
+        op(&mut s, Op::Pump, 0);
+        op(&mut s, Op::Reconnect, 0);
+        s.extend([0x18, server]);
+        // The server's writes, to the client.
+        op(&mut s, Op::Throttle, SERVER);
+        s.extend(&transport[4..]);
+        op(&mut s, Op::Poll, CLIENT);
+        write(&mut s, CLIENT, false, b"early request");
+        // Pending until the handshake completes, but out on the wire.
+        op(&mut s, Op::Flush, CLIENT);
+        // Polls after the stream was returned do nothing.
+        for _ in 0..16 {
+            op(&mut s, Op::Poll, SERVER);
+        }
+        op(&mut s, Op::Accessors, SERVER);
+        for flags in [0u8, 1].repeat(8) {
+            op(&mut s, Op::ReadEarly, 0);
+            s.extend([flags, 5]);
+        }
+        write(&mut s, SERVER, true, b"half reply");
+        op(&mut s, Op::Pump, 0);
+        op(&mut s, Op::ReadEarly, 0);
+        s.extend([0, 255]);
+        write(&mut s, CLIENT, false, b"later");
+        op(&mut s, Op::Pump, 0);
+        seeds.push(s);
+    }
+    seeds
+}
+
 /// Post-handshake authentication while the client's transport takes
 /// nothing: its answer waits in the stream until the transport opens.
 fn answers() -> Vec<u8> {
@@ -403,6 +453,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(bulk());
     seeds.extend(apart());
     seeds.extend(early());
+    seeds.extend(early_phase());
     seeds.push(answers());
     seeds.extend(forged());
     seeds.extend(refusals());
@@ -492,6 +543,27 @@ mod tests {
         assert!(!world.early_attempted && world.early.is_empty());
         assert_eq!(world.received[SERVER], b"later");
         assert_eq!(world.stats.handshakes, 4);
+    }
+
+    #[test]
+    fn seeds_read_and_answer_early_data_before_the_finished() {
+        let seeds = early_phase();
+        for (i, seed) in seeds.iter().enumerate() {
+            let world = played(seed);
+            assert!(world.early_attempted, "seed {i}");
+            assert_eq!(world.early, b"early request", "seed {i}");
+            assert_eq!(world.received[SERVER], b"later", "seed {i}");
+            assert_eq!(world.stats.delivered, 4, "seed {i}");
+            // Without the option the stream comes after the handshake, which
+            // the client completes only in the pump: no early phase, and no
+            // stream to write to before it.
+            let early_phase = u32::from(i + 1 < seeds.len());
+            assert_eq!(world.stats.early_returns, early_phase, "seed {i}");
+            assert_eq!(world.stats.half_rtt_writes, early_phase, "seed {i}");
+            assert!(world.stats.early_reads >= 2 * early_phase, "seed {i}");
+            let reply: &[u8] = if early_phase == 1 { b"half reply" } else { b"" };
+            assert_eq!(world.received[CLIENT], reply, "seed {i}");
+        }
     }
 
     #[test]

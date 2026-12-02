@@ -3,16 +3,19 @@
 
 use std::io::{self, IoSlice};
 use std::ops::DerefMut;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::Poll;
 
 use browntls_core::SideData;
 use browntls_core::unbuffered::{
     ConnectionState, EncodeError, InsufficientSizeError, UnbufferedConnectionCommon,
     UnbufferedStatus,
 };
+use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 
 use super::world::{
-    CLIENT, MAX_GATHER, MAX_WRITE, Manual, ManualConnection, SERVER, Side, Stream, World,
+    CLIENT, MAX_GATHER, MAX_WRITE, Manual, ManualConnection, SERVER, Side, Stream, World, cx,
 };
 use crate::tls_conn::setup::assert_prefix;
 
@@ -65,6 +68,12 @@ pub(super) struct Stats {
     pub(super) waiting: [u32; 2],
     /// Futures made fallible, of the client and of the server.
     pub(super) fallible: [u32; 2],
+    /// Server streams returned before their handshake completed.
+    pub(super) early_returns: u32,
+    /// Reads of the early data reader that returned data.
+    pub(super) early_reads: u32,
+    /// Writes a server stream took before its handshake completed.
+    pub(super) half_rtt_writes: u32,
 }
 
 /// The kind of call an error came from.
@@ -568,6 +577,55 @@ impl World {
         self.lenient |= asked.is_ok();
     }
 
+    /// One read of the server's 0-RTT data through its early data reader,
+    /// which drives the handshake in the early phase. What it returns is
+    /// taken out of the stream.
+    pub(super) fn read_early(&mut self, buffered: bool, size: usize) {
+        let Side::Ready(Stream::Server(stream)) = &mut self.sides[SERVER] else {
+            return;
+        };
+        let accepted = stream.get_ref().1.is_early_data_accepted();
+        let Some(mut reader) = stream.early_data_reader() else {
+            assert!(!accepted, "no reader for accepted 0-RTT data");
+            return;
+        };
+        let _ = format!("{reader:?}");
+        let mut cx = cx();
+        let size = size.max(1);
+        let poll = if buffered {
+            match Pin::new(&mut reader).poll_fill_buf(&mut cx) {
+                Poll::Ready(Ok(chunk)) => {
+                    let got = chunk[..chunk.len().min(size)].to_vec();
+                    Pin::new(&mut reader).consume(got.len());
+                    Poll::Ready(Ok(got))
+                }
+                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+                Poll::Pending => Poll::Pending,
+            }
+        } else {
+            let mut buf = vec![0; size];
+            let mut read_buf = ReadBuf::new(&mut buf);
+            Pin::new(&mut reader)
+                .poll_read(&mut cx, &mut read_buf)
+                .map_ok(|()| read_buf.filled().to_vec())
+        };
+        match poll {
+            Poll::Ready(Ok(got)) => {
+                // End of file only once the handshake is complete.
+                assert!(
+                    !got.is_empty() || !stream.get_ref().1.is_handshaking(),
+                    "the early data ended during the handshake"
+                );
+                self.stats.early_reads += u32::from(!got.is_empty());
+                self.early.extend_from_slice(&got);
+            }
+            Poll::Ready(Err(err)) => self.failed(SERVER, Call::Read, &err),
+            Poll::Pending => {}
+        }
+        self.check();
+        self.audit(SERVER);
+    }
+
     /// The server's accepted 0-RTT data is taken out, once.
     pub(super) fn take_early_data(&mut self) {
         if let Side::Ready(Stream::Server(stream)) = &mut self.sides[SERVER] {
@@ -628,7 +686,12 @@ impl World {
                         let side = stream.get_mut().0.side;
                         assert_eq!(side, stream.get_ref().0.side);
                         let conn = stream.get_ref().1;
-                        assert!(!conn.is_handshaking(), "a stream before its handshake");
+                        // Only the early phase hands a stream out sooner.
+                        assert!(
+                            !conn.is_handshaking()
+                                || self.mode[SERVER] & 0x80 != 0 && conn.is_early_data_accepted(),
+                            "a stream before its handshake"
+                        );
                         let _ = (conn.alpn_protocol(), conn.server_name());
                         conn.export_keying_material([0; 32], label, None).ok()
                     }

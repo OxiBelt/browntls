@@ -33,7 +33,9 @@ use super::buffers::Outgoing;
 use crate::common::{joint_waker, write_after_shutdown};
 
 mod early;
+mod server_early;
 pub(super) use early::ClientEarly;
+pub(super) use server_early::ServerEarly;
 
 /// The most plaintext one write encrypts: four records of the largest size
 /// (more, smaller ones under a lower fragment size or record size limit). A
@@ -172,7 +174,7 @@ where
                 Step::Plaintext
             }
             ConnectionState::ReadEarlyData(record) => {
-                self.early_data.extend_from_slice(record.payload());
+                self.early_data.extend(record.payload());
                 Step::Progress
             }
             ConnectionState::EncodeTlsData(mut encoder) => {
@@ -389,6 +391,18 @@ where
     /// Drives the handshake to completion. A TLS failure is reported once
     /// its alert is written, or the transport refused it.
     pub(super) fn poll_handshake(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.poll_handshake_until(cx, |_, _| false)
+    }
+
+    /// [`Self::poll_handshake`], returning before the handshake completes
+    /// once `stop` holds. `stop` is checked before each step (with `false`),
+    /// and when the handshake waits for the peer's flight, after ours was
+    /// handed to the transport as far as it takes it (with `true`).
+    fn poll_handshake_until(
+        &mut self,
+        cx: &mut Context<'_>,
+        stop: impl Fn(&Self, bool) -> bool,
+    ) -> Poll<io::Result<()>> {
         loop {
             if self.handshake_failure.is_some() {
                 // Whether the alert got out or not, the failure is the news.
@@ -405,6 +419,9 @@ where
                 self.encode_queued()?;
                 ready!(self.poll_write_out(cx))?;
                 ready!(self.poll_flush_io(cx))?;
+                return Poll::Ready(Ok(()));
+            }
+            if stop(self, false) {
                 return Poll::Ready(Ok(()));
             }
             match self.read_step() {
@@ -431,6 +448,9 @@ where
                     // a handshake makes the connection queue is bounded.
                     if self.poll_write_out(cx)?.is_ready() {
                         let _ = self.poll_flush_io(cx)?;
+                    }
+                    if stop(self, true) {
+                        return Poll::Ready(Ok(()));
                     }
                     if ready!(self.poll_read_in(cx))? == 0 {
                         return Poll::Ready(Err(io::Error::new(
@@ -469,6 +489,7 @@ where
     /// read takes no more input and waits for the transport to take them.
     pub(super) fn poll_fill(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         ready!(self.poll_finish_client_early_for_read(cx))?;
+        ready!(self.poll_finish_server_early_for_read(cx))?;
         if self.answering {
             // An answer an earlier read could not write out entirely.
             self.answer_peer(cx);
@@ -638,9 +659,13 @@ where
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
         if buf.is_empty() {
-            return self.write_side(cx, |this, cx| this.write_plain(cx, buf));
+            return self.write_side(cx, |this, cx| {
+                this.check_server_early()?;
+                this.write_plain(cx, buf)
+            });
         }
         self.write_side(cx, |this, cx| {
+            ready!(this.poll_write_server_early(cx))?;
             let early = ready!(this.poll_write_client_early(cx, &[IoSlice::new(buf)]))?;
             if early > 0 {
                 return Poll::Ready(Ok(early));
@@ -677,9 +702,13 @@ where
         bufs: &[IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         if bufs.iter().all(|buf| buf.is_empty()) {
-            return self.write_side(cx, |this, cx| this.write_slices(cx, bufs));
+            return self.write_side(cx, |this, cx| {
+                this.check_server_early()?;
+                this.write_slices(cx, bufs)
+            });
         }
         self.write_side(cx, |this, cx| {
+            ready!(this.poll_write_server_early(cx))?;
             let early = ready!(this.poll_write_client_early(cx, bufs))?;
             if early > 0 {
                 return Poll::Ready(Ok(early));
@@ -740,6 +769,7 @@ where
     }
 
     fn flush_all(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.poll_finish_server_early(cx))?;
         ready!(self.poll_finish_client_early(cx))?;
         self.client_early_result.check_write()?;
         // A connection that failed has its alert encoded already: write
@@ -759,6 +789,7 @@ where
     }
 
     fn shutdown_all(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        ready!(self.poll_finish_server_early(cx))?;
         ready!(self.poll_finish_client_early(cx))?;
         self.client_early_result.check_write()?;
         if self.state.writeable() {

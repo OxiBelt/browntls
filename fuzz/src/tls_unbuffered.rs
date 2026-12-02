@@ -714,6 +714,7 @@ impl World {
         if let Some(server) = &self.server {
             let _ = (
                 server.server_name().map(str::len),
+                server.is_early_data_accepted(),
                 server.fips(),
                 server.post_handshake_auth_offered(),
                 format!("{server:?}"),
@@ -751,6 +752,13 @@ impl World {
         }
         let server = self.server.as_ref().expect("server");
         assert_eq!(server.server_name(), Some("localhost"));
+        // The client learns it from the server's EncryptedExtensions.
+        let client = self.client.as_ref().expect("client");
+        assert_eq!(
+            server.is_early_data_accepted(),
+            client.is_early_data_accepted(),
+            "the two sides disagree about 0-RTT"
+        );
         if server.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Authenticated) {
             let client = self.client.as_ref().expect("client");
             assert!(client.post_handshake_auth_responses() > 0);

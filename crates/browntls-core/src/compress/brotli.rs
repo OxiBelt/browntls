@@ -48,12 +48,14 @@ impl CertDecompressor for Brotli {
 /// The largest single byte allocation the decoder may make for an output of
 /// `output_len` bytes.
 ///
-/// The decoder's sliding window grows with the data: for a stream whose
-/// total output is `output_len` it never exceeds that length rounded up to a
-/// power of two (and at least 1 KiB), plus a fixed write-ahead margin below
-/// 1 KiB. Its other byte allocations are context maps, at most 64 bytes for
-/// each of at most 256 block types (16 KiB). Anything larger can only come
-/// from a stream that declares more output than expected.
+/// The decoder's sliding window starts at `output_len` rounded up to a power
+/// of two, capped at the declared window (`decompress` passes it as a hint),
+/// or fits a last meta-block exactly: for a stream whose total output is
+/// `output_len` it never exceeds that rounded length, plus a fixed
+/// write-ahead margin below 1 KiB. Its other byte allocations are context
+/// maps, at most 64 bytes for each of at most 256 block types (16 KiB).
+/// Anything larger can only come from a stream that declares more output
+/// than expected.
 fn byte_allocation_limit(output_len: usize) -> usize {
     output_len
         .checked_next_power_of_two()
@@ -107,6 +109,17 @@ fn decompress(input: &[u8], output: &mut [u8]) -> (Result<(), DecompressionFaile
         HeapAlloc::<u32>::new(0),
         HeapAlloc::<HuffmanCode>::new(HuffmanCode::default()),
     );
+    // Start the window at the expected length (rounded up to a power of
+    // two, capped at the declared window) rather than letting it grow.
+    // Without this hint, brotli-decompressor 6.4 grows a window that has
+    // passed a quarter of its declared size straight to the whole of it,
+    // which an honest stream of several meta-blocks with a small window
+    // then cannot get under the allocation limit. The decoder still sizes
+    // a last meta-block to fit, so short streams stay small. The setter
+    // only fails once decoding has started.
+    let hinted =
+        state.set_initial_ring_buffer_size(u32::try_from(output.len()).unwrap_or(u32::MAX));
+    debug_assert!(hinted);
     let (mut available_in, mut input_offset) = (input.len(), 0);
     let (mut available_out, mut output_offset) = (output.len(), 0);
     let mut total_out = 0;
@@ -225,6 +238,47 @@ mod tests {
                         peak <= 2 * byte_allocation_limit(len),
                         "{len} bytes, q{quality}, lgwin {lgwin}: {peak}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn honest_multi_metablock_streams_fit_the_allocation_limit() {
+        // Flushing after each chunk ends a meta-block, so the decoder grows
+        // its window several times. Small windows (lgwin 16 to 18) make the
+        // growth reach the whole window inside the expected length.
+        let mut state = 0x2545_f491_4f6c_dd1du64;
+        for len in [20_000usize, 40_000, 50_000, 65_535] {
+            let plain: Vec<u8> = (0..len)
+                .map(|i| {
+                    state ^= state << 13;
+                    state ^= state >> 7;
+                    state ^= state << 17;
+                    if i % 2 == 0 {
+                        b"certificate"[i % 11]
+                    } else {
+                        state.to_le_bytes()[0] & 0x3f
+                    }
+                })
+                .collect();
+            for lgwin in [16, 17, 18] {
+                for chunk in [4096, 8192, 16_384] {
+                    let mut compressed = Vec::new();
+                    {
+                        let mut writer =
+                            brotli::CompressorWriter::new(&mut compressed, 4096, 5, lgwin);
+                        for piece in plain.chunks(chunk) {
+                            std::io::Write::write_all(&mut writer, piece).unwrap();
+                            std::io::Write::flush(&mut writer).unwrap();
+                        }
+                    }
+                    let mut output = alloc::vec![0u8; len];
+                    let (result, peak) = decompress(&compressed, &mut output);
+                    let case = alloc::format!("{len} bytes, lgwin {lgwin}, flush every {chunk}");
+                    assert_eq!(result, Ok(()), "{case}");
+                    assert_eq!(output, plain, "{case}");
+                    assert!(peak <= 2 * byte_allocation_limit(len), "{case}: {peak}");
                 }
             }
         }

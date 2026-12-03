@@ -114,6 +114,14 @@ pub(super) fn is_ech_required(err: &Error) -> bool {
     *err == Error::AlertReceived(AlertDescription::EncryptedClientHelloRequired)
 }
 
+/// Whether `err` (from a Tokio stream) carries the client's `ech_required`
+/// alert; see [`is_ech_required`].
+pub(super) fn is_ech_required_io(err: &std::io::Error) -> bool {
+    err.get_ref()
+        .and_then(|inner| inner.downcast_ref::<Error>())
+        .is_some_and(is_ech_required)
+}
+
 /// The connection's error after an I/O failure: the TLS error the
 /// connection recorded, if any.
 pub(super) fn tls_error<S: SideData>(conn: &mut ConnectionCommon<S>) -> Option<Error> {

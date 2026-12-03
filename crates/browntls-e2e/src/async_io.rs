@@ -4,17 +4,19 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use browntls::ech::EchStatus;
 use browntls::pki_types::ServerName;
+use browntls::tokio::server::TlsStream;
 use browntls::tokio::{TlsAcceptor, TlsConnector};
 use browntls::{ClientConfig, ClientServerIdentity, ServerConfig, ServiceIdentity};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
-use crate::output::{Value, emit, negotiated};
+use crate::output::{Value, emit, is_ech_required_io, negotiated};
 use crate::{IO_TIMEOUT, MAX_LINE, Options, Result, required};
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(super) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -36,11 +38,56 @@ pub(super) async fn bounded<T>(
     }
 }
 
+/// A failed [`read_line`].
+#[derive(Debug)]
+pub(super) struct LineError {
+    message: String,
+    ech_required: bool,
+}
+
+impl LineError {
+    /// Whether the read failed on the client's `ech_required` alert, which
+    /// a server reports as such (RFC 9849 §6.1.6).
+    pub(super) fn is_ech_required(&self) -> bool {
+        self.ech_required
+    }
+}
+
+impl From<&str> for LineError {
+    fn from(message: &str) -> Self {
+        Self {
+            message: message.to_owned(),
+            ech_required: false,
+        }
+    }
+}
+
+impl From<LineError> for String {
+    fn from(error: LineError) -> Self {
+        error.message
+    }
+}
+
+impl std::fmt::Display for LineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 /// Reads one line, without its line ending, of at most [`MAX_LINE`] bytes.
-async fn read_line<R: AsyncRead + Unpin>(r: R) -> Result<String> {
+pub(super) async fn read_line<R: AsyncRead + Unpin>(r: R) -> Result<String, LineError> {
     let mut line = Vec::new();
     let mut limited = BufReader::new(r.take(MAX_LINE as u64 + 1));
-    bounded("read", limited.read_until(b'\n', &mut line)).await?;
+    match timeout(IO_TIMEOUT, limited.read_until(b'\n', &mut line)).await {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => {
+            return Err(LineError {
+                message: format!("read: {e}"),
+                ech_required: is_ech_required_io(&e),
+            });
+        }
+        Err(_) => return Err("read: timed out".into()),
+    }
     if line.last() == Some(&b'\n') {
         line.pop();
     } else if line.len() > MAX_LINE {
@@ -99,8 +146,22 @@ pub(super) fn server(o: &Options, config: Arc<ServerConfig>) -> Result<()> {
 async fn serve(acceptor: &TlsAcceptor, sock: TcpStream, index: usize, o: &Options) -> Result<()> {
     #[cfg(feature = "zstd")]
     super::observed_zstd::reset();
-    let mut tls = bounded("handshake", acceptor.accept(sock)).await?;
-    let line = read_line(&mut tls).await?;
+    let tls = bounded("handshake", acceptor.accept(sock)).await?;
+    answer(tls, index, o).await
+}
+
+/// Answers one line on the established `tls`, reports the connection and
+/// closes it.
+pub(super) async fn answer(mut tls: TlsStream<TcpStream>, index: usize, o: &Options) -> Result<()> {
+    let line = match read_line(&mut tls).await {
+        Ok(line) => line,
+        Err(e) if e.is_ech_required() => {
+            let ech = tls.get_ref().1.ech_status();
+            ech_required(index, ech, "async");
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
     let reply: String = line.chars().rev().collect();
     if o.key_update {
         bounded("key update", tls.refresh_traffic_keys()).await?;
@@ -137,6 +198,18 @@ async fn serve(acceptor: &TlsAcceptor, sock: TcpStream, index: usize, o: &Option
     emit(&fields);
     close(&mut tls).await;
     Ok(())
+}
+
+/// Reports a client that refused the server's ECH rejection with
+/// `ech_required`, as expected before its retry (RFC 9849 §6.1.6).
+pub(super) fn ech_required(index: usize, ech: EchStatus, io: &str) {
+    emit(&[
+        ("event", "ech-required".into()),
+        ("role", "server".into()),
+        ("index", Value::Num(index)),
+        ("ech", format!("{ech:?}").into()),
+        ("io", io.into()),
+    ]);
 }
 
 pub(super) fn client(
@@ -209,7 +282,7 @@ pub(super) fn client(
 }
 
 /// Connects to `addr`, retrying while the server is starting up.
-async fn connect_with_retry(addr: &str, wait: Duration) -> Result<TcpStream> {
+pub(super) async fn connect_with_retry(addr: &str, wait: Duration) -> Result<TcpStream> {
     let deadline = Instant::now() + wait;
     loop {
         match TcpStream::connect(addr).await {

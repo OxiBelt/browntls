@@ -157,7 +157,17 @@ allows it, with browntls as server against the peer's client:
   kind on every side, the server name the terminating server saw (the inner
   one), the client-facing server's decisions (`Forward` for an accepted
   offer, `Local` for a rejection it completes itself as the public name),
-  the single rejection before a retry, and the application data.
+  the single rejection before a retry, and the application data. The
+  `async-ech-split*` and `unbuffered-ech-split*` scenarios run the
+  client-facing server over the buffered and unbuffered streams of
+  `browntls-tokio` (`client-facing --async`, `--unbuffered`; its relay and
+  local completions from `browntls::tokio::ech_split`), after a
+  HelloRetryRequest, with retry configurations and with GREASE; its
+  decisions, local connections, `ech_required` refusals and relays must
+  report `"io":"async"` or `"io":"tokio-unbuffered"`, and each forwarded
+  connection must end with a `relayed` event: bytes both ways, or a reset
+  (the Go client closes its socket with the back-end server's
+  `close_notify` unread, which the blocking relay also takes as the end).
 
 For every connection the harness checks the protocol version, cipher suite,
 key exchange group and handshake kind the browntls side reports, the

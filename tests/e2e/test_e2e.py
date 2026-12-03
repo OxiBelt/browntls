@@ -303,7 +303,9 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn("-sigalgs", e2e.peer_client_command(plain, "openssl")[2])
 
     def test_async_scenarios_pass_the_flag_to_both_roles(self):
-        scenarios = [s for s in e2e.SCENARIOS if s.async_io]
+        # ECH scenarios pass it to the client-facing server alone (see
+        # EchTest.test_split_mode_over_tokio).
+        scenarios = [s for s in e2e.SCENARIOS if s.async_io and s.ech is None]
         self.assertEqual(len(scenarios), 4)
         for sc in scenarios:
             for role in sc.roles:
@@ -561,6 +563,52 @@ class EchTest(unittest.TestCase):
         front = e2e.ech_client_facing_args(random)
         self.assertIn("--ech-trial-decryption", front)
         self.assertIn("--ech-public-name-check", front)
+
+    def test_split_mode_over_tokio(self):
+        for prefix, flag, io in (
+            ("async", "--async", "async"),
+            ("unbuffered", "--unbuffered", "tokio-unbuffered"),
+        ):
+            names = [f"{prefix}-ech-split-{n}" for n in ("hello-retry-request", "retry-configs")]
+            for name in names:
+                self.assertIn(name, self.names("go"))
+            grease = f"{prefix}-ech-split-grease"
+            self.assertIn(grease, self.names("browntls"))
+            self.assertNotIn(grease, self.names("go"))
+            sc = self.scenario(f"{prefix}-ech-split-retry-configs")
+            front = e2e.ech_client_facing_args(sc)
+            self.assertEqual(front.count(flag), 1)
+            self.assertNotIn("--unbuffered" if flag == "--async" else "--async", front)
+            # Only the client-facing server runs over Tokio.
+            self.assertNotIn(flag, e2e.ech_terminating_server_args(sc, 1, backend=True))
+            self.assertNotIn(flag, e2e.ech_browntls_client_args(sc))
+
+            decisions = "\n".join(
+                [
+                    f'{{"event":"client-facing","decision":"Local","ech":"Rejected","io":"{io}"}}',
+                    f'{{"event":"ech-required","role":"server","index":0,"io":"{io}"}}',
+                    (
+                        '{"event":"client-facing","decision":"Forward","ech":"Accepted",'
+                        f'"server_name":"{e2e.SERVER_ALIAS}","io":"{io}"}}'
+                    ),
+                ]
+            )
+            relayed = f'{{"event":"relayed","index":1,"to_backend":9,"to_client":8,"io":"{io}"}}'
+            reset = f'{{"event":"relayed","index":1,"reset":true,"io":"{io}"}}'
+            for end in (relayed, reset):
+                good = e2e.Container("f", 0, decisions + "\n" + end)
+                self.assertEqual(e2e.check_client_facing(sc, good), [])
+            # A relay that moved nothing, or none at all.
+            empty = relayed.replace('"to_client":8', '"to_client":0')
+            self.assertEqual(
+                len(e2e.check_client_facing(sc, e2e.Container("f", 0, decisions + "\n" + empty))), 1
+            )
+            self.assertEqual(len(e2e.check_client_facing(sc, e2e.Container("f", 0, decisions))), 1)
+            # The blocking client-facing server reports no `io`.
+            blocking = (decisions + "\n" + relayed).replace(f',"io":"{io}"', "")
+            self.assertEqual(len(e2e.check_client_facing(sc, e2e.Container("f", 0, blocking))), 4)
+            plain = self.scenario("ech-split-retry-configs")
+            self.assertNotIn(flag, e2e.ech_client_facing_args(plain))
 
     def test_shared_mode_commands(self):
         sc = self.scenario("ech-shared-hello-retry-request")

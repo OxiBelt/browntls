@@ -3414,10 +3414,11 @@ does not decrypt its offer (§7.1.1) but takes it as rejected, which the
 cookie must confirm, rebuilds the transcript exactly and sends the retry
 configurations in its encrypted extensions. The cookie format changed with
 this (its label too), so servers sharing a cookie sealer should not mix
-versions across an upgrade: a cookie from the other version is refused and
-that client times out. A DTLS client that offers ECH sizes its first ClientHello
-by the outer one, dropping key shares (and shortening a GREASE payload to
-match) when it would not fit one datagram, and a rejecting DTLS client
+versions across an upgrade: a cookie from the other version is refused with
+`illegal_parameter` and that client starts again. A DTLS client that offers
+ECH sizes its first ClientHello by the outer one, dropping key shares (and
+shortening a GREASE payload to match) when it would not fit one datagram,
+and a rejecting DTLS client
 sends `ech_required` under its handshake keys without its last flight,
 which a DTLS fatal alert would stop anyway. Tests:
 `crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
@@ -3439,14 +3440,16 @@ exchange has verified. A retry expires after 10 seconds
 three lost datagrams of a client retransmitting from a one-second timer while
 keeping unverified state short-lived. Datagrams from its address go to its
 connection, which answers a retransmitted first ClientHello with the same
-HelloRetryRequest. So an off-path attacker who spoofs an accepted ECH first
-ClientHello from a client's address and port makes that client's own handshake
-fail until the retry expires (inherent in keeping the RFC 9849 §7.1 state; a
-retry timeout bounds it). Once that connection has read the second ClientHello
-(`ServerConnection::answered_with_retry` turns false), the address is verified
-and the entry becomes an ordinary pending handshake under the handshake limit,
-its eviction rule and the full handshake timeout. `UdpSession::ech_status`
-reports the outcome to Tokio applications. Tests:
+HelloRetryRequest. The second ClientHello of an evicted or expired retry reaches
+the `dtls::Acceptor`, which cannot check its cookie and refuses it with
+`illegal_parameter` (RFC 9147 §5.1). So an off-path attacker who spoofs an
+accepted ECH first ClientHello from a client's address and port makes that
+client's own handshake fail until the retry expires (inherent in keeping the RFC
+9849 §7.1 state; a retry timeout bounds it). Once that connection has read the
+second ClientHello (`ServerConnection::answered_with_retry` turns false), the
+address is verified and the entry becomes an ordinary pending handshake under
+the handshake limit, its eviction rule and the full handshake timeout.
+`UdpSession::ech_status` reports the outcome to Tokio applications. Tests:
 `crates/browntls-core/tests/cases/dtls_udp_ech.rs`,
 `crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
 `tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
@@ -3585,9 +3588,19 @@ record and handshake details describe DTLS 1.3.
   message sequence, while no handshake read keys are installed, and
   otherwise only signal a retransmission, which they earn at most once per
   timeout.
-  When failed decryptions in an epoch exceed the suite's integrity limit
-  the connection fails (§4.5.3), and the confidentiality limit triggers a
-  KeyUpdate. Connection IDs require explicit DTLS settings (below).
+  When failed decryptions under the current receiving keys reach half the
+  suite's integrity limit, a KeyUpdate of ours with `update_requested`
+  asks the peer for new keys (§4.5.3; once no earlier KeyUpdate of ours
+  awaits its ACK, and not past the KeyUpdate cap); when they exceed the
+  limit the connection fails. Keys the peer has already replaced are
+  retired at their limit instead, as §4.5.3 allows. The confidentiality
+  limit triggers a KeyUpdate with an eighth of it left; for every suite
+  it is at most the 2^48 record numbers of an epoch (§4.2.1), so that
+  ChaCha20-Poly1305, whose AEAD sets no limit, updates its keys before
+  the sequence number would wrap. DTLS 1.2 has no KeyUpdate: the record
+  that leaves one sequence number is followed by a close_notify under
+  it, and `send` refuses more. Connection IDs require explicit DTLS
+  settings (below).
 - Handshake messages are fragmented to the datagram size (`set_mtu`: 256 to
   65507 bytes, 1200 by default), reassembled out of order within bounded
   windows, acknowledged per §7 and retransmitted on a timer that starts at
@@ -3655,7 +3668,24 @@ record and handshake details describe DTLS 1.3.
   comes back with a valid cookie for its address. A second ClientHello
   that spans several datagrams must carry the cookie in its first
   fragment (browntls clients send it first), which is checked before
-  anything is kept.
+  anything is kept. A cookie that is not valid for the address (forged,
+  expired, sealed under a key the server no longer has, or issued to
+  another address) is answered, still without state, by one datagram no
+  larger than the ClientHello's (`Accepted::Rejected` and
+  `Accepted::Retry`): a DTLS 1.3 HelloRetryRequest cookie by an
+  unprotected fatal `illegal_parameter` alert (§5.1 MUST; a second
+  HelloRetryRequest would be no answer, RFC 9846 §4.1.4 makes the client
+  abort on one, while the alert lets it start again without a cookie), a
+  DTLS 1.2 HelloVerifyRequest cookie by a fresh HelloVerifyRequest
+  (RFC 6347 §4.2.1 treats it as no cookie, which recovers from a cookie
+  key change). A ClientHello whose cookie verified the address but which
+  then fails gets the alert of that failure; one without a verified
+  address gets nothing. The blocking and Tokio UDP servers send what the
+  acceptor returns. A DTLS 1.2 client answers up to four
+  HelloVerifyRequests with the same ClientHello and the new cookie, none
+  of them in the transcript, and fails on a fifth; the acceptor checks
+  HelloVerifyRequest cookies up to the same `message_seq` and continues
+  the handshake under it.
 - Connection IDs: opt-in through `dtls::Settings::with_connection_ids` and
   the low-level client/server `new_with_settings` constructors.
   Servers on already verified paths can instead use

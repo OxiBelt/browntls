@@ -55,6 +55,7 @@ pub(crate) mod cid;
 mod connection;
 mod early_data;
 mod flight;
+mod integrity;
 mod keys;
 mod output_limit;
 mod post_handshake;
@@ -82,6 +83,17 @@ pub(crate) use state::Dtls;
 pub use state::Settings;
 #[cfg(feature = "std")]
 pub use udp::{CidDemux, ServerEvent, UdpClient, UdpPathValidation, UdpServer};
+
+/// How many HelloVerifyRequests a DTLS 1.2 client answers with a new
+/// ClientHello in one handshake (RFC 6347 §4.2.1); one more fails the
+/// handshake. A server challenges again only when the cookie it issued no
+/// longer verifies (its cookie key rotated, the cookie outlived its
+/// lifetime, or the client's address changed), which happens at most once
+/// or twice in a handshake. The bound keeps a server, or anyone forging
+/// HelloVerifyRequests, from keeping the client in the hello exchange
+/// forever. The stateless acceptor checks HelloVerifyRequest cookies up to
+/// the same `message_seq`.
+pub(crate) const MAX_HELLO_VERIFY_REQUESTS: u16 = 4;
 
 /// The `HKDF-Expand-Label` prefix of DTLS 1.3 (RFC 9147 §5.9). It has no
 /// trailing space, unlike that of TLS 1.3.

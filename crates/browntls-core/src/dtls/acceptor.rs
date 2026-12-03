@@ -6,13 +6,14 @@ use alloc::vec::Vec;
 use core::fmt;
 use core::time::Duration;
 
+use super::MAX_HELLO_VERIFY_REQUESTS;
 use super::connection::ServerConnection;
 use super::state::Settings;
 use super::wire::{self, HandshakeHeader, Header};
-use crate::enums::{ContentType, HandshakeType};
+use crate::enums::{AlertDescription, ContentType, HandshakeType};
 use crate::error::Error;
 use crate::msgs::codec::Reader;
-use crate::msgs::enums::ExtensionType;
+use crate::msgs::enums::{AlertLevel, ExtensionType};
 use crate::sync::Arc;
 
 /// Answers the datagrams of clients a server has no connection for.
@@ -21,7 +22,12 @@ use crate::sync::Arc;
 /// bound to the client's address, and nothing is kept: a spoofed source
 /// address costs the server one small datagram and no memory. Only a
 /// ClientHello that comes back with the cookie (`message_seq` 1, RFC 9147
-/// §5.2) gets a [`ServerConnection`].
+/// §5.2) gets a [`ServerConnection`]. One that comes back with a cookie
+/// that is not valid for its address is answered, still statelessly, by
+/// one datagram no larger than its own: a DTLS 1.3 client gets a fatal
+/// `illegal_parameter` alert ([`Accepted::Rejected`], RFC 9147 §5.1), a
+/// DTLS 1.2 client a fresh HelloVerifyRequest ([`Accepted::Retry`], RFC
+/// 6347 §4.2.1).
 ///
 /// The cookie is checked before anything is kept, also for a second
 /// ClientHello split over several datagrams: its first fragment, which
@@ -55,7 +61,9 @@ pub enum Accepted {
     /// Nothing that starts a handshake: drop the datagram.
     Ignored,
     /// A first ClientHello, answered by the HelloRetryRequest datagram in
-    /// `out`; nothing was kept.
+    /// `out` (a HelloVerifyRequest for DTLS 1.2); nothing was kept. Also a
+    /// DTLS 1.2 ClientHello whose cookie is not valid for this address,
+    /// answered by a fresh HelloVerifyRequest (RFC 6347 §4.2.1).
     Retry,
     /// A ClientHello that answers our HelloRetryRequest: its connection,
     /// which has processed the datagram. Keep it for this address.
@@ -79,6 +87,17 @@ pub enum Accepted {
     /// replayed one included, logs its `ECH_SECRET` and `ECH_CONFIG`
     /// (RFC 9850 §2.3) again.
     EchRetry(Box<ServerConnection>),
+    /// A ClientHello refused with a fatal alert, the unprotected datagram
+    /// in `out`; nothing was kept. Send it as a [`Self::Retry`] answer.
+    ///
+    /// A second DTLS 1.3 ClientHello whose cookie is not valid for this
+    /// address (forged, expired, sealed under a retired key, or issued to
+    /// another address) gets `illegal_parameter` (RFC 9147 §5.1), so that
+    /// the client starts again without a cookie. A second ClientHello whose
+    /// cookie is valid but which then fails (for example because the
+    /// configuration changed since the cookie was issued) gets the alert
+    /// of that failure. The datagram is no larger than the one received.
+    Rejected,
 }
 
 impl Acceptor {
@@ -121,8 +140,98 @@ impl Acceptor {
         }
     }
 
+    /// Whether `cookie`, in a ClientHello with `message_seq`, is one of
+    /// ours for `peer_address`: a HelloRetryRequest cookie in the second
+    /// ClientHello, or a HelloVerifyRequest cookie in the ClientHello that
+    /// answers one of up to [`MAX_HELLO_VERIFY_REQUESTS`] HelloVerifyRequests
+    /// (RFC 6347 §4.2.1).
+    fn valid_cookie(&self, cookie: Cookie<'_>, message_seq: u16, peer_address: &[u8]) -> bool {
+        let (Cookie::Legacy(bytes) | Cookie::Extension(bytes)) = cookie;
+        if message_seq == 1
+            && (crate::server::cookie::dtls_cookie_is_valid(&self.config, bytes, peer_address)
+                || self.valid_v12_cookie(bytes, peer_address))
+        {
+            return true;
+        }
+        matches!(cookie, Cookie::Legacy(_))
+            && message_seq <= MAX_HELLO_VERIFY_REQUESTS
+            && self.valid_v12_cookie(bytes, peer_address)
+    }
+
+    /// Answers a ClientHello whose cookie is not valid for this address
+    /// (forged, expired, sealed under a key since retired, or issued to
+    /// another address), still without keeping anything, with one datagram
+    /// no larger than the `received` bytes:
+    ///
+    /// - a HelloVerifyRequest cookie (or any cookie on a DTLS 1.2-only
+    ///   endpoint) gets a fresh HelloVerifyRequest, as a ClientHello
+    ///   without a cookie would (RFC 6347 §4.2.1: "SHOULD treat it the same
+    ///   as a ClientHello with no cookie", which recovers from a cookie
+    ///   key change). It mirrors the ClientHello's `message_seq`, which
+    ///   the client expects next.
+    /// - a HelloRetryRequest cookie in a second ClientHello gets an
+    ///   unprotected fatal `illegal_parameter` alert (RFC 9147 §5.1, also
+    ///   §5.3 for a `legacy_cookie` on a DTLS 1.3-only endpoint). A second
+    ///   HelloRetryRequest is no answer: the client must abort on one
+    ///   (RFC 9846 §4.1.4), and the alert lets it start again without a
+    ///   cookie. An expired cookie is an invalid one.
+    ///
+    /// Anything else (a ClientHello no browntls or RFC client sends) is
+    /// ignored.
+    fn refuse(
+        &self,
+        cookie: Cookie<'_>,
+        message_seq: u16,
+        record_seq: u64,
+        received: usize,
+        peer_address: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<Accepted, Error> {
+        let versions = self.settings.versions;
+        let legacy = matches!(cookie, Cookie::Legacy(_));
+        let rechallenge = (legacy || !versions.allows(crate::ProtocolVersion::TLSv1_3))
+            && versions.allows(crate::ProtocolVersion::TLSv1_2)
+            && message_seq <= MAX_HELLO_VERIFY_REQUESTS;
+        let (typ, body, accepted) = if rechallenge {
+            #[cfg(feature = "tls12")]
+            {
+                let encoded =
+                    crate::server::cookie::dtls12_hello_verify_request(&self.config, peer_address)?;
+                let body = super::v12::canonical(&encoded, message_seq);
+                (ContentType::Handshake, body, Accepted::Retry)
+            }
+            #[cfg(not(feature = "tls12"))]
+            {
+                let _ = peer_address;
+                return Ok(Accepted::Ignored);
+            }
+        } else if message_seq == 1 && versions.allows(crate::ProtocolVersion::TLSv1_3) {
+            let alert = alloc::vec![
+                u8::from(AlertLevel::Fatal),
+                u8::from(AlertDescription::IllegalParameter),
+            ];
+            (ContentType::Alert, alert, Accepted::Rejected)
+        } else {
+            return Ok(Accepted::Ignored);
+        };
+        if wire::PLAINTEXT_HEADER_LEN + body.len() > received {
+            return Ok(Accepted::Ignored);
+        }
+        wire::put_plaintext_header(
+            out,
+            typ,
+            crate::ProtocolVersion::DTLSv1_2,
+            0,
+            record_seq,
+            body.len() as u16,
+        );
+        out.extend_from_slice(&body);
+        Ok(accepted)
+    }
+
     /// Handles `datagram` from `peer_address`, for which the server has no
-    /// connection. A HelloRetryRequest to send back is appended to `out`.
+    /// connection. A reply to send back (a HelloRetryRequest or
+    /// HelloVerifyRequest, or an alert) is appended to `out`.
     pub fn accept(
         &self,
         datagram: &mut [u8],
@@ -133,8 +242,6 @@ impl Acceptor {
         let Some((header, fragment, record_seq)) = first_client_hello(datagram) else {
             return Ok(Accepted::Ignored);
         };
-        #[cfg(not(feature = "tls12"))]
-        let _ = record_seq;
         #[cfg(feature = "tls12")]
         if header.message_seq == 0
             && header.fragment_offset == 0
@@ -171,21 +278,15 @@ impl Acceptor {
         }
         let retried = match header.message_seq {
             0 => false,
-            // Nothing is kept for a second ClientHello unless it starts
+            // Nothing is kept for a later ClientHello unless it starts
             // with a valid cookie for this address.
-            1 => match cookie_of(&header, fragment) {
-                Some(cookie)
-                    if (crate::server::cookie::dtls_cookie_is_valid(
-                        &self.config,
-                        cookie,
-                        peer_address,
-                    ) || self.valid_v12_cookie(cookie, peer_address)) =>
-                {
-                    true
+            seq => match cookie_of(&header, fragment) {
+                Some(cookie) if self.valid_cookie(cookie, seq, peer_address) => true,
+                Some(cookie) => {
+                    return self.refuse(cookie, seq, record_seq, datagram.len(), peer_address, out);
                 }
-                _ => return Ok(Accepted::Ignored),
+                None => return Ok(Accepted::Ignored),
             },
-            _ => return Ok(Accepted::Ignored),
         };
         let mut conn = ServerConnection::new_with_settings(
             self.config.clone(),
@@ -193,12 +294,27 @@ impl Acceptor {
             self.settings.clone(),
         )?;
         if retried {
-            conn.continue_after_stateless_retry();
+            conn.continue_after_stateless_retry(header.message_seq);
         }
-        // A broken ClientHello fails the connection; its alert is not
-        // worth sending to an address nobody verified.
-        let Ok(received) = conn.read_datagram(datagram, now) else {
-            return Ok(Accepted::Ignored);
+        let received = match conn.read_datagram(datagram, now) {
+            Ok(received) => received,
+            // The cookie verified the address: the client learns why its
+            // ClientHello failed (RFC 9147 §5.1: a cookie that no longer
+            // matches the configuration is illegal_parameter), from one
+            // alert datagram.
+            Err(_) if retried => {
+                let start = out.len();
+                if conn.write_datagram(out, now).unwrap_or(false)
+                    && out.len() - start <= datagram.len()
+                {
+                    return Ok(Accepted::Rejected);
+                }
+                out.truncate(start);
+                return Ok(Accepted::Ignored);
+            }
+            // A broken first ClientHello fails the connection; its alert
+            // is not worth sending to an address nobody verified.
+            Err(_) => return Ok(Accepted::Ignored),
         };
         // 0-RTT data after the ClientHello in its datagram: kept for
         // `ServerConnection::take_acceptor_early_data`.
@@ -245,11 +361,20 @@ fn first_client_hello(datagram: &[u8]) -> Option<(HandshakeHeader, &[u8], u64)> 
     (header.typ == u8::from(HandshakeType::ClientHello)).then_some((header, fragment, seq))
 }
 
+/// Where a ClientHello carried its cookie.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cookie<'a> {
+    /// In `legacy_cookie`: a DTLS 1.2 HelloVerifyRequest cookie.
+    Legacy(&'a [u8]),
+    /// In the `cookie` extension: a DTLS 1.3 HelloRetryRequest cookie.
+    Extension(&'a [u8]),
+}
+
 /// The cookie of a ClientHello from its first fragment, wherever it is
 /// among the extensions that fragment holds: a split ClientHello must
 /// carry it in its first fragment, which is why browntls clients, as RFC
 /// 9147 §5.1 suggests, send it first. `None` for any other fragment.
-fn cookie_of<'a>(header: &HandshakeHeader, fragment: &'a [u8]) -> Option<&'a [u8]> {
+fn cookie_of<'a>(header: &HandshakeHeader, fragment: &'a [u8]) -> Option<Cookie<'a>> {
     if header.fragment_offset != 0 {
         return None;
     }
@@ -263,7 +388,7 @@ fn cookie_of<'a>(header: &HandshakeHeader, fragment: &'a [u8]) -> Option<&'a [u8
     let cookie_len = usize::from(*r.take(1)?.first()?);
     let legacy_cookie = r.take(cookie_len)?;
     if !legacy_cookie.is_empty() {
-        return Some(legacy_cookie);
+        return Some(Cookie::Legacy(legacy_cookie));
     }
     for len_bytes in [2, 1] {
         let len = r.take(len_bytes)?;
@@ -283,7 +408,7 @@ fn cookie_of<'a>(header: &HandshakeHeader, fragment: &'a [u8]) -> Option<&'a [u8
         // struct { opaque cookie<1..2^16-1>; } Cookie;
         let (len, cookie) = body.split_first_chunk::<2>()?;
         return (usize::from(u16::from_be_bytes(*len)) == cookie.len() && !cookie.is_empty())
-            .then_some(cookie);
+            .then_some(Cookie::Extension(cookie));
     }
 }
 
@@ -329,9 +454,10 @@ mod tests {
     fn finds_the_cookie_wherever_the_first_fragment_holds_it() {
         let cookie: &[u8] = &[0, 3, 9, 8, 7];
         let first = fragment(&[(44, cookie), (43, &[2, 0xfe, 0xfc])]);
-        assert_eq!(cookie_of(&header(0), &first), Some(&[9, 8, 7][..]));
+        let found = Some(Cookie::Extension(&[9, 8, 7][..]));
+        assert_eq!(cookie_of(&header(0), &first), found);
         let later = fragment(&[(43, &[2, 0xfe, 0xfc]), (10, &[0, 2, 0, 29]), (44, cookie)]);
-        assert_eq!(cookie_of(&header(0), &later), Some(&[9, 8, 7][..]));
+        assert_eq!(cookie_of(&header(0), &later), found);
         // Cut off before the cookie, or not the first fragment.
         assert_eq!(cookie_of(&header(0), &later[..later.len() - 2]), None);
         assert_eq!(cookie_of(&header(10), &first), None);

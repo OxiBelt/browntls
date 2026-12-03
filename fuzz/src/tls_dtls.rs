@@ -394,9 +394,29 @@ fn accept(
     let mut head = second.next().expect("second ClientHello");
     let address = if stolen { OTHER } else { PEER };
     let mut out = Vec::new();
+    let head_len = head.len();
     let mut server = match acceptor.accept(&mut head, address, &mut out, now) {
         Ok(dtls::Accepted::Connection(server)) => *server,
-        Ok(dtls::Accepted::Ignored) if stolen => return None,
+        Ok(dtls::Accepted::Ignored) if stolen => {
+            assert!(out.is_empty());
+            return None;
+        }
+        // The cookie is invalid at another address: a fresh
+        // HelloVerifyRequest for DTLS 1.2 (RFC 6347 §4.2.1), a fatal
+        // illegal_parameter alert for DTLS 1.3 (RFC 9147 §5.1), in one
+        // datagram no larger than the ClientHello's, nothing kept.
+        Ok(dtls::Accepted::Retry) if stolen => {
+            assert!(!out.is_empty() && out.len() <= head_len);
+            return None;
+        }
+        Ok(dtls::Accepted::Rejected) if stolen => {
+            assert!(!out.is_empty() && out.len() <= head_len);
+            assert!(
+                client.read_datagram(&mut out, now).is_err(),
+                "the alert ends it"
+            );
+            return None;
+        }
         other => panic!("a second ClientHello gave {other:?}"),
     };
     for mut datagram in second {
@@ -767,8 +787,11 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
             let mut datagrams = datagrams.into_iter();
             for mut datagram in datagrams.by_ref() {
                 let mut out = Vec::new();
+                let len = datagram.len();
                 match acceptor.accept(&mut datagram, address, &mut out, now) {
                     Ok(dtls::Accepted::Retry) => assert!(!out.is_empty() && out.len() <= 1200),
+                    // An invalid cookie: one alert datagram, no amplification.
+                    Ok(dtls::Accepted::Rejected) => assert!(!out.is_empty() && out.len() <= len),
                     Ok(dtls::Accepted::Ignored) => assert!(out.is_empty()),
                     Ok(dtls::Accepted::Connection(mut server)) => {
                         feed(&mut server, datagrams.collect(), now);

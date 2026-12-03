@@ -576,6 +576,10 @@ impl State<ClientConnectionData> for ExpectServerHello {
 
 struct ExpectServerHelloOrHelloRetryRequest {
     next: ExpectServerHello,
+    /// How many DTLS 1.2 HelloVerifyRequests were answered: each gets a
+    /// new ClientHello, up to a bound (RFC 6347 §4.2.1); after one, a
+    /// HelloRetryRequest is unexpected.
+    hello_verify_requests: u16,
 }
 
 impl ExpectServerHelloOrHelloRetryRequest {
@@ -793,7 +797,12 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
                 ))),
             ..
         } = &m.payload
+            && self.hello_verify_requests < crate::dtls::MAX_HELLO_VERIFY_REQUESTS
         {
+            // RFC 6347 §4.2.1: each HelloVerifyRequest gets the same
+            // ClientHello again, with the new cookie; neither enters the
+            // transcript.
+            self.hello_verify_requests += 1;
             self.next.transcript_buffer = crate::dtls::retry_client_hello(cx.common, body.bytes())?;
             // The repeated hello still offers its DTLS 1.2 session.
             // TLS 1.3 binders, however, do not survive a legacy retry.
@@ -804,13 +813,17 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
                 self.next.input.resuming = None;
             }
             self.next.offered_psks.clear();
-            return Ok(Box::new(self.next));
+            return Ok(self);
         }
+        let after_hello_verify_request = self.hello_verify_requests > 0;
         match &m.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::ServerHello(..)),
                 ..
             } => Box::new(self.next).handle(cx, m),
+            // Only ServerHello follows a HelloVerifyRequest; whatever else
+            // fails as there.
+            _ if after_hello_verify_request => Box::new(self.next).handle(cx, m),
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(..)),
                 ..

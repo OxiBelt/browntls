@@ -288,6 +288,24 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
     }
 
+    /// Sends the KeyUpdate with `update_requested` that failed decryptions
+    /// asked for (RFC 9147 §4.5.3, `super::integrity`) once no KeyUpdate of
+    /// ours awaits its acknowledgement. Nothing is sent after our
+    /// close_notify or at the KeyUpdate cap: the integrity limit then
+    /// applies as it is.
+    fn request_peer_key_update(&mut self) -> Result<(), Error> {
+        if !self.dtls().peer_key_update_wanted || self.dtls().key_update_pending() {
+            return Ok(());
+        }
+        match self.core.refresh_traffic_keys() {
+            Err(Error::HandshakeNotComplete) => return Ok(()),
+            Ok(()) | Err(Error::EncryptError) => {}
+            Err(err) => return Err(self.fail(err)),
+        }
+        self.dtls_mut().peer_key_update_wanted = false;
+        self.check_output_limit()
+    }
+
     /// What follows every input: a KeyUpdate owed to the peer or due for
     /// the confidentiality limit, and the acknowledgement decisions.
     fn after_input(&mut self, now: Duration) -> Result<(), Error> {
@@ -300,6 +318,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
         if !self.dtls().key_update_pending() && self.core.common_state.pending_revocation.is_none()
         {
+            self.request_peer_key_update()?;
             self.core.maybe_send_key_update()?;
         }
         self.check_output_limit()?;
@@ -318,6 +337,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
+        if result.is_ok() && !self.dtls().key_update_pending() && self.core.state.is_ok() {
+            self.request_peer_key_update()?;
+        }
         if result.is_ok()
             && !self.dtls().key_update_pending()
             && self.core.state.is_ok()
@@ -371,7 +393,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let refresh = dtls.seal_application_data(out, data)?;
         dtls.note_sent_datagram(out.len() - start);
         if refresh {
-            common.refresh_traffic_keys_pending = true;
+            common.dtls_keys_running_out();
         }
         Ok(())
     }
@@ -739,8 +761,8 @@ impl ServerConnection {
 
     /// Before anything is processed: the client's ClientHello answers a
     /// HelloRetryRequest that another (stateless) connection sent.
-    pub(crate) fn continue_after_stateless_retry(&mut self) {
-        dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry();
+    pub(crate) fn continue_after_stateless_retry(&mut self, message_seq: u16) {
+        dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry(message_seq);
     }
 
     /// Whether all this server has sent is a hello-retry flight (a DTLS 1.3

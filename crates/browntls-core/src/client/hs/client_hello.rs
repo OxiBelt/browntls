@@ -939,7 +939,10 @@ pub(super) fn emit_client_hello_for_retry(
     Ok(if retryreq.is_some() {
         Box::new(next)
     } else {
-        Box::new(ExpectServerHelloOrHelloRetryRequest { next })
+        Box::new(ExpectServerHelloOrHelloRetryRequest {
+            next,
+            hello_verify_requests: 0,
+        })
     })
 }
 

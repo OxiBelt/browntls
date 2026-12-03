@@ -741,15 +741,17 @@ fn stateless_acceptor_keeps_nothing_until_the_cookie_returns() {
     client.read_datagram(&mut retry, now).unwrap();
     let second = client_datagrams(&mut client, now);
 
-    // A changed source address needs its own cookie before admission.
+    // A changed source address needs its own cookie before admission: the
+    // one there is invalid (RFC 9147 §5.1), refused with one small alert.
     let mut reply = Vec::new();
     assert!(matches!(
         acceptor
             .accept(&mut second[0].clone(), b"198.51.100.7:9", &mut reply, now)
             .unwrap(),
-        dtls::Accepted::Ignored
+        dtls::Accepted::Rejected
     ));
-    assert!(reply.is_empty());
+    assert_eq!(reply[0], 21);
+    assert_eq!(reply[reply.len() - 2..], [2, 47]);
 
     // From the right address the handshake continues.
     let mut datagrams = second.into_iter();

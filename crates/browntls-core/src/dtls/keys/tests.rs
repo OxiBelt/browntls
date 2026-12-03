@@ -192,10 +192,13 @@ fn limits() {
         let keys = keys(suite);
         assert!(keys.integrity_limit() <= MAX_INTEGRITY_LIMIT);
         assert!(keys.integrity_limit() > 0);
+        // RFC 9147 §4.2.1: never past the 48-bit sequence space, also
+        // for ChaCha20-Poly1305, whose AEAD sets no limit of its own.
         assert_eq!(
             keys.confidentiality_limit(),
-            suite.common.confidentiality_limit
+            suite.common.confidentiality_limit.min(1 << 48)
         );
+        assert!(keys.confidentiality_limit() <= wire::MAX_SEQ + 1);
     }
 }
 

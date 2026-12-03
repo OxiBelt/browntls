@@ -36,15 +36,20 @@ DTLS 1.2 uses the following protocol boundaries:
 - An address-bound, sealed HelloVerifyRequest cookie uses a distinct domain
   and a bounded lifetime. The configured `hello_retry_cookies` capability
   seals it. The stateless acceptor checks the cookie before retaining a
-  connection. Blocking UDP and Tokio socket transports bind the cookie to the
-  peer's IPv6 scope ID as well as its IP and port. Low-level callers supply
+  connection, and answers a ClientHello whose cookie it cannot verify
+  (expired, sealed under a rotated key, or issued to another address) with
+  a fresh HelloVerifyRequest, as RFC 6347 §4.2.1 recommends. The client
+  answers up to four HelloVerifyRequests in one handshake, each with the
+  same ClientHello and the latest cookie, and fails on a fifth. Blocking
+  UDP and Tokio socket transports bind the cookie to the peer's IPv6
+  scope ID as well as its IP and port. Low-level callers supply
   opaque peer identity bytes and must preserve the scope ID themselves when
   it distinguishes the peer. The HelloVerifyRequest version field does not
   select the negotiated version.
 - Finished, EMS and CertificateVerify use canonical twelve-byte DTLS
   handshake headers with the original message sequence. Fragment offsets
   are zero and lengths describe the complete message. The first
-  ClientHello and HelloVerifyRequest are excluded after a cookie retry.
+  ClientHellos and HelloVerifyRequests are excluded after a cookie retry.
 - CCS is an epoch-zero record retained with its flight. Read activation
   waits for the shared handshake state to expect CCS, including after
   certificate verification pauses. The protected Finished uses epoch one.
@@ -55,7 +60,9 @@ DTLS 1.2 uses the following protocol boundaries:
   `dtls::Settings::with_record_size_limit` optionally limits protected
   records in each direction, independently of MTU. With a connection ID it
   covers the inner content type and any padding.
-  DTLS 1.2 closes on key exhaustion; it has no KeyUpdate.
+  DTLS 1.2 closes on key exhaustion; it has no KeyUpdate. The last
+  sequence number the keys allow is kept for that close_notify, which
+  follows the record of data before it; `send` refuses data after it.
 - Whole-flight acknowledgement waits for a ClientHello, ServerHelloDone or
   in-order Finished boundary. The server sends and retains the final flight
   in a full handshake; the client does so in an abbreviated handshake.

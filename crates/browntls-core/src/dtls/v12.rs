@@ -26,7 +26,8 @@ pub(super) struct State {
     pub(super) read_active: bool,
     pub(super) ccs_pending: bool,
     pub(super) resuming: bool,
-    limit: u64,
+    /// The first sequence number the sending keys may not use.
+    pub(super) limit: u64,
     failures: u64,
     window: ReplayWindow,
 }

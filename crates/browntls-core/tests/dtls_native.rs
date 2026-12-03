@@ -22,6 +22,7 @@ include!("cases/dtls_ech_combos.rs");
 include!("cases/dtls_ech_key_log.rs");
 
 include!("cases/dtls_attacks.rs");
+include!("cases/dtls_cookie.rs");
 
 include!("cases/dtls12.rs");
 include!("cases/dtls_exported_authenticators.rs");

@@ -326,12 +326,16 @@ mod dtls12_cases {
         client.read_datagram(&mut reply, now).unwrap();
         let mut second = Vec::new();
         client.write_datagram(&mut second, now).unwrap();
+        // Elsewhere the cookie is invalid: a fresh challenge for that
+        // address (RFC 6347 §4.2.1), nothing kept.
+        let mut challenge = Vec::new();
         assert!(matches!(
             acceptor
-                .accept(&mut second.clone(), b"other address", &mut Vec::new(), now)
+                .accept(&mut second.clone(), b"other address", &mut challenge, now)
                 .unwrap(),
-            dtls::Accepted::Ignored
+            dtls::Accepted::Retry
         ));
+        assert!(!challenge.is_empty() && challenge.len() <= second.len());
         let dtls::Accepted::Connection(server) = acceptor
             .accept(&mut second, PEER, &mut Vec::new(), now)
             .unwrap()
@@ -385,9 +389,9 @@ mod dtls12_cases {
                     now
                 )
                 .unwrap(),
-            dtls::Accepted::Ignored
+            dtls::Accepted::Retry
         ));
-        assert!(wrong_scope_output.is_empty());
+        assert!(!wrong_scope_output.is_empty() && wrong_scope_output.len() <= second.len());
 
         let dtls::Accepted::Connection(server) = acceptor
             .accept(&mut second, &scope_two, &mut Vec::new(), now)

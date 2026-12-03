@@ -243,6 +243,22 @@ pub struct ServerConfig {
     /// usual. Defaults to `false`; cannot be combined with
     /// [`ech`](Self::ech), which makes the server decrypt itself (shared
     /// mode).
+    ///
+    /// Over DTLS 1.3 the client-facing server is a
+    /// [`DtlsClientFacing`](crate::ech::split::DtlsClientFacing), and the
+    /// confirmations use the DTLS 1.3 label. Keep the cookie exchange: a
+    /// HelloRetryRequest for an inner ClientHello stays stateful (a random
+    /// cookie, and the connection kept as
+    /// [`dtls::Accepted::EchRetry`](crate::dtls::Accepted::EchRetry)), and
+    /// its cookie, bound to the address of the client-facing server's
+    /// socket for that client, is what validates the client's address
+    /// there; a second ClientHello with a stateless cookie and an inner ECH
+    /// extension is refused. Each forwarded client is such an ECH retry:
+    /// size [`UdpServer::set_max_ech_retries`] to the client-facing
+    /// server's forwards, and keep the back-end server reachable from the
+    /// client-facing server only.
+    ///
+    /// [`UdpServer::set_max_ech_retries`]: crate::dtls::UdpServer::set_max_ech_retries
     pub ech_backend: bool,
     /// The largest `uncompressed_length` accepted in a peer's
     /// `CompressedCertificate` (RFC 8879 §4), in bytes. Defaults to
@@ -740,10 +756,11 @@ impl ConnectionCore<ServerConnectionData> {
         Self::for_server_with(config, Some(quic), None)
     }
 
-    /// A DTLS 1.3 server (RFC 9147): TLS 1.3 only, with a DTLS-capable
-    /// suite, without Encrypted Client Hello, and with a cookie sealer when
-    /// Validate the endpoint policy and matching suites. When `dtls`
-    /// requires cookies, validate that a cookie sealer is configured.
+    /// A DTLS server (RFC 9147, and RFC 6347 with `tls12`): a version that
+    /// both the configuration and the endpoint policy `dtls` allow, a
+    /// cipher suite usable with it, and a cookie sealer when `dtls`
+    /// requires cookies. Encrypted Client Hello is supported in shared mode
+    /// and as the back-end server of split mode.
     pub(crate) fn for_dtls_server(
         config: Arc<ServerConfig>,
         dtls: crate::dtls::Dtls,
@@ -764,13 +781,6 @@ impl ConnectionCore<ServerConnectionData> {
             return Err(Error::General(
                 "no cipher suite of the configuration is usable with the DTLS endpoint policy"
                     .into(),
-            ));
-        }
-        // RFC 9849 over DTLS 1.3 in shared mode only: split mode forwards
-        // ClientHellos over a stream.
-        if config.ech_backend {
-            return Err(Error::General(
-                "the back-end server of split-mode ECH is not supported over DTLS".into(),
             ));
         }
         if dtls.require_cookie() && config.hello_retry_cookies.is_none() {

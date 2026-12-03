@@ -30,10 +30,12 @@
 //! - Shared mode: one server holds the keys, decrypts the inner ClientHello
 //!   and terminates the connection ([`ServerConfig::ech`]).
 //! - Split mode: a client-facing server holds the keys and decrypts
-//!   ([`split::ClientFacing`]), then forwards the inner ClientHello to a
-//!   back-end server, which terminates the connection
-//!   ([`ServerConfig::ech_backend`]); the client-facing server relays the
-//!   rest of the connection without seeing its plaintext.
+//!   ([`split::ClientFacing`], over DTLS 1.3
+//!   [`split::DtlsClientFacingAcceptor`] and [`split::DtlsClientFacing`]),
+//!   then forwards the inner ClientHello to a back-end server, which
+//!   terminates the connection ([`ServerConfig::ech_backend`]); the
+//!   client-facing server relays the rest of the connection without seeing
+//!   its plaintext.
 //!
 //! Servers match keys by configuration identifier unless configured for
 //! trial decryption ([`EchServerConfig::with_trial_decryption`]), for

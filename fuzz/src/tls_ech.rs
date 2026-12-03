@@ -14,7 +14,9 @@
 //! handshake locally, fed in fuzz-chosen pieces, optionally with trial
 //! decryption, random configuration identifiers and the public name check;
 //! and split mode through `browntls_tokio::ech_split` (the relay, and local
-//! connections on buffered and unbuffered Tokio streams).
+//! connections on buffered and unbuffered Tokio streams); and split mode
+//! over DTLS 1.3 ([`DtlsClientFacing`]) between a DTLS client and a DTLS
+//! back-end server on a fuzz-driven lossy network.
 //!
 //! Checked properties: the configuration parsers agree with an independent
 //! model of RFC 9849 §4 (version, mandatory extensions, public name rules of
@@ -29,7 +31,11 @@
 //! names the inner server, relays application data unmodified, keeps every
 //! byte it received for a local server, and reports a fatal error with a
 //! plaintext alert; over Tokio, the relay and the local streams complete
-//! without stalling on transports of any capacity.
+//! without stalling on transports of any capacity; over DTLS, no outer
+//! ClientHello reaches the back-end server, an unvalidated client is sent at
+//! most three times what it sent, what is queued stays bounded, and an
+//! accepted offer completes, validated by the back-end server's cookie,
+//! over a network that damages nothing.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its
 //! arguments (see [`run`]); at most two handshake operations per input.
@@ -37,6 +43,7 @@
 //! [`EchConfig::new`]: browntls_core::ech::EchConfig::new
 //! [`EchServerConfig`]: browntls_core::ech::EchServerConfig
 //! [`ClientFacing`]: browntls_core::ech::split::ClientFacing
+//! [`DtlsClientFacing`]: browntls_core::ech::split::DtlsClientFacing
 //! [`ServerConfig::ech_backend`]: browntls_core::ServerConfig::ech_backend
 
 use std::sync::{Arc, OnceLock};
@@ -57,6 +64,7 @@ mod pem;
 mod seeds;
 mod service_binding;
 mod split;
+mod split_dtls;
 mod split_tokio;
 
 pub use self::seeds::seeds;
@@ -434,7 +442,9 @@ impl State {
 /// 7. handshake: scenario (shared mode: accepted, stale, no server ECH,
 ///    GREASE; split mode: accepted, stale or GREASE, and accepted with
 ///    random identifiers; split mode through `browntls-tokio`: accepted,
-///    stale, GREASE, no ECH or raw client bytes), HelloRetryRequest flag,
+///    stale, GREASE, no ECH or raw client bytes; split mode over DTLS:
+///    accepted, stale, GREASE or no ECH, the back-end server, its MTU, the
+///    second hello's bound and a network script), HelloRetryRequest flag,
 ///    stale configuration fields, an optional edit of the client's first
 ///    flight, and for split mode the variant and the size of the pieces
 ///    (through Tokio: the transports' capacity, the local stream, and

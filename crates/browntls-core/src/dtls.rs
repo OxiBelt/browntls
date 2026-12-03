@@ -26,12 +26,17 @@
 //! A server answers a ClientHello without a cookie with a HelloRetryRequest
 //! carrying one, bound to the client's address (RFC 9147 §5.1), unless the
 //! cookie exchange is turned off. DTLS 1.3 supports post-handshake client
-//! authentication (RFC 9147 §5.8.4), Encrypted Client Hello in shared
-//! mode (RFC 9849) and 0-RTT with tickets (epoch 1, RFC 9147 §5.6, §6.1:
+//! authentication (RFC 9147 §5.8.4), Encrypted Client Hello (RFC 9849) in
+//! shared mode and in split mode (a back-end server with
+//! [`ServerConfig::ech_backend`](crate::ServerConfig::ech_backend), behind
+//! the sans-I/O client-facing server
+//! [`ech::split::DtlsClientFacing`](crate::ech::split::DtlsClientFacing))
+//! and 0-RTT with tickets (epoch 1, RFC 9147 §5.6, §6.1:
 //! [`ClientConnection::send_early_data`], [`Received::early_data`]). A
 //! server that accepts an ECH offer and asks for a cookie keeps the
 //! connection that sent its HelloRetryRequest, which holds the HPKE
-//! context ([`Accepted::EchRetry`]); [`UdpServer`] keeps those under a
+//! context ([`Accepted::EchRetry`]), as does a back-end server for an inner
+//! ClientHello; [`UdpServer`] keeps those under a
 //! separate small bound ([`UdpServer::set_max_ech_retries`]). A server that
 //! requires cookies answers 0-RTT without one only when
 //! [`Settings::with_early_data_without_cookie`] allows it, for a single-use
@@ -59,7 +64,7 @@ mod integrity;
 mod keys;
 mod output_limit;
 mod post_handshake;
-mod reassembly;
+pub(crate) mod reassembly;
 mod replay;
 pub mod rrc;
 pub(crate) mod rrc_engine;
@@ -70,7 +75,7 @@ mod udp;
 #[cfg(feature = "tls12")]
 mod v12;
 mod versions;
-mod wire;
+pub(crate) mod wire;
 #[cfg(feature = "tls12")]
 pub(crate) use v12::{canonical as canonical12, retry_client_hello};
 pub use versions::Versions;
@@ -79,8 +84,8 @@ pub use acceptor::{Accepted, Acceptor};
 pub use cid::{AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdUsage, MAX_CONNECTION_IDS};
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
 pub(crate) use flight::MAX_TICKETS;
-pub(crate) use state::Dtls;
 pub use state::Settings;
+pub(crate) use state::{DEFAULT_MTU, Dtls, MAX_MTU, MIN_MTU};
 #[cfg(feature = "std")]
 pub use udp::{CidDemux, ServerEvent, UdpClient, UdpPathValidation, UdpServer};
 

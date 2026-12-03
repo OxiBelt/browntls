@@ -80,7 +80,12 @@ pub enum Accepted {
     /// A first ClientHello whose Encrypted Client Hello offer was accepted,
     /// answered by the HelloRetryRequest datagram in `out`: its connection,
     /// which holds the HPKE context the second ClientHello needs (RFC 9849
-    /// §7.1) and checks its cookie. Give it this address's next datagrams.
+    /// §7.1) and checks its cookie. Also a back-end server's first inner
+    /// ClientHello of ECH split mode
+    /// ([`ServerConfig::ech_backend`](crate::ServerConfig::ech_backend)),
+    /// whose HelloRetryRequest confirms acceptance and keeps a random
+    /// cookie, which validates the client's address for the client-facing
+    /// server. Give it this address's next datagrams.
     /// The address is not verified yet: keep few of these, apart from
     /// verified connections, and drop them soon. With a key log, each
     /// accepted first ClientHello handed to `accept`, a retransmitted or

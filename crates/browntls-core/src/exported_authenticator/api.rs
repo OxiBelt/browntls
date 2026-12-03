@@ -181,6 +181,7 @@ macro_rules! client_methods {
 #[cfg(feature = "std")]
 client_methods!(crate::client::ClientConnection);
 client_methods!(crate::client::UnbufferedClientConnection);
+client_methods!(crate::dtls::ClientConnection);
 
 // ------------------------------------------------------------------ server
 
@@ -329,3 +330,4 @@ macro_rules! server_methods {
 #[cfg(feature = "std")]
 server_methods!(crate::server::ServerConnection);
 server_methods!(crate::server::UnbufferedServerConnection);
+server_methods!(crate::dtls::ServerConnection);

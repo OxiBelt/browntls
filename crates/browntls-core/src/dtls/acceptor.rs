@@ -57,6 +57,7 @@ pub struct Acceptor {
 
 /// What [`Acceptor::accept`] made of a datagram.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Accepted {
     /// Nothing that starts a handshake: drop the datagram.
     Ignored,
@@ -92,11 +93,13 @@ pub enum Accepted {
     ///
     /// A second DTLS 1.3 ClientHello whose cookie is not valid for this
     /// address (forged, expired, sealed under a retired key, or issued to
-    /// another address) gets `illegal_parameter` (RFC 9147 §5.1), so that
-    /// the client starts again without a cookie. A second ClientHello whose
-    /// cookie is valid but which then fails (for example because the
-    /// configuration changed since the cookie was issued) gets the alert
-    /// of that failure. The datagram is no larger than the one received.
+    /// another address) gets `illegal_parameter` (RFC 9147 §5.1): the
+    /// client's handshake fails with that alert, and the application may
+    /// start a new one, which begins without a cookie. A second
+    /// ClientHello whose cookie is valid but which then fails (for example
+    /// because the configuration changed since the cookie was issued) gets
+    /// the alert of that failure. The datagram is no larger than the one
+    /// received.
     Rejected,
 }
 
@@ -173,8 +176,9 @@ impl Acceptor {
     ///   unprotected fatal `illegal_parameter` alert (RFC 9147 §5.1, also
     ///   §5.3 for a `legacy_cookie` on a DTLS 1.3-only endpoint). A second
     ///   HelloRetryRequest is no answer: the client must abort on one
-    ///   (RFC 9846 §4.1.4), and the alert lets it start again without a
-    ///   cookie. An expired cookie is an invalid one.
+    ///   (RFC 9846 §4.1.4). The alert fails the client's handshake; a new
+    ///   one, if the application starts it, begins without a cookie. An
+    ///   expired cookie is an invalid one.
     ///
     /// Anything else (a ClientHello no browntls or RFC client sends) is
     /// ignored.

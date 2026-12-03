@@ -95,7 +95,7 @@ fn a_cookie_sealed_under_another_key_ends_the_dtls13_handshake() {
     ));
     assert_eq!(reply_to_damaged, illegal_parameter_answer(&second));
 
-    // The client gives up, and can start again without a cookie.
+    // The client's handshake fails; a new one starts without a cookie.
     let err = client.read_datagram(&mut reply, now).unwrap_err();
     assert_eq!(
         err,

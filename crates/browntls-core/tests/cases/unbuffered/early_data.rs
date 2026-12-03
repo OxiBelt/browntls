@@ -142,13 +142,52 @@ fn reject_early_data_after_accepting_it_does_nothing() {
     let mut c = b_client(&cc);
     c.conn.early_data().unwrap().write_all(b"one ").unwrap();
     let mut s = ub_server(&sc, Feed::Whole);
+    assert!(!s.conn.is_early_data_accepted());
     let flight = c.take_output();
     s.give_input(&flight);
     assert_eq!(s.received_early, b"one ");
+    assert!(s.conn.is_early_data_accepted());
     // Too late: the server already accepted the client's 0-RTT data.
     s.conn.reject_early_data();
     c.conn.early_data().unwrap().write_all(b"two").unwrap();
     handshake(&mut c, &mut s);
     assert!(c.conn.is_early_data_accepted());
     assert_eq!(s.received_early, b"one two");
+}
+
+#[test]
+fn the_server_reports_acceptance_before_the_clients_finished() {
+    init_logging();
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (cc, sc) = early_data_configs(&chain, 1024);
+
+    // Accepted: known once the ClientHello is processed, with the early
+    // data not yet sent and the handshake still waiting for the client.
+    prime(&cc, &sc);
+    let mut c = b_client(&cc);
+    let mut s = ub_server(&sc, Feed::Whole);
+    assert!(!s.conn.is_early_data_accepted());
+    let hello = c.take_output();
+    s.give_input(&hello);
+    assert!(s.conn.is_early_data_accepted());
+    assert!(s.conn.is_handshaking());
+    assert!(s.received_early.is_empty());
+    handshake(&mut c, &mut s);
+    assert!(s.conn.is_early_data_accepted());
+    assert!(c.conn.is_early_data_accepted());
+
+    // Refused by the server, or not offered (no ticket): never accepted.
+    prime(&cc, &sc);
+    let mut c = b_client(&cc);
+    c.conn.early_data().unwrap().write_all(b"early").unwrap();
+    let mut s = ub_server(&sc, Feed::Whole);
+    s.conn.reject_early_data();
+    handshake(&mut c, &mut s);
+    assert!(!s.conn.is_early_data_accepted());
+
+    let fresh = Arc::new(versioned_client(&chain, ProtocolVersion::TLSv1_3));
+    let mut c = b_client(&fresh);
+    let mut s = ub_server(&sc, Feed::Whole);
+    handshake(&mut c, &mut s);
+    assert!(!s.conn.is_early_data_accepted());
 }

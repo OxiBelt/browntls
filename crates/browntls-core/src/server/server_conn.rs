@@ -845,6 +845,19 @@ impl UnbufferedServerConnection {
         }
     }
 
+    /// Whether the connection accepted the client's 0-RTT data, once its
+    /// ClientHello has been processed: from then on, the client's early
+    /// data records are reported as
+    /// [`ConnectionState::ReadEarlyData`](crate::unbuffered::ConnectionState::ReadEarlyData)
+    /// until its `EndOfEarlyData` (RFC 9846 §4.3.10), which may still be
+    /// on its way. `false` before, and for a connection that accepted none.
+    ///
+    /// The ClientHello may be a replay of a recorded one until the
+    /// handshake completes; see [`ServerConfig::max_early_data_size`].
+    pub fn is_early_data_accepted(&self) -> bool {
+        self.inner.core.data.early_data.was_accepted()
+    }
+
     /// Whether the connection only uses FIPS-validated components.
     pub fn fips(&self) -> bool {
         self.inner.core.common_state.fips()

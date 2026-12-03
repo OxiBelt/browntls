@@ -143,7 +143,9 @@ pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
 /// operations. Forwards relayed to the back-end server and cancelled,
 /// local clients through `into_driver` and `into_parts`, first
 /// ClientHellos of every offer, kept forwards that time out, a forward
-/// replaced at the limit, and junk, on both providers.
+/// replaced at the limit, and junk, on both providers. Then, with the
+/// smallest limits, ten forwards and ten local clients: each completes at
+/// once, as one queued transmission burst keeps every flight whole.
 pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
     let seeds: [(u8, &[u8]); 2] = [
         (
@@ -160,6 +162,13 @@ pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
             ],
         ),
     ];
+    let smallest = |flags: u8, op: u8| {
+        let mut seed = vec![0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..10 {
+            seed.extend_from_slice(&[op, 0, 0]);
+        }
+        seed
+    };
     seeds
         .into_iter()
         .map(|(flags, ops)| {
@@ -167,6 +176,7 @@ pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
             seed.extend_from_slice(ops);
             seed
         })
+        .chain([smallest(0xa2, 1), smallest(0xa3, 2)])
         .collect()
 }
 

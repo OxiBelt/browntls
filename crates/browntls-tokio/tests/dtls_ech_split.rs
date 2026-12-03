@@ -426,12 +426,23 @@ async fn the_listener_checks_its_configuration() {
     };
     let refused = new(&other, socket().await, limits, QueueLimits::default());
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
-    let queues = QueueLimits {
-        peer_queue: 0,
+    // A client's queue holds at least one transmission burst of ten
+    // datagrams: a smaller one would drop part of every flight.
+    for peer_queue in [0, 9] {
+        let queues = QueueLimits {
+            peer_queue,
+            ..QueueLimits::default()
+        };
+        assert!(queues.validate().is_err());
+        let refused = new(&other, socket().await, SplitLimits::default(), queues);
+        assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    }
+    let smallest = QueueLimits {
+        peer_queue: 10,
         ..QueueLimits::default()
     };
-    let refused = new(&other, socket().await, SplitLimits::default(), queues);
-    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    assert_eq!(smallest.validate().unwrap(), smallest);
+    assert!(new(&other, socket().await, SplitLimits::default(), smallest).is_ok());
     // An accept queue a Tokio channel could not hold.
     let queues = QueueLimits {
         accept_queue: usize::MAX,

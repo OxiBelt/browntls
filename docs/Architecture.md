@@ -3622,7 +3622,10 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   `ClientFacingDriver`, its sole reader, which the caller polls
   (`run`); no task is spawned, as in the other DTLS adapters. The driver
   routes datagrams by source address into bounded per-client queues
-  (`QueueLimits`: 64 datagrams each, a byte budget of 16 MiB for all,
+  (`QueueLimits`: 64 datagrams each, and no fewer than one transmission
+  burst of 10, since the driver reads a whole burst before the client's
+  forward or pipe runs and a smaller queue would drop part of every
+  flight, retransmissions included; a byte budget of 16 MiB for all,
   charged per datagram, and at most 1 MiB per client or 64 KiB per
   unvalidated forward; a full queue drops; the accept queue holds at most
   69,632 decisions), classifies new addresses,

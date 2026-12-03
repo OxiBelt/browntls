@@ -150,6 +150,11 @@ pub use driver::ClientFacingDriver;
 
 /// The most datagrams one client's queue may hold.
 const MAX_PEER_QUEUE: usize = 4096;
+/// The fewest datagrams one client's queue may hold: one transmission
+/// burst of a DTLS 1.3 peer. `browntls-core` sends at most ten records of
+/// handshake fragments at once (`MAX_BURST` in its `dtls::flight`, RFC
+/// 9147 §5.8.3), each in a datagram of its own at worst.
+const MIN_PEER_QUEUE: usize = 10;
 /// The most bytes all queues may hold together.
 const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 /// The most local clients.
@@ -166,11 +171,12 @@ const UNVALIDATED_BYTES: usize = 64 * 1024;
 /// The bounds of a [`ClientFacingDriver`] besides the forwards'
 /// ([`SplitLimits`]).
 ///
-/// Construction refuses zero values, a `peer_queue` over 4096 datagrams,
-/// `queued_bytes` under 65,535 or over 256 MiB, `max_local` over 65,536,
-/// and an `accept_queue` over 69,632 (65,536 local clients and 4096
-/// forwards). One client's queue holds at most 1 MiB, or 64 KiB for a
-/// forward that has not validated its address, whatever `queued_bytes`.
+/// Construction refuses zero values, a `peer_queue` under 10 or over 4096
+/// datagrams, `queued_bytes` under 65,535 or over 256 MiB, `max_local`
+/// over 65,536, and an `accept_queue` over 69,632 (65,536 local clients
+/// and 4096 forwards). One client's queue holds at most 1 MiB, or 64 KiB
+/// for a forward that has not validated its address, whatever
+/// `queued_bytes`.
 /// The fields are public, without `#[non_exhaustive]`, like those of
 /// [`SplitLimits`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,7 +188,12 @@ pub struct QueueLimits {
     /// new one over it is dropped. 32 by default.
     pub accept_queue: usize,
     /// The most datagrams waiting for one client's forward or pipe. 64 by
-    /// default.
+    /// default, and at least 10: one transmission burst of a DTLS peer.
+    /// The driver reads a whole burst off the socket before the forward
+    /// or pipe runs, so a smaller queue would drop part of every flight
+    /// that spans several datagrams (a ClientHello with a cookie at a
+    /// small MTU, a Finished and the first record after it), and of every
+    /// retransmission of it, which then never completes.
     pub peer_queue: usize,
     /// The most UDP payload bytes waiting in all queues together. 16 MiB
     /// by default.
@@ -211,7 +222,7 @@ impl QueueLimits {
             || self.max_local > MAX_LOCAL
             || self.accept_queue == 0
             || self.accept_queue > MAX_ACCEPT_QUEUE
-            || self.peer_queue == 0
+            || self.peer_queue < MIN_PEER_QUEUE
             || self.peer_queue > MAX_PEER_QUEUE
             || self.queued_bytes < usize::from(u16::MAX)
             || self.queued_bytes > MAX_QUEUED_BYTES

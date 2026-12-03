@@ -7,8 +7,10 @@
 //! byte holds the split limits (`max_forwards` 1 + byte modulo 4,
 //! `max_unvalidated` and `max_unvalidated_per_source` up to it, the
 //! unvalidated and idle timeouts in steps of 50 ms), the queue limits
-//! (`max_local`, `accept_queue` and `peer_queue` 1 + byte modulo 4), then
-//! up to [`MAX_OPS`] operations (first byte modulo 5):
+//! (`max_local` and `accept_queue` 1 + byte modulo 4, `peer_queue` the
+//! smallest the listener accepts, one transmission burst of 10, + byte
+//! modulo 4), then up to [`MAX_OPS`] operations (first byte modulo 5),
+//! none started after [`OPS_BUDGET`]:
 //!
 //! 0. first ClientHello: source (127.0.0.1 to 127.0.0.4), offer (none,
 //!    the server's keys, stale keys, GREASE), from a low-level client; an
@@ -48,6 +50,14 @@ use crate::tls_dtls::shape;
 
 /// Operations per input.
 const MAX_OPS: usize = 10;
+/// No operation starts after this long. A failed handshake costs up to
+/// `with_driver`'s two seconds, op 3 up to 300 ms for each kept forward,
+/// and the driver's end two more: all of it fits in the input's ten
+/// seconds, with room for sanitizer builds.
+const OPS_BUDGET: Duration = Duration::from_secs(4);
+/// The smallest `QueueLimits::peer_queue` the listener accepts: one DTLS
+/// transmission burst.
+const MIN_PEER_QUEUE: usize = 10;
 
 type Run = Pin<Box<dyn Future<Output = io::Result<()>>>>;
 
@@ -99,7 +109,7 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     let queues = QueueLimits {
         max_local: 1 + input.choose(4),
         accept_queue: 1 + input.choose(4),
-        peer_queue: 1 + input.choose(4),
+        peer_queue: MIN_PEER_QUEUE + input.choose(4),
         ..QueueLimits::default()
     };
     let mut backend =
@@ -119,8 +129,9 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     .expect("listener");
     let mut run: Run = Box::pin(driver.run());
     let mut kept = Vec::new();
+    let started = std::time::Instant::now();
     for _ in 0..MAX_OPS {
-        if input.is_empty() {
+        if input.is_empty() || started.elapsed() >= OPS_BUDGET {
             break;
         }
         match input.choose(5) {

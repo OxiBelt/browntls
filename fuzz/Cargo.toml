@@ -274,6 +274,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tls_dtls_tokio_low_level"
+path = "fuzz_targets/tls_dtls_tokio_low_level.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tls_auth"
 path = "fuzz_targets/tls_auth.rs"
 test = false

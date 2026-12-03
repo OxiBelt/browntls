@@ -35,7 +35,7 @@ browntls            the crate applications depend on; no code of its own:
 | `browntls-crypto` | Hashes, MACs, KDFs, AEADs, key exchange, signatures, KEM, HPKE, CPU detection, OS entropy | Denied crate-wide; allowed only in architecture backend modules, CPU detection, zeroisation and the system-call trampoline |
 | `browntls-pki` | Certificate/key/name/time types, PEM, X.509 path building, name and revocation checks | Forbidden |
 | `browntls-core` | Record layer, handshake state machines, configuration, provider traits and providers | Forbidden |
-| `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`) | Forbidden |
+| `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`); with `dtls`, DTLS over Tokio UDP sockets and over any datagram transport (`browntls_tokio::dtls::low_level`) | Forbidden |
 | `browntls-ktls` | Hands buffered connections to Linux kernel TLS and drives what follows (`KtlsStream`; `AsyncKtlsStream` on Tokio sockets with the `tokio` feature) | Denied crate-wide; allowed only in `src/sys.rs`: the kernel TLS socket options, `sendmsg`/`recvmsg` control messages, `sendfile` and the other system calls listed under [Linux kernel TLS](#linux-kernel-tls-browntls-ktls) |
 | `browntls` | The crate applications depend on: re-exports `browntls-core` at its root and, by feature, `browntls-tokio` as `browntls::tokio` and `browntls-ktls` as `browntls::ktls`; no code of its own (see [Facade crate](#facade-crate-browntls)) | Forbidden |
 
@@ -3899,6 +3899,68 @@ The opt-in Pion suite checks RFC 9853 rebind after mutual authentication and
 an application exchange on one association. The simulated network checks
 ACK loss and ordering, timeout, epoch rollover and replay independently
 of peer support for those scenarios.
+
+DTLS has the same four API levels as TLS: the sans-I/O connections
+(`browntls_core::dtls`), the blocking `UdpClient` and `UdpServer`, the
+Tokio `dtls::UdpClient`, `UdpServer` and `UdpListener` with `UdpSession`
+(which own a `tokio::net::UdpSocket` and, on the server, demultiplexing,
+cookies, admission bounds and path validation), and the asynchronous
+low-level `browntls_tokio::dtls::low_level`, the counterpart of
+`browntls_tokio::unbuffered`. Its generic `DtlsDriver<T, C>`
+(`ClientDriver`, `ServerDriver`) drives one `dtls::ClientConnection` or
+`dtls::ServerConnection` over a `DatagramTransport`: a trait of two poll
+methods that carry one whole datagram each, implemented for a connected
+Tokio `UdpSocket` (owned, borrowed or in an `Arc`) and for `&mut T` and
+`Box<T>`, and simple to implement over the channels of a demultiplexer, a
+non-UDP datagram link, a socket shared with another protocol or a test
+network.
+
+- The transport is bound to one peer; the trait carries no address. The
+  caller owns demultiplexing (by address, or by connection ID with
+  `dtls::CidDemux`), admission (a server makes a driver from each
+  `dtls::Acceptor` connection with `with_clock_origin`, giving the origin
+  of the `now` it passed to `accept`, and sends `accept`'s own replies),
+  bounds on peers, and any change of address: the driver runs no RFC 9853
+  path validation, so a transport must not follow a datagram from
+  elsewhere.
+- It keeps the Tokio `UdpClient`'s invariants and shares its operation
+  deadline and wakeup (`dtls/wait.rs`) and its whole-datagram send rule.
+  Its poll loop (`dtls/low_level/poll.rs`) is that of `UdpClient` without
+  path validation, generic over the transport and the connection: a
+  separate copy, so that `UdpClient` is unchanged. One sealed datagram is
+  owned by the driver until the transport accepts all of it, never
+  resealed; cancellation and operation timeouts keep it, the protocol
+  state and received plaintext; protocol failures are terminal with the
+  alert sent best effort; core time is Tokio time from one fixed origin;
+  each poll does at most 32 units of work.
+- `recv` lends the plaintext of one record where `read_datagram` decrypted
+  it, in the driver's 65,535-byte receive buffer; no datagram is read while
+  plaintext of the last one remains, and the poll loop refuses to read
+  rather than overwrite such plaintext. `recv_into` copies. A server copies
+  0-RTT data out as it arrives (at most 256 datagrams, within
+  `max_early_data_size`) and hands it over through `recv_early_data`,
+  after what an `Acceptor` connection kept from the ClientHello's datagram.
+  `send`, `send_early_data`, `refresh_traffic_keys` (DTLS 1.3 only) and
+  `close` behave as on `UdpClient`; post-handshake authentication is
+  answered by the client while it receives and requested through the
+  server's connection (`get_mut`). `into_parts` returns the connection,
+  the transport, the clock origin, the unsent datagram and the unread
+  plaintext and early data.
+
+Evidence: `crates/browntls-tokio/tests/dtls_low_level.rs` with its
+submodules runs both sides over connected loopback sockets (owned,
+borrowed, `Arc` and boxed transports), a server behind a test
+demultiplexer built on `dtls::Acceptor` with channel transports serving
+two clients, DTLS 1.2, and pairs on an in-memory network under paused
+time: loss, duplication and reordering with KeyUpdates, handshakes, sends
+and receives cancelled at arbitrary polls (the pending datagram offered
+again byte for byte), operation timeouts, several records and a
+`close_notify` in one datagram, `into_parts`, a failed handshake, 0-RTT
+with a ticket through an `Acceptor` (also with the early data in the
+ClientHello's datagram) and post-handshake authentication. The
+`tls_dtls_tokio_low_level` fuzz target drives the same API through
+fuzz-chosen programs over a faulty in-memory link and over loopback UDP
+([`fuzz/`](../fuzz/README.md)).
 
 ### Cargo features (`browntls-core`)
 

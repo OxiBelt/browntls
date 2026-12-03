@@ -3939,9 +3939,10 @@ network.
   it, in the driver's 65,535-byte receive buffer; no datagram is read while
   plaintext of the last one remains, and the poll loop refuses to read
   rather than overwrite such plaintext. `recv_into` copies. A server copies
-  0-RTT data out as it arrives (at most 256 queued records, within
-  `max_early_data_size`) and hands it over through `recv_early_data`,
-  after what an `Acceptor` connection kept from the ClientHello's datagram.
+  0-RTT data out as it arrives (within `max_early_data_size`; a 257th
+  unread record fails the driver rather than being dropped) and hands it
+  over through `recv_early_data`, after what an `Acceptor` connection kept
+  from the ClientHello's datagram.
   `send`, `send_early_data`, `refresh_traffic_keys` (DTLS 1.3 only) and
   `close` behave as on `UdpClient`; post-handshake authentication is
   answered by the client while it receives and requested through the

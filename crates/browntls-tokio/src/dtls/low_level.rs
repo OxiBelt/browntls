@@ -89,7 +89,10 @@
 //! server copies 0-RTT data out at once (the handshake reads on): at most
 //! 256 records of it queue in the driver, besides what a connection from
 //! an `Acceptor` kept from the ClientHello's datagram, and the
-//! configuration's `max_early_data_size` bounds the bytes.
+//! configuration's `max_early_data_size` bounds the bytes. A record past
+//! that cap, which only a flood of tiny records reaches, is a terminal
+//! failure (`InvalidData`), not a loss: take early data with
+//! [`DtlsDriver::recv_early_data`] as it comes.
 //!
 //! Each send seals one datagram into a buffer of the driver, which keeps
 //! it until the transport accepts all of it. As with
@@ -531,12 +534,18 @@ impl<T: DatagramTransport> DtlsDriver<T, ServerConnection> {
     /// connection from [`dtls::Acceptor::accept`]) comes first. The
     /// connection reads early data until the client's Finished, within
     /// `max_early_data_size`, and the driver keeps it apart from 1-RTT data
-    /// until taken here (at most 256 records queued by the driver, besides
-    /// those the acceptor kept). Early data can be
+    /// until taken here: at most 256 records queued by the driver, besides
+    /// those the acceptor kept. One more fails the driver with
+    /// `InvalidData`, sending `close_notify` best effort, like a protocol
+    /// failure: early data the connection accepted is never dropped, and
+    /// after a failure this reports it too. Early data can be
     /// replayed by an attacker: act on it only where that is safe, or wait
     /// for [`DtlsDriver::complete_handshake`] first, which a replay cannot
     /// complete. Fails as the handshake does.
     pub async fn recv_early_data(&mut self) -> io::Result<Option<Vec<u8>>> {
+        if let Some(error) = &self.failure {
+            return Err(io_error(error.clone()));
+        }
         for data in self.conn.take_acceptor_early_data().into_iter().rev() {
             self.early.push_front(data);
         }

@@ -227,3 +227,56 @@ async fn the_client_answers_post_handshake_authentication_while_receiving() {
     .await
     .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn unread_early_data_past_the_cap_fails_the_server_driver() {
+    timeout(LIMIT, async {
+        let pki = Pki::new();
+        let (client_config, server_config) = early_configs(&pki);
+        let settings = Settings::default().with_early_data_without_cookie();
+        let acceptor = Acceptor::new_with_settings(server_config, settings).unwrap();
+        let origin = Instant::now();
+
+        // A full handshake leaves a ticket.
+        let (client_link, server_link) = net::pair();
+        let conn = ClientConnection::new(client_config.clone(), localhost()).unwrap();
+        let mut client = ClientDriver::new(conn, client_link);
+        let (handshake, server) = tokio::join!(client.complete_handshake(), async {
+            let mut server = admit(&acceptor, server_link, origin, false).await;
+            server.complete_handshake().await.unwrap();
+            server
+        });
+        handshake.unwrap();
+        let mut server = server;
+        server.send(b"ticket carrier").await.unwrap();
+        assert_eq!(client.recv().await.unwrap().unwrap(), b"ticket carrier");
+        client.close().await.unwrap();
+
+        // 257 one-byte records of early data, which the server's handshake
+        // reads without anyone taking them: the last one is past the cap.
+        let (client_link, server_link) = net::pair();
+        let conn = ClientConnection::new(client_config, localhost()).unwrap();
+        let mut client = ClientDriver::new(conn, client_link);
+        for _ in 0..257 {
+            client.send_early_data(b"e").await.unwrap();
+        }
+        let mut server = admit(&acceptor, server_link, origin, false).await;
+        let (handshake, failed) =
+            tokio::join!(client.complete_handshake(), server.complete_handshake());
+        let err = failed.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("too many unread"));
+        // The close_notify sent in its place reaches the client, which may
+        // have completed its handshake already (its Finished unread).
+        match handshake {
+            Ok(()) => assert!(client.recv().await.unwrap().is_none()),
+            Err(err) => assert_eq!(err.kind(), io::ErrorKind::ConnectionAborted),
+        }
+        // The failure is terminal, also for the early data queued before.
+        let err = server.recv_early_data().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(server.into_parts().early_data.len(), 256);
+    })
+    .await
+    .unwrap();
+}

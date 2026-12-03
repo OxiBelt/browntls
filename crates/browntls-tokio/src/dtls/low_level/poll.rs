@@ -9,8 +9,8 @@ use std::ops::DerefMut;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use browntls_core::SideData;
 use browntls_core::dtls::ConnectionCommon;
+use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
 use super::super::wait::{Wait, transient};
@@ -119,6 +119,16 @@ where
                 Poll::Ready(result) => result?,
             }
         }
+    }
+
+    /// Fails the driver for too many unread early data records. The core
+    /// has no fatal alert to queue for this: a `close_notify`, sent best
+    /// effort like an alert, ends the peer's handshake.
+    fn fail_early_overflow(&mut self) {
+        self.conn.send_close_notify();
+        self.failure = Some(Error::General(
+            "too many unread DTLS early data records".into(),
+        ));
     }
 
     pub(super) fn poll_run(
@@ -233,9 +243,12 @@ where
                             // read of the handshake overwrites `input`. The
                             // cap counts the records queued here, whatever
                             // their size; `max_early_data_size` bounds the
-                            // bytes.
+                            // bytes. The connection counts a record past the
+                            // cap as accepted, so it fails the driver rather
+                            // than being dropped.
                             for range in received.early_data() {
                                 if self.early.len() >= MAX_EARLY_DATAGRAMS {
+                                    self.fail_early_overflow();
                                     break;
                                 }
                                 if let Some(data) = datagram.get(range.clone()) {

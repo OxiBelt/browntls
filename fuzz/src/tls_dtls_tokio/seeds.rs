@@ -94,12 +94,20 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
 }
 
 /// Post-handshake client authentication: one to three requests on either
-/// provider, and a client that does not offer.
+/// provider, and a client that does not offer; each with exported
+/// authenticators, tampered with in two of them.
 pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
-    [(0, 0x80), (1, 0x81), (2, 0x80), (0, 0x91)]
-        .into_iter()
-        .map(|(constructor, flags)| vec![constructor, flags, 0])
-        .collect()
+    [
+        (0, 0x80),
+        (1, 0x81),
+        (2, 0x80),
+        (0, 0x91),
+        (1, 0x88),
+        (0, 0x99),
+    ]
+    .into_iter()
+    .map(|(constructor, flags)| vec![constructor, flags, 0])
+    .collect()
 }
 
 /// Encrypted Client Hello (see `ech.rs`): the offer (none, accepted,

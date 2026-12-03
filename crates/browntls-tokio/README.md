@@ -243,6 +243,17 @@ acknowledges the KeyUpdate, which operations retransmit until then, and the
 peer is asked to rotate its own. DTLS 1.2 has no KeyUpdate and returns
 `Unsupported`.
 
+Exported authenticators (RFC 9261) work over DTLS 1.3 and DTLS 1.2. The
+client has `request_authenticator`, `authenticator` and
+`validate_authenticator` of its own (the last two complete the handshake
+first); the event server reaches them through `connection_mut(peer)`; a
+`UdpSession` has the same three, which travel its command queue (the
+certificate as an `Arc<CertifiedKey>`; each call's input, request
+extensions included, up to 65,535 bytes). They send
+nothing: the application carries the messages, in datagrams of the
+association or otherwise. Refusals are `InvalidData` errors wrapping the
+connection's `Error` and leave the association open.
+
 DTLS connections share a per-connection budget for handshake bytes retained
 for retransmission. The default is 1 MiB;
 `Settings::with_max_retained_handshake_bytes` accepts 128 KiB through 4 MiB.

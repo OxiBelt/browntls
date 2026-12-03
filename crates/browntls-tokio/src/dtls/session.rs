@@ -23,6 +23,8 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 use super::MAX_DATAGRAM;
 use super::server::{ServerEvent, UdpServer};
 
+mod exported;
+
 const MAX_SESSIONS: usize = 1024;
 const RECEIVE_BYTES: usize = 64 * 1024 * 1024;
 const COMMAND_BYTES: usize = 4 * 1024 * 1024;
@@ -55,8 +57,9 @@ pub struct SessionLimits {
     pub accept_queue: usize,
     /// Whole received application datagrams per handle.
     pub receive_queue: usize,
-    /// Send, close and client authentication requests waiting for the
-    /// driver, plus one active request.
+    /// Send, close, client authentication, KeyUpdate and exported
+    /// authenticator requests waiting for the driver, plus one active
+    /// request.
     pub command_queue: usize,
 }
 
@@ -129,6 +132,8 @@ enum Request {
     Close,
     ClientAuth,
     KeyUpdate,
+    /// An exported authenticator call (RFC 9261) on the connection.
+    Authenticator(exported::Call),
 }
 
 struct Command {
@@ -774,6 +779,14 @@ impl SessionDriver {
                 )
                 .await
             }
+            // No I/O: the call's result has its own channel.
+            Request::Authenticator(call) => match self.server.connection_mut(command.peer) {
+                Some(conn) => {
+                    call.run(conn);
+                    Ok(())
+                }
+                None => Err(disconnected()),
+            },
             Request::Close => {
                 let result = interruptible(self.server.close(command.peer), &self.wake).await;
                 // A cancelled close remains owned by the event server and

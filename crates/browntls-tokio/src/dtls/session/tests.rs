@@ -256,7 +256,7 @@ async fn send_backpressure_cancellation_and_oversize_are_bounded() {
     let second_command = driver.commands.recv().await.unwrap();
     match &second_command.request {
         Request::Send(data) => assert_eq!(data, &[2]),
-        Request::Close | Request::ClientAuth | Request::KeyUpdate => {
+        Request::Close | Request::ClientAuth | Request::KeyUpdate | Request::Authenticator(_) => {
             panic!("expected a send request")
         }
     }

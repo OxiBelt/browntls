@@ -304,7 +304,7 @@ class CommandTest(unittest.TestCase):
 
     def test_async_scenarios_pass_the_flag_to_both_roles(self):
         scenarios = [s for s in e2e.SCENARIOS if s.async_io]
-        self.assertEqual(len(scenarios), 3)
+        self.assertEqual(len(scenarios), 4)
         for sc in scenarios:
             for role in sc.roles:
                 self.assertIn("--async", e2e.browntls_args(sc, role))
@@ -432,6 +432,54 @@ class CheckTest(unittest.TestCase):
         # A peer without the output fields, or the buffered streams.
         self.assertEqual(len(run({"early_data": None})), 1)
         self.assertEqual(len(run(io="async")), 1)
+
+    def test_key_update_needs_the_flag_and_openssl_evidence(self):
+        sc = self.scenario("tls13-key-update")
+        self.assertIn("--key-update", e2e.browntls_args(sc, "client"))
+        self.assertIn("-msg", e2e.peer_server_command(sc, "openssl"))
+        self.assertIn("-msg", e2e.peer_client_command(sc, "openssl")[2])
+        plain = self.scenario("tls13-aes128gcm-x25519")
+        self.assertNotIn("--key-update", e2e.browntls_args(plain, "client"))
+        self.assertNotIn("-msg", e2e.peer_server_command(plain, "openssl"))
+        common = dict(version="TLSv1_3", suite="TLS13_AES_128_GCM_SHA256",
+                      group="X25519", handshake="Full")
+        reply = e2e.MESSAGE[::-1]
+        sent = e2e.Container("c", 0, connection("client", key_update=True, **common))
+        self.assertEqual(e2e.check_browntls(sc, "client", sent, reply), [])
+        quiet = e2e.Container("c", 0, connection("client", **common))
+        self.assertEqual(len(e2e.check_browntls(sc, "client", quiet, reply)), 1)
+
+        # `openssl -msg` output captured from OpenSSL 3.0: the server
+        # answers the update; the client only receives it, then prints the
+        # reply on its own line.
+        received = (
+            "<<< TLS 1.3, InnerContent [length 0001]\n    16\n"
+            "<<< TLS 1.3, Handshake [length 0005], KeyUpdate\n"
+            "    18 00 00 01 01\n"
+        )
+        answered = (
+            ">>> TLS 1.2, InnerContent [length 0001]\n    16\n"
+            ">>> TLS 1.3, Handshake [length 0005], KeyUpdate\n"
+            "    18 00 00 01 00\n"
+        )
+        client_log = received + "<<< TLS 1.2, RecordHeader [length 0005]\n" + reply + "\n"
+
+        def check(log, role, scenario=sc, impl="openssl"):
+            peer = e2e.Container("peer", 0, log)
+            return e2e.check_openssl_key_update(scenario, impl, role, peer)
+
+        self.assertEqual(check(received + answered, "server"), [])
+        self.assertEqual(check(client_log, "client"), [])
+        self.assertIn(reply, client_log.splitlines())
+        # A server that did not answer, a peer that saw no update, or one
+        # that saw an update not asking for one.
+        self.assertEqual(len(check(received, "server")), 1)
+        self.assertEqual(len(check(answered, "server")), 1)
+        self.assertEqual(len(check("", "client")), 1)
+        self.assertEqual(len(check(received.replace("01 01", "01 00"), "client")), 1)
+        # Not checked without the scenario flag or for other peers.
+        self.assertEqual(check("", "client", scenario=plain), [])
+        self.assertEqual(check("", "client", impl="gnutls"), [])
 
     def test_refusal_must_fail_for_its_reason(self):
         sc = self.scenario("tls12-cbc-without-etm-refused")

@@ -90,6 +90,8 @@ class DtlsTest(unittest.TestCase):
             ("post-handshake-auth", "client"), ("post-handshake-auth", "server"),
             ("ech-grease", "client"), ("ech-grease", "server"),
             ("early-data", "client"), ("early-data", "server"),
+            ("key-update", "client"), ("key-update", "server"),
+            ("key-update-tokio", "client"), ("key-update-tokio", "server"),
         ))
         for feature, role in dtls.FEATURE_CASES:
             with self.subTest(feature=feature, role=role):
@@ -171,6 +173,22 @@ class DtlsTest(unittest.TestCase):
         self.assertFalse(self.run_feature("server", "early-data",
                                           marker=early.marker["client"])[0])
 
+    def test_key_update_needs_the_update_and_its_adapter(self):
+        for feature, io in (("key-update", None), ("key-update-tokio", "tokio-dtls")):
+            for role in ("client", "server"):
+                with self.subTest(feature=feature, role=role):
+                    self.assertEqual(dtls.FEATURES[feature].peer, ("--key-update",))
+                    self.assertTrue(self.run_feature(role, feature)[0])
+                    self.assertFalse(self.run_feature(role, feature,
+                                                      fields={"key_update": False})[0])
+                    if io is not None:
+                        self.assertFalse(self.run_feature(role, feature,
+                                                          fields={"io": None})[0])
+                    # wolfSSL saw no update: it exits with an error instead.
+                    self.assertFalse(self.run_feature(
+                        role, feature, peer_exit=1,
+                        marker="expected a KeyUpdate from the peer")[0])
+
     def test_feature_suite_is_explicit_and_generates_ech_keys(self):
         with mock.patch.object(dtls, "Run") as factory, \
              mock.patch.object(dtls, "image_exists", return_value=True), \
@@ -187,11 +205,11 @@ class DtlsTest(unittest.TestCase):
             self.assertEqual(exchange.call_args_list, [
                 mock.call(runner, role, feature) for feature, role in dtls.FEATURE_CASES
             ])
+        outcomes = [True, False] + [True] * (len(dtls.FEATURE_CASES) - 2)
         with mock.patch.object(dtls, "Run"), \
              mock.patch.object(dtls, "image_exists", return_value=True), \
              mock.patch.object(dtls, "build_peer_image"), \
-             mock.patch.object(dtls, "feature_exchange",
-                               side_effect=[True, False, True, True, True, True]), \
+             mock.patch.object(dtls, "feature_exchange", side_effect=outcomes), \
              mock.patch("sys.argv", ["dtls.py", "--arch", "amd64", "--suite",
                                      "wolfssl-features"]):
             self.assertEqual(dtls.main(), 1)

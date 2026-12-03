@@ -101,6 +101,23 @@ FEATURES = {
         marker={"client": verified("0-RTT request received, resumption"),
                 "server": verified("0-RTT request accepted, resumption")},
     ),
+    # RFC 9147 §8: browntls sends a KeyUpdate ahead of its request or reply,
+    # through the blocking and then the Tokio adapters. Once that payload
+    # arrived, wolfSSL checks that it processed a KeyUpdate: the epoch it
+    # expects from browntls moved past 3.
+    **{
+        name: Feature(
+            browntls={"client": ("--key-update", *io), "server": ("--key-update", *io)},
+            peer=("--key-update",),
+            records={"client": (fields,), "server": (fields,)},
+            marker={"client": verified("KeyUpdate received"),
+                    "server": verified("KeyUpdate received")},
+        )
+        for name, io, fields in (
+            ("key-update", (), {"key_update": True}),
+            ("key-update-tokio", ("--async",), {"key_update": True, "io": "tokio-dtls"}),
+        )
+    },
 }
 FEATURE_CASES = tuple((feature, role) for feature in FEATURES for role in ("client", "server"))
 

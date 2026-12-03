@@ -112,6 +112,19 @@ allows it, with browntls as server against the peer's client:
   and `"half_rtt":true` (the handshake still in progress after the reply was
   written), a full first connection that reports neither, and the reply printed
   by both client runs;
+- a KeyUpdate that browntls sends after the TLS 1.3 handshake, asking the
+  peer to update too (RFC 9846 §4.7.3), through the blocking streams
+  (`tls13-key-update`) and the buffered and unbuffered streams of
+  `browntls-tokio` (`async-tls13-key-update`, `unbuffered-tls13-key-update`),
+  in both roles (`browntls-e2e --key-update`). browntls must report
+  `"key_update":true`, which says only that `refresh_traffic_keys`
+  succeeded. The evidence that the KeyUpdate went out comes from OpenSSL:
+  the peer runs with `-msg` and must log the received KeyUpdate with
+  `update_requested`, and as a server also its own answer with
+  `update_not_requested`; the request or reply that follows is protected by
+  the new keys. Against GnuTLS and between two browntls peers (both sending
+  one) the scenarios show only that the exchange still works after the
+  call;
 - TLS 1.3 authentication with ML-DSA certificates (`draft-ietf-tls-mldsa-06`,
   an Internet-Draft; suites `openssl`, `openssl-ubuntu-26.04` and
   `browntls`): `tls13-mldsa44`, `tls13-mldsa65` and `tls13-mldsa87` (CA and
@@ -341,6 +354,16 @@ included in `--suite all`.
   `Resumed` second one with the early data accepted; as a server it must
   also report the `EarlyData` event's request. wolfSSL must report the
   resumption, the request read as early data, or its early data accepted.
+- KeyUpdate (RFC 9147 §8), through the blocking adapters (`key-update`) and
+  the Tokio ones (`key-update-tokio`, `"io":"tokio-dtls"`): browntls calls
+  `refresh_traffic_keys` after the handshake, before its request or reply,
+  and must report `"key_update":true` (the call succeeded). Once that
+  payload has arrived, the wolfSSL peer must have processed a KeyUpdate:
+  the epoch it expects from its peer moved past 3, the first application
+  data epoch, which only a received KeyUpdate raises. It reads that epoch
+  from its connection state (`wolfssl/internal.h`), since wolfSSL has no
+  public accessor. The KeyUpdate asks wolfSSL to update too; its answer is
+  not checked.
 
 wolfSSL v5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, not
 even with itself. Its client copies the inner ClientHello at TLS header

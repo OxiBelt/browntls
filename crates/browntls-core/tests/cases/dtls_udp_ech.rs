@@ -316,6 +316,77 @@ fn ech_retries_are_bounded_apart_from_handshakes() {
 }
 
 #[test]
+fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
+    let setup = EchSetup::new(28);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut first, &socket);
+    // What the association still sends (its tickets) is for nobody else.
+    let drain = || {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0; 65535];
+        while socket.recv(&mut buf).is_ok() {}
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    };
+    drain();
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+
+    // Anyone with the public ECH configuration can forge a first
+    // ClientHello from the client's address: its accepted offer keeps a
+    // connection before the address is verified, counted as an ECH retry.
+    let mut forged = new();
+    let forged_hello = first_hello(&mut server, &mut forged, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    drain();
+
+    // The client restarts there: its first ClientHello takes that place,
+    // and its second verifies the address.
+    let mut restarted = new();
+    first_hello(&mut server, &mut restarted, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    client_reads(&mut restarted, &socket);
+    send_all(&mut restarted, &socket);
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    // Unverified, a forged one cannot take the place back: nothing is
+    // kept, and nothing is sent.
+    socket.send(&forged_hello).unwrap();
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    while restarted.is_handshaking() {
+        client_reads(&mut restarted, &socket);
+    }
+    send_all(&mut restarted, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(5)));
+    match server.next_event().unwrap() {
+        ServerEvent::Failed(addr, err) => {
+            assert_eq!(addr, peer);
+            assert!(err.to_string().contains("replaced"), "{err}");
+        }
+        other => panic!("expected the old association to end, got {other:?}"),
+    }
+    assert!(matches!(server.next_event().unwrap(), ServerEvent::Connected(addr) if addr == peer));
+    let conn = server.connection(peer).unwrap();
+    assert_eq!(conn.ech_status(), EchStatus::Accepted);
+    assert_eq!(conn.server_name(), Some(ECH_INNER));
+    assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+#[test]
 fn an_unanswered_ech_retry_expires() {
     let setup = EchSetup::new(24);
     let mut server = setup.server();

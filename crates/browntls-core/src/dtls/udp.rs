@@ -496,7 +496,8 @@ impl UdpClient {
     /// For three seconds (the old-path stage of the server's enhanced
     /// validation, and more) the calls that read also read a duplicate of
     /// the old socket, without blocking, and answer a challenge there with
-    /// `path_drop` (RFC 9853 §5.2): the server then validates the new path
+    /// `path_drop` (RFC 9853 §5.2), under the old CID so that the new one
+    /// never appears there: the server then validates the new path
     /// at once instead of waiting for its old-path timeout. Application data
     /// that arrives there meanwhile is still delivered. This puts the old
     /// socket, which the duplicate shares, in non-blocking mode; the caller

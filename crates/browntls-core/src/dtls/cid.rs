@@ -160,6 +160,9 @@ pub(crate) struct Cids {
     request_unfulfilled: bool,
     /// Coalesce a request while our previous NewConnectionId awaits ACK.
     requested: Option<u8>,
+    /// The peer ID that the last rotation retired: a path left behind
+    /// by it is answered under this one, never under the new one.
+    retired: Option<Vec<u8>>,
 }
 
 impl Cids {
@@ -256,6 +259,19 @@ impl Cids {
         self.peer.len().saturating_sub(1)
     }
 
+    /// The peer ID that the last rotation retired, if any.
+    pub(super) fn retired(&self) -> Option<&[u8]> {
+        self.retired.as_deref()
+    }
+
+    /// Puts `id` in place of the peer ID in use and returns that one.
+    pub(super) fn swap_outbound(&mut self, id: Vec<u8>) -> Vec<u8> {
+        match self.peer.first_mut() {
+            Some(first) => core::mem::replace(first, id),
+            None => id,
+        }
+    }
+
     pub(super) fn local_ids(&self) -> impl Iterator<Item = &[u8]> {
         self.local
             .iter()
@@ -328,7 +344,9 @@ impl Cids {
             }
         }
         if usage == 0 {
+            // The peer chose the ID every path uses from now on.
             self.peer = ids;
+            self.retired = None;
         } else {
             for id in ids {
                 if self.peer.len() < MAX_CONNECTION_IDS && !self.peer.contains(&id) {
@@ -448,6 +466,7 @@ impl Dtls {
             self.cid.peer.insert(0, retired);
             return Err(err);
         }
+        self.cid.retired = Some(retired);
         Ok(true)
     }
 

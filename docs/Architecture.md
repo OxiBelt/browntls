@@ -3780,7 +3780,11 @@ record and handshake details describe DTLS 1.3.
   and keeps reading the old socket for three seconds, answering a
   challenge there with `path_drop` (RFC 9853 §5.2, through
   `UdpPathValidation::input_with_preference`) so that a server validating
-  its old path first moves to the new one at once. A connected client
+  its old path first moves to the new one at once. That reply carries the
+  CID that the rotation retired, so the new one never appears on the old
+  path (it is left out if the two differ in length), and a Tokio client
+  sends ciphertext sealed before the rotation on the old socket or drops
+  it. The server's ID for the client does not change. A connected client
   socket receives only from the server, so a client never has a peer
   address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
@@ -3919,19 +3923,30 @@ clock origin.
   still on it, such as a client restarted on the same port, goes to
   `Acceptor::accept_restart`, which always asks for a cookie (also for
   0-RTT), so a forged ClientHello costs one datagram no larger than its
-  own and keeps nothing (RFC 9147 §5.11, RFC 6347 §4.2.8). Once the
-  address is verified, the new handshake runs beside the association,
-  which keeps working: datagrams go to the association first and to the
-  handshake only when no record in them authenticates; ClientHellos, and
-  datagrams with a CID that no association owns, go to the handshake.
-  There is at most one such handshake per association, outside the
-  handshake limits, under the handshake timeout. When its Finished
-  arrives the old association is abandoned: `Failed` (unless its
-  `Closed` is queued), then `Connected` and the data that came with the
-  Finished, under the same handle; the old CIDs leave the lookup and the
-  new ones join it. If the association ends first, the handshake carries
-  on as an ordinary one. An association that migrated keeps its admitted
-  address reserved, as before. The Tokio event server and listener do
+  own and keeps nothing (RFC 9147 §5.11, RFC 6347 §4.2.8), unless the
+  server accepts its Encrypted Client Hello offer: as for a new client,
+  that connection is kept unverified, counted as an ECH retry under
+  `set_max_ech_retries` and the ECH retry timeout. Once the address is
+  verified, the new handshake runs beside the association, which keeps
+  working: datagrams go to the association first and to the handshake
+  only when no record in them authenticates; ClientHellos with that
+  handshake's `random` (`Acceptor::client_hello_random`), their later
+  fragments, and datagrams with a CID that no association owns go to the
+  handshake. There is at most one such handshake per association, beyond
+  the handshake limit, under the handshake timeout. A ClientHello with
+  another random goes through the cookie exchange again, and once its
+  cookie comes back takes the place of the unfinished handshake, so a
+  handshake someone else started cannot hold it; an unverified one never
+  takes the place of a verified one. When its Finished arrives the old
+  association is abandoned: `Failed` (unless its `Closed` is queued),
+  then `Connected` and the data that came with the Finished, under the
+  same handle; the old CIDs leave the lookup and the new ones join it.
+  Applications should check the new connection's identity again: without
+  client authentication, whoever completes a handshake from that address
+  takes it over. If the association ends first, the handshake carries on
+  as an ordinary one, admitted under the limits. Restarts come only from
+  the admission address: an association that migrated keeps that address
+  reserved, as before. The Tokio event server and listener do
   the same; a `UdpSession` of the replaced association ends with the
   error and the listener accepts a new one.
 - Events: queued events precede

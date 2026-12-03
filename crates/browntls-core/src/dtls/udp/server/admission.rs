@@ -51,6 +51,7 @@ impl UdpServer {
                 active: peer,
                 paths: None,
                 replacement: None,
+                stale_close: false,
             },
         );
         self.physical.insert(peer, peer);

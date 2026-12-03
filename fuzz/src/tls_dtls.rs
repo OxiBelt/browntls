@@ -830,6 +830,9 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                 let mut out = Vec::new();
                 let len = datagram.len();
                 let hello = dtls::Acceptor::is_client_hello(&datagram);
+                // A random comes only from a ClientHello's first fragment.
+                let random = dtls::Acceptor::client_hello_random(&datagram);
+                assert!(hello || random.is_none());
                 let accepted = if restart {
                     acceptor.accept_restart(&mut datagram, address, &mut out, now)
                 } else {

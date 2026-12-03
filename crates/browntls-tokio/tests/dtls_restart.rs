@@ -149,6 +149,86 @@ async fn a_restarted_dtls12_client_replaces_its_association_on_the_event_server(
     restart(&TLS12, cid_settings(Versions::V1_2)).await;
 }
 
+/// Someone who sends and receives at `socket`'s address starts a handshake
+/// there, up to the server's ServerHello, and leaves it unfinished.
+async fn intrude(config: Arc<browntls_core::ClientConfig>, socket: &UdpSocket) {
+    let start = std::time::Instant::now();
+    let mut intruder =
+        browntls_core::dtls::ClientConnection::new(config, common::localhost()).unwrap();
+    let mut buf = vec![0; 65_535];
+    for expected in ["a HelloRetryRequest", "the ServerHello of a new handshake"] {
+        let mut out = Vec::new();
+        while intruder.write_datagram(&mut out, start.elapsed()).unwrap() {
+            socket.send(&out).await.unwrap();
+            out.clear();
+        }
+        // The next unprotected handshake message for this address.
+        let len = loop {
+            let len = socket.recv(&mut buf).await.unwrap();
+            if buf[0] == 22 && len > 13 && buf[13] == 2 {
+                break len;
+            }
+        };
+        intruder
+            .read_datagram(&mut buf[..len], start.elapsed())
+            .expect(expected);
+    }
+    // The rest of that flight is not for whoever reads here next.
+    while timeout(Duration::from_millis(100), socket.recv(&mut buf))
+        .await
+        .is_ok()
+    {}
+}
+
+#[tokio::test]
+async fn a_pending_restart_does_not_lock_out_another_one() {
+    use browntls_core::version::TLS13;
+    let pki = Pki::new();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let remote = socket.local_addr().unwrap();
+    let mut server = UdpServer::new(Arc::new(config(&pki, &TLS13)), socket).unwrap();
+    let client_config = Arc::new(pki.client_config_with_cert(&TLS13));
+    let clients = async {
+        let socket = connected_socket("127.0.0.1:0".parse().unwrap(), remote).await;
+        let local = socket.local_addr().unwrap();
+        let mut first = UdpClient::new(client_config.clone(), common::localhost(), socket).unwrap();
+        echo(&mut first, b"first").await;
+        drop(first);
+        // A handshake from the client's address holds the association's
+        // one place for a restart, unfinished.
+        let socket = connected_socket(local, remote).await;
+        intrude(client_config.clone(), &socket).await;
+        drop(socket);
+        // The client restarts there all the same: its ClientHello, with
+        // another random, takes that place once its cookie comes back.
+        let mut second = UdpClient::new(
+            client_config.clone(),
+            common::localhost(),
+            connected_socket(local, remote).await,
+        )
+        .unwrap();
+        echo(&mut second, b"second").await;
+        second.close().await.unwrap();
+    };
+    let (log, ()) = timeout(DEADLINE, async {
+        tokio::join!(serve(&mut server), clients)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        log,
+        [
+            "connected",
+            "first",
+            "replaced",
+            "connected",
+            "second",
+            "closed"
+        ]
+    );
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
 #[tokio::test]
 async fn a_restarted_client_ends_the_old_session_and_gets_a_new_one() {
     use browntls_core::version::TLS13;

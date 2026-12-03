@@ -186,14 +186,27 @@ pub enum ServerEvent {
 /// records. When the new client's Finished arrives, the old association is
 /// abandoned without an alert and reported as [`ServerEvent::Failed`]
 /// (unless its [`ServerEvent::Closed`] is queued), then the new one as
-/// [`ServerEvent::Connected`], under the same address. There is at most one
-/// such handshake per connected client, outside the handshake limit, with
-/// the handshake timeout (the ECH retry timeout until an accepted ECH
-/// offer's second ClientHello). If the old association ends first, the new
-/// handshake continues as an ordinary one. A client that migrated to
-/// another address keeps its admission address reserved: a ClientHello
-/// from there is ignored, as is one from a client whose handshake is still
-/// under way.
+/// [`ServerEvent::Connected`], under the same address: check the new
+/// connection's identity again, since without client authentication
+/// whoever completes a handshake from that address takes it over.
+///
+/// There is at most one such handshake per connected client, with the
+/// handshake timeout, beyond the handshake limit: each connected client can
+/// add one. A ClientHello with another `random` than that handshake's
+/// ([`Acceptor::client_hello_random`]) goes through the cookie exchange
+/// again, and once its cookie comes back takes that handshake's place, so a
+/// handshake that the client abandoned, or that someone else started, does
+/// not hold the place. An accepted Encrypted Client Hello offer is the
+/// exception to the cookie exchange, as for new clients: its connection is
+/// kept unverified, counted with [`Self::ech_retries`] under
+/// [`Self::set_max_ech_retries`] and the ECH retry timeout, and never takes
+/// the place of a handshake whose address its cookie verified. If the old
+/// association ends first, the new handshake continues as an ordinary one,
+/// under the limits. Restarts are taken only from the address a client
+/// was admitted from and is still on: a client that migrated to another
+/// address keeps its admission address reserved, and a ClientHello from
+/// there is ignored, as is one from a client whose handshake is still under
+/// way.
 ///
 /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 pub struct UdpServer {
@@ -248,6 +261,9 @@ struct Peer {
     /// The handshake of a client restarted on this address, while this
     /// association still works (RFC 9147 §5.11).
     replacement: Option<alloc::boxed::Box<restart::Replacement>>,
+    /// Whether a `Closed` event of the association it replaced is still
+    /// queued: popping that one leaves this association alone.
+    stale_close: bool,
 }
 
 impl Peer {
@@ -331,7 +347,9 @@ impl UdpServer {
         })
     }
 
-    /// Sets how many handshakes run at once (256 by default, at least 1).
+    /// Sets how many handshakes run at once (256 by default, at least 1),
+    /// besides the one that each connected client restarted on its address
+    /// can have (see [`UdpServer`]).
     pub fn set_max_handshakes(&mut self, max: usize) {
         self.max_handshakes = max.max(1);
     }
@@ -339,8 +357,9 @@ impl UdpServer {
     /// Sets how many unverified Encrypted Client Hello retries are kept at
     /// once (16 by default, at least 1): connections that answered a first
     /// ClientHello with an accepted ECH offer and wait for the second. A
-    /// new one replaces the oldest. They do not count against
-    /// [`Self::set_max_handshakes`].
+    /// new one replaces the oldest; one for a client restarted on its
+    /// address counts too, and is refused when no other one can make room.
+    /// They do not count against [`Self::set_max_handshakes`].
     pub fn set_max_ech_retries(&mut self, max: usize) {
         self.max_ech_retries = max.max(1);
     }
@@ -497,6 +516,9 @@ impl UdpServer {
             (false, false) => self.handshakes -= 1,
         }
         if let Some(replacement) = entry.replacement.take() {
+            if replacement.ech_retry {
+                self.ech_retries -= 1;
+            }
             self.keep_replacement(peer, *replacement);
         }
         Some(entry.conn)
@@ -541,13 +563,14 @@ impl UdpServer {
     }
 
     /// How many handshakes are in progress, not counting unverified ECH
-    /// retries ([`Self::ech_retries`]).
+    /// retries ([`Self::ech_retries`]) or the handshakes of clients
+    /// restarted on the address of a connected client.
     pub fn handshakes(&self) -> usize {
         self.handshakes
     }
 
-    /// How many unverified Encrypted Client Hello retries are kept: see
-    /// [`Self::set_max_ech_retries`].
+    /// How many unverified Encrypted Client Hello retries are kept, those
+    /// of restarted clients included: see [`Self::set_max_ech_retries`].
     pub fn ech_retries(&self) -> usize {
         self.ech_retries
     }
@@ -565,14 +588,15 @@ impl UdpServer {
     /// then removes the peer when its Closed event is returned.
     fn pop_event(&mut self) -> Option<ServerEvent> {
         let event = self.events.pop_front()?;
-        // Not a restarted client's association that replaced this one.
         if let ServerEvent::Closed(peer) = &event
-            && self
-                .peers
-                .get(peer)
-                .is_some_and(|entry| entry.conn.peer_has_closed())
+            && let Some(entry) = self.peers.get_mut(peer)
         {
-            self.remove(*peer);
+            if entry.stale_close {
+                // That of the association a restarted client replaced.
+                entry.stale_close = false;
+            } else if entry.conn.peer_has_closed() {
+                self.remove(*peer);
+            }
         }
         Some(event)
     }
@@ -805,9 +829,7 @@ impl UdpServer {
             && let Err(err) = self.flush_replacement(peer)
         {
             debug!("DTLS: a restarted client's handshake failed while sending: {err}");
-            if let Some(entry) = self.peers.get_mut(&peer) {
-                entry.replacement = None;
-            }
+            self.take_replacement(peer);
         }
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;

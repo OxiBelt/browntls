@@ -232,7 +232,8 @@ existing `UdpSession` stays usable and exposes its latest validated address
 through `peer_addr` and `peer_addr_changed`. `replace_socket` sends with the
 server's next spare connection ID, if it has one (ask for spares with
 `request_connection_ids`), and answers path checks that still reach the old
-socket with `path_drop` for three seconds (RFC 9853 §5.2). The client and a
+socket with `path_drop` for three seconds (RFC 9853 §5.2), under the old ID
+so that the new one never appears on the old path. The client and a
 `UdpSession` (through its command queue) can also `issue_connection_ids`,
 `request_connection_ids`, `rotate_outbound_connection_id` and `set_mtu`; a
 session's `parameters` and `export_keying_material` report what its
@@ -243,8 +244,15 @@ A client restarted on the address of an established peer, without closing
 association, which keeps working until the new Finished arrives. The event
 server then reports `Failed` for the old association and `Connected` for the
 new one under the same address; the old `UdpSession` ends with that error
-and the listener accepts a new one. A forged ClientHello keeps no state and
-does not disturb the association.
+and the listener accepts a new one: check the new peer's identity again,
+since without client authentication whoever completes a handshake from that
+address takes it over. A forged ClientHello does not disturb the
+association. It keeps no state unless the server accepts its Encrypted
+Client Hello offer, whose connection counts as an unverified ECH retry and
+never displaces a restart whose cookie came back; a ClientHello with another
+random, once its cookie comes back, takes the place of an unfinished
+restart, so no one can hold that place. Only the address a peer was
+admitted from, while the peer is still on it, can restart.
 
 DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
 client that offers it (`ClientConfig::enable_post_handshake_auth` and client

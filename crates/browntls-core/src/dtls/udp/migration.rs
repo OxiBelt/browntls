@@ -72,7 +72,10 @@ impl UdpPathValidation {
     /// preferred, such as the socket a client replaced, is answered with
     /// `path_drop` instead of `path_response` (RFC 9853 §5.2), on that
     /// socket, so that a peer validating its old path moves on to the new
-    /// one at once.
+    /// one at once. That answer carries the peer ID that the last
+    /// `rotate_outbound_connection_id` retired, the one the old path used,
+    /// so that the new ID never appears there (RFC 9853 §9); it is left
+    /// out when that ID's length differs from the current one's.
     #[allow(clippy::too_many_arguments)]
     pub fn input_with_preference<D: SideData>(
         &mut self,
@@ -105,7 +108,7 @@ impl UdpPathValidation {
                     preferred,
                     now,
                 )?;
-                Self::execute(conn, action, send)?;
+                Self::execute(conn, action, preferred, send)?;
             }
             let authenticated = record.range();
             while let Some(range) = ranges.peek().copied() {
@@ -145,7 +148,7 @@ impl UdpPathValidation {
         }
         if self.next_poll.is_some_and(|due| due <= now) {
             let action = conn.poll_path_validation(&mut self.validation, now)?;
-            Self::execute(conn, action, send)?;
+            Self::execute(conn, action, true, send)?;
             let next = now.saturating_add(rrc::DEFAULT_TIMEOUT / rrc::MAX_PROBES as u32);
             self.next_poll = Some(self.validation.deadline().map_or(next, |due| due.min(next)));
         }
@@ -168,6 +171,7 @@ impl UdpPathValidation {
     fn execute<D: SideData>(
         conn: &mut ConnectionCommon<D>,
         action: Action<SocketAddr>,
+        preferred: bool,
         send: &mut impl FnMut(&[u8], SocketAddr),
     ) -> Result<(), Error> {
         if let Action::Send { path, message } = action {
@@ -175,7 +179,12 @@ impl UdpPathValidation {
             // Never reserve twice or refund credit after a socket failure.
             let reserved = conn.rrc_record_len()?;
             let mut out = Vec::new();
-            conn.send_rrc(&message, &mut out)?;
+            if preferred {
+                conn.send_rrc(&message, &mut out)?;
+            } else if !conn.send_rrc_on_old_path(&message, &mut out)? {
+                // Rather no answer than one that links the two paths.
+                return Ok(());
+            }
             if out.len() > reserved {
                 return Err(Error::EncryptError);
             }

@@ -71,7 +71,7 @@ pub struct UdpClient {
     probes: VecDeque<Vec<u8>>,
     // A duplicate of the socket that `replace_socket` replaced, read until
     // the deadline to answer challenges there with `path_drop`.
-    old: Option<(UdpSocket, Duration)>,
+    old: Option<old_path::OldPath>,
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
@@ -162,22 +162,27 @@ impl UdpClient {
     }
 
     /// Replaces the local socket of a live CID/RRC association. The new
-    /// socket must be connected to the same server. Pending ciphertext and
-    /// the connection clock are retained. Drive receive to answer probes;
-    /// application data sent before path validation can be discarded.
+    /// socket must be connected to the same server. The connection clock is
+    /// retained, and pending ciphertext too, unless the CID changes. Drive
+    /// receive to answer probes; application data sent before path
+    /// validation can be discarded.
     ///
     /// When the server gave spare CIDs, the next one is used from now on
     /// (see [`Self::rotate_outbound_connection_id`]), so that the new path
     /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
-    /// spares ahead of time with [`Self::request_connection_ids`].
+    /// spares ahead of time with [`Self::request_connection_ids`]. A
+    /// datagram that an interrupted operation sealed before then, under the
+    /// old CID, goes out on the old socket at once, or is lost.
     ///
-    /// Called within a Tokio runtime, for three seconds (the old-path stage
-    /// of the server's enhanced validation, and more) receive operations
-    /// also read a duplicate of the old socket and answer a challenge there
-    /// with `path_drop` (RFC 9853 §5.2): the server then validates the new
-    /// path at once instead of waiting for its old-path timeout. Application
-    /// data that arrives there meanwhile is still delivered. Do not read the
-    /// returned old socket meanwhile.
+    /// For three seconds (the old-path stage of the server's enhanced
+    /// validation, and more) operations also read a duplicate of the old
+    /// socket and answer a challenge there with `path_drop` (RFC 9853
+    /// §5.2), under the old CID: the server then validates the new path at
+    /// once instead of waiting for its old-path timeout. Application data
+    /// that arrives there meanwhile is still delivered. The duplicate joins
+    /// the runtime when an operation first polls it, and closes when its
+    /// time is up, at the latest when an operation runs after that. Do not
+    /// read the returned old socket meanwhile.
     pub fn replace_socket(&mut self, socket: UdpSocket) -> io::Result<UdpSocket> {
         if !self.conn.return_routability_checks_negotiated()
             || self.conn.peer_has_closed()
@@ -200,9 +205,20 @@ impl UdpClient {
                 "replacement socket has a different remote address",
             ));
         }
-        self.rotate_for_new_path();
+        let rotated = self.rotate_for_new_path();
         let old = std::mem::replace(&mut self.socket, socket);
-        self.old = old_path::duplicate(&old).map(|copy| (copy, self.now() + old_path::TIME));
+        self.old = old_path::OldPath::new(&old, self.now() + old_path::TIME);
+        if rotated {
+            // Ciphertext sealed before the rotation carries the retired
+            // ID: it leaves on the old path now or is lost, but never
+            // shows that ID on the new one (RFC 9853 §9).
+            let out = std::mem::take(&mut self.out);
+            for data in std::iter::once(out).chain(self.probes.drain(..)) {
+                if let Some(old) = self.old.as_ref().filter(|_| !data.is_empty()) {
+                    old.try_send(&data);
+                }
+            }
+        }
         Ok(old)
     }
 
@@ -639,6 +655,8 @@ impl UdpClient {
                                     .as_ref()
                                     .and_then(UdpPathValidation::next_timeout),
                             )
+                            // Closes the old socket's duplicate on time.
+                            .chain(self.old.as_ref().map(|old| old.until))
                             .min(),
                     );
                     return Poll::Pending;
@@ -685,7 +703,7 @@ impl UdpClient {
                 &mut |data, _| match old {
                     // Replies go out on the socket the challenge came in
                     // on; one the old socket cannot take now is lost.
-                    Some((old, _)) if !preferred => drop(old.try_send(data)),
+                    Some(old) if !preferred => old.try_send(data),
                     _ => probes.push_back(data.to_vec()),
                 },
             )

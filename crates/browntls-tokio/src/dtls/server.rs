@@ -105,11 +105,27 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// abandoned without an alert and reported as [`ServerEvent::Failed`], then
 /// the new one as [`ServerEvent::Connected`], under the same address; a
 /// [`UdpSession`](super::UdpSession) of the old one ends with that error.
-/// There is at most one such handshake per established peer, outside the
-/// handshake limit, with the handshake timeout (the ECH retry timeout until
-/// an accepted ECH offer's second ClientHello). If the old association ends
-/// first, the new handshake continues as a pending one. A peer that
-/// migrated to another address keeps its admission address reserved: a
+/// Check the new connection's identity again: without client
+/// authentication, whoever completes a handshake from that address takes
+/// it over.
+///
+/// There is at most one such handshake per established peer, with the
+/// handshake timeout, beyond the handshake limit: each established peer can
+/// add one. A ClientHello with another `random` than that handshake's
+/// (`Acceptor::client_hello_random`) goes through the cookie exchange
+/// again, and once its cookie comes back takes that handshake's place, so a
+/// handshake that the client abandoned, or that someone else started, does
+/// not hold the place. An accepted Encrypted Client Hello offer is the
+/// exception to the cookie exchange, as for new peers: its connection is
+/// kept unverified, counted by [`Self::ech_retries`] under
+/// [`Self::set_max_ech_retries`] and the ECH retry timeout, and never takes
+/// the place of a handshake whose address its cookie verified. Its
+/// HelloRetryRequest, like the rest of that handshake's output, goes out
+/// apart from the association's, so a failed send ends only the new
+/// handshake. If the old association ends first, the new handshake
+/// continues as a pending one, under the limits. Restarts are taken only
+/// from the address a peer was admitted from and is still on: a peer that
+/// migrated to another address keeps its admission address reserved, and a
 /// ClientHello from there is ignored, as is one from a peer whose handshake
 /// is still under way.
 pub struct UdpServer {
@@ -262,19 +278,25 @@ impl UdpServer {
     pub fn set_max_handshakes(&mut self, max: usize) {
         self.max_handshakes = max.max(1);
         while self.handshakes() > self.max_handshakes {
-            self.drop_oldest_handshake(false);
+            if !self.drop_oldest_handshake(false) {
+                break;
+            }
         }
     }
 
     /// Bounds unverified Encrypted Client Hello retries (at least one):
     /// connections that answered a first ClientHello with an accepted ECH
     /// offer and wait for the second. A new one evicts the oldest, and a
-    /// reduced limit evicts the oldest immediately. They do not count
-    /// against [`Self::set_max_handshakes`].
+    /// reduced limit evicts the oldest immediately. One for a client
+    /// restarted on its address counts too, is refused when no other one
+    /// can make room, and is not evicted. They do not count against
+    /// [`Self::set_max_handshakes`].
     pub fn set_max_ech_retries(&mut self, max: usize) {
         self.max_ech_retries = max.max(1);
         while self.ech_retries() > self.max_ech_retries {
-            self.drop_oldest_handshake(true);
+            if !self.drop_oldest_handshake(true) {
+                break;
+            }
         }
     }
 
@@ -438,7 +460,8 @@ impl UdpServer {
     }
 
     /// Pending handshake slots, including ones draining a fatal alert, but
-    /// not unverified ECH retries ([`Self::ech_retries`]).
+    /// not unverified ECH retries ([`Self::ech_retries`]) or the handshakes
+    /// of clients restarted on the address of an established peer.
     pub fn handshakes(&self) -> usize {
         self.peers
             .values()
@@ -447,11 +470,15 @@ impl UdpServer {
     }
 
     /// Unverified Encrypted Client Hello retry slots, including ones
-    /// draining a fatal alert; see [`Self::set_max_ech_retries`].
+    /// draining a fatal alert and those of restarted clients; see
+    /// [`Self::set_max_ech_retries`].
     pub fn ech_retries(&self) -> usize {
         self.peers
             .values()
-            .filter(|entry| !entry.connected && entry.ech_retry)
+            .filter(|entry| {
+                (!entry.connected && entry.ech_retry)
+                    || entry.replacement.as_ref().is_some_and(|r| r.unverified())
+            })
             .count()
     }
 

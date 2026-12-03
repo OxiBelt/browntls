@@ -531,3 +531,72 @@ fn socket_path_validation(versions: dtls::Versions) {
         assert!(output.is_empty());
     }
 }
+
+/// What a client sends on the path it left after rotating to a spare CID:
+/// the old path never sees the new ID (RFC 9853 §9), the new one does.
+#[cfg(feature = "std")]
+#[test]
+fn an_old_path_challenge_is_answered_under_the_retired_cid() {
+    use dtls::rrc::{Message, MessageType, Selection};
+    use dtls::{ConnectionIdUsage, UdpPathValidation};
+    use std::net::SocketAddr;
+
+    let server_addr = SocketAddr::from(([127, 0, 0, 1], 4433));
+    let mut pair = cid_pair(rrc_settings(8, true), rrc_settings(8, true));
+    let mut sim = Sim::perfect();
+    pair.handshake(&mut sim).unwrap();
+    pair.server
+        .issue_connection_ids(1, ConnectionIdUsage::Spare)
+        .unwrap();
+    pair.run(&mut sim, settled).unwrap();
+    let used = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert!(pair.client.rotate_outbound_connection_id().unwrap());
+    let fresh = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert_ne!(fresh, used);
+    let mut paths = UdpPathValidation::new(&pair.client, server_addr, Selection::Basic).unwrap();
+    for (preferred, expected) in [(false, &used), (true, &fresh)] {
+        let mut challenge = Vec::new();
+        pair.server
+            .send_rrc(
+                &Message {
+                    kind: MessageType::Challenge,
+                    cookie: [9; 8],
+                },
+                &mut challenge,
+            )
+            .unwrap();
+        let received = pair.client.read_datagram(&mut challenge, sim.now).unwrap();
+        let mut replies = Vec::new();
+        paths
+            .input_with_preference(
+                &mut pair.client,
+                &received,
+                &challenge,
+                server_addr,
+                preferred,
+                sim.now,
+                &mut |data, _| replies.push(data.to_vec()),
+            )
+            .unwrap();
+        assert_eq!(replies.len(), 1);
+        let mut reply = replies.pop().unwrap();
+        // The unified header puts the CID right after its first byte.
+        assert_eq!(&reply[1..9], &expected[..], "preferred: {preferred}");
+        let received = pair.server.read_datagram(&mut reply, sim.now).unwrap();
+        let record = &received.authenticated_records()[0];
+        assert_eq!(record.connection_id(), Some(&expected[..]));
+        let message = Message::decode(&reply[record.rrc_payload_range().unwrap()])
+            .unwrap()
+            .unwrap();
+        let kind = if preferred {
+            MessageType::Response
+        } else {
+            MessageType::Drop
+        };
+        assert_eq!(message.kind, kind);
+    }
+    // Records on the new path keep the new ID.
+    let mut data = Vec::new();
+    pair.client.send(b"new path", &mut data).unwrap();
+    assert_eq!(&data[1..9], &fresh[..]);
+}

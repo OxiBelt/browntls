@@ -12,17 +12,23 @@
 //! oversized send.
 //!
 //! A datagram refused as too big is dropped: application data with an
-//! error for the operation that flushed it, which is expected and leaves
-//! the model's checks as they were (its send was never confirmed), and
-//! the connection's own output after backing off to a smaller size.
+//! error for the operation that flushed it, which leaves the model's
+//! checks as they were (its send was never confirmed), and the
+//! connection's own output after backing off to a smaller size. The
+//! limits are above 256 bytes, the bottom of that back-off, and no CIDs
+//! are negotiated, so that output never fails an operation: `EMSGSIZE` is
+//! accepted only from a send, or from an operation of a driver that may
+//! still hold the datagram of a cancelled or timed-out send.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
+use std::ops::DerefMut;
 use std::time::Duration;
 
-use browntls_core::dtls::is_datagram_too_big;
+use browntls_core::SideData;
+use browntls_core::dtls::{ConnectionCommon, is_datagram_too_big};
 use browntls_tokio::dtls::Recv;
-use browntls_tokio::dtls::low_level::{ClientDriver, DtlsDriver, ServerDriver};
+use browntls_tokio::dtls::low_level::{ClientDriver, DriverParts, DtlsDriver, ServerDriver};
 
 use super::net::Link;
 use super::{STEP, poll_once, reached};
@@ -100,23 +106,47 @@ pub(super) struct Session {
     /// An error outside the expected kinds: completeness is not checked.
     failed: bool,
     v12: bool,
+    /// Whether the client, or the server, may hold the sealed datagram of
+    /// a send that did not complete (cancelled or timed out), which the
+    /// next operation that flushes sends first.
+    client_unsent: bool,
+    server_unsent: bool,
 }
 
-/// Whether `result` failed with an expected kind; a refusal of the
-/// connection (`InvalidData`) is recorded as a failure. A datagram the
-/// link refused as too big was dropped, the connection kept.
-fn expected(result: &io::Result<()>, failed: &mut bool) {
-    if let Err(error) = result {
-        if is_datagram_too_big(error) {
+/// Whether `error` is of an expected kind; a refusal of the connection
+/// (`InvalidData`) is recorded as a failure.
+fn expected(error: &io::Error, failed: &mut bool) {
+    match error.kind() {
+        ErrorKind::TimedOut
+        | ErrorKind::InvalidInput
+        | ErrorKind::BrokenPipe
+        | ErrorKind::Unsupported => {}
+        _ => *failed = true,
+    }
+}
+
+/// Checks the result of an operation that flushes a driver's pending
+/// datagram, and updates `unsent` (see `Session::client_unsent`). Only
+/// application data can be refused as too big: the datagram of the
+/// operation itself when it is a send (`sends`), or one left by an
+/// earlier send while `unsent`. Either way it was dropped.
+fn flushed<T>(result: &io::Result<T>, sends: bool, unsent: &mut bool, failed: &mut bool) {
+    match result {
+        Ok(_) => *unsent = false,
+        Err(error) if is_datagram_too_big(error) => {
+            assert!(
+                sends || *unsent,
+                "the connection's own output failed an operation as too big"
+            );
             reached("too big");
-            return;
+            *unsent = false;
         }
-        match error.kind() {
-            ErrorKind::TimedOut
-            | ErrorKind::InvalidInput
-            | ErrorKind::BrokenPipe
-            | ErrorKind::Unsupported => {}
-            _ => *failed = true,
+        Err(error) => {
+            // A send that timed out may have sealed its datagram.
+            if sends && error.kind() == ErrorKind::TimedOut {
+                *unsent = true;
+            }
+            expected(error, failed);
         }
     }
 }
@@ -137,6 +167,8 @@ impl Session {
             strict,
             failed: false,
             v12,
+            client_unsent: false,
+            server_unsent: false,
         }
     }
 
@@ -159,7 +191,7 @@ impl Session {
                     self.to_server.confirm(id);
                     reached("client send");
                 }
-                expected(&result, &mut self.failed);
+                flushed(&result, true, &mut self.client_unsent, &mut self.failed);
             }
             1 => {
                 let (id, datagram) = self.to_client.register(input.short_field());
@@ -168,18 +200,22 @@ impl Session {
                     self.to_client.confirm(id);
                     reached("server send");
                 }
-                expected(&result, &mut self.failed);
+                flushed(&result, true, &mut self.server_unsent, &mut self.failed);
             }
-            2 => match self.client.as_mut().expect(DRIVER).recv().await {
-                Ok(Some(record)) => {
-                    self.to_client.arrived(record, self.strict);
-                    // The record is the driver's buffer, lent mutably.
-                    record.reverse();
-                    reached("client recv in place");
+            2 => {
+                let result = self.client.as_mut().expect(DRIVER).recv().await;
+                flushed(&result, false, &mut self.client_unsent, &mut self.failed);
+                match result {
+                    Ok(Some(record)) => {
+                        self.to_client.arrived(record, self.strict);
+                        // The record is the driver's buffer, lent mutably.
+                        record.reverse();
+                        reached("client recv in place");
+                    }
+                    Ok(None) => reached("server closed"),
+                    Err(_) => {}
                 }
-                Ok(None) => reached("server closed"),
-                Err(error) => expected(&Err(error), &mut self.failed),
-            },
+            }
             3 => self.recv_into(input).await,
             4 => {
                 let result = self
@@ -188,7 +224,7 @@ impl Session {
                     .expect(DRIVER)
                     .refresh_traffic_keys()
                     .await;
-                self.key_update(result);
+                self.key_update(result, true);
             }
             5 => {
                 let result = self
@@ -197,7 +233,7 @@ impl Session {
                     .expect(DRIVER)
                     .refresh_traffic_keys()
                     .await;
-                self.key_update(result);
+                self.key_update(result, false);
             }
             6 => self.cancel(input).await,
             7 => {
@@ -260,12 +296,12 @@ impl Session {
             }
             10 => {
                 let result = self.client.as_mut().expect(DRIVER).close().await;
-                expected(&result, &mut self.failed);
+                flushed(&result, false, &mut self.client_unsent, &mut self.failed);
                 reached("client close");
             }
             11 => {
                 let result = self.server.as_mut().expect(DRIVER).close().await;
-                expected(&result, &mut self.failed);
+                flushed(&result, false, &mut self.server_unsent, &mut self.failed);
                 reached("server close");
             }
             12 => self.rebuild(input.bool()),
@@ -289,13 +325,10 @@ impl Session {
     async fn recv_into(&mut self, input: &mut Input<'_>) {
         let len = [0, 2, 16, 64, 2048][input.choose(5)];
         let mut buf = vec![0; len];
-        match self
-            .server
-            .as_mut()
-            .expect(DRIVER)
-            .recv_into(&mut buf)
-            .await
-        {
+        let server = self.server.as_mut().expect(DRIVER);
+        let result = server.recv_into(&mut buf).await;
+        flushed(&result, false, &mut self.server_unsent, &mut self.failed);
+        match result {
             Ok(Recv::Data(n)) => {
                 self.to_server.arrived(&buf[..n], self.strict);
                 reached("server recv_into");
@@ -303,17 +336,19 @@ impl Session {
             Ok(Recv::Closed) => reached("client closed"),
             Err(error) if error.kind() == ErrorKind::InvalidInput => {
                 // The record stays for the next receive, which lends it.
-                if let Ok(Some(record)) = self.server.as_mut().expect(DRIVER).recv().await {
+                let result = server.recv().await;
+                flushed(&result, false, &mut self.server_unsent, &mut self.failed);
+                if let Ok(Some(record)) = result {
                     assert!(record.len() > len);
                     self.to_server.arrived(record, self.strict);
                     reached("short buffer retained");
                 }
             }
-            Err(error) => expected(&Err(error), &mut self.failed),
+            Err(_) => {}
         }
     }
 
-    fn key_update(&mut self, result: io::Result<()>) {
+    fn key_update(&mut self, result: io::Result<()>, client: bool) {
         if self.v12 {
             assert!(result.is_err(), "a DTLS 1.2 KeyUpdate");
         }
@@ -322,35 +357,53 @@ impl Session {
             Err(error) if error.kind() == ErrorKind::Unsupported => reached("no 1.2 key update"),
             Err(_) => {}
         }
-        expected(&result, &mut self.failed);
+        let unsent = if client {
+            &mut self.client_unsent
+        } else {
+            &mut self.server_unsent
+        };
+        flushed(&result, false, unsent, &mut self.failed);
     }
 
+    /// Operations polled once: their errors are not counted as failures,
+    /// but a refusal as too big is checked like any other.
     async fn cancel(&mut self, input: &mut Input<'_>) {
+        let mut ignored = false;
         match input.choose(4) {
             0 => {
                 let (id, datagram) = self.to_server.register(b"cancelled");
-                if let Some(Ok(())) =
-                    poll_once(self.client.as_mut().expect(DRIVER).send(&datagram)).await
-                {
-                    self.to_server.confirm(id);
+                match poll_once(self.client.as_mut().expect(DRIVER).send(&datagram)).await {
+                    // Dropped mid-send: its datagram may be pending.
+                    None => self.client_unsent = true,
+                    Some(result) => {
+                        if result.is_ok() {
+                            self.to_server.confirm(id);
+                        }
+                        flushed(&result, true, &mut self.client_unsent, &mut ignored);
+                    }
                 }
             }
             1 => {
-                if let Some(Ok(Some(record))) =
-                    poll_once(self.client.as_mut().expect(DRIVER).recv()).await
-                {
-                    self.to_client.arrived(record, self.strict);
+                if let Some(result) = poll_once(self.client.as_mut().expect(DRIVER).recv()).await {
+                    flushed(&result, false, &mut self.client_unsent, &mut ignored);
+                    if let Ok(Some(record)) = result {
+                        self.to_client.arrived(record, self.strict);
+                    }
                 }
             }
             2 => {
-                if let Some(Ok(Some(record))) =
-                    poll_once(self.server.as_mut().expect(DRIVER).recv()).await
-                {
-                    self.to_server.arrived(record, self.strict);
+                if let Some(result) = poll_once(self.server.as_mut().expect(DRIVER).recv()).await {
+                    flushed(&result, false, &mut self.server_unsent, &mut ignored);
+                    if let Ok(Some(record)) = result {
+                        self.to_server.arrived(record, self.strict);
+                    }
                 }
             }
             _ => {
-                let _ = poll_once(self.client.as_mut().expect(DRIVER).refresh_traffic_keys()).await;
+                let client = self.client.as_mut().expect(DRIVER);
+                if let Some(result) = poll_once(client.refresh_traffic_keys()).await {
+                    flushed(&result, false, &mut self.client_unsent, &mut ignored);
+                }
             }
         }
         reached("cancelled");
@@ -360,14 +413,12 @@ impl Session {
     fn rebuild(&mut self, client: bool) {
         if client {
             let timeout = self.client.as_mut().expect(DRIVER).timeout();
-            let parts = self.client.take().expect(DRIVER).into_parts();
+            let mut parts = self.client.take().expect(DRIVER).into_parts();
             for record in &parts.received {
                 self.to_client.arrived(record, self.strict);
             }
-            if !parts.unsent.is_empty() {
-                parts.transport.send_raw(parts.unsent);
-                reached("unsent datagram");
-            }
+            send_unsent(&mut parts);
+            self.client_unsent = false;
             let mut client = DtlsDriver::with_clock_origin(
                 parts.connection,
                 parts.transport,
@@ -377,17 +428,15 @@ impl Session {
             self.client = Some(client);
         } else {
             let timeout = self.server.as_mut().expect(DRIVER).timeout();
-            let parts = self.server.take().expect(DRIVER).into_parts();
+            let mut parts = self.server.take().expect(DRIVER).into_parts();
             for record in &parts.received {
                 self.to_server.arrived(record, self.strict);
             }
             for data in &parts.early_data {
                 self.early.arrived(data, false);
             }
-            if !parts.unsent.is_empty() {
-                parts.transport.send_raw(parts.unsent);
-                reached("unsent datagram");
-            }
+            send_unsent(&mut parts);
+            self.server_unsent = false;
             let mut server = DtlsDriver::with_clock_origin(
                 parts.connection,
                 parts.transport,
@@ -443,9 +492,15 @@ impl Session {
                 .send(&vec![0; max + 1])
                 .await
         };
-        // Never sent: its first bytes are no registered number.
+        // Never sent: its first bytes are no registered number. Its own
+        // data is never sealed, so only a pending datagram can be too big.
         assert!(result.is_err(), "an oversized send succeeded");
-        expected(&result, &mut self.failed);
+        let unsent = if client {
+            &mut self.client_unsent
+        } else {
+            &mut self.server_unsent
+        };
+        flushed(&result, false, unsent, &mut self.failed);
         reached("oversized");
     }
 
@@ -481,5 +536,26 @@ impl Session {
             assert!(self.to_client.complete(), "server datagrams lost");
             reached("complete");
         }
+    }
+}
+
+/// Sends the unsent datagram of a driver taken apart as the driver would:
+/// within the link's size limit, or else refused as too big, which backs
+/// the connection's own output off and drops application data (its send
+/// was never confirmed).
+fn send_unsent<C, D>(parts: &mut DriverParts<Link, C>)
+where
+    C: DerefMut<Target = ConnectionCommon<D>>,
+    D: SideData,
+{
+    let unsent = std::mem::take(&mut parts.unsent);
+    if unsent.is_empty() {
+        return;
+    }
+    reached("unsent datagram");
+    if unsent.len() <= parts.transport.limit {
+        parts.transport.send_raw(unsent);
+    } else if parts.unsent_is_protocol {
+        parts.connection.datagram_too_big(unsent.len());
     }
 }

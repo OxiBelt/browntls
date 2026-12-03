@@ -4130,7 +4130,11 @@ clock origin.
   connection's output continues at the smaller size at once, in the
   blocking and Tokio adapters and the low-level Tokio driver. When nothing
   smaller is left, the error fails the client's call, or the server's
-  connection with that client.
+  connection with that client; the low-level driver, client or server,
+  fails the operation and keeps the connection, whose later operations
+  meet the same refusal until the retransmission limit fails it (for a
+  flight or KeyUpdate that never gets through). The refused datagram is
+  lost, with any ACK or alert it carried.
   Application data never goes this way: refused as too big, it fails
   `send` (or `send_to`), and the Tokio adapters drop that datagram instead
   of retrying it; the connection, or the Tokio server's association,
@@ -4243,7 +4247,13 @@ network.
   same operation. A sealed datagram of application (or 0-RTT) data
   cannot shrink: its error fails the operation that flushes it (`send`,
   or the next operation after a cancelled send), and the connection
-  stays. Any other error leaves the datagram pending.
+  stays. Output with nothing smaller left (256 bytes, or what a peer CID
+  needs) is lost, with any ACK or alert in it: the operation fails with
+  `EMSGSIZE`, on a `ServerDriver` too, the connection stays, and later
+  operations repeat this until the retransmission limit ends the
+  connection (for a flight or KeyUpdate that never gets through).
+  `into_parts` says which kind its unsent datagram is
+  (`unsent_is_protocol`). Any other error leaves the datagram pending.
 - `recv` lends the plaintext of one record where `read_datagram` decrypted
   it, in the driver's 65,535-byte receive buffer; no datagram is read while
   plaintext of the last one remains, and the poll loop refuses to read

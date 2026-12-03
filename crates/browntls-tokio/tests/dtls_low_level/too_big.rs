@@ -3,10 +3,12 @@
 //! while application data refused that way fails its operation and the
 //! connection goes on.
 
+use std::future::Future;
 use std::io;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use browntls_core::dtls::{ClientConnection, ServerConnection, is_datagram_too_big};
@@ -138,6 +140,64 @@ async fn application_data_too_big_fails_its_operation_and_the_driver_goes_on() {
         server.set_timeout(Some(Duration::from_millis(50)));
         let err = server.recv().await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    })
+    .await
+    .unwrap();
+}
+
+/// Under 256 bytes nothing smaller is left: the server's operation fails
+/// with `EMSGSIZE` at once, without spinning, and keeps the connection;
+/// later operations meet the same refusal until the retransmission limit
+/// fails it.
+#[tokio::test(start_paused = true)]
+async fn output_with_nothing_smaller_left_fails_each_operation_until_the_limit() {
+    if too_big_error().is_none() {
+        return;
+    }
+    // Paused time: the retransmissions take about five minutes of it.
+    timeout(Duration::from_secs(3600), async {
+        let pki = Pki::new();
+        let (client_link, server_link) = net::pair();
+        let server_link = Refusing::new(server_link, usize::MAX);
+        let (limit, refused) = (server_link.limit.clone(), server_link.refused.clone());
+        let conn = ClientConnection::new(client_config(&pki), localhost()).unwrap();
+        // Kept alive, so that the link stays open, but polled only for its
+        // two ClientHellos.
+        let mut client = DtlsDriver::new(conn, client_link);
+        let conn = ServerConnection::new(server_config(&pki), b"in-memory peer").unwrap();
+        let mut server = DtlsDriver::new(conn, server_link);
+        // The cookie exchange passes; the flight that answers the second
+        // ClientHello meets the limit.
+        cancel_pending(client.complete_handshake()).await;
+        cancel_pending(server.complete_handshake()).await;
+        cancel_pending(client.complete_handshake()).await;
+        limit.store(200, Ordering::SeqCst);
+
+        // 1200, 548 and 256 bytes are refused within one poll.
+        let mut cx = Context::from_waker(Waker::noop());
+        let first = pin!(server.complete_handshake()).poll(&mut cx);
+        match first {
+            Poll::Ready(Err(err)) => assert!(is_datagram_too_big(&err), "{err:?}"),
+            other => panic!("expected EMSGSIZE at once, got {other:?}"),
+        }
+        assert_eq!(refused.load(Ordering::SeqCst), 3);
+        assert!(server.get_ref().1.is_handshaking());
+
+        let mut refusals = 1;
+        let end = loop {
+            let err = server.complete_handshake().await.unwrap_err();
+            if !is_datagram_too_big(&err) {
+                break err;
+            }
+            refusals += 1;
+            assert!(refusals < 1000, "the refusals never end");
+        };
+        assert!(refusals > 1, "no operation after the first was refused");
+        // The retransmission limit failed the connection, for good.
+        assert_eq!(end.kind(), io::ErrorKind::InvalidData, "{end:?}");
+        let again = server.complete_handshake().await.unwrap_err();
+        assert_eq!(again.kind(), io::ErrorKind::InvalidData);
+        drop(client);
     })
     .await
     .unwrap();

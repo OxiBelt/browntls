@@ -3278,7 +3278,13 @@ back-end server that terminates it.
   `ServerConnection` that has read them; `into_unbuffered_server_connection`
   makes an `UnbufferedServerConnection` (also without `std`) and returns
   them as the start of the caller's incoming buffer; `into_received` gives
-  them alone. After `Forward`, client records are forwarded whole
+  them alone. `browntls_tokio::ech_split` drives it over Tokio
+  transports: `ClientFacingAcceptor` reads up to the decision, `Forward`
+  relays to the back-end transport the application opens (inspecting
+  until `is_relaying`, then copying, each direction reading only once
+  what it read before was written, with half-closes passed on), and
+  `Local` continues on a buffered or unbuffered Tokio server stream over
+  the same transport. After `Forward`, client records are forwarded whole
   until the back-end server's first handshake message: a
   HelloRetryRequest (recognised by its random) makes the client-facing
   server decrypt the second ClientHelloOuter with the first one's HPKE
@@ -3369,8 +3375,14 @@ HelloRetryRequest, input fed byte by byte, an inner ClientHello spanning
 records, resumption, rejection completed locally with retry configurations and
 the retry forwarded, GREASE and non-ECH connections kept local, every error path
 of the client-facing and back-end servers, trial decryption with random
-identifiers, a back-end server on the RustCrypto provider), the `tls_ech` fuzz
-target (split mode in fuzz-chosen pieces), and the Docker E2E matrix (`ech-*`
+identifiers, a back-end server on the RustCrypto provider; local
+connections completed through an unbuffered server in
+`ech_native/split_local.rs`), the Tokio client-facing server
+(`crates/browntls-tokio/tests/ech_split.rs`: relays with and without a
+HelloRetryRequest over small and partial transports, local buffered and
+unbuffered streams, refusals with their alert), the `tls_ech` fuzz target
+(split mode in fuzz-chosen pieces, and over Tokio), and the Docker E2E
+matrix (`ech-*`
 scenarios: browntls in every role, and Go crypto/tls 1.27 as client and
 shared-mode server, also as the client of the browntls split-mode servers).
 

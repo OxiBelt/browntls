@@ -328,6 +328,34 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let mut seed = handshake_seed(4, true, 7, false, true);
     seed.extend_from_slice(&[0, 255]);
     seeds.push(seed);
+    // split mode through Tokio: variant, transport capacity (16 + byte),
+    // local stream (buffered, adjusted, unbuffered, unbuffered adjusted),
+    // apart and decided again, then the raw client bytes: accepted (with a
+    // HelloRetryRequest over the smallest transports), stale, GREASE, no ECH,
+    // a refused ClientHello and bytes that are no TLS
+    for (hrr, variant, capacity, stream, reparts) in [
+        (false, 0u8, 255u8, 0u8, 0u8),
+        (true, 0, 0, 0, 1),
+        (false, 1, 15, 2, 0),
+        (true, 1, 40, 0, 1),
+        (false, 2, 62, 1, 1),
+        (true, 2, 9, 3, 0),
+        (false, 3, 99, 3, 0),
+        (false, 3, 4, 2, 1),
+    ] {
+        let mut seed = handshake_seed(6, hrr, 7, false, false);
+        seed.extend_from_slice(&[variant, capacity, stream, reparts, 0]);
+        seeds.push(seed);
+    }
+    for raw in [
+        &[22u8, 3, 1, 0, 5, 1, 0, 0, 0, 9][..],
+        b"GET / HTTP/1.1\r\n\r\n",
+    ] {
+        let mut seed = handshake_seed(6, false, 7, false, false);
+        seed.extend_from_slice(&[4, 31, 0, 0, u8::try_from(raw.len()).expect("short")]);
+        seed.extend_from_slice(raw);
+        seeds.push(seed);
+    }
     // GREASE settings (generated, fixture placeholder, fuzzed placeholder),
     // then a handshake using them
     for grease in [&[6u8, 9, 1][..], &[6, 18, 0, 1], &[6, 27, 0, 0, 1, 7]] {

@@ -52,9 +52,9 @@ struct Forward {
     backend: Arc<UdpSocket>,
     thread: Option<JoinHandle<()>>,
     created: Instant,
-    /// Told to stop: it no longer counts as unvalidated and takes no more
-    /// datagrams, but its thread (counted in `max_forwards`) may still
-    /// run until it reports its end.
+    /// Told to stop: it no longer counts against the limits and takes no
+    /// more datagrams, but its thread may still run until it reports its
+    /// end (at most `max_unvalidated` such forwards).
     stopping: bool,
 }
 
@@ -144,11 +144,16 @@ impl UdpServer {
     /// Forwards are found by the client's address only. Connection IDs
     /// pass through untouched, and a client that migrates (RFC 9146, RFC
     /// 9853) to another address loses its forward: a datagram from there
-    /// is this server's own, and dropped. Each forward is bounded in
-    /// number and time by [`SplitLimits`] ([`Self::set_split_limits`]),
-    /// and the client is sent at most three times what it sent until its
-    /// address is validated. Calling this again replaces `acceptor` and
-    /// `route` for new forwards.
+    /// is this server's own, and dropped. A client of this server's own
+    /// that migrates to an address a forward holds keeps its association:
+    /// a record with one of this server's connection IDs is its own. Each
+    /// forward is bounded in number and time by [`SplitLimits`]
+    /// ([`Self::set_split_limits`]), and the client is sent at most three
+    /// times what it sent until its address is validated. Once a forward
+    /// ends, its ephemeral port may serve a later forward to the same
+    /// back-end server, and a late datagram of the old back-end handshake
+    /// then reaches the new client, which cannot authenticate it. Calling
+    /// this again replaces `acceptor` and `route` for new forwards.
     ///
     /// # Errors
     ///
@@ -211,7 +216,12 @@ impl UdpServer {
 
     /// How many ECH split forwards exist, including those that are ending
     /// and have not reported [`ServerEvent::ForwardEnded`] yet: the
-    /// number of relay threads.
+    /// number of relay threads. Ending forwards do not count against
+    /// [`SplitLimits::max_forwards`], but at most
+    /// [`SplitLimits::max_unvalidated`] of them may wait for their thread
+    /// to exit, which an ending forward's thread does at once (or within
+    /// 100 milliseconds): beyond that, new ClientHellos are dropped. So
+    /// there are at most `max_forwards + max_unvalidated` relay threads.
     pub fn forwards(&self) -> usize {
         self.split.as_ref().map_or(0, |split| split.forwards.len())
     }
@@ -325,16 +335,17 @@ impl Split {
     /// `None` when it was dropped.
     fn admit(&mut self, peer: SocketAddr, engine: Box<DtlsClientFacing>) -> Option<Option<String>> {
         let limits = self.limits;
-        if self.forwards.len() >= limits.max_forwards {
-            debug!("ECH split: too many forwards");
-            return None;
-        }
-        let unvalidated = self
-            .forwards
-            .iter()
-            .filter(|(_, f)| !f.stopping && !f.shared.validated.load(Ordering::Acquire));
+        let (mut live, mut stopping) = (0, 0);
         let (mut count, mut same, mut oldest) = (0, 0, None::<(Instant, SocketAddr)>);
-        for (addr, forward) in unvalidated {
+        for (addr, forward) in &self.forwards {
+            if forward.stopping {
+                stopping += 1;
+                continue;
+            }
+            live += 1;
+            if forward.shared.validated.load(Ordering::Acquire) {
+                continue;
+            }
             count += 1;
             if SplitLimits::same_source(addr.ip(), peer.ip()) {
                 same += 1;
@@ -343,8 +354,21 @@ impl Split {
                 oldest = Some((forward.created, *addr));
             }
         }
+        // Ending forwards keep their thread until it exits: bound them too,
+        // so that eviction churn cannot multiply the threads.
+        if stopping >= limits.max_unvalidated {
+            debug!("ECH split: too many forwards still ending");
+            return None;
+        }
         if same >= limits.max_unvalidated_per_source {
             debug!("ECH split: too many unvalidated forwards from one source");
+            return None;
+        }
+        // A full table replaces its oldest unvalidated forward; with none,
+        // the ClientHello is dropped.
+        let evict = count >= limits.max_unvalidated || live >= limits.max_forwards;
+        if live >= limits.max_forwards && oldest.is_none() {
+            debug!("ECH split: too many forwards");
             return None;
         }
         let name = engine.server_name().map(String::from);
@@ -359,12 +383,6 @@ impl Split {
                 return None;
             }
         };
-        if count >= limits.max_unvalidated
-            && let Some(forward) = oldest.and_then(|(_, addr)| self.forwards.get_mut(&addr))
-        {
-            let reason = "ECH split: a newer unvalidated forward replaced this one";
-            stop(forward, Some(Error::General(String::from(reason))));
-        }
         let now = Instant::now();
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
@@ -375,7 +393,6 @@ impl Split {
             stop: AtomicBool::new(false),
             validated: AtomicBool::new(false),
         });
-        drain(&mut shared.lock().engine, &backend, &self.public, peer);
         let relay = relay::Relay {
             peer,
             shared: shared.clone(),
@@ -385,8 +402,10 @@ impl Split {
             created: now,
             reports: self.reports_tx.clone(),
         };
+        // Before anything else: a thread that cannot start evicts nobody.
         let thread = std::thread::Builder::new()
             .name(String::from("browntls-ech-relay"))
+            .stack_size(relay::STACK)
             .spawn(move || relay.run());
         let thread = match thread {
             Ok(thread) => thread,
@@ -395,6 +414,11 @@ impl Split {
                 return None;
             }
         };
+        if evict && let Some(forward) = oldest.and_then(|(_, addr)| self.forwards.get_mut(&addr)) {
+            let reason = "ECH split: a newer unvalidated forward replaced this one";
+            stop(forward, Some(Error::General(String::from(reason))));
+        }
+        drain(&mut shared.lock().engine, &backend, &self.public, peer);
         self.forwards.insert(
             peer,
             Forward {
@@ -409,11 +433,31 @@ impl Split {
     }
 }
 
-/// Tells `forward`'s thread to end it, for `reason`.
+/// Tells `forward`'s thread to end it, for `reason`, and wakes it.
 fn stop(forward: &mut Forward, reason: Option<Error>) {
     forward.shared.lock().reason = reason;
     forward.shared.stop.store(true, Ordering::Release);
     forward.stopping = true;
+    // The thread blocks on the back-end socket: connected to itself, the
+    // socket takes an empty datagram of its own, which wakes the thread at
+    // once. Nothing more goes to the back-end server. If this fails, the
+    // thread still sees the flag within `relay::POLL`.
+    if let Err(err) = wake(&forward.backend) {
+        debug!("ECH split: could not wake a relay thread: {err}");
+    }
+}
+
+/// Connects `socket` to itself and sends it an empty datagram.
+fn wake(socket: &UdpSocket) -> io::Result<()> {
+    let mut own = socket.local_addr()?;
+    if own.ip().is_unspecified() {
+        own.set_ip(match own {
+            SocketAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
+            SocketAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),
+        });
+    }
+    socket.connect(own)?;
+    socket.send(&[]).map(drop)
 }
 
 /// A socket on an ephemeral port connected to `target`.

@@ -88,6 +88,15 @@ impl UdpServer {
             &mut self.out,
             now,
         );
+        // Should the two parsers ever disagree on the datagram, the
+        // server's own still finishes no handshake with ECH accepted.
+        if accepted
+            .as_ref()
+            .is_ok_and(|accepted| self.split_refuses_local(accepted))
+        {
+            debug!("DTLS: ECH split mode completes no handshake with ECH accepted");
+            return true;
+        }
         let (conn, ech_retry) = match accepted {
             Ok(Accepted::Retry | Accepted::Rejected) => {
                 if let Err(err) = self.socket.send_to(&self.out, source) {

@@ -15,9 +15,13 @@ use crate::ech::split::SplitLimits;
 use crate::error::Error;
 use crate::sync::Arc;
 
-/// How often a relay thread looks at its stop flag: an ended forward's
-/// thread, which still counts against `max_forwards`, exits within this.
+/// How often a relay thread looks at its stop flag, should the server's
+/// wake-up not reach it.
 pub(super) const POLL: Duration = Duration::from_millis(100);
+
+/// The stack of a relay thread: it parses datagrams on the heap, and never
+/// decrypts.
+pub(super) const STACK: usize = 256 * 1024;
 
 /// One forward's thread.
 pub(super) struct Relay {
@@ -82,6 +86,8 @@ impl Relay {
                 return Some(socket_error(&err));
             }
             let len = match self.backend.recv(&mut buf) {
+                // Perhaps the server's wake-up (see `split::stop`).
+                _ if self.shared.stop.load(Ordering::Acquire) => continue,
                 Ok(len) => len,
                 // A read timeout, or an ICMP report, which anyone can forge.
                 Err(err) if is_transient(&err) => continue,

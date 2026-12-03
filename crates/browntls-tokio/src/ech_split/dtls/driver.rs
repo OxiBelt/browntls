@@ -18,11 +18,12 @@ use browntls_core::ech::split::{
 };
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit as Permit, Semaphore, mpsc};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    DatagramPipe, Decided, Forward, ForwardShared, Lease, Link, Local, QueueLimits, Queued,
+    DatagramPipe, Decided, Forward, ForwardShared, Lease, Link, Local, PEER_BYTES, QueueLimits,
+    Queued, UNVALIDATED_BYTES,
 };
 use crate::dtls::address_bytes;
 
@@ -51,12 +52,39 @@ pub(super) struct Parts {
 /// One client address the driver routes datagrams to.
 struct Entry {
     tx: mpsc::Sender<Queued>,
+    /// The client's share of the byte budget: `PEER_BYTES`.
+    bytes: Arc<Semaphore>,
     /// A forward's validation and when it was created; `None` for a
     /// local client.
     forward: Option<(Arc<ForwardShared>, Instant)>,
 }
 
 impl Entry {
+    fn new(tx: mpsc::Sender<Queued>, forward: Option<(Arc<ForwardShared>, Instant)>) -> Self {
+        Self {
+            tx,
+            bytes: Arc::new(Semaphore::new(PEER_BYTES)),
+            forward,
+        }
+    }
+
+    /// Takes `charge` bytes of this client's share and of `total`, or
+    /// `None` when either is spent.
+    fn charge(&self, total: &Arc<Semaphore>, charge: usize) -> Option<(Permit, Permit)> {
+        let cap = match self.unvalidated() {
+            Some(_) => UNVALIDATED_BYTES,
+            None => PEER_BYTES,
+        };
+        let used = PEER_BYTES - self.bytes.available_permits();
+        if used + charge > cap {
+            return None;
+        }
+        let charge = u32::try_from(charge).ok()?;
+        let peer = self.bytes.clone().try_acquire_many_owned(charge).ok()?;
+        let bytes = total.clone().try_acquire_many_owned(charge).ok()?;
+        Some((bytes, peer))
+    }
+
     fn unvalidated(&self) -> Option<Instant> {
         self.forward
             .as_ref()
@@ -193,12 +221,13 @@ impl ClientFacingDriver {
     fn datagram(&mut self, peer: SocketAddr, len: usize) {
         if let Some(entry) = self.peers.get(&peer) {
             if !entry.tx.is_closed() {
-                let charge = u32::try_from(len.max(1)).unwrap_or(u32::MAX);
-                // Over the byte budget or the client's queue: dropped.
-                if let Ok(bytes) = self.bytes.clone().try_acquire_many_owned(charge) {
+                // Over the byte budget, the client's share or its queue:
+                // dropped.
+                if let Some((bytes, share)) = entry.charge(&self.bytes, len.max(1)) {
                     let queued = Queued {
                         data: self.buf[..len].to_vec(),
                         _bytes: bytes,
+                        _peer: share,
                     };
                     let _ = entry.tx.try_send(queued);
                 }
@@ -225,9 +254,7 @@ impl ClientFacingDriver {
         self.prune(now);
         let limits = self.parts.limits;
         let forwards = self.peers.values().filter(|e| e.forward.is_some()).count();
-        if forwards >= limits.max_forwards {
-            return;
-        }
+        let full = forwards >= limits.max_forwards;
         let (mut count, mut same, mut oldest) = (0, 0, None::<(Instant, SocketAddr)>);
         for (addr, created) in self
             .peers
@@ -242,13 +269,15 @@ impl ClientFacingDriver {
                 oldest = Some((created, *addr));
             }
         }
-        if same >= limits.max_unvalidated_per_source {
+        // A full table replaces its oldest unvalidated forward; with none,
+        // the ClientHello is dropped.
+        if (full && oldest.is_none()) || same >= limits.max_unvalidated_per_source {
             return;
         }
         let Ok(permit) = self.parts.decided.try_reserve() else {
             return;
         };
-        if count >= limits.max_unvalidated
+        if (full || count >= limits.max_unvalidated)
             && let Some((_, addr)) = oldest
         {
             // Its relay ends once its queue is gone.
@@ -265,13 +294,7 @@ impl ClientFacingDriver {
             limits,
             created: now,
         }));
-        self.peers.insert(
-            peer,
-            Entry {
-                tx,
-                forward: Some((shared, now)),
-            },
-        );
+        self.peers.insert(peer, Entry::new(tx, Some((shared, now))));
         self.tidy = true;
     }
 
@@ -316,7 +339,7 @@ impl ClientFacingDriver {
             },
             origin: self.origin,
         }));
-        self.peers.insert(peer, Entry { tx, forward: None });
+        self.peers.insert(peer, Entry::new(tx, None));
         self.tidy = true;
     }
 

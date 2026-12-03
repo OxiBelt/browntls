@@ -77,10 +77,17 @@ fn split_client_from(
     ip: &str,
     server: &UdpServer,
 ) -> (dtls::ClientConnection, UdpSocket) {
+    split_client_to(setup, ip, server.socket().local_addr().unwrap())
+}
+
+/// [`split_client_from`] for the server at `server`.
+fn split_client_to(
+    setup: &EchSetup,
+    ip: &str,
+    server: SocketAddr,
+) -> (dtls::ClientConnection, UdpSocket) {
     let socket = UdpSocket::bind((ip.parse::<IpAddr>().unwrap(), 0)).unwrap();
-    socket
-        .connect(server.socket().local_addr().unwrap())
-        .unwrap();
+    socket.connect(server).unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
@@ -270,6 +277,127 @@ fn ech_split_completes_grease_and_stale_offers_locally() {
     assert!(silent.recv(&mut probe).is_err(), "nothing forwarded");
 }
 
+/// A restart whose ClientHello carries an offer that decrypts, followed
+/// by an epoch-0 handshake record of another type: the split acceptor
+/// leaves such a datagram to the local acceptor, which reads the
+/// ClientHello and would start an ECH retry. The server still starts no
+/// handshake with ECH accepted in place of the association.
+#[test]
+fn ech_split_restarts_no_association_with_ech_accepted() {
+    let setup = EchSetup::new(69);
+    let silent = loopback();
+    let mut server = split_front(&setup, silent.local_addr().unwrap(), SplitLimits::default());
+    let (mut client, socket) = ech_peer(setup.grease(), ECH_OUTER, &server);
+    first_hello(&mut server, &mut client, &socket);
+    client_reads(&mut client, &socket);
+    send_all(&mut client, &socket);
+    serve_quietly(&mut server);
+    finish_connected(&mut server, &mut client, &socket);
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let mut buf = vec![0; 65535];
+    while socket.recv(&mut buf).is_ok() {} // tickets and acknowledgements
+
+    let config = setup.enabled(&setup.keys);
+    let mut restarted =
+        dtls::ClientConnection::new(config, ServerName::try_from(ECH_INNER).unwrap()).unwrap();
+    let mut hello = Vec::new();
+    assert!(
+        restarted
+            .write_datagram(&mut hello, Duration::ZERO)
+            .unwrap()
+    );
+    let mut more = Vec::new();
+    assert!(!restarted.write_datagram(&mut more, Duration::ZERO).unwrap());
+    // DTLSPlaintext: handshake, DTLS 1.2, epoch 0, sequence number 1, and
+    // an empty Finished at message_seq 5.
+    hello.extend_from_slice(&[22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 1, 0, 12]);
+    hello.extend_from_slice(&[20, 0, 0, 0, 0, 5, 0, 0, 0, 0, 0, 0]);
+    socket.send(&hello).unwrap();
+    serve_quietly(&mut server);
+    // No answer, not even the HelloRetryRequest of an ECH retry: at most
+    // the association's own protected retransmissions.
+    while let Ok(len) = socket.recv(&mut buf) {
+        assert_eq!(buf[0] & 0xe0, 0x20, "{:?}", &buf[..len.min(16)]);
+    }
+    assert_eq!(server.forwards(), 0);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+    let mut probe = [0; 1];
+    silent.set_nonblocking(true).unwrap();
+    assert!(silent.recv(&mut probe).is_err(), "nothing forwarded");
+}
+
+/// A full table of validated forwards drops a new first ClientHello: only
+/// unvalidated forwards are evicted.
+#[test]
+fn ech_split_drops_new_forwards_while_every_forward_is_validated() {
+    use std::sync::atomic::AtomicBool;
+
+    let setup = EchSetup::new(70);
+    let mut backend = split_backend(&setup);
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        max_forwards: 1,
+        max_unvalidated: 1,
+        max_unvalidated_per_source: 1,
+        ..SplitLimits::default()
+    };
+    let mut front = split_front(&setup, backend_addr, limits);
+    let front_addr = front.socket().local_addr().unwrap();
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = |done: &Arc<AtomicBool>| done.load(Ordering::Acquire);
+    let back = thread::spawn({
+        let done = done.clone();
+        move || {
+            while !stop(&done) {
+                let _ = split_event(&mut backend, Duration::from_millis(100));
+            }
+        }
+    });
+    let (validated_tx, validated) = mpsc::channel();
+    let serving = thread::spawn({
+        let done = done.clone();
+        move || {
+            let mut events = Vec::new();
+            while !stop(&done) {
+                if let Some(event) = split_event(&mut front, Duration::from_millis(100)) {
+                    if let ServerEvent::ForwardValidated(peer) = event {
+                        validated_tx.send(peer).unwrap();
+                    }
+                    events.push(event);
+                }
+            }
+            (front, events)
+        }
+    });
+
+    let socket = client_socket(front_addr);
+    let client_addr = socket.local_addr().unwrap();
+    let name = ServerName::try_from(ECH_INNER).unwrap();
+    let client = UdpClient::connect(setup.enabled(&setup.keys), name, socket).unwrap();
+    assert_eq!(client.connection().ech_status(), EchStatus::Accepted);
+    let peer = validated.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(peer, client_addr);
+    let (_c2, s2) = split_client_to(&setup, "127.0.0.2", front_addr);
+    thread::sleep(Duration::from_millis(500));
+    done.store(true, Ordering::Release);
+    let (front, events) = serving.join().unwrap();
+    back.join().unwrap();
+    match &events[..] {
+        [
+            ServerEvent::Forwarded(a, _),
+            ServerEvent::ForwardValidated(b),
+        ] => {
+            assert_eq!((*a, *b), (client_addr, client_addr));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_ne!(s2.local_addr().unwrap(), client_addr);
+    assert_eq!(front.forwards(), 1);
+    drop(client);
+}
+
 #[test]
 fn ech_split_bounds_forwards_per_source_and_in_total() {
     let setup = EchSetup::new(63);
@@ -292,15 +420,21 @@ fn ech_split_bounds_forwards_per_source_and_in_total() {
     // Another source still gets one, up to the total.
     let (_c4, s4) = split_client_from(&setup, "127.0.0.2", &server);
     expect_forwarded(&mut server, &s4);
-    let (_c5, _s5) = split_client_from(&setup, "127.0.0.3", &server);
-    assert!(split_event(&mut server, Duration::from_millis(300)).is_none());
+    assert_eq!(server.forwards(), 3);
+    // Over the total, the oldest unvalidated forward makes room.
+    let (_c5, s5) = split_client_from(&setup, "127.0.0.3", &server);
+    expect_forwarded(&mut server, &s5);
+    match expect_ended(&mut server, &s1, Duration::from_secs(5)) {
+        Some(Error::General(_)) => {}
+        other => panic!("{other:?}"),
+    }
     assert_eq!(server.forwards(), 3);
     // A new first ClientHello from an address with a forward is that
     // forward's, not a new one.
     let config = setup.enabled(&setup.keys);
     let mut again =
         dtls::ClientConnection::new(config, ServerName::try_from(ECH_INNER).unwrap()).unwrap();
-    send_all(&mut again, &s1);
+    send_all(&mut again, &s2);
     assert!(split_event(&mut server, Duration::from_millis(300)).is_none());
     assert_eq!(server.forwards(), 3);
 
@@ -315,8 +449,8 @@ fn ech_split_bounds_forwards_per_source_and_in_total() {
         assert!(len > 0);
         sources.insert(from);
     }
-    assert_eq!(sources.len(), 3);
-    for client in [&s1, &s2, &s4] {
+    assert_eq!(sources.len(), 4);
+    for client in [&s1, &s2, &s4, &s5] {
         assert!(!sources.contains(&client.local_addr().unwrap()));
     }
 }

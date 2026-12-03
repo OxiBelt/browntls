@@ -158,7 +158,11 @@ async fn a_forward_relays_to_a_tokio_backend_server() {
     .unwrap();
     backend.set_read_timeout(Some(DEADLINE));
     let backend_addr = backend.socket().local_addr().unwrap();
+    // One forward at most: once validated, it is never evicted.
     let limits = SplitLimits {
+        max_forwards: 1,
+        max_unvalidated: 1,
+        max_unvalidated_per_source: 1,
         idle_timeout: Duration::from_millis(300),
         ..SplitLimits::default()
     };
@@ -168,7 +172,9 @@ async fn a_forward_relays_to_a_tokio_backend_server() {
     let mut client =
         UdpClient::new(client_config(&pki, enabled(&keys)), localhost(), socket).unwrap();
     client.set_timeout(Some(DEADLINE));
+    let (connected, handshake_done) = tokio::sync::oneshot::channel();
 
+    let (pki, keys) = (&pki, &keys);
     let serve = async move {
         let forward = match listener.accept().await.unwrap() {
             Decided::Forward(forward) => forward,
@@ -178,7 +184,13 @@ async fn a_forward_relays_to_a_tokio_backend_server() {
         assert_eq!(forward.server_name(), Some("localhost"));
         let socket = connected_socket("127.0.0.1", backend_addr).await;
         let started = Instant::now();
-        forward.relay(socket).await.unwrap();
+        let full = async {
+            handshake_done.await.unwrap();
+            let _other = first_hello(pki, keys, "127.0.0.2", front_addr).await;
+            nothing(&mut listener).await;
+        };
+        let (relayed, ()) = tokio::join!(forward.relay(socket), full);
+        relayed.unwrap();
         assert!(started.elapsed() >= Duration::from_millis(300));
         // The driver ends once the listener and the forwards are gone.
         drop(listener);
@@ -211,6 +223,7 @@ async fn a_forward_relays_to_a_tokio_backend_server() {
     let talk = async {
         client.complete_handshake().await.unwrap();
         assert_eq!(client.connection().ech_status(), EchStatus::Accepted);
+        connected.send(()).unwrap();
         client.send(b"hidden").await.unwrap();
         assert_eq!(client.recv(&mut [0; 8]).await.unwrap(), Recv::Data(4));
         client.close().await.unwrap();
@@ -339,7 +352,7 @@ async fn forwards_are_bounded_and_the_oldest_unvalidated_is_evicted() {
 }
 
 #[tokio::test]
-async fn forwards_beyond_the_total_are_dropped_and_unvalidated_ones_time_out() {
+async fn forwards_beyond_the_total_replace_unvalidated_ones_which_time_out() {
     let pki = Pki::new();
     let keys = ech_keys(55);
     let limits = SplitLimits {
@@ -355,15 +368,28 @@ async fn forwards_beyond_the_total_are_dropped_and_unvalidated_ones_time_out() {
         let f1 = forward(&mut listener, &c1).await;
         let c2 = first_hello(&pki, &keys, "127.0.0.1", front_addr).await;
         let f2 = forward(&mut listener, &c2).await;
-        let _c3 = first_hello(&pki, &keys, "127.0.0.2", front_addr).await;
-        nothing(&mut listener).await;
+        // Over the total, the oldest unvalidated forward makes room.
+        let c3 = first_hello(&pki, &keys, "127.0.0.2", front_addr).await;
+        let f3 = forward(&mut listener, &c3).await;
+        let (_silent, socket) = silent_backend().await;
+        let aborted = timeout(DEADLINE, f1.relay(socket)).await.unwrap();
+        assert_eq!(
+            aborted.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
         let (_silent, socket) = silent_backend().await;
         let started = Instant::now();
-        let timed_out = timeout(DEADLINE, f1.relay(socket)).await.unwrap();
+        let timed_out = timeout(DEADLINE, f2.relay(socket)).await.unwrap();
         assert_eq!(timed_out.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert!(started.elapsed() < Duration::from_secs(1));
-        // One that never relays is dropped by the driver.
-        drop((f2, listener));
+        // A back-end socket must be connected.
+        let unconnected = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let refused = f3.relay(unconnected).await.unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput);
+        // The driver ends even with a forward that never relayed.
+        let c4 = first_hello(&pki, &keys, "127.0.0.3", front_addr).await;
+        let f4 = forward(&mut listener, &c4).await;
+        drop((f4, listener));
     };
     let (run, ()) = timeout(DEADLINE, async { tokio::join!(driver.run(), test) })
         .await
@@ -406,6 +432,20 @@ async fn the_listener_checks_its_configuration() {
     };
     let refused = new(&other, socket().await, SplitLimits::default(), queues);
     assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    // An accept queue a Tokio channel could not hold.
+    let queues = QueueLimits {
+        accept_queue: usize::MAX,
+        ..QueueLimits::default()
+    };
+    assert!(queues.validate().is_err());
+    let refused = new(&other, socket().await, SplitLimits::default(), queues);
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let largest = QueueLimits {
+        max_local: 65_536,
+        accept_queue: 65_536 + 4096,
+        ..QueueLimits::default()
+    };
+    assert_eq!(largest.validate().unwrap(), largest);
     let (mut listener, driver) = new(
         &other,
         socket().await,

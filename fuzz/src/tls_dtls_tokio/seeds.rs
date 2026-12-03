@@ -143,7 +143,7 @@ pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
 /// operations. Forwards relayed to the back-end server and cancelled,
 /// local clients through `into_driver` and `into_parts`, first
 /// ClientHellos of every offer, kept forwards that time out, a forward
-/// dropped at the limit, and junk, on both providers.
+/// replaced at the limit, and junk, on both providers.
 pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
     let seeds: [(u8, &[u8]); 2] = [
         (

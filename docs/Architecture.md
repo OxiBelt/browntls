@@ -3541,15 +3541,22 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   back-end hello of 16 KiB and 128 KiB queued per direction. The adapters
   bound the rest with `ech::split::SplitLimits` (checked by `validate`):
   at most `max_forwards` forwards (256 by default, at most 4096), of which
-  `max_unvalidated` (64) have not validated their address, a new one
-  replacing the oldest of those; `max_unvalidated_per_source` (4) of them
-  per source, an IPv4 address or an IPv6 /64 (`same_source`), so that one
-  host cannot replace everyone's; and three timeouts: 10 seconds to
-  validate, 30 seconds from creation to relaying, and 120 seconds without
-  a datagram once relaying (the client-facing server cannot see the
-  protected `close_notify`, so the idle timeout is how a finished forward
-  ends). A first ClientHello over `max_forwards` or the per-source bound
-  is dropped, and the client retransmits it. A first ClientHello from an
+  `max_unvalidated` (64) have not validated their address, a new one over
+  either bound replacing the oldest unvalidated forward;
+  `max_unvalidated_per_source` (4) of them per source, an IPv4 address or
+  an IPv6 /64 (`same_source`), so that one host cannot replace everyone's;
+  and three timeouts: 10 seconds to validate, 30 seconds from creation to
+  relaying, and 120 seconds without a datagram once relaying (the
+  client-facing server cannot see the protected `close_notify`, so the
+  idle timeout is how a finished forward ends). A first ClientHello over
+  the per-source bound, or over `max_forwards` with every forward
+  validated, is dropped, and the client retransmits it. An evicted or
+  expired forward stops counting at once. Eviction is oldest first and
+  nothing limits the rate of ClientHellos, by design: an attacker sending
+  about `max_unvalidated` spoofed first ClientHellos (from enough
+  sources) per honest round trip can evict honest unvalidated forwards
+  before their cookie returns, though never a validated one; a rate
+  limiter in front of the server is the operator's. A first ClientHello from an
   address that has a forward belongs to that forward (which answers it as
   a retransmission), never to a new one. Every end of a forward (an
   error or alert of either side, a timeout, an eviction, a socket error,
@@ -3583,10 +3590,21 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   several sockets without `unsafe`, and polling them would delay every
   back-end datagram by the polling period and cost a system call per
   forward per period, while a blocked thread costs nothing until a
-  datagram arrives. A forward told to end (an eviction) keeps counting
-  against `max_forwards` until its thread, which looks at its stop flag
-  every 100 milliseconds, has exited, so there are never more relay
-  threads than `max_forwards`; dropping the server stops and joins them.
+  datagram arrives. A forward told to end (an eviction, a timeout of the
+  server's thread) stops counting against `max_forwards` at once; its
+  thread is woken by an empty datagram the back-end socket, connected to
+  itself, sends to itself (nothing more reaches the back-end server), and
+  looks at its stop flag every 100 milliseconds should that fail. At most
+  `max_unvalidated` such forwards may wait for their thread, beyond which
+  new ClientHellos are dropped, so there are at most `max_forwards +
+  max_unvalidated` relay threads, each with a 256 KiB stack; dropping
+  the server stops and joins them. A new forward's thread starts before
+  anything else, so that a failed start evicts no one. A forward's ended
+  ephemeral port may serve a later forward to the same back-end server,
+  whose late datagram of the old handshake then reaches the new client,
+  which cannot authenticate it. A datagram with one of the server's own
+  connection IDs goes to its local association even from an address a
+  forward holds (a local client that migrated there).
   As a defence in depth, the server completes no local handshake with ECH
   accepted (a ClientHello that only a back-end server may serve is
   dropped), and a ClientHello whose offer decrypts from the address of a
@@ -3597,13 +3615,16 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   `ClientFacingDriver`, its sole reader, which the caller polls
   (`run`); no task is spawned, as in the other DTLS adapters. The driver
   routes datagrams by source address into bounded per-client queues
-  (`QueueLimits`: 64 datagrams each, and a byte budget of 16 MiB for all,
-  charged per datagram; a full queue drops), classifies new addresses,
+  (`QueueLimits`: 64 datagrams each, a byte budget of 16 MiB for all,
+  charged per datagram, and at most 1 MiB per client or 64 KiB per
+  unvalidated forward; a full queue drops; the accept queue holds at most
+  69,632 decisions), classifies new addresses,
   answers the local cookie exchange of a shared-mode `dtls::Acceptor`
   itself (with `try_send_to`, never waiting), and hands out
   `Decided::Forward` and `Decided::Local` through a bounded accept queue.
-  `Forward::relay` takes a connected back-end socket that the caller opens
-  for this forward only, and relays until an error, an alert during the
+  `Forward::relay` takes a connected back-end socket (`InvalidInput`
+  otherwise) that the caller opens for this forward only, and relays
+  until an error, an alert during the
   hello exchange, a timeout (`TimedOut`; `Ok` for the idle timeout), the
   driver dropping it (`ConnectionAborted`: an eviction, or the driver
   gone) or cancellation. `Local` holds the connection after the cookie
@@ -3618,9 +3639,11 @@ Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
 (loopback, blocking: a client through the split `UdpServer` to a back-end
 `UdpServer` with its cookie exchange, data both ways and the events,
 GREASE and stale offers completed locally with retry configurations, a
-restart with an offer that decrypts ignored, the total and per-source
-bounds over several loopback addresses, the eviction of the oldest
-unvalidated forward, the unvalidated timeout, a back-end server without
+restart with an offer that decrypts ignored, also when appended records
+make the parsers disagree, the total and per-source bounds over several
+loopback addresses, the eviction of the oldest unvalidated forward when
+either bound is reached, a full table of validated forwards dropping new
+ClientHellos, the unvalidated timeout, a back-end server without
 the cookie exchange, and the configuration checks) and
 `crates/browntls-tokio/tests/dtls_ech_split.rs` (a forward relayed to a
 Tokio back-end server, local clients on their pipe, the limits, eviction,

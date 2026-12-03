@@ -84,16 +84,26 @@
 //!
 //! [`SplitLimits`] bounds the forwards: how many exist (an
 //! unaccepted, a relaying or a never relayed [`Forward`] counts until it
-//! is dropped), how many have not validated their address (a new one
-//! replaces the oldest, whose relay then ends with `ConnectionAborted`),
-//! how many of those come from one source (an IPv4 address or an IPv6
-//! /64), and how long a forward may stay unvalidated, take until it
-//! relays, or relay without a datagram. [`QueueLimits`] bounds the local
+//! is dropped), how many have not validated their address, how many of
+//! those come from one source (an IPv4 address or an IPv6 /64), and how
+//! long a forward may stay unvalidated, take until it relays, or relay
+//! without a datagram. A new forward over `max_unvalidated` or
+//! `max_forwards` replaces the oldest unvalidated one, whose relay then
+//! ends with `ConnectionAborted`. An evicted or expired forward stops
+//! counting at once, even while the application still holds it or its
+//! back-end socket: bound the relay tasks' sockets by running each
+//! [`Forward::relay`] to its end. [`QueueLimits`] bounds the local
 //! clients, the decisions waiting for [`ClientFacingListener::accept`] and
-//! the datagrams waiting in the queues. A first ClientHello over a bound
-//! is dropped; the client retransmits it. Until its address is
-//! validated, a forward sends the client at most three times what the
-//! client sent (RFC 9147 §5.1).
+//! the datagrams waiting in the queues, each client's share of those
+//! bytes (1 MiB, and 64 KiB for an unvalidated forward) included. A first
+//! ClientHello over a bound is dropped; the client retransmits it. Until
+//! its address is validated, a forward sends the client at most three
+//! times what the client sent (RFC 9147 §5.1).
+//!
+//! A forward's back-end socket comes from the application: when its
+//! ephemeral port serves a later forward to the same back-end server, a
+//! late datagram of the old back-end handshake reaches the new client,
+//! which cannot authenticate it.
 //!
 //! Bound each local client's handshake in time
 //! ([`DtlsDriver::set_timeout`](crate::dtls::low_level::DtlsDriver::set_timeout)):
@@ -144,13 +154,25 @@ const MAX_PEER_QUEUE: usize = 4096;
 const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 /// The most local clients.
 const MAX_LOCAL: usize = 65_536;
+/// The most decisions waiting for [`ClientFacingListener::accept`]: one
+/// for every local client and every forward [`SplitLimits`] allows.
+const MAX_ACCEPT_QUEUE: usize = MAX_LOCAL + 4096;
+/// The most bytes one client's queue may hold.
+const PEER_BYTES: usize = 1024 * 1024;
+/// The most bytes the queue of a forward whose address is not validated
+/// may hold.
+const UNVALIDATED_BYTES: usize = 64 * 1024;
 
 /// The bounds of a [`ClientFacingDriver`] besides the forwards'
 /// ([`SplitLimits`]).
 ///
 /// Construction refuses zero values, a `peer_queue` over 4096 datagrams,
-/// `queued_bytes` under 65,535 or over 256 MiB, and `max_local` over
-/// 65,536.
+/// `queued_bytes` under 65,535 or over 256 MiB, `max_local` over 65,536,
+/// and an `accept_queue` over 69,632 (65,536 local clients and 4096
+/// forwards). One client's queue holds at most 1 MiB, or 64 KiB for a
+/// forward that has not validated its address, whatever `queued_bytes`.
+/// The fields are public, without `#[non_exhaustive]`, like those of
+/// [`SplitLimits`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct QueueLimits {
     /// The most local clients (after their cookie exchange) at once; a
@@ -179,10 +201,16 @@ impl Default for QueueLimits {
 }
 
 impl QueueLimits {
-    fn validate(self) -> io::Result<Self> {
+    /// Checks the limits and returns them.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when a value is out of range (see [`QueueLimits`]).
+    pub fn validate(self) -> io::Result<Self> {
         if self.max_local == 0
             || self.max_local > MAX_LOCAL
             || self.accept_queue == 0
+            || self.accept_queue > MAX_ACCEPT_QUEUE
             || self.peer_queue == 0
             || self.peer_queue > MAX_PEER_QUEUE
             || self.queued_bytes < usize::from(u16::MAX)
@@ -312,10 +340,12 @@ pub enum Decided {
     Local(Local),
 }
 
-/// A datagram in a client's queue, with its share of the byte budget.
+/// A datagram in a client's queue, with its share of the byte budget and
+/// of the client's.
 struct Queued {
     data: Vec<u8>,
     _bytes: OwnedSemaphorePermit,
+    _peer: OwnedSemaphorePermit,
 }
 
 /// Wakes the driver when a client's queue goes away, so that it forgets

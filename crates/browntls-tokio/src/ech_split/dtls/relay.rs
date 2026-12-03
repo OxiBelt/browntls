@@ -48,10 +48,17 @@ impl Forward {
     /// hello exchange (the alerts that report it are sent to both sides
     /// first), or when the back-end server answered without its cookie
     /// exchange; with `ConnectionAborted` when the driver dropped the
-    /// forward (a newer unvalidated forward replaced it, it stayed
-    /// unvalidated too long, or the driver is gone); and with a socket
-    /// error of `backend`. ICMP reports are ignored.
+    /// forward (a newer forward replaced it, it stayed unvalidated too
+    /// long, or the driver is gone); with `InvalidInput`, before anything
+    /// is sent, when `backend` is not connected; and with a socket error
+    /// of `backend`. ICMP reports are ignored.
     pub async fn relay(self, backend: UdpSocket) -> io::Result<()> {
+        if backend.peer_addr().is_err() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an ECH split forward needs a connected back-end socket",
+            ));
+        }
         let Self {
             mut engine,
             mut link,
@@ -63,10 +70,12 @@ impl Forward {
         let mut last = Instant::now();
         let mut client_first = true;
         loop {
-            flush(&mut engine, &backend, &link).await?;
+            // Before the client sees the answer: the driver evicts no
+            // validated forward.
             if engine.is_address_validated() {
                 shared.validated.store(true, Ordering::Release);
             }
+            flush(&mut engine, &backend, &link).await?;
             let (due, timeout) = if !engine.is_address_validated() {
                 (
                     created + limits.unvalidated_timeout,

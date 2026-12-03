@@ -23,13 +23,14 @@
 //!    route that drops every name.
 //!
 //! Checked properties: nothing panics; `forwards()` never exceeds the
-//! largest `max_forwards` set; `Forwarded` names one of the harness's
-//! client addresses with the inner name `localhost`, never twice without
-//! `ForwardEnded` between; `ForwardValidated` and `ForwardEnded` follow a
-//! `Forwarded` of the same address; a handshake that completed was
-//! forwarded and validated, and its data came back; the server's own
-//! clients (offers that do not decrypt) are answered and never forwarded;
-//! dropping the servers ends every relay thread.
+//! largest `max_forwards` set plus the largest `max_unvalidated` (ending
+//! forwards whose thread has not exited); `Forwarded` names one of the
+//! harness's client addresses with the inner name `localhost`, never
+//! twice without `ForwardEnded` between; `ForwardValidated` and
+//! `ForwardEnded` follow a `Forwarded` of the same address; a handshake
+//! that completed was forwarded and validated, and its data came back;
+//! the server's own clients (offers that do not decrypt) are answered and
+//! never forwarded; dropping the servers ends every relay thread.
 
 use std::collections::HashSet;
 use std::net::{SocketAddr, UdpSocket};
@@ -79,6 +80,7 @@ struct Expect {
     live: HashSet<SocketAddr>,
     validated: HashSet<SocketAddr>,
     max_forwards: usize,
+    max_unvalidated: usize,
 }
 
 impl Expect {
@@ -113,7 +115,12 @@ impl Expect {
                 Err(_) => break,
             }
         }
-        assert!(server.forwards() <= self.max_forwards);
+        assert!(server.forwards() <= self.max_relays());
+    }
+
+    /// The most relay threads: live forwards and ending ones.
+    fn max_relays(&self) -> usize {
+        self.max_forwards + self.max_unvalidated
     }
 }
 
@@ -134,6 +141,7 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
     server.set_split_limits(limits).expect("limits");
     let mut expect = Expect {
         max_forwards: limits.max_forwards,
+        max_unvalidated: limits.max_unvalidated,
         ..Expect::default()
     };
     let stop = Arc::new(AtomicBool::new(false));
@@ -201,11 +209,12 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
                     max_unvalidated_per_source: input.choose(6),
                     ..read_limits(input)
                 };
-                assert_eq!(
-                    server.set_split_limits(limits).is_ok(),
-                    limits.validate().is_ok()
-                );
-                expect.max_forwards = expect.max_forwards.max(limits.max_forwards);
+                let set = server.set_split_limits(limits).is_ok();
+                assert_eq!(set, limits.validate().is_ok());
+                if set {
+                    expect.max_forwards = expect.max_forwards.max(limits.max_forwards);
+                    expect.max_unvalidated = expect.max_unvalidated.max(limits.max_unvalidated);
+                }
                 reached("split limits");
             }
             _ => {
@@ -221,7 +230,7 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
         }
     }
     let forwards = server.forwards();
-    assert!(forwards <= expect.max_forwards);
+    assert!(forwards <= expect.max_relays());
     drop(server);
     stop.store(true, Ordering::Release);
     back.join().expect("back end");

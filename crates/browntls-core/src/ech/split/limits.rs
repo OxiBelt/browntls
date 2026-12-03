@@ -35,12 +35,28 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// | [`handshake_timeout`](Self::handshake_timeout) | 30 s |
 /// | [`idle_timeout`](Self::idle_timeout) | 120 s |
 ///
+/// Eviction is oldest first, and nothing limits the rate of ClientHellos:
+/// an attacker that sends about `max_unvalidated` spoofed first
+/// ClientHellos, from enough sources, per round trip of honest clients can
+/// evict their unvalidated forwards before the back-end server's cookie
+/// comes back. Validated forwards are never evicted. A rate limiter in
+/// front of the server is the operator's, by design.
+///
+/// The fields are public, without `#[non_exhaustive]`, like the
+/// `SessionLimits` of the Tokio DTLS server: a configuration builds on
+/// [`SplitLimits::default`] with struct update syntax, which keeps working
+/// when a field with a default is added (before a first release).
+///
 /// [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
 /// [`DtlsClientFacing::is_address_validated`]: super::DtlsClientFacing::is_address_validated
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SplitLimits {
     /// The most forwards kept at once, validated or not. A first
-    /// ClientHello that would need one more is dropped.
+    /// ClientHello that would need one more replaces the oldest
+    /// unvalidated forward, which ends; with every forward validated, it
+    /// is dropped. A forward that ended stops counting at once, even
+    /// while its socket (or its thread, or the application's task) has
+    /// not finished yet.
     pub max_forwards: usize,
     /// The most unvalidated forwards kept at once. A new one replaces the
     /// oldest unvalidated forward, which ends.

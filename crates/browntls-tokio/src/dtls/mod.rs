@@ -42,6 +42,17 @@ pub enum Recv {
 const MAX_DATAGRAM: usize = 65_535;
 const IO_BURST: usize = 32;
 
+/// Refuses a KeyUpdate where the version has none (DTLS 1.2).
+fn check_key_update(conn: &browntls_core::CommonState) -> io::Result<()> {
+    match conn.protocol_version() {
+        Some(browntls_core::ProtocolVersion::DTLSv1_3) => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "KeyUpdate needs DTLS 1.3",
+        )),
+    }
+}
+
 fn io_error(error: browntls_core::Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
 }

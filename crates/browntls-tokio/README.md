@@ -235,6 +235,14 @@ returns the latest one; a refused certificate ends the session with an error.
 The client answers by itself while a receive runs, so keep one running while
 the server may ask. A verifier that needs a live OCSP lookup fails the peer.
 
+`refresh_traffic_keys` sends a DTLS 1.3 KeyUpdate (RFC 9147 §8) at once:
+on the client (after completing the handshake), on the event server for an
+established peer (`refresh_traffic_keys(peer)`), and on a `UdpSession`
+through its command queue. The sending key rotates once the peer
+acknowledges the KeyUpdate, which operations retransmit until then, and the
+peer is asked to rotate its own. DTLS 1.2 has no KeyUpdate and returns
+`Unsupported`.
+
 DTLS connections share a per-connection budget for handshake bytes retained
 for retransmission. The default is 1 MiB;
 `Settings::with_max_retained_handshake_bytes` accepts 128 KiB through 4 MiB.

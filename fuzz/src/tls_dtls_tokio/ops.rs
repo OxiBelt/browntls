@@ -25,16 +25,34 @@ impl Session {
                 self.send_to_server(b"after cancelled event").await;
                 self.send_to_client(b"after cancelled receive", false).await;
             }
-            5 => {
-                self.server
-                    .connection_mut(self.peer)
-                    .expect("established peer")
-                    .refresh_traffic_keys()
-                    .expect("server key update");
-                self.send_to_client(b"new keys", false).await;
-                self.send_to_server(b"key update acknowledged").await;
-                reached("key update");
-            }
+            5 => match input.byte() % 3 {
+                // The client's own call: the server's read acknowledges it.
+                2 => {
+                    bounded(self.client.refresh_traffic_keys())
+                        .await
+                        .expect("client key update");
+                    self.send_to_server(b"new keys").await;
+                    self.send_to_client(b"key update acknowledged", false).await;
+                    reached("client key update");
+                }
+                how => {
+                    if how == 1 {
+                        bounded(self.server.refresh_traffic_keys(self.peer))
+                            .await
+                            .expect("server key update");
+                        reached("server key update sent");
+                    } else {
+                        self.server
+                            .connection_mut(self.peer)
+                            .expect("established peer")
+                            .refresh_traffic_keys()
+                            .expect("server key update");
+                    }
+                    self.send_to_client(b"new keys", false).await;
+                    self.send_to_server(b"key update acknowledged").await;
+                    reached("key update");
+                }
+            },
             6 => self.inspect(true),
             7 => {
                 let max = usize::from(input.byte() % 4);

@@ -32,7 +32,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
             3, 0, // zero API deadlines
             3, 2, // positive elapsed deadlines, then reset to None
             4, // poll and cancel idle receive and event futures
-            5, // traffic key refresh
+            5, 0, // traffic key refresh through the server's connection
+            5, 1, // ... through the server's own call
+            5, 2, // ... through the client's own call
             6, // established accessors and matching exporters
             7, 0, 0,  // clamp limits to one; retain established peer
             8,  // both oversized send rejections, then usable traffic
@@ -62,6 +64,7 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
         (2, 0x25, 0, &[10][..]),      // cancel driver with live handles
         (3, 0x2a, 1, &[11][..]),      // drop handle, then driver shutdown
         (0, 0x21, 1, &[7][..]),       // idle checks after listener drop
+        (0, 0x30, 2, &[13; 9][..]),   // more KeyUpdates than requests allowed
     ]
     .into_iter()
     .map(|(constructor, flags, mtu, tail)| {
@@ -75,7 +78,7 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
             put_short_field(&mut seed, data);
         }
         seed.extend_from_slice(&[
-            13, // empty datagrams both ways
+            13, // a KeyUpdate and data, then empty datagrams both ways
             3,  // cancel receive/accept, then resume
             4,  // cancel queued send and queued/capacity-blocked close
             5,  // reject above the session byte cap, then usable traffic

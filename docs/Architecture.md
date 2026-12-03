@@ -3765,7 +3765,9 @@ clock origin.
   KeyUpdate (`Unsupported`); a refusal of the connection (the KeyUpdate
   limit, or a failed connection) is `InvalidData` and changes nothing,
   except an exhausted retained-output budget, which fails the association
-  and sends its fatal alert. A ClientHello from the
+  and sends its fatal alert. The Tokio `UdpServer` has the same call, the
+  Tokio `UdpClient` one like the blocking client's, and a `UdpSession`
+  sends its KeyUpdate through the command queue. A ClientHello from the
   address of an existing connection, such as a client restarted on the same
   port, is ignored until that connection is removed. Queued events precede
   further socket or timer work. If Finished, data and close_notify arrive

@@ -24,6 +24,8 @@ mod pem_config;
 mod shared_mode;
 #[path = "ech_native/split_backend.rs"]
 mod split_backend;
+#[path = "ech_native/split_local.rs"]
+mod split_local;
 #[path = "ech_native/split_mode.rs"]
 mod split_mode;
 

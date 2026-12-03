@@ -1,6 +1,6 @@
 //! Split-mode handshakes of the `tls_ech` target (RFC 9849 §3.1): a
 //! client-facing server fed in fuzz-chosen pieces, forwarding to a back-end
-//! server or handing over to a local one.
+//! server or handing over to a local one, buffered or unbuffered.
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -10,6 +10,8 @@ use browntls_core::ech::split::{ClientFacing, ClientFacingDecision};
 use browntls_core::ech::{
     EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey, EchStatus,
 };
+use browntls_core::server::UnbufferedServerConnection;
+use browntls_core::unbuffered::{ConnectionState, EncodeError, InsufficientSizeError};
 use browntls_core::{ClientConnection, Error, ServerConfig, ServerConnection};
 
 use super::handshake::{NoKeyLogCalls, connect, default_key, server_config};
@@ -23,17 +25,169 @@ struct SplitRun {
     client: ClientConnection,
     front: Option<ClientFacing>,
     backend: Option<ServerConnection>,
-    local: Option<ServerConnection>,
+    local: Option<Local>,
     backend_config: Arc<ServerConfig>,
     local_config: Arc<ServerConfig>,
     /// The largest piece the client-facing server reads at once.
     chunk: usize,
-    /// Whether the local server reads `into_received` rather than being
-    /// made by `into_server_connection`.
-    by_hand: bool,
+    /// How the local server is made after `Local`.
+    hand_off: HandOff,
     client_err: Option<Error>,
     front_err: Option<Error>,
     server_err: Option<Error>,
+}
+
+/// How the local server takes over after `Local`.
+#[derive(Clone, Copy, Debug)]
+enum HandOff {
+    /// `into_server_connection`.
+    Connection,
+    /// `into_received`, fed to a new connection by hand.
+    ByHand,
+    /// `into_server_connection_with`, adjusting the connection first.
+    ConnectionWith,
+    /// `into_unbuffered_server_connection`.
+    Unbuffered,
+}
+
+impl HandOff {
+    fn new(chunk: usize) -> Self {
+        match chunk % 4 {
+            0 => Self::Connection,
+            1 => Self::ByHand,
+            2 => Self::ConnectionWith,
+            _ => Self::Unbuffered,
+        }
+    }
+
+    fn local(self, front: ClientFacing, config: &Arc<ServerConfig>) -> Local {
+        match self {
+            Self::Connection => {
+                Local::Buffered(front.into_server_connection(config.clone()).expect("local"))
+            }
+            Self::ByHand => {
+                let received = front.into_received();
+                let mut local = ServerConnection::new(config.clone()).expect("local");
+                feed(&mut local, &received);
+                Local::Buffered(local)
+            }
+            Self::ConnectionWith => {
+                let mut ran = false;
+                let local = front
+                    .into_server_connection_with(config.clone(), |conn| {
+                        // Nothing was read yet.
+                        assert_eq!(conn.server_name(), None);
+                        conn.set_resumption_data(b"split");
+                        ran = true;
+                    })
+                    .expect("local");
+                assert!(ran);
+                Local::Buffered(local)
+            }
+            Self::Unbuffered => {
+                let (conn, incoming) = front
+                    .into_unbuffered_server_connection(config.clone())
+                    .expect("local");
+                assert_eq!(conn.server_name(), None);
+                Local::Unbuffered {
+                    conn,
+                    incoming,
+                    outgoing: Vec::new(),
+                    failed: false,
+                }
+            }
+        }
+    }
+}
+
+/// The server that completes a `Local` connection.
+enum Local {
+    Buffered(ServerConnection),
+    /// An unbuffered connection and its caller's buffers.
+    Unbuffered {
+        conn: UnbufferedServerConnection,
+        incoming: Vec<u8>,
+        outgoing: Vec<u8>,
+        failed: bool,
+    },
+}
+
+impl Local {
+    fn feed(&mut self, data: &[u8]) {
+        match self {
+            Self::Buffered(conn) => feed(conn, data),
+            Self::Unbuffered { incoming, .. } => incoming.extend_from_slice(data),
+        }
+    }
+
+    /// Processes what was fed: the first error, once.
+    fn process(&mut self) -> Result<(), Error> {
+        let Self::Unbuffered {
+            conn,
+            incoming,
+            outgoing,
+            failed,
+        } = self
+        else {
+            let Self::Buffered(conn) = self else {
+                unreachable!()
+            };
+            return conn.process_new_packets().map(|_| ());
+        };
+        if *failed {
+            return Ok(());
+        }
+        for _ in 0..256 {
+            let status = conn.process_tls_records(incoming);
+            let discard = status.discard;
+            let mut stop = false;
+            match status.state {
+                Ok(ConnectionState::EncodeTlsData(mut e)) => {
+                    let mut buf = vec![0u8; 4096];
+                    loop {
+                        match e.encode(&mut buf) {
+                            Ok(n) => {
+                                outgoing.extend_from_slice(&buf[..n]);
+                                break;
+                            }
+                            Err(EncodeError::InsufficientSize(InsufficientSizeError {
+                                required_size,
+                            })) => buf.resize(required_size, 0),
+                            Err(e) => panic!("encode: {e:?}"),
+                        }
+                    }
+                }
+                Ok(ConnectionState::TransmitTlsData(t)) => t.done(),
+                // Plaintext is not checked here; it is read and dropped.
+                Ok(ConnectionState::ReadTraffic(_) | ConnectionState::ReadEarlyData(_)) => {}
+                Ok(_) => stop = true,
+                Err(e) => {
+                    incoming.drain(..discard);
+                    *failed = true;
+                    return Err(e);
+                }
+            }
+            incoming.drain(..discard);
+            if stop {
+                return Ok(());
+            }
+        }
+        panic!("unbuffered local server did not settle");
+    }
+
+    fn drain(&mut self) -> Vec<u8> {
+        match self {
+            Self::Buffered(conn) => drain(conn),
+            Self::Unbuffered { outgoing, .. } => core::mem::take(outgoing),
+        }
+    }
+
+    fn ech_status(&self) -> EchStatus {
+        match self {
+            Self::Buffered(conn) => conn.ech_status(),
+            Self::Unbuffered { conn, .. } => conn.ech_status(),
+        }
+    }
 }
 
 fn drain<S: browntls_core::SideData>(conn: &mut browntls_core::ConnectionCommon<S>) -> Vec<u8> {
@@ -102,25 +256,14 @@ impl SplitRun {
             }
             moved |= !out.is_empty();
             match &mut self.local {
-                Some(local) => feed(local, &out),
+                Some(local) => local.feed(&out),
                 None => self.front_reads(&out, true),
             }
 
             match self.front.as_ref().and_then(ClientFacing::decision) {
                 Some(ClientFacingDecision::Local) if self.local.is_none() => {
                     let front = self.front.take().expect("front");
-                    let local = if self.by_hand {
-                        let received = front.into_received();
-                        let mut local =
-                            ServerConnection::new(self.local_config.clone()).expect("local");
-                        feed(&mut local, &received);
-                        local
-                    } else {
-                        front
-                            .into_server_connection(self.local_config.clone())
-                            .expect("local")
-                    };
-                    self.local = Some(local);
+                    self.local = Some(self.hand_off.local(front, &self.local_config));
                     moved = true;
                 }
                 Some(ClientFacingDecision::Forward) if self.backend.is_none() => {
@@ -132,7 +275,7 @@ impl SplitRun {
             }
             if let Some(local) = &mut self.local
                 && self.server_err.is_none()
-                && let Err(e) = local.process_new_packets()
+                && let Err(e) = local.process()
             {
                 self.server_err = Some(e);
             }
@@ -152,7 +295,7 @@ impl SplitRun {
             }
 
             let to_client = match (&mut self.front, &mut self.local) {
-                (_, Some(local)) => drain(local),
+                (_, Some(local)) => local.drain(),
                 (Some(front), None) => front.take_for_client(),
                 (None, None) => Vec::new(),
             };
@@ -252,7 +395,7 @@ pub(super) fn split(
         backend_config: Arc::new(backend),
         local_config,
         chunk,
-        by_hand: chunk % 2 == 1,
+        hand_off: HandOff::new(chunk),
         client_err: None,
         front_err: None,
         server_err: None,

@@ -3270,11 +3270,15 @@ back-end server that terminates it.
   after it in its record) is a fatal error instead, because a local server
   would decrypt and answer it before noticing; refusing empty records also
   bounds what is buffered before the decision. After `Local`, the bytes
-  received so far go to an ordinary shared-mode `ServerConnection` with the
-  same keys
-  (`into_server_connection` or `into_received`), which decrypts again,
-  reaches the same result, authenticates as the public name and sends the
-  retry configurations. After `Forward`, client records are forwarded whole
+  received so far go to an ordinary shared-mode server connection with the
+  same keys, which decrypts again, reaches the same result, authenticates
+  as the public name and sends the retry configurations:
+  `into_server_connection` (or `into_server_connection_with`, which lets
+  the caller adjust the connection before it reads) makes a buffered
+  `ServerConnection` that has read them; `into_unbuffered_server_connection`
+  makes an `UnbufferedServerConnection` (also without `std`) and returns
+  them as the start of the caller's incoming buffer; `into_received` gives
+  them alone. After `Forward`, client records are forwarded whole
   until the back-end server's first handshake message: a
   HelloRetryRequest (recognised by its random) makes the client-facing
   server decrypt the second ClientHelloOuter with the first one's HPKE

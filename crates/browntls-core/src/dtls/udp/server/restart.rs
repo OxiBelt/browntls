@@ -74,6 +74,10 @@ impl UdpServer {
             self.replacement_input(source, len, now);
             return true;
         }
+        // In ECH split mode, an offer that decrypts is a back-end server's.
+        if self.split_refuses_restart(len) {
+            return true;
+        }
         // The cookie exchange proves the client receives at this address
         // before anything is kept (RFC 9147 §5.11): a forged ClientHello
         // costs one datagram, no larger than its own.

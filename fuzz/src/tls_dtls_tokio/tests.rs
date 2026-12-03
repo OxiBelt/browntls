@@ -152,6 +152,30 @@ fn ech_seeds_reach_ech_retries() {
 }
 
 #[test]
+fn ech_split_seeds_reach_the_split_mode() {
+    REACHED.with(|reached| reached.borrow_mut().clear());
+    for seed in super::seeds::ech_split_seeds() {
+        super::run(&seed);
+    }
+    let reached = REACHED.with(|reached| reached.take());
+    for expected in [
+        "split forward decided",
+        "split local answered",
+        "split relay ended",
+        "split junk",
+        "split forward relayed",
+        "split relay cancelled",
+        "split local pipe",
+        "split driver ended",
+    ] {
+        assert!(
+            reached.contains(expected),
+            "{expected} missing: {reached:?}"
+        );
+    }
+}
+
+#[test]
 fn early_seeds_reach_early_data() {
     REACHED.with(|reached| reached.borrow_mut().clear());
     for seed in super::seeds::early_seeds() {

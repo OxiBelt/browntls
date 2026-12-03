@@ -5,8 +5,8 @@
 //! `cases/dtls_udp_key_update.rs`, `cases/dtls_udp_restart.rs` and
 //! `cases/dtls_udp_exported_authenticators.rs` with the native provider;
 //! `dtls_udp.rs` runs them with the RustCrypto provider. The
-//! Encrypted Client Hello cases in `cases/dtls_udp_ech.rs` need the native
-//! HPKE and run here only.
+//! Encrypted Client Hello cases in `cases/dtls_udp_ech.rs` and
+//! `cases/dtls_udp_ech_split.rs` need the native HPKE and run here only.
 
 #![cfg(all(feature = "native", feature = "std"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -23,3 +23,4 @@ include!("cases/dtls_udp_key_update.rs");
 include!("cases/dtls_udp_restart.rs");
 include!("cases/dtls_udp_exported_authenticators.rs");
 include!("cases/dtls_udp_ech.rs");
+include!("cases/dtls_udp_ech_split.rs");

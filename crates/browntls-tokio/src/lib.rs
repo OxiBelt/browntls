@@ -172,7 +172,9 @@
 //! [`ech_split`] runs the client-facing server of RFC 9849 split mode over
 //! a Tokio transport: it reads the client's first ClientHello, then relays
 //! a connection whose ECH offer it decrypted to the back-end server, or
-//! completes the others itself on a buffered or unbuffered stream.
+//! completes the others itself on a buffered or unbuffered stream; with the
+//! `dtls` feature, `ech_split::dtls` does the same over DTLS 1.3 on one
+//! UDP socket.
 //!
 //! # Kernel TLS
 //!

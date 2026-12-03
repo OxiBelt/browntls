@@ -1,0 +1,474 @@
+//! The client-facing server of ECH split mode over DTLS 1.3 (RFC 9849
+//! §3.1, §7.1; RFC 9147) on one Tokio UDP socket, built on
+//! `browntls-core`'s sans-I/O [`DtlsClientFacing`].
+//!
+//! [`ClientFacingListener::new`] wraps the public socket and returns a
+//! [`ClientFacingDriver`], the sole reader of that socket, which the
+//! caller runs ([`ClientFacingDriver::run`]) alongside the listener: no
+//! task is spawned. The driver routes each datagram by its source address
+//! to a bounded queue (a full queue drops the datagram, as a full socket
+//! buffer would), and gives the first datagram of an address it does not
+//! know to the stateless [`DtlsClientFacingAcceptor`].
+//! [`ClientFacingListener::accept`] then returns the [`Decided`] client:
+//!
+//! - [`Decided::Forward`]: a first ClientHello whose ECH offer decrypted.
+//!   Open a UDP socket of its own toward the back-end server for
+//!   [`Forward::server_name`], connect it, and run [`Forward::relay`] on
+//!   it, which forwards the inner ClientHello and relays the datagrams
+//!   both ways. The back-end server is a DTLS server with
+//!   [`ServerConfig::ech_backend`] and its cookie exchange, which is
+//!   required: the cookie validates the client's address, through the one
+//!   to one tie between the client's address and that socket. Never share
+//!   a back-end socket between forwards.
+//! - [`Decided::Local`]: no ECH, GREASE, or an offer that did not decrypt,
+//!   once the client answered the cookie exchange of a shared-mode
+//!   [`dtls::Acceptor`] built from the `local` configuration, whose
+//!   [`ServerConfig::ech`] holds the same keys and sends them as retry
+//!   configurations. Run its connection with
+//!   [`DtlsDriver`](crate::dtls::low_level::DtlsDriver) over its
+//!   [`DatagramPipe`] ([`Local::into_driver`]).
+//!
+//! ```no_run
+//! use std::sync::Arc;
+//!
+//! use browntls_tokio::browntls::ServerConfig;
+//! use browntls_tokio::browntls::dtls::Settings;
+//! use browntls_tokio::browntls::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
+//! use browntls_tokio::ech_split::dtls::{ClientFacingListener, Decided, QueueLimits};
+//! use tokio::net::UdpSocket;
+//!
+//! # async fn run(
+//! #     acceptor: DtlsClientFacingAcceptor,
+//! #     local: Arc<ServerConfig>,
+//! # ) -> std::io::Result<()> {
+//! let socket = UdpSocket::bind("0.0.0.0:443").await?;
+//! let (mut listener, driver) = ClientFacingListener::new(
+//!     acceptor,
+//!     local,
+//!     socket,
+//!     Settings::default(),
+//!     SplitLimits::default(),
+//!     QueueLimits::default(),
+//! )?;
+//! let serve = async {
+//!     loop {
+//!         match listener.accept().await? {
+//!             Decided::Forward(forward) => {
+//!                 // The application maps the inner name to a back-end
+//!                 // server, with a new socket for each forward.
+//!                 let backend = UdpSocket::bind("0.0.0.0:0").await?;
+//!                 match forward.server_name() {
+//!                     Some("hidden.example") => backend.connect("10.0.0.2:443").await?,
+//!                     _ => continue,
+//!                 }
+//!                 tokio::spawn(forward.relay(backend));
+//!             }
+//!             Decided::Local(local) => {
+//!                 let mut driver = local.into_driver();
+//!                 tokio::spawn(async move {
+//!                     // Serve the public name over `driver`.
+//!                     let _ = driver.complete_handshake().await;
+//!                 });
+//!             }
+//!             _ => {}
+//!         }
+//!     }
+//! };
+//! let (run, served): (std::io::Result<()>, std::io::Result<()>) = tokio::join!(driver.run(), serve);
+//! # let _ = (run, served);
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! # Bounds
+//!
+//! [`SplitLimits`] bounds the forwards: how many exist (an
+//! unaccepted, a relaying or a never relayed [`Forward`] counts until it
+//! is dropped), how many have not validated their address (a new one
+//! replaces the oldest, whose relay then ends with `ConnectionAborted`),
+//! how many of those come from one source (an IPv4 address or an IPv6
+//! /64), and how long a forward may stay unvalidated, take until it
+//! relays, or relay without a datagram. [`QueueLimits`] bounds the local
+//! clients, the decisions waiting for [`ClientFacingListener::accept`] and
+//! the datagrams waiting in the queues. A first ClientHello over a bound
+//! is dropped; the client retransmits it. Until its address is
+//! validated, a forward sends the client at most three times what the
+//! client sent (RFC 9147 §5.1).
+//!
+//! Bound each local client's handshake in time
+//! ([`DtlsDriver::set_timeout`](crate::dtls::low_level::DtlsDriver::set_timeout)):
+//! its entry, and its share of [`QueueLimits::max_local`], lasts until its
+//! [`DatagramPipe`] is dropped.
+//!
+//! # Addresses
+//!
+//! Clients are found by source address only. Connection IDs (RFC 9146)
+//! pass through a forward untouched, and a client that migrates (RFC
+//! 9853) to another address leaves its forward or its local connection
+//! behind: a datagram from the new address is a new address's first
+//! datagram, which is not a ClientHello and is dropped. Leave return
+//! routability checks off in the `settings`: the local connections run on
+//! a [`DtlsDriver`](crate::dtls::low_level::DtlsDriver), which cannot run
+//! them.
+//!
+//! [`DtlsClientFacing`]: browntls_core::ech::split::DtlsClientFacing
+//! [`ServerConfig::ech_backend`]: browntls_core::ServerConfig::ech_backend
+//! [`ServerConfig::ech`]: browntls_core::ServerConfig::ech
+//! [`dtls::Acceptor`]: browntls_core::dtls::Acceptor
+
+use std::fmt;
+use std::io;
+use std::net::SocketAddr;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+
+use browntls_core::dtls::ServerConnection;
+use browntls_core::ech::EchStatus;
+use browntls_core::ech::split::{DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits};
+use tokio::io::ReadBuf;
+use tokio::net::UdpSocket;
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
+use tokio::time::Instant;
+
+use crate::dtls::low_level::{DatagramTransport, ServerDriver};
+
+mod driver;
+mod relay;
+
+pub use driver::ClientFacingDriver;
+
+/// The most datagrams one client's queue may hold.
+const MAX_PEER_QUEUE: usize = 4096;
+/// The most bytes all queues may hold together.
+const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
+/// The most local clients.
+const MAX_LOCAL: usize = 65_536;
+
+/// The bounds of a [`ClientFacingDriver`] besides the forwards'
+/// ([`SplitLimits`]).
+///
+/// Construction refuses zero values, a `peer_queue` over 4096 datagrams,
+/// `queued_bytes` under 65,535 or over 256 MiB, and `max_local` over
+/// 65,536.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QueueLimits {
+    /// The most local clients (after their cookie exchange) at once; a
+    /// new one over it is dropped. 256 by default.
+    pub max_local: usize,
+    /// The most decisions waiting for [`ClientFacingListener::accept`]; a
+    /// new one over it is dropped. 32 by default.
+    pub accept_queue: usize,
+    /// The most datagrams waiting for one client's forward or pipe. 64 by
+    /// default.
+    pub peer_queue: usize,
+    /// The most UDP payload bytes waiting in all queues together. 16 MiB
+    /// by default.
+    pub queued_bytes: usize,
+}
+
+impl Default for QueueLimits {
+    fn default() -> Self {
+        Self {
+            max_local: 256,
+            accept_queue: 32,
+            peer_queue: 64,
+            queued_bytes: 16 * 1024 * 1024,
+        }
+    }
+}
+
+impl QueueLimits {
+    fn validate(self) -> io::Result<Self> {
+        if self.max_local == 0
+            || self.max_local > MAX_LOCAL
+            || self.accept_queue == 0
+            || self.peer_queue == 0
+            || self.peer_queue > MAX_PEER_QUEUE
+            || self.queued_bytes < usize::from(u16::MAX)
+            || self.queued_bytes > MAX_QUEUED_BYTES
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ECH split queue limits out of range",
+            ));
+        }
+        Ok(self)
+    }
+}
+
+/// Hands out the [`Decided`] clients of one public socket; see the
+/// [module documentation](self).
+pub struct ClientFacingListener {
+    decided: mpsc::Receiver<Decided>,
+    wake: Arc<Notify>,
+    failure: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
+}
+
+impl ClientFacingListener {
+    /// Wraps `socket`, unconnected, for the client-facing server with
+    /// `acceptor`'s ECH keys. Local clients are served with a shared-mode
+    /// [`dtls::Acceptor`](browntls_core::dtls::Acceptor) of `local` and
+    /// `settings`. Returns the listener and its driver, without starting
+    /// any task.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `local` has no [`ServerConfig::ech`] with the
+    /// same keys as `acceptor` (the same configuration list), when the
+    /// acceptor refuses `local` (no `hello_retry_cookies`, say), or when
+    /// [`SplitLimits::validate`] refuses `limits` or [`QueueLimits`] its
+    /// values.
+    ///
+    /// [`ServerConfig::ech`]: browntls_core::ServerConfig::ech
+    pub fn new(
+        acceptor: DtlsClientFacingAcceptor,
+        local: Arc<browntls_core::ServerConfig>,
+        socket: UdpSocket,
+        settings: browntls_core::dtls::Settings,
+        limits: SplitLimits,
+        queues: QueueLimits,
+    ) -> io::Result<(Self, ClientFacingDriver)> {
+        let invalid = |error| io::Error::new(io::ErrorKind::InvalidInput, error);
+        let limits = limits.validate().map_err(invalid)?;
+        let queues = queues.validate()?;
+        let same_keys = local
+            .ech
+            .as_ref()
+            .is_some_and(|ech| ech.ech_config_list() == acceptor.config().ech_config_list());
+        if !same_keys {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ECH split mode needs ServerConfig::ech with the same keys",
+            ));
+        }
+        let local =
+            browntls_core::dtls::Acceptor::new_with_settings(local, settings).map_err(invalid)?;
+        let (decided_tx, decided) = mpsc::channel(queues.accept_queue);
+        let wake = Arc::new(Notify::new());
+        let failure = Arc::new(Mutex::new(None));
+        let driver = ClientFacingDriver::new(driver::Parts {
+            socket: Arc::new(socket),
+            split: acceptor,
+            local,
+            limits,
+            queues,
+            decided: decided_tx,
+            wake: wake.clone(),
+            failure: failure.clone(),
+        });
+        let listener = Self {
+            decided,
+            wake,
+            failure,
+        };
+        Ok((listener, driver))
+    }
+
+    /// Waits for the next client. Cancellation leaves it queued. Fails
+    /// once the driver has ended (with its error, if it failed).
+    pub async fn accept(&mut self) -> io::Result<Decided> {
+        match self.decided.recv().await {
+            Some(decided) => Ok(decided),
+            None => {
+                let failure = self
+                    .failure
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                Err(match failure {
+                    Some((kind, message)) => io::Error::new(kind, message),
+                    None => {
+                        io::Error::new(io::ErrorKind::BrokenPipe, "the ECH split driver is gone")
+                    }
+                })
+            }
+        }
+    }
+}
+
+impl Drop for ClientFacingListener {
+    fn drop(&mut self) {
+        // Close before notifying: the driver may run on another thread.
+        self.decided.close();
+        self.wake.notify_one();
+    }
+}
+
+impl fmt::Debug for ClientFacingListener {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ClientFacingListener")
+            .finish_non_exhaustive()
+    }
+}
+
+/// What [`ClientFacingListener::accept`] made of a new client address.
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum Decided {
+    /// An accepted ECH offer, to relay to a back-end server.
+    Forward(Forward),
+    /// A client of the client-facing server's own, as the public name.
+    Local(Local),
+}
+
+/// A datagram in a client's queue, with its share of the byte budget.
+struct Queued {
+    data: Vec<u8>,
+    _bytes: OwnedSemaphorePermit,
+}
+
+/// Wakes the driver when a client's queue goes away, so that it forgets
+/// the client.
+struct Lease {
+    wake: Arc<Notify>,
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        self.wake.notify_one();
+    }
+}
+
+/// One client's datagrams from the driver, and its address on the public
+/// socket.
+struct Link {
+    rx: mpsc::Receiver<Queued>,
+    socket: Arc<UdpSocket>,
+    peer: SocketAddr,
+    _lease: Lease,
+}
+
+/// What a forward and the driver share.
+struct ForwardShared {
+    validated: AtomicBool,
+}
+
+/// A client whose first ClientHello carried an ECH offer that decrypted;
+/// see [`Self::relay`].
+///
+/// Its `Debug` output tells whether there is a server name, not which.
+pub struct Forward {
+    engine: Box<DtlsClientFacing>,
+    link: Link,
+    shared: Arc<ForwardShared>,
+    limits: SplitLimits,
+    created: Instant,
+}
+
+impl Forward {
+    /// The inner ClientHello's server name: the back-end server to choose.
+    pub fn server_name(&self) -> Option<&str> {
+        self.engine.server_name()
+    }
+
+    /// [`EchStatus::Accepted`]: only an accepted offer is forwarded.
+    pub fn ech_status(&self) -> EchStatus {
+        self.engine.ech_status()
+    }
+
+    /// The client's address.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.link.peer
+    }
+}
+
+impl fmt::Debug for Forward {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Forward")
+            .field("peer", &self.link.peer)
+            .field("server_name", &self.server_name().is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A client of the client-facing server's own, past its cookie exchange.
+pub struct Local {
+    conn: Box<ServerConnection>,
+    pipe: DatagramPipe,
+    origin: Instant,
+}
+
+impl Local {
+    /// The client's address.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.pipe.link.peer
+    }
+
+    /// The connection, which has read the client's second ClientHello.
+    pub fn connection(&self) -> &ServerConnection {
+        &self.conn
+    }
+
+    /// The origin of the connection's clock: pass it to
+    /// [`DtlsDriver::with_clock_origin`](crate::dtls::low_level::DtlsDriver::with_clock_origin).
+    pub fn clock_origin(&self) -> Instant {
+        self.origin
+    }
+
+    /// The connection and the client's datagram pipe.
+    pub fn into_parts(self) -> (ServerConnection, DatagramPipe) {
+        (*self.conn, self.pipe)
+    }
+
+    /// A driver of the connection over the client's pipe, on the clock
+    /// the connection started on; its first operation sends the
+    /// connection's answer.
+    pub fn into_driver(self) -> ServerDriver<DatagramPipe> {
+        ServerDriver::with_clock_origin(*self.conn, self.pipe, self.origin)
+    }
+}
+
+impl fmt::Debug for Local {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Local")
+            .field("peer", &self.pipe.link.peer)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The datagrams of one local client: what the driver routed to it by its
+/// address, and sends to that address on the public socket.
+///
+/// When its queue is full, the driver drops the client's datagrams. When
+/// it is dropped, the driver forgets the client. Receiving fails with
+/// `UnexpectedEof` once the driver is gone.
+pub struct DatagramPipe {
+    link: Link,
+}
+
+impl DatagramPipe {
+    /// The client's address.
+    pub fn peer_addr(&self) -> SocketAddr {
+        self.link.peer
+    }
+}
+
+impl DatagramTransport for DatagramPipe {
+    fn poll_recv(&mut self, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        match self.link.rx.poll_recv(cx) {
+            Poll::Ready(Some(queued)) => {
+                let len = queued.data.len().min(buf.remaining());
+                buf.put_slice(&queued.data[..len]);
+                Poll::Ready(Ok(()))
+            }
+            Poll::Ready(None) => Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the ECH split driver is gone",
+            ))),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+
+    fn poll_send(&mut self, cx: &mut Context<'_>, datagram: &[u8]) -> Poll<io::Result<usize>> {
+        self.link.socket.poll_send_to(cx, datagram, self.link.peer)
+    }
+}
+
+impl fmt::Debug for DatagramPipe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DatagramPipe")
+            .field("peer", &self.link.peer)
+            .finish_non_exhaustive()
+    }
+}

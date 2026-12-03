@@ -404,6 +404,28 @@ pub(crate) fn ech_configs(
     (Arc::new(client), Arc::new(server))
 }
 
+/// The ECH keys of [`ech_configs`]' server, and the stale ones.
+pub(crate) fn ech_server_keys() -> (Arc<EchServerConfig>, Arc<EchServerConfig>) {
+    let [current, stale] = ech_keys();
+    (current.clone(), stale.clone())
+}
+
+/// A back-end server of ECH split mode (`ech_backend`) with cookies, for
+/// the inner name `localhost`, on one provider.
+pub(crate) fn ech_backend_config(rustcrypto: bool) -> Arc<ServerConfig> {
+    let pki = crate::tls_conn::setup::Pki::get();
+    let mut server = ServerConfig::builder_with_provider(Arc::new(provider(rustcrypto).clone()))
+        .with_safe_default_protocol_versions()
+        .expect("versions")
+        .with_no_client_auth()
+        .with_single_cert(pki.server_chain.clone(), pki.server_key())
+        .expect("server credentials");
+    server.ech_backend = true;
+    server.hello_retry_cookies = Some(sealers().0.clone());
+    server.send_tls13_tickets = 0;
+    Arc::new(server)
+}
+
 pub(crate) fn localhost() -> ServerName<'static> {
     ServerName::try_from("localhost").expect("name")
 }

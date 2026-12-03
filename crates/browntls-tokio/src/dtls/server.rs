@@ -853,7 +853,7 @@ impl UdpServer {
     }
 }
 
-fn address_bytes(peer: SocketAddr) -> Vec<u8> {
+pub(crate) fn address_bytes(peer: SocketAddr) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(23);
     match peer {
         SocketAddr::V4(peer) => {

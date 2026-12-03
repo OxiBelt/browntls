@@ -55,7 +55,9 @@
 //! fragments and relays the other datagrams; the back-end server is a DTLS
 //! server with [`ServerConfig::ech_backend`] and its cookie exchange, which
 //! validates the client's address and is required. See the [`dtls`]
-//! module.
+//! module. With `std`, `dtls::UdpServer::set_ech_split` runs it over a
+//! blocking UDP socket, and `browntls-tokio` over a Tokio one; both bound
+//! their forwards with [`SplitLimits`].
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -64,8 +66,10 @@ use alloc::vec::Vec;
 use core::fmt;
 
 pub mod dtls;
+mod limits;
 
 pub use dtls::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
+pub use limits::SplitLimits;
 
 use super::server::{Accepted, Fatal, Opened, check_outer_extensions, client_hello};
 use super::{EchServerConfig, EchStatus};

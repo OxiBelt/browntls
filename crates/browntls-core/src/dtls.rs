@@ -89,7 +89,7 @@ pub use state::Settings;
 pub(crate) use state::{DEFAULT_MTU, Dtls, MAX_MTU, MIN_MTU};
 #[cfg(feature = "std")]
 pub use udp::{
-    CidDemux, ServerEvent, UdpClient, UdpPathValidation, UdpServer, is_datagram_too_big,
+    CidDemux, ServerEvent, SplitRoute, UdpClient, UdpPathValidation, UdpServer, is_datagram_too_big,
 };
 
 /// How many HelloVerifyRequests a DTLS 1.2 client answers with a new

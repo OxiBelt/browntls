@@ -1,0 +1,421 @@
+//! Encrypted Client Hello split mode over DTLS 1.3 through the Tokio
+//! client-facing server (`ech_split::dtls`): forwards relayed to a Tokio
+//! back-end server with `ServerConfig::ech_backend`, local clients on the
+//! low-level driver over their datagram pipe, and the limits.
+#![cfg(all(feature = "dtls", feature = "native"))]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::io;
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use browntls_core::crypto::native::hpke::{
+    ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
+};
+use browntls_core::dtls::{ClientConnection, Settings};
+use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
+use browntls_core::ech::{
+    EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey, EchStatus,
+};
+use browntls_core::{ClientConfig, Error, HandshakeKind, ServerConfig, version};
+use browntls_tokio::dtls::{Recv, ServerEvent, UdpClient, UdpServer};
+use browntls_tokio::ech_split::dtls::{
+    ClientFacingDriver, ClientFacingListener, Decided, Forward, QueueLimits,
+};
+use common::{Pki, localhost};
+use tokio::net::UdpSocket;
+use tokio::time::{Instant, timeout};
+
+const DEADLINE: Duration = Duration::from_secs(10);
+const PUBLIC_NAME: &str = "public.example";
+
+fn ech_keys(config_id: u8) -> Arc<EchServerConfig> {
+    let key = EchServerKey::generate(config_id, PUBLIC_NAME, 32, ALL_SUPPORTED_SUITES).unwrap();
+    Arc::new(EchServerConfig::new(vec![key]).unwrap())
+}
+
+fn cookies() -> Arc<dyn browntls_core::server::ProducesTickets> {
+    Arc::new(
+        browntls_core::ticketer::TicketRotator::new(3600, || {
+            Ok(Box::new(
+                browntls_core::crypto::native::ticketer::AeadTicketProducer::new()?,
+            ))
+        })
+        .unwrap(),
+    )
+}
+
+/// The client-facing server's own configuration, in shared mode with
+/// `keys`. Every name gets the `localhost` certificate.
+fn local_config(pki: &Pki, keys: &Arc<EchServerConfig>) -> Arc<ServerConfig> {
+    let mut config = pki.server_config(&version::TLS13);
+    config.ech = Some(keys.clone());
+    config.hello_retry_cookies = Some(cookies());
+    config.send_tls13_tickets = 0;
+    Arc::new(config)
+}
+
+/// A back-end server for the inner name `localhost`.
+fn backend_config(pki: &Pki) -> Arc<ServerConfig> {
+    let mut config = pki.server_config(&version::TLS13);
+    config.ech_backend = true;
+    config.hello_retry_cookies = Some(cookies());
+    config.send_tls13_tickets = 0;
+    Arc::new(config)
+}
+
+fn client_config(pki: &Pki, mode: Option<EchMode>) -> Arc<ClientConfig> {
+    let mut config = pki.client_config(&version::TLS13);
+    config.ech_mode = mode;
+    Arc::new(config)
+}
+
+fn enabled(keys: &EchServerConfig) -> Option<EchMode> {
+    Some(EchMode::Enable(
+        EchConfig::new(keys.ech_config_list(), ALL_SUPPORTED_SUITES).unwrap(),
+    ))
+}
+
+fn grease() -> Option<EchMode> {
+    Some(EchMode::Grease(
+        EchGreaseConfig::generate(DH_KEM_X25519_HKDF_SHA256_AES_128).unwrap(),
+    ))
+}
+
+async fn front(
+    pki: &Pki,
+    keys: &Arc<EchServerConfig>,
+    limits: SplitLimits,
+) -> (ClientFacingListener, ClientFacingDriver, SocketAddr) {
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let (listener, driver) = ClientFacingListener::new(
+        DtlsClientFacingAcceptor::new(keys.clone()),
+        local_config(pki, keys),
+        socket,
+        Settings::default(),
+        limits,
+        QueueLimits::default(),
+    )
+    .unwrap();
+    (listener, driver, addr)
+}
+
+async fn connected_socket(ip: &str, server: SocketAddr) -> UdpSocket {
+    let socket = UdpSocket::bind((ip, 0)).await.unwrap();
+    socket.connect(server).await.unwrap();
+    socket
+}
+
+/// Sends a first ClientHello with an offer that decrypts, from `ip`.
+async fn first_hello(pki: &Pki, keys: &EchServerConfig, ip: &str, front: SocketAddr) -> UdpSocket {
+    let socket = connected_socket(ip, front).await;
+    let mut client = ClientConnection::new(client_config(pki, enabled(keys)), localhost()).unwrap();
+    let mut out = Vec::new();
+    while client.write_datagram(&mut out, Duration::ZERO).unwrap() {
+        socket.send(&out).await.unwrap();
+        out.clear();
+    }
+    socket
+}
+
+async fn forward(listener: &mut ClientFacingListener, from: &UdpSocket) -> Forward {
+    match timeout(DEADLINE, listener.accept()).await.unwrap().unwrap() {
+        Decided::Forward(forward) => {
+            assert_eq!(forward.peer_addr(), from.local_addr().unwrap());
+            assert_eq!(forward.server_name(), Some("localhost"));
+            assert_eq!(forward.ech_status(), EchStatus::Accepted);
+            assert!(!format!("{forward:?}").contains("localhost"));
+            forward
+        }
+        other => panic!("expected a forward, got {other:?}"),
+    }
+}
+
+async fn nothing(listener: &mut ClientFacingListener) {
+    let waited = timeout(Duration::from_millis(200), listener.accept()).await;
+    assert!(waited.is_err(), "{waited:?}");
+}
+
+/// A back-end socket toward a back-end server that never answers.
+async fn silent_backend() -> (UdpSocket, UdpSocket) {
+    let silent = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let socket = connected_socket("127.0.0.1", silent.local_addr().unwrap()).await;
+    (silent, socket)
+}
+
+#[tokio::test]
+async fn a_forward_relays_to_a_tokio_backend_server() {
+    let pki = Pki::new();
+    let keys = ech_keys(51);
+    let mut backend = UdpServer::new(
+        backend_config(&pki),
+        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+    )
+    .unwrap();
+    backend.set_read_timeout(Some(DEADLINE));
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        idle_timeout: Duration::from_millis(300),
+        ..SplitLimits::default()
+    };
+    let (mut listener, driver, front_addr) = front(&pki, &keys, limits).await;
+    let socket = connected_socket("127.0.0.1", front_addr).await;
+    let client_addr = socket.local_addr().unwrap();
+    let mut client =
+        UdpClient::new(client_config(&pki, enabled(&keys)), localhost(), socket).unwrap();
+    client.set_timeout(Some(DEADLINE));
+
+    let serve = async move {
+        let forward = match listener.accept().await.unwrap() {
+            Decided::Forward(forward) => forward,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(forward.peer_addr(), client_addr);
+        assert_eq!(forward.server_name(), Some("localhost"));
+        let socket = connected_socket("127.0.0.1", backend_addr).await;
+        let started = Instant::now();
+        forward.relay(socket).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        // The driver ends once the listener and the forwards are gone.
+        drop(listener);
+    };
+    let back = async {
+        let ServerEvent::Connected(peer) = backend.next_event().await.unwrap() else {
+            panic!("expected a handshake");
+        };
+        assert_ne!(peer, client_addr);
+        let conn = backend.connection(peer).unwrap();
+        assert_eq!(conn.ech_status(), EchStatus::Accepted);
+        assert_eq!(conn.server_name(), Some("localhost"));
+        assert_eq!(
+            conn.handshake_kind(),
+            Some(HandshakeKind::FullWithHelloRetryRequest)
+        );
+        let ServerEvent::Received(addr, data) = backend.next_event().await.unwrap() else {
+            panic!("expected data");
+        };
+        assert_eq!((addr, &data[..]), (peer, &b"hidden"[..]));
+        backend.send_to(b"back", peer).await.unwrap();
+        loop {
+            match backend.next_event().await.unwrap() {
+                ServerEvent::Closed(addr) => break assert_eq!(addr, peer),
+                ServerEvent::Received(..) => {}
+                other => panic!("expected the close, got {other:?}"),
+            }
+        }
+    };
+    let talk = async {
+        client.complete_handshake().await.unwrap();
+        assert_eq!(client.connection().ech_status(), EchStatus::Accepted);
+        client.send(b"hidden").await.unwrap();
+        assert_eq!(client.recv(&mut [0; 8]).await.unwrap(), Recv::Data(4));
+        client.close().await.unwrap();
+    };
+    let (run, (), (), ()) = timeout(DEADLINE, async {
+        tokio::join!(driver.run(), serve, back, talk)
+    })
+    .await
+    .unwrap();
+    run.unwrap();
+}
+
+#[tokio::test]
+async fn local_clients_run_on_their_pipe() {
+    let pki = Pki::new();
+    let keys = ech_keys(52);
+    let (mut listener, driver, front_addr) = front(&pki, &keys, SplitLimits::default()).await;
+    // GREASE completes as the public name; a stale configuration (whose
+    // public name the certificate holds) gets the retry configurations.
+    let key = EchServerKey::generate(53, "localhost", 32, ALL_SUPPORTED_SUITES).unwrap();
+    let stale = EchServerConfig::new(vec![key]).unwrap();
+    let greased = connected_socket("127.0.0.1", front_addr).await;
+    let mut greased = UdpClient::new(client_config(&pki, grease()), localhost(), greased).unwrap();
+    greased.set_timeout(Some(DEADLINE));
+    let rejected = connected_socket("127.0.0.1", front_addr).await;
+    let mut rejected =
+        UdpClient::new(client_config(&pki, enabled(&stale)), localhost(), rejected).unwrap();
+    rejected.set_timeout(Some(DEADLINE));
+
+    let serve = async move {
+        for _ in 0..2 {
+            let local = match listener.accept().await.unwrap() {
+                Decided::Local(local) => local,
+                other => panic!("{other:?}"),
+            };
+            assert!(local.connection().is_handshaking());
+            let peer = local.peer_addr();
+            let origin = local.clock_origin();
+            let mut driver = local.into_driver();
+            assert_eq!(driver.clock_origin(), origin);
+            assert_eq!(driver.get_ref().0.peer_addr(), peer);
+            driver.set_timeout(Some(DEADLINE));
+            tokio::spawn(async move {
+                // The client with the stale configuration aborts.
+                if driver.complete_handshake().await.is_err() {
+                    return;
+                }
+                assert_eq!(driver.get_ref().1.ech_status(), EchStatus::Rejected);
+                let data = driver.recv().await.unwrap().unwrap().to_vec();
+                driver.send(&data).await.unwrap();
+                let _ = driver.recv().await;
+            });
+        }
+        drop(listener);
+    };
+    let talk = async {
+        greased.complete_handshake().await.unwrap();
+        assert_eq!(greased.connection().ech_status(), EchStatus::Grease);
+        greased.send(b"public").await.unwrap();
+        assert_eq!(greased.recv(&mut [0; 8]).await.unwrap(), Recv::Data(6));
+        greased.close().await.unwrap();
+        let error = rejected.complete_handshake().await.unwrap_err();
+        let error = error.into_inner().unwrap().downcast::<Error>().unwrap();
+        match *error {
+            Error::RejectedEch(rejected) => {
+                assert_eq!(rejected.retry_configs(), Some(keys.ech_config_list()));
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let (run, (), ()) = timeout(DEADLINE, async { tokio::join!(driver.run(), serve, talk) })
+        .await
+        .unwrap();
+    run.unwrap();
+}
+
+#[tokio::test]
+async fn forwards_are_bounded_and_the_oldest_unvalidated_is_evicted() {
+    let pki = Pki::new();
+    let keys = ech_keys(54);
+    let limits = SplitLimits {
+        max_forwards: 3,
+        max_unvalidated: 2,
+        max_unvalidated_per_source: 1,
+        ..SplitLimits::default()
+    };
+    let (mut listener, driver, front_addr) = front(&pki, &keys, limits).await;
+    let test = async move {
+        let c1 = first_hello(&pki, &keys, "127.0.0.1", front_addr).await;
+        let f1 = forward(&mut listener, &c1).await;
+        // One unvalidated forward per source.
+        let _c2 = first_hello(&pki, &keys, "127.0.0.1", front_addr).await;
+        nothing(&mut listener).await;
+        let c3 = first_hello(&pki, &keys, "127.0.0.2", front_addr).await;
+        let f3 = forward(&mut listener, &c3).await;
+        // A third unvalidated forward replaces the oldest, whose relay
+        // ends.
+        let c4 = first_hello(&pki, &keys, "127.0.0.3", front_addr).await;
+        let f4 = forward(&mut listener, &c4).await;
+        let (_silent, socket) = silent_backend().await;
+        let aborted = timeout(DEADLINE, f1.relay(socket)).await.unwrap();
+        assert_eq!(
+            aborted.unwrap_err().kind(),
+            io::ErrorKind::ConnectionAborted
+        );
+
+        // Cancelling a relay drops its forward: the address is new again.
+        let (silent, socket) = silent_backend().await;
+        assert!(
+            timeout(Duration::from_millis(100), f4.relay(socket))
+                .await
+                .is_err()
+        );
+        let mut buf = [0; 2048];
+        let len = silent.recv(&mut buf).await.unwrap();
+        assert!(len > 0, "the inner ClientHello was sent");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let c4 = first_hello(&pki, &keys, "127.0.0.3", front_addr).await;
+        let f4 = forward(&mut listener, &c4).await;
+        drop((f3, f4, listener));
+    };
+    let (run, ()) = timeout(DEADLINE, async { tokio::join!(driver.run(), test) })
+        .await
+        .unwrap();
+    run.unwrap();
+}
+
+#[tokio::test]
+async fn forwards_beyond_the_total_are_dropped_and_unvalidated_ones_time_out() {
+    let pki = Pki::new();
+    let keys = ech_keys(55);
+    let limits = SplitLimits {
+        max_forwards: 2,
+        max_unvalidated: 2,
+        max_unvalidated_per_source: 2,
+        unvalidated_timeout: Duration::from_millis(200),
+        ..SplitLimits::default()
+    };
+    let (mut listener, driver, front_addr) = front(&pki, &keys, limits).await;
+    let test = async move {
+        let c1 = first_hello(&pki, &keys, "127.0.0.1", front_addr).await;
+        let f1 = forward(&mut listener, &c1).await;
+        let c2 = first_hello(&pki, &keys, "127.0.0.1", front_addr).await;
+        let f2 = forward(&mut listener, &c2).await;
+        let _c3 = first_hello(&pki, &keys, "127.0.0.2", front_addr).await;
+        nothing(&mut listener).await;
+        let (_silent, socket) = silent_backend().await;
+        let started = Instant::now();
+        let timed_out = timeout(DEADLINE, f1.relay(socket)).await.unwrap();
+        assert_eq!(timed_out.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        // One that never relays is dropped by the driver.
+        drop((f2, listener));
+    };
+    let (run, ()) = timeout(DEADLINE, async { tokio::join!(driver.run(), test) })
+        .await
+        .unwrap();
+    run.unwrap();
+}
+
+#[tokio::test]
+async fn the_listener_checks_its_configuration() {
+    let pki = Pki::new();
+    let keys = ech_keys(56);
+    let other = ech_keys(57);
+    let socket = || async { UdpSocket::bind("127.0.0.1:0").await.unwrap() };
+    let new = |keys: &Arc<EchServerConfig>, socket, limits, queues| {
+        ClientFacingListener::new(
+            DtlsClientFacingAcceptor::new(keys.clone()),
+            local_config(&pki, &other),
+            socket,
+            Settings::default(),
+            limits,
+            queues,
+        )
+    };
+    let refused = new(
+        &keys,
+        socket().await,
+        SplitLimits::default(),
+        QueueLimits::default(),
+    );
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let limits = SplitLimits {
+        max_forwards: 0,
+        ..SplitLimits::default()
+    };
+    let refused = new(&other, socket().await, limits, QueueLimits::default());
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let queues = QueueLimits {
+        peer_queue: 0,
+        ..QueueLimits::default()
+    };
+    let refused = new(&other, socket().await, SplitLimits::default(), queues);
+    assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput);
+    let (mut listener, driver) = new(
+        &other,
+        socket().await,
+        SplitLimits::default(),
+        QueueLimits::default(),
+    )
+    .unwrap();
+    assert!(format!("{listener:?} {driver:?}").contains("ClientFacing"));
+    // The driver is gone: accepting fails.
+    drop(driver);
+    let gone = listener.accept().await.unwrap_err();
+    assert_eq!(gone.kind(), io::ErrorKind::BrokenPipe);
+}

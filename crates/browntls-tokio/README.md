@@ -116,6 +116,21 @@ that a rejected client receives the retry configurations. The back-end
 server sets `ServerConfig::ech_backend`. Choosing the back-end server and
 opening its transport are the application's.
 
+Over DTLS 1.3 (with the `dtls` feature), `ech_split::dtls` serves split
+mode on one public UDP socket. `ClientFacingListener::new` returns the
+listener and a `ClientFacingDriver`, which the application polls (`run`)
+alongside it; no task is spawned. `ClientFacingListener::accept` returns
+`Decided::Forward`, which `Forward::relay` relays over a UDP socket the
+application opens and connects to the back-end server for this forward
+alone (the back-end server's cookie, which it must send, validates the
+client's address through that one-to-one tie), or `Decided::Local`, a
+client of the client-facing server's own after its cookie exchange, which
+runs on `dtls::low_level::DtlsDriver` over its `DatagramPipe`
+(`Local::into_driver`). `ech::split::SplitLimits` and `QueueLimits` bound
+the forwards, the local clients and the queued datagrams. Clients are
+found by address only: migration through a client-facing server is not
+supported.
+
 ## DTLS over UDP
 
 The optional `dtls` feature provides `dtls::UdpClient` over a Tokio

@@ -8,7 +8,8 @@
 //! the migration program there (with bit 4: spare CIDs), and bit 7 the
 //! post-handshake client authentication program in `pha.rs`; bits 7 and 5
 //! together select the Encrypted Client Hello program in `ech.rs`
-//! (unverified ECH retries next to pending handshakes), and bits 7 and 6
+//! (unverified ECH retries next to pending handshakes), or with bit 1 too
+//! its split mode in `ech_split.rs` (`ech_split::dtls`), and bits 7 and 6
 //! without 5 the 0-RTT program in `early.rs` (early data through the event
 //! server and the sessions).
 //!
@@ -37,6 +38,7 @@ use crate::tls_dtls::setup::{self, Choice, Side};
 
 mod early;
 mod ech;
+mod ech_split;
 mod exported;
 mod ops;
 mod pha;
@@ -129,6 +131,10 @@ async fn exercise(data: &[u8]) {
     let constructor = input.choose(4);
     let flags = input.byte();
     let mtu = [256, 512, 1200][input.choose(3)];
+    if flags & 0xa2 == 0xa2 {
+        ech_split::exercise(flags, input).await;
+        return;
+    }
     if flags & 0xa0 == 0xa0 {
         ech::exercise(constructor, flags, input).await;
         return;

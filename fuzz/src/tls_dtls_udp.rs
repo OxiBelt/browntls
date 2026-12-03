@@ -23,7 +23,9 @@
 //! migration program (`migration.rs`); bits 7 and 6 together a
 //! post-handshake client authentication program (`pha.rs`); bits 7 and 5
 //! (without 6) an Encrypted Client Hello program (`ech.rs`) with unverified
-//! ECH retries next to ordinary handshakes; bits 7 and 4 (without 6 and 5)
+//! ECH retries next to ordinary handshakes, or with bit 1 too its split
+//! mode (`ech_split.rs`: `set_ech_split`, forwards to a back-end server and
+//! their events and limits); bits 7 and 4 (without 6 and 5)
 //! a 0-RTT program (`early.rs`) with early data through both adapters.
 //!
 //! Checked properties: nothing panics; the server reports events only for
@@ -67,6 +69,7 @@ mod client;
 mod client_ops;
 mod early;
 mod ech;
+mod ech_split;
 mod migration;
 mod pha;
 mod seeds;
@@ -207,6 +210,9 @@ pub fn run(data: &[u8]) {
     crate::init();
     match data.first() {
         Some(&header) if header & 0xc0 == 0xc0 => return pha::exercise(header),
+        Some(&header) if header & 0xe2 == 0xa2 => {
+            return ech_split::exercise(header, &mut Input::new(&data[1..]));
+        }
         Some(&header) if header & 0xe0 == 0xa0 => {
             return ech::exercise(header, &mut Input::new(&data[1..]));
         }

@@ -130,9 +130,7 @@ mod dtls_exported_authenticators {
                 .unwrap();
             let auth = pair.client.authenticator(&request, None).unwrap();
             assert_eq!(
-                pair.server
-                    .validate_authenticator(&request, &auth)
-                    .unwrap(),
+                pair.server.validate_authenticator(&request, &auth).unwrap(),
                 None
             );
 
@@ -217,7 +215,13 @@ mod dtls_exported_authenticators {
                 3 => Fate::Hold,
                 _ => Fate::Deliver,
             }),
-            Link::new(|n, _| if n % 4 == 2 { Fate::Duplicate } else { Fate::Deliver }),
+            Link::new(|n, _| {
+                if n % 4 == 2 {
+                    Fate::Duplicate
+                } else {
+                    Fate::Deliver
+                }
+            }),
         );
         pair.handshake(&mut sim).unwrap();
         let request = pair

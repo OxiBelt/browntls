@@ -101,14 +101,16 @@ whatever the client's order. Remove them from the provider's
   RFC 6347 MAC-then-encrypt record nor the RFC 9146 §5.1 MAC.
 - Resumption: the suite of a resumed session is selected again under the
   same rule, so a resumed CBC session uses Encrypt-then-MAC as its full
-  handshake did (RFC 7366 §3.1); renegotiation is never performed.
+  handshake did; renegotiation is never performed.
 - Records: each record carries a fresh random IV, then the ciphertext of
   the content and its block padding, then the MAC over
   `epoch || sequence_number || type || version || length || IV ||
   ciphertext`, where `length` is that of `IV || ciphertext` (RFC 6347
-  §4.1.2.1, RFC 7366 §3). The MAC is checked before decryption, in
-  constant time, and the padding check is constant time too. A record that
-  fails either check, or is too short, misaligned or longer than
+  §4.1.2.1, RFC 7366 §3 as corrected by its verified erratum 4212). With a
+  connection ID, the `DTLSCiphertext.length` of RFC 9146 §5.2 is read the
+  same way, without the MAC, as mbedTLS does. The MAC is checked before
+  decryption, in constant time, and the padding check is constant time too.
+  A record that fails either check, or is too short, misaligned or longer than
   2^14 + 2048 bytes, is discarded silently (RFC 6347 §4.1.2.7) and counts
   toward the same failure ceiling as an AEAD record; only an authenticated
   record enters the replay window. The keys allow 2^24 records, the last

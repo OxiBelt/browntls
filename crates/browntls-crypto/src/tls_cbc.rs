@@ -519,7 +519,9 @@ impl<C: CbcBlockCipher> RecordKey<C> {
 
     /// Protects one record in place with encrypt-then-MAC, whose MAC input
     /// is `mac_prefix || length || IV || ciphertext` (`length` is that of
-    /// `IV || ciphertext`, big-endian in two bytes, as in RFC 7366). With
+    /// `IV || ciphertext`, big-endian in two bytes, as in RFC 7366 with its
+    /// verified erratum 4212; the `DTLSCiphertext.length` of RFC 9146,
+    /// section 5.2 is read the same way, without the MAC). With
     /// `mac_prefix = seq_num || type || version` this is
     /// [`seal`](Self::seal); RFC 9146, section 5.2 gives the prefix of a
     /// DTLS 1.2 record with a connection ID:

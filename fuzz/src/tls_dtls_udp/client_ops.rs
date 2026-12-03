@@ -212,13 +212,26 @@ impl State {
         }
     }
 
-    pub(super) fn client_key_update(&mut self, i: usize, follow: bool) {
+    pub(super) fn client_key_update(&mut self, i: usize, adapter: bool, follow: bool) {
         let c = &mut self.clients[i];
         let Some(udp) = c.udp.as_mut() else { return };
-        let result = udp.connection_mut().refresh_traffic_keys();
-        if !udp.connection().is_handshaking() && !c.closed {
-            result.expect("client key update");
-            reached("client key update");
+        let handshaking = udp.connection().is_handshaking();
+        if adapter && !handshaking {
+            // Sent at once. (While handshaking the call would wait for the
+            // server, which runs in this thread.)
+            let result = udp.refresh_traffic_keys();
+            if c.closed {
+                assert_eq!(result.unwrap_err().kind(), ErrorKind::BrokenPipe);
+            } else {
+                result.expect("client key update");
+                reached("client key update sent");
+            }
+        } else {
+            let result = udp.connection_mut().refresh_traffic_keys();
+            if !handshaking && !c.closed {
+                result.expect("client key update");
+                reached("client key update");
+            }
         }
         if follow {
             // Send the KeyUpdate, let the server acknowledge it, read the

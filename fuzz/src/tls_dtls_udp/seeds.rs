@@ -63,6 +63,11 @@ impl Program {
         self.push(&[7, u8::from(server), slot, u8::from(follow)])
     }
 
+    /// A key update through the adapter's own `refresh_traffic_keys`.
+    fn adapter_key_update(&mut self, server: bool, slot: u8, follow: bool) -> &mut Self {
+        self.push(&[7, 2 | u8::from(server), slot, u8::from(follow)])
+    }
+
     fn remove(&mut self, slot: u8) -> &mut Self {
         self.push(&[8, slot])
     }
@@ -202,6 +207,23 @@ pub fn seeds() -> Vec<Vec<u8>> {
             .close(false, 0, false)
             .accessors()
             .close(false, 0, false);
+        seeds.push(p.0);
+    }
+
+    // Key updates through the adapters' own calls: sent at once by both
+    // sides, refused for an address without a connection and after the
+    // client's close_notify.
+    for header in [0, RUSTCRYPTO] {
+        let mut p = Program::new(header, 1);
+        p.connect(false)
+            .traffic(0)
+            .adapter_key_update(false, 0, true)
+            .adapter_key_update(true, 0, false)
+            .adapter_key_update(true, NOBODY, false)
+            .send(0, b"after the key updates")
+            .server_send(0, b"after the key updates", true)
+            .close(false, 0, false)
+            .adapter_key_update(false, 0, false);
         seeds.push(p.0);
     }
 

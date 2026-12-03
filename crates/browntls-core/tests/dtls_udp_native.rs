@@ -1,8 +1,9 @@
 //! The blocking DTLS 1.3 API over loopback UDP sockets.
 //!
 //! This target runs the cases in `cases/dtls_udp.rs`,
-//! `cases/dtls_udp_pha.rs` and `cases/dtls_udp_early.rs` with the native
-//! provider; `dtls_udp.rs` runs them with the RustCrypto provider. The
+//! `cases/dtls_udp_pha.rs`, `cases/dtls_udp_early.rs` and
+//! `cases/dtls_udp_key_update.rs` with the native provider; `dtls_udp.rs`
+//! runs them with the RustCrypto provider. The
 //! Encrypted Client Hello cases in `cases/dtls_udp_ech.rs` need the native
 //! HPKE and run here only.
 
@@ -17,4 +18,5 @@ mod common;
 include!("cases/dtls_udp.rs");
 include!("cases/dtls_udp_pha.rs");
 include!("cases/dtls_udp_early.rs");
+include!("cases/dtls_udp_key_update.rs");
 include!("cases/dtls_udp_ech.rs");

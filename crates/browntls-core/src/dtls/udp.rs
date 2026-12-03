@@ -14,6 +14,7 @@ use browntls_pki::ServerName;
 
 use super::connection::{ClientConnection, ConnectionCommon};
 use crate::conn::SideData;
+use crate::enums::ProtocolVersion;
 use crate::error::Error;
 use crate::log::debug;
 use crate::sync::Arc;
@@ -395,6 +396,36 @@ impl UdpClient {
         self.conn.is_early_data_accepted()
     }
 
+    /// Sends a DTLS 1.3 KeyUpdate (RFC 9147 §8), completing the handshake
+    /// first if needed: rotates the key this side sends with and asks the
+    /// server to rotate its own. The KeyUpdate goes out at once, and
+    /// [`Self::recv`] retransmits it until the server acknowledges it; a
+    /// request made before then is sent after the acknowledgement.
+    ///
+    /// Fails with [`io::ErrorKind::Unsupported`] on DTLS 1.2, which has no
+    /// KeyUpdate, with [`io::ErrorKind::BrokenPipe`] after [`Self::close`],
+    /// and with [`io::ErrorKind::InvalidData`] when the connection refuses
+    /// (it sent as many KeyUpdates as it allows, or failed). An exhausted
+    /// retained-output budget fails the connection, whose fatal alert is
+    /// sent before the error returns.
+    pub fn refresh_traffic_keys(&mut self) -> io::Result<()> {
+        if self.conn.local_close_notify_queued() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DTLS client is closed",
+            ));
+        }
+        self.complete_handshake()?;
+        check_key_update(&self.conn)?;
+        if let Err(error) = self.conn.refresh_traffic_keys() {
+            // A failed connection queued its fatal alert; the refusal is
+            // reported even if sending that alert fails.
+            let _ = self.flush();
+            return Err(io_error(error));
+        }
+        self.flush()
+    }
+
     /// Sends `close_notify`. The server is not obliged to answer it, and
     /// nothing confirms it arrived.
     pub fn close(&mut self) -> io::Result<()> {
@@ -691,6 +722,17 @@ fn is_transient(err: &io::Error) -> bool {
 
 fn timed_out() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "DTLS read timeout")
+}
+
+/// Refuses a KeyUpdate where the version has none (DTLS 1.2).
+fn check_key_update<Data>(conn: &ConnectionCommon<Data>) -> io::Result<()> {
+    match conn.protocol_version() {
+        Some(ProtocolVersion::DTLSv1_3) => Ok(()),
+        _ => Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "KeyUpdate needs DTLS 1.3",
+        )),
+    }
 }
 
 fn io_error(err: Error) -> io::Error {

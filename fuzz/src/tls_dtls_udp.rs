@@ -10,7 +10,8 @@
 //! server runs. Fuzz-chosen operations then send and receive fuzz-chosen
 //! data both ways (also into short buffers, and too much for one
 //! datagram), close either side, refresh traffic keys through either
-//! side's `connection_mut`, remove clients from the server, change the
+//! side's `connection_mut` or its own `refresh_traffic_keys` (which sends
+//! at once), remove clients from the server, change the
 //! handshake limit, the handshake timeout and the read timeouts (zero
 //! included), split clients with `into_parts` and pair the parts again
 //! with `from_connection`, and send fuzzed datagrams shaped like DTLS
@@ -187,7 +188,9 @@ fn reached(what: &'static str) {
 /// 4. server send: slot, 16-bit-prefixed data, whether the client reads it;
 /// 5. client recv: slot, 16-bit buffer length;
 /// 6. close: side (bit 0: server), slot, whether the client reads it;
-/// 7. key update: side, slot, whether the client sends and reads;
+/// 7. key update: flags (bit 0: server, bit 1: through the adapter's
+///    `refresh_traffic_keys` instead of `connection_mut`), slot, whether
+///    the client sends and reads;
 /// 8. remove: slot;
 /// 9. limits: handshake limit (modulo 5), handshake timeout in
 ///    milliseconds (255: 30 seconds);
@@ -343,13 +346,14 @@ impl State {
                 }
             }
             7 => {
-                let server = input.bool();
+                let flags = input.byte();
+                let (server, adapter) = (flags & 1 != 0, flags & 2 != 0);
                 let slot = self.slot(input);
                 let follow = input.bool();
                 if server {
-                    self.server_key_update(slot);
+                    self.server_key_update(slot, adapter);
                 } else if let Some(i) = slot {
-                    self.client_key_update(i, follow);
+                    self.client_key_update(i, adapter, follow);
                 }
             }
             8 => {
@@ -565,15 +569,26 @@ impl State {
         }
     }
 
-    fn server_key_update(&mut self, slot: Option<usize>) {
+    fn server_key_update(&mut self, slot: Option<usize>, adapter: bool) {
         let addr = self.addr(slot);
-        let conn = self.server.connection_mut(addr);
-        assert_eq!(conn.is_some(), self.connected.contains(&addr));
-        if let Some(conn) = conn {
-            conn.refresh_traffic_keys().expect("server key update");
-            reached("server key update");
+        let connected = self.connected.contains(&addr);
+        if adapter {
+            // Sent at once, to a connected client only.
+            match self.server.refresh_traffic_keys(addr) {
+                Ok(()) if connected => reached("server key update sent"),
+                Err(err) if !connected => assert_eq!(err.kind(), ErrorKind::NotConnected),
+                result => panic!("refresh_traffic_keys for {addr}: {result:?}"),
+            }
+        } else {
+            let conn = self.server.connection_mut(addr);
+            assert_eq!(conn.is_some(), connected);
+            if let Some(conn) = conn {
+                conn.refresh_traffic_keys().expect("server key update");
+                reached("server key update");
+            }
         }
-        // The next `next_event` sends the KeyUpdate.
+        // The next `next_event` sends a KeyUpdate queued on the connection
+        // and takes the client's ACK.
         self.next();
         self.drain();
     }

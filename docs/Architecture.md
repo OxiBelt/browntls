@@ -2322,6 +2322,16 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   side. Writes after it fail with `BrokenPipe` without reaching the
   connection (RFC 9846 §6.1). The peer's `close_notify` is end of file;
   end of file without it is `UnexpectedEof`.
+- `refresh_traffic_keys` (`key_update.rs`, on the client, server and
+  unified streams and on their write halves) is a write-side operation:
+  it ends an early phase as a flush does, refuses after `shutdown`
+  (`BrokenPipe`) and on TLS 1.2 (`Unsupported`) before touching the
+  connection, calls `ConnectionCommon::refresh_traffic_keys` and then
+  flushes. Only the poll that queues the KeyUpdate returns `Ready` for that
+  step, so a repeated poll never queues a second one; a future dropped
+  after it leaves the KeyUpdate to the next write or flush. A write half
+  queues and flushes in two turns with the stream, as a write and a flush
+  would.
 - TLS errors surface as `io::Error` of kind `InvalidData` wrapping
   `browntls_core::Error`; the alert describing a local failure is written if
   the transport takes it at once.

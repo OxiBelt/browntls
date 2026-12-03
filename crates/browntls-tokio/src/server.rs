@@ -508,7 +508,10 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO> {
     /// the transport registration of a read waiting in the phase while it
     /// drives the handshake. It registers both tasks, so that the read is
     /// woken even if this operation is dropped before it ends the phase.
-    fn poll_finish_early_for_write(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+    pub(crate) fn poll_finish_early_for_write(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<io::Result<()>> {
         let Some(early) = &self.early else {
             return Poll::Ready(Ok(()));
         };

@@ -66,7 +66,7 @@ const MAX_OPS: usize = 96;
 const MAX_CONNECTIONS: usize = 3;
 /// What the split seeds write through a write half, and in how many rounds.
 const SPLIT_DATA: &[u8] = b"through a half";
-const SPLIT_ROUNDS: u8 = 8;
+const SPLIT_ROUNDS: u8 = 16;
 const CLIENT: usize = 0;
 const SERVER: usize = 1;
 /// The most bytes one direction of the transport holds.
@@ -194,7 +194,8 @@ enum Op {
     Inject,
     /// `lane`: ends a lane (end of file for its reader).
     Close,
-    /// `side`: `refresh_traffic_keys`.
+    /// `side`: `refresh_traffic_keys`, on the connection or, with bit 1 of
+    /// the side byte, through the stream (polled once).
     KeyUpdate,
     /// `side`: every accessor of that side's future or stream.
     Accessors,
@@ -208,7 +209,8 @@ enum Op {
     /// Starts a new connection with the same configurations.
     Reconnect,
     /// `side, how, data (short field), size`: splits that side's stream,
-    /// writes, flushes and reads once through the halves and reunites them.
+    /// writes, flushes and reads once through the halves (after a KeyUpdate
+    /// through the write half with bit 3 of `how`) and reunites them.
     Split,
     /// `side, flags`: `into_kernel_handoff` (see `handoff`).
     Handoff,
@@ -257,6 +259,11 @@ struct World {
 
 fn cx() -> Context<'static> {
     Context::from_waker(Waker::noop())
+}
+
+/// Polls `future` once and drops it.
+fn poll_once<F: Future>(future: F) {
+    let _ = std::pin::pin!(future).poll(&mut cx());
 }
 
 /// The stream of its two halves, asked of either half.
@@ -551,19 +558,29 @@ impl World {
             return;
         };
         let (inner, write_first, vectored) = (how & 1 != 0, how & 2 != 0, how & 4 != 0);
+        let key_update = how & 8 != 0;
         let stream = match stream {
             TlsStream::Client(client) if inner => {
                 let (mut read, mut write) = client.into_split();
+                if key_update {
+                    poll_once(write.refresh_traffic_keys());
+                }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 TlsStream::Client(rejoin(read, write, write_first))
             }
             TlsStream::Server(server) if inner => {
                 let (mut read, mut write) = server.into_split();
+                if key_update {
+                    poll_once(write.refresh_traffic_keys());
+                }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 TlsStream::Server(rejoin(read, write, write_first))
             }
             stream => {
                 let (mut read, mut write) = stream.into_split();
+                if key_update {
+                    poll_once(write.refresh_traffic_keys());
+                }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 // The peer's stream is another stream: its halves pair with
                 // neither of these, and a refused reunion returns both.
@@ -747,7 +764,8 @@ fn play(data: &[u8]) -> Option<World> {
             break;
         }
         let op = *input.pick(&OPS);
-        let side = usize::from(input.byte() & 1);
+        let side_byte = input.byte();
+        let side = usize::from(side_byte & 1);
         match op {
             Op::Poll => world.poll_handshake(side),
             Op::Write => {
@@ -778,6 +796,7 @@ fn play(data: &[u8]) -> Option<World> {
             }
             Op::Close => world.lanes.borrow_mut()[side].closed = true,
             Op::KeyUpdate => match world.stream(side) {
+                Some(stream) if side_byte & 2 != 0 => poll_once(stream.refresh_traffic_keys()),
                 Some(TlsStream::Client(c)) => drop(c.get_mut().1.refresh_traffic_keys()),
                 Some(TlsStream::Server(s)) => drop(s.get_mut().1.refresh_traffic_keys()),
                 None => {}

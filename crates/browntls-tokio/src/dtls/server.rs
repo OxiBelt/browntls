@@ -5,7 +5,6 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -21,7 +20,7 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
-use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram, poll_send_output};
+use super::{IO_BURST, MAX_DATAGRAM, io_error};
 use event::Input;
 pub use event::ServerEvent;
 
@@ -93,6 +92,26 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// [`Self::request_client_auth`] asks an established peer for a
 /// certificate after the handshake (RFC 9147 §5.8.4);
 /// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
+///
+/// A ClientHello from the address of an established peer, such as a client
+/// restarted on the same port, starts a new handshake (RFC 9147 §5.11, RFC
+/// 6347 §4.2.8) through `Acceptor::accept_restart`: the cookie exchange
+/// first, always, so that a ClientHello forged with that address costs one
+/// small datagram and leaves the association alone. Once the cookie comes
+/// back, the new handshake runs beside the association, which keeps
+/// working: datagrams from the address go to the association first, and to
+/// the new handshake when the association authenticates none of their
+/// records. When the new client's Finished arrives, the old association is
+/// abandoned without an alert and reported as [`ServerEvent::Failed`], then
+/// the new one as [`ServerEvent::Connected`], under the same address; a
+/// [`UdpSession`](super::UdpSession) of the old one ends with that error.
+/// There is at most one such handshake per established peer, outside the
+/// handshake limit, with the handshake timeout (the ECH retry timeout until
+/// an accepted ECH offer's second ClientHello). If the old association ends
+/// first, the new handshake continues as a pending one. A peer that
+/// migrated to another address keeps its admission address reserved: a
+/// ClientHello from there is ignored, as is one from a peer whose handshake
+/// is still under way.
 pub struct UdpServer {
     socket: UdpSocket,
     acceptor: Acceptor,
@@ -140,6 +159,9 @@ struct Peer {
     active: SocketAddr,
     paths: Option<UdpPathValidation>,
     probe: Option<(SocketAddr, Vec<u8>)>,
+    // The handshake of a client restarted on this address, while this
+    // association still works (RFC 9147 §5.11).
+    replacement: Option<Box<restart::Replacement>>,
 }
 
 impl Peer {
@@ -157,6 +179,7 @@ impl Peer {
                     .as_ref()
                     .and_then(UdpPathValidation::next_timeout),
             )
+            .chain(self.replacement.as_ref().map(|r| r.next_due()))
             .min();
         if self.connected {
             timer
@@ -371,12 +394,18 @@ impl UdpServer {
     }
 
     /// Removes a peer immediately, discarding its pending output.
+    ///
+    /// The handshake of a client restarted on its address, if one is under
+    /// way, continues as a pending handshake.
     pub fn remove(&mut self, peer: SocketAddr) -> Option<ServerConnection> {
-        let entry = self.peers.remove(&peer)?;
+        let mut entry = self.peers.remove(&peer)?;
         self.physical.remove(&entry.active);
         self.cids.remove(peer);
         self.touched.remove(&peer);
         self.replies.retain(|(owner, _, _)| *owner != peer);
+        if let Some(replacement) = entry.replacement.take() {
+            self.keep_replacement(peer, *replacement);
+        }
         Some(entry.conn)
     }
 
@@ -436,6 +465,14 @@ impl UdpServer {
 
     pub(super) fn has_queued_events(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    /// Whether a queued event announces a new association for `peer`: a
+    /// client restarted on its address replaced the one a handle knew.
+    pub(super) fn connects_anew(&self, peer: SocketAddr) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::Connected(addr) if *addr == peer))
     }
 
     #[cfg(test)]
@@ -560,6 +597,9 @@ impl UdpServer {
         } else {
             self.physical.get(&source).copied()
         };
+        if self.restart_input(source, owner, has_cid, len, now) {
+            return;
+        }
         if let Some(peer) = owner {
             if (source != peer && self.peers.contains_key(&source))
                 || self
@@ -586,10 +626,15 @@ impl UdpServer {
                 return;
             }
             let datagram = &mut self.buf[..len];
+            // While a restarted client's handshake is under way, what this
+            // association does not authenticate goes to that handshake.
+            let copy = (source == peer && entry.replacement.is_some()).then(|| datagram.to_vec());
+            let mut unclaimed = false;
             let result = entry
                 .conn
                 .read_datagram(datagram, now)
                 .and_then(|received| {
+                    unclaimed = received.authenticated_records().is_empty();
                     if entry.paths.is_none()
                         && entry.conn.return_routability_checks_negotiated()
                         && !entry.conn.peer_has_closed()
@@ -624,6 +669,10 @@ impl UdpServer {
                 self.refresh_peer(peer);
             }
             self.after_input(peer, result);
+            if let Some(copy) = copy.filter(|_| unclaimed) {
+                self.buf[..len].copy_from_slice(&copy);
+                self.replacement_input(peer, len, now);
+            }
             return;
         }
         if has_cid || self.peers.contains_key(&source) {
@@ -766,6 +815,7 @@ impl UdpServer {
             .map(|(peer, _)| *peer)
             .collect();
         for peer in due {
+            self.replacement_timers(peer, now);
             let Some(entry) = self.peers.get_mut(&peer) else {
                 continue;
             };
@@ -800,149 +850,6 @@ impl UdpServer {
                 }
             }
         }
-    }
-
-    // Visit peers in rotating address order. One peer can send at most one
-    // datagram per pass; send failures remove only the affected peer.
-    fn fail_send(&mut self, peer: SocketAddr, err: &io::Error) {
-        self.fail(peer, Error::General(format!("DTLS UDP send failed: {err}")));
-        self.remove(peer);
-    }
-
-    fn poll_output(
-        &mut self,
-        cx: &mut Context<'_>,
-        budget: &mut usize,
-        target: Option<SocketAddr>,
-    ) -> io::Result<()> {
-        while *budget > 0 {
-            let Some((owner, destination, data)) = self.replies.front_mut() else {
-                break;
-            };
-            let owner = *owner;
-            let Poll::Ready(result) =
-                poll_send_datagram(data, |out| self.socket.poll_send_to(cx, out, *destination))
-            else {
-                break;
-            };
-            self.replies.pop_front();
-            *budget -= 1;
-            if let Err(err) = result {
-                self.fail_send(owner, &err);
-                if target == Some(owner) {
-                    return Err(err);
-                }
-            }
-        }
-        if *budget == 0 && !self.replies.is_empty() {
-            cx.waker().wake_by_ref();
-        }
-        if *budget > 0
-            && let Some((peer, out)) = self.retry.as_mut()
-            && poll_send_datagram(out, |out| self.socket.poll_send_to(cx, out, *peer)).is_ready()
-        {
-            self.retry = None;
-            *budget -= 1;
-        }
-        let keys: Vec<_> = if let Some(cursor) = self.send_cursor {
-            self.peers
-                .range((Excluded(cursor), Unbounded))
-                .chain(self.peers.range(..=cursor))
-                .map(|(peer, _)| *peer)
-                .collect()
-        } else {
-            self.peers.keys().copied().collect()
-        };
-        let now = self.now();
-        let mut more = false;
-        for peer in keys {
-            if *budget == 0 {
-                more = true;
-                break;
-            }
-            self.send_cursor = Some(peer);
-            let Some(mut entry) = self.peers.get_mut(&peer) else {
-                continue;
-            };
-            self.cids.replace(peer, entry.conn.local_connection_ids());
-            if let Some((destination, probe)) = &mut entry.probe {
-                match poll_send_datagram(probe, |out| {
-                    self.socket.poll_send_to(cx, out, *destination)
-                }) {
-                    Poll::Ready(Ok(())) => {
-                        entry.probe = None;
-                        *budget -= 1;
-                    }
-                    Poll::Ready(Err(err)) => {
-                        self.fail_send(peer, &err);
-                        if target == Some(peer) {
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    Poll::Pending => continue,
-                }
-                if *budget == 0 {
-                    more = true;
-                    continue;
-                }
-            }
-            if entry.out.is_empty() {
-                if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
-                    entry.out.clear();
-                    // A connection that failed while writing (its output
-                    // limit, say) queued its fatal alert: send it now.
-                    let alert = !entry.retiring
-                        && entry
-                            .conn
-                            .write_datagram(&mut entry.out, now)
-                            .unwrap_or_else(|_| {
-                                entry.out.clear();
-                                false
-                            });
-                    self.fail(peer, err);
-                    if !alert {
-                        continue;
-                    }
-                    let Some(retired) = self.peers.get_mut(&peer) else {
-                        continue;
-                    };
-                    entry = retired;
-                }
-                entry.serviced_timeout = None;
-            }
-            if !entry.out.is_empty() {
-                let too_big = |len| entry.conn.datagram_too_big(len);
-                match poll_send_output(&mut entry.out, too_big, |out| {
-                    self.socket.poll_send_to(cx, out, entry.active)
-                }) {
-                    Poll::Ready(Ok(())) => {
-                        entry.serviced_timeout = None;
-                        *budget -= 1;
-                    }
-                    Poll::Ready(Err(err)) => {
-                        self.fail_send(peer, &err);
-                        if target == Some(peer) {
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    Poll::Pending => continue,
-                }
-            }
-            let Some(entry) = self.peers.get(&peer) else {
-                continue;
-            };
-            if entry.retiring && entry.out.is_empty() && !entry.conn.wants_write(now) {
-                self.remove(peer);
-            } else if entry.out.is_empty() && entry.conn.wants_write(now) {
-                more = true;
-            }
-        }
-        if more {
-            cx.waker().wake_by_ref();
-        }
-        Ok(())
     }
 }
 
@@ -993,5 +900,7 @@ impl fmt::Debug for UdpServer {
 mod admission;
 mod event;
 mod key_update;
+mod output;
+mod restart;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

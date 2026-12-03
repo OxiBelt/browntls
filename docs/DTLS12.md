@@ -199,7 +199,16 @@ replay rejection, repeated full handshakes and timeout behavior. The added
 suites, policy binding, cross-transport cache separation and invalidation,
 legacy custom stores, expiry, cookie ordering, mixed-version negotiation,
 empty-ID ticket acceptance and decline, failed ticket renewal, deterministic
-abbreviated-flight loss/reordering, and immediate client closure.
+abbreviated-flight loss/reordering, immediate client closure, and connection
+IDs negotiated afresh in each resumed handshake (RFC 9146 §3: none carries
+over from the session). A DTLS 1.3-capable client refuses a DTLS 1.2
+ServerHello whose random ends with the RFC 8446 §4.1.3 downgrade sentinel
+(`illegal_parameter`), which a dual-version server sets for a DTLS 1.2-only
+client. Session ID and ticket resumption also run over the blocking UDP
+adapters (`dtls_udp_restart.rs`) and the Tokio adapters
+(`crates/browntls-tokio/tests/dtls_restart.rs`), as does a DTLS 1.2 client
+restarted on its address, which replaces its association once its new
+handshake completes (RFC 6347 §4.2.8).
 `dtls12_cbc.rs` covers every CBC suite with and without connection IDs,
 the record layout, the datagram room, damaged and truncated records,
 resumption, the AEAD preference and the refusals without

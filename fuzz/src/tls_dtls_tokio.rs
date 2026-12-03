@@ -5,11 +5,12 @@
 //! three (256, 512, 1200; from_connection only). Up to 24 actions follow;
 //! see `ops.rs`. Payloads use Input::short_field, never stream framing.
 //! Flag bit 5 selects the listener/session program in `sessions.rs`, bit 6
-//! the migration program there, and bit 7 the post-handshake client
-//! authentication program in `pha.rs`; bits 7 and 5 together select the
-//! Encrypted Client Hello program in `ech.rs` (unverified ECH retries next
-//! to pending handshakes), and bits 7 and 6 without 5 the 0-RTT program in
-//! `early.rs` (early data through the event server and the sessions).
+//! the migration program there (with bit 4: spare CIDs), and bit 7 the
+//! post-handshake client authentication program in `pha.rs`; bits 7 and 5
+//! together select the Encrypted Client Hello program in `ech.rs`
+//! (unverified ECH retries next to pending handshakes), and bits 7 and 6
+//! without 5 the 0-RTT program in `early.rs` (early data through the event
+//! server and the sessions).
 //!
 //! One current-thread runtime drives both endpoints, with no endpoint tasks.
 //! Every wait has an outer two-second bound, and the input has a ten-second

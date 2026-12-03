@@ -53,6 +53,7 @@ impl UdpServer {
                 active: peer,
                 paths: None,
                 probe: None,
+                replacement: None,
             },
         );
         self.physical.insert(peer, peer);

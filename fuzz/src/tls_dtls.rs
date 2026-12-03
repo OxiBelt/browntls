@@ -798,6 +798,7 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                         return;
                     }
                     Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),
+                    Ok(other) => panic!("unexpected {other:?}"),
                     Err(err) => panic!("the acceptor failed: {err:?}"),
                 }
             }

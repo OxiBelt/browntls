@@ -3415,7 +3415,8 @@ cookie must confirm, rebuilds the transcript exactly and sends the retry
 configurations in its encrypted extensions. The cookie format changed with
 this (its label too), so servers sharing a cookie sealer should not mix
 versions across an upgrade: a cookie from the other version is refused with
-`illegal_parameter` and that client starts again. A DTLS client that offers
+`illegal_parameter`: a browntls client's handshake fails with that alert,
+and the application may start a new one. A DTLS client that offers
 ECH sizes its first ClientHello by the outer one, dropping key shares (and
 shortening a GREASE payload to match) when it would not fit one datagram,
 and a rejecting DTLS client
@@ -3675,7 +3676,9 @@ record and handshake details describe DTLS 1.3.
   `Accepted::Retry`): a DTLS 1.3 HelloRetryRequest cookie by an
   unprotected fatal `illegal_parameter` alert (§5.1 MUST; a second
   HelloRetryRequest would be no answer, RFC 9846 §4.1.4 makes the client
-  abort on one, while the alert lets it start again without a cookie), a
+  abort on one; the alert fails a browntls client's handshake with an
+  error, and a new handshake, if the application starts one, begins
+  without a cookie), a
   DTLS 1.2 HelloVerifyRequest cookie by a fresh HelloVerifyRequest
   (RFC 6347 §4.2.1 treats it as no cookie, which recovers from a cookie
   key change). A ClientHello whose cookie verified the address but which

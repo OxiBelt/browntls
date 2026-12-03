@@ -384,6 +384,8 @@ impl Dtls {
             None => HANDSHAKE_EPOCH,
         };
         self.end_early_read(epoch);
+        // New keys of the peer's: no update of ours is needed for the old.
+        self.peer_key_update_wanted = false;
         self.read.push(ReadEpoch {
             epoch,
             keys,

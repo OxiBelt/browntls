@@ -300,3 +300,47 @@ fn the_update_request_waits_for_an_unacknowledged_key_update() {
         server.inner.dtls().write_epoch()
     );
 }
+
+#[test]
+fn old_keys_stay_until_the_peer_sends_under_the_new_ones() {
+    use crate::crypto::native::cipher_suite::TLS13_AES_128_GCM_SHA256 as SUITE;
+    let (mut client, mut server) = connected(SUITE, Versions::V1_3);
+    let old_epoch = server.inner.dtls().write_epoch();
+    let forged_old = forged(&mut server);
+    // Failures asked for an update that has not gone out yet.
+    client.inner.dtls_mut().peer_key_update_wanted = true;
+
+    // The peer's KeyUpdate arrives, and our ACK of it is lost.
+    server.refresh_traffic_keys().unwrap();
+    for mut datagram in datagrams(&mut server) {
+        client.read_datagram(&mut datagram, NOW).unwrap();
+    }
+    let _lost_ack = datagrams(&mut client);
+    assert_eq!(
+        client.inner.dtls().read.last().unwrap().epoch,
+        old_epoch + 1
+    );
+    // The peer updated on its own: nothing is asked of it any more, so
+    // our answer to its request carries no request of ours.
+    assert!(!client.inner.dtls().peer_key_update_wanted);
+    assert!(
+        !client
+            .inner
+            .core
+            .common_state
+            .key_update_request_outstanding
+    );
+
+    // Until the peer sends under its new keys (it retransmits its
+    // KeyUpdate under the old ones while our ACK is missing, RFC 9147 §8),
+    // the old keys are not retired: their limit still fails the
+    // connection.
+    let dtls = client.inner.dtls_mut();
+    let old = dtls.read.iter_mut().find(|r| r.epoch == old_epoch).unwrap();
+    old.failures = old.keys.integrity_limit();
+    let mut datagram = forged_old;
+    assert!(matches!(
+        client.read_datagram(&mut datagram, NOW),
+        Err(Error::DecryptError)
+    ));
+}

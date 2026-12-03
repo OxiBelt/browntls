@@ -337,8 +337,13 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
-        if result.is_ok() && !self.dtls().key_update_pending() && self.core.state.is_ok() {
-            self.request_peer_key_update()?;
+        if result.is_ok()
+            && !self.dtls().key_update_pending()
+            && self.core.state.is_ok()
+            && let Err(err) = self.request_peer_key_update()
+        {
+            out.truncate(start);
+            return Err(err);
         }
         if result.is_ok()
             && !self.dtls().key_update_pending()

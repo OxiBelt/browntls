@@ -43,24 +43,36 @@
 //! is why an error in it ([`DtlsClientFacingAcceptor::accept`] returning
 //! `Err`) is not answered, as the [`dtls::Acceptor`] does not answer a
 //! broken first ClientHello. The back-end server's cookie checks the
-//! address instead: the back-end server binds its HelloRetryRequest cookie
-//! to the address of the socket the caller opened for this client, and
-//! [`DtlsClientFacing::is_address_validated`] holds once a HelloRetryRequest
-//! that carries a cookie was relayed and the back-end server answered the
-//! second ClientHello with its ServerHello. Until then the client is sent at
-//! most three times the bytes it sent (RFC 9147 §5.1); the back-end
-//! server's datagrams over that are dropped, and it retransmits them later.
-//! A back-end server without the cookie exchange leaves every client
-//! limited so.
+//! address instead. The back-end server keeps the cookie of its
+//! HelloRetryRequest (32 random bytes) with the connection of the socket
+//! the caller opened for this client, and this server relays it to the
+//! client's address only: a second ClientHello that brings it back, from
+//! that address, was sent by someone who received what was sent there.
+//! [`DtlsClientFacing::is_address_validated`] holds once the back-end
+//! server answered that second ClientHello with its ServerHello. Until
+//! then the client is sent at most three times the bytes it sent (RFC 9147
+//! §5.1); the back-end server's datagrams over that are dropped, and it
+//! retransmits them later.
+//!
+//! Split mode over DTLS therefore requires the back-end server's cookie
+//! exchange: a back-end server that answers the first inner ClientHello
+//! with its ServerHello, or with a HelloRetryRequest without a cookie, ends
+//! the forward with an `internal_error` alert to both sides, and
+//! [`DtlsClientFacing::read_backend`] returns [`Error::General`]. The
+//! 0-RTT that skips the cookie exchange
+//! ([`dtls::Settings::with_early_data_without_cookie`]) cannot be used
+//! through a client-facing server.
 //!
 //! A protocol error in the second ClientHello (a missing or changed ECH
-//! extension, one that does not decrypt, a malformed inner ClientHello, or
-//! a message over [`DtlsClientFacingAcceptor::with_max_second_hello`]) is
-//! returned by [`DtlsClientFacing::read_client`] and reported to both sides
+//! extension, one that does not decrypt, or a malformed inner ClientHello)
+//! is returned by [`DtlsClientFacing::read_client`] and reported to both sides
 //! with an unprotected fatal alert, which the back-end server accepts
 //! before it authenticated its peer and so releases its connection. An
 //! unprotected fatal alert from either side during the hello exchange is
-//! relayed and ends the forward too.
+//! relayed and ends the forward too. Fragments of a second ClientHello
+//! over [`DtlsClientFacingAcceptor::with_max_second_hello`] are dropped,
+//! as anyone can forge them: such a ClientHello never completes, and the
+//! forward ends when the caller drops it.
 //!
 //! The caller bounds how many forwards it keeps, how many of them have not
 //! validated their address, and how long they live: each first datagram
@@ -73,6 +85,7 @@
 //! [`ServerConfig::ech`]: crate::ServerConfig::ech
 //! [`dtls::Acceptor`]: crate::dtls::Acceptor
 //! [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
+//! [`dtls::Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -95,7 +108,7 @@ use crate::key_log::{KeyLog, NoKeyLog};
 use crate::msgs::handshake::{
     HELLO_RETRY_REQUEST_RANDOM, HandshakeMessagePayload, HandshakePayload,
 };
-use crate::msgs::message::{Message, MessagePayload};
+use crate::msgs::message::{MAX_PLAINTEXT_LEN, Message, MessagePayload};
 
 mod records;
 
@@ -175,12 +188,13 @@ impl DtlsClientFacingAcceptor {
     }
 
     /// The largest datagram sent to the back-end server for an inner
-    /// ClientHello: its fragments are sized to fit. A back-end server
-    /// behind a [`dtls::Acceptor`](crate::dtls::Acceptor) reads a first
-    /// ClientHello only whole in one datagram, so this should be at least
-    /// the size of the clients' datagrams (1200 bytes by default, the
-    /// default of browntls clients). The back-end server's datagrams reach
-    /// the client unchanged: its own MTU must suit the client's path.
+    /// ClientHello (1200 bytes by default): its fragments are sized to fit.
+    /// The first inner ClientHello may take a datagram as large as the
+    /// client's that carried the outer one, since a back-end server behind
+    /// a [`dtls::Acceptor`](crate::dtls::Acceptor) reads a first
+    /// ClientHello only whole in one datagram; the inner ClientHello is not
+    /// larger than the outer one. The back-end server's datagrams reach the
+    /// client unchanged: its own MTU must suit the client's path.
     ///
     /// # Errors
     ///
@@ -196,8 +210,8 @@ impl DtlsClientFacingAcceptor {
     }
 
     /// The largest second ClientHello reassembled, in bytes of its body
-    /// (16 KiB by default; more than 65,535 is never accepted). A larger
-    /// one fails the forward.
+    /// (16 KiB by default; more than 65,535 is never accepted). The
+    /// fragments of a larger one are dropped.
     #[must_use]
     pub fn with_max_second_hello(mut self, max: usize) -> Self {
         self.max_second_hello = max;
@@ -279,7 +293,6 @@ impl DtlsClientFacingAcceptor {
             client_seq: 0,
             second: None,
             backend_hellos: Some(Reassembler::new(MAX_BACKEND_HELLO, MAX_BACKEND_HELLO)),
-            hrr_cookie: false,
             validated: false,
             received: datagram.len() as u64,
             sent: 0,
@@ -288,7 +301,9 @@ impl DtlsClientFacingAcceptor {
             error: None,
         };
         let base = walked.fragments.iter().map(|f| f.record_seq).min();
-        forward.forward_hello(&inner, 0, base.unwrap_or(0));
+        // The inner ClientHello fits where the outer one did.
+        let mtu = forward.backend_mtu.max(datagram.len());
+        forward.forward_hello(&inner, 0, base.unwrap_or(0), mtu);
         forward.pass_to_backend(datagram, &walked);
         Ok(DtlsAccepted::Forward(Box::new(forward)))
     }
@@ -325,6 +340,10 @@ enum Stage {
 
 /// One client of the client-facing server of ECH split mode over DTLS,
 /// forwarded to a back-end server; see the [module documentation](self).
+///
+/// Its `Debug` output tells whether there is a
+/// [`server_name`](Self::server_name), not which: that name is what ECH
+/// hides.
 pub struct DtlsClientFacing {
     stage: Stage,
     /// The HPKE context for the second ClientHello, until it opened or the
@@ -347,8 +366,6 @@ pub struct DtlsClientFacing {
     second: Option<Reassembler>,
     /// The back-end server's hello messages being reassembled.
     backend_hellos: Option<Reassembler>,
-    /// The relayed HelloRetryRequest carried a cookie.
-    hrr_cookie: bool,
     validated: bool,
     /// UDP payload bytes received from, and queued for, the client.
     received: u64,
@@ -400,7 +417,12 @@ impl DtlsClientFacing {
             for f in &walked.fragments {
                 if self.stage == Stage::SecondHello && f.header.message_seq == 1 {
                     forwarded |= self.collect_second(f)?;
-                } else if f.header.message_seq == self.cache_seq && !forwarded {
+                } else if f.header.message_seq == self.cache_seq
+                    && f.header.fragment_offset == 0
+                    && !forwarded
+                {
+                    // Once for each retransmitted flight, not for each of
+                    // its datagrams.
                     resend = true;
                 }
             }
@@ -425,7 +447,11 @@ impl DtlsClientFacing {
     /// # Errors
     ///
     /// An earlier fatal error; an unprotected fatal alert from the
-    /// back-end server, relayed to the client ([`Error::AlertReceived`]).
+    /// back-end server, relayed to the client ([`Error::AlertReceived`]);
+    /// [`Error::General`] when the back-end server answers the first
+    /// ClientHello without the cookie exchange, which validates the
+    /// client's address: its answer is not relayed, and an
+    /// `internal_error` alert goes to both sides instead.
     pub fn read_backend(&mut self, datagram: &[u8]) -> Result<(), Error> {
         self.check_failed()?;
         if matches!(self.stage, Stage::Handshake | Stage::Established) {
@@ -437,7 +463,7 @@ impl DtlsClientFacing {
             self.client_seq = self.client_seq.max(seq.saturating_add(1));
         }
         for f in &walked.fragments {
-            self.backend_fragment(f);
+            self.backend_fragment(f)?;
         }
         if let Some(kept) = walked.kept_datagram(datagram) {
             self.queue_for_client(kept);
@@ -473,7 +499,7 @@ impl DtlsClientFacing {
     /// the caller may copy datagrams between the client and the back-end
     /// server without this object.
     pub fn is_relaying(&self) -> bool {
-        self.stage == Stage::Established && self.validated
+        self.stage == Stage::Established
     }
 
     /// Whether a fatal error ended the forward; the queued datagrams (the
@@ -533,11 +559,9 @@ impl DtlsClientFacing {
 
     /// Adds a fragment of the second ClientHello. True when it completed
     /// the message, whose inner ClientHello was then forwarded.
+    /// A fragment of a message over `max_second_hello` is dropped by the
+    /// reassembler, as one anyone could forge.
     fn collect_second(&mut self, f: &HelloFragment<'_>) -> Result<bool, Error> {
-        if f.header.length as usize > self.max_second_hello {
-            let err = InvalidMessage::HandshakePayloadTooLarge;
-            return Err(self.fail(Fatal(AlertDescription::from(err), err.into())));
-        }
         let Some(second) = &mut self.second else {
             return Ok(false);
         };
@@ -573,7 +597,7 @@ impl DtlsClientFacing {
         };
         match inner {
             Ok(inner) => {
-                self.forward_hello(&inner, 1, record_seq);
+                self.forward_hello(&inner, 1, record_seq, self.backend_mtu);
                 self.stage = Stage::AwaitServerHello;
                 Ok(())
             }
@@ -582,18 +606,19 @@ impl DtlsClientFacing {
     }
 
     /// Queues `inner` for the back-end server, as epoch-0 handshake
-    /// fragments with `message_seq`, in records numbered from `first_seq`,
-    /// each in a datagram of at most `backend_mtu` bytes; and keeps the
-    /// datagrams for retransmissions.
-    fn forward_hello(&mut self, inner: &Message<'_>, message_seq: u16, first_seq: u64) {
+    /// fragments with `message_seq`, in records numbered from `first_seq`
+    /// (or after those already written), each in a datagram of at most
+    /// `mtu` bytes; and keeps the datagrams for retransmissions.
+    fn forward_hello(&mut self, inner: &Message<'_>, message_seq: u16, first_seq: u64, mtu: usize) {
         let MessagePayload::Handshake { encoded, .. } = &inner.payload else {
             return;
         };
         let encoded = encoded.bytes();
         let body = encoded.get(4..).unwrap_or_default();
-        let room = self.backend_mtu - PLAINTEXT_HEADER_LEN - HANDSHAKE_HEADER_LEN;
+        // No record over 2^14 bytes, which the back-end server drops.
+        let room = (mtu - PLAINTEXT_HEADER_LEN).min(MAX_PLAINTEXT_LEN) - HANDSHAKE_HEADER_LEN;
         let mut datagrams = Vec::new();
-        let mut seq = first_seq.min(wire::MAX_SEQ);
+        let mut seq = first_seq.max(self.backend_seq).min(wire::MAX_SEQ);
         let mut offset = 0;
         loop {
             let chunk = &body[offset..body.len().min(offset + room)];
@@ -633,31 +658,31 @@ impl DtlsClientFacing {
     }
 
     /// Classifies the back-end server's hello messages.
-    fn backend_fragment(&mut self, f: &HelloFragment<'_>) {
+    fn backend_fragment(&mut self, f: &HelloFragment<'_>) -> Result<(), Error> {
         // A ServerHello is told apart by its random alone.
         if f.header.fragment_offset == 0
             && f.bytes.len() >= VERSION_AND_RANDOM
             && f.bytes[2..VERSION_AND_RANDOM] != HELLO_RETRY_REQUEST_RANDOM.0
         {
-            self.server_hello(f.header.message_seq);
-            return;
+            return self.server_hello(f.header.message_seq);
         }
         let Some(hellos) = &mut self.backend_hellos else {
-            return;
+            return Ok(());
         };
         if hellos.push(&f.header, f.bytes, 0) == Fragment::Accepted {
-            self.drain_backend_hellos();
+            return self.drain_backend_hellos();
         }
+        Ok(())
     }
 
     /// Classifies the back-end server's complete hello messages.
-    fn drain_backend_hellos(&mut self) {
+    fn drain_backend_hellos(&mut self) -> Result<(), Error> {
         loop {
             let Some(hellos) = &mut self.backend_hellos else {
-                return;
+                return Ok(());
             };
             let Some((_, bytes)) = hellos.peek() else {
-                return;
+                return Ok(());
             };
             let seq = hellos.next_receive_seq();
             let parsed = parse_hello(bytes).ok().map(|m| match m.payload {
@@ -669,39 +694,58 @@ impl DtlsClientFacing {
             });
             hellos.pop();
             match parsed {
-                Some(Some(cookie)) => self.hello_retry_request(seq, cookie),
-                Some(None) => self.server_hello(seq),
+                Some(Some(cookie)) => self.hello_retry_request(seq, cookie)?,
+                Some(None) => self.server_hello(seq)?,
                 None => {}
             }
         }
     }
 
-    /// The back-end server's HelloRetryRequest with `message_seq` `seq`.
-    fn hello_retry_request(&mut self, seq: u16, cookie: bool) {
+    /// The back-end server's HelloRetryRequest with `message_seq` `seq`,
+    /// which carries a `cookie` or not.
+    fn hello_retry_request(&mut self, seq: u16, cookie: bool) -> Result<(), Error> {
         if self.stage != Stage::AwaitBackendHello || seq != 0 {
             // A repetition, or a second one, which the client refuses.
-            return;
+            return Ok(());
+        }
+        if !cookie {
+            return Err(self.without_cookie());
         }
         self.stage = Stage::SecondHello;
-        self.hrr_cookie = cookie;
         let mut second = Reassembler::new(self.max_second_hello, self.max_second_hello);
         second.set_next_receive_seq(1);
         self.second = Some(second);
+        Ok(())
     }
 
     /// The back-end server's ServerHello with `message_seq` `seq`.
-    fn server_hello(&mut self, seq: u16) {
+    fn server_hello(&mut self, seq: u16) -> Result<(), Error> {
         match (self.stage, seq) {
-            (Stage::AwaitBackendHello, 0) | (Stage::SecondHello, _) => {}
+            (Stage::AwaitBackendHello, 0) => return Err(self.without_cookie()),
             // The cookie of the HelloRetryRequest came back from the
             // client's address.
-            (Stage::AwaitServerHello, 1) => self.validated = self.hrr_cookie,
-            _ => return,
+            (Stage::AwaitServerHello, 1) => self.validated = true,
+            // A repetition, or one that answers nothing forwarded.
+            _ => return Ok(()),
         }
         self.stage = Stage::Handshake;
         self.accepted = None;
         self.second = None;
         self.backend_hellos = None;
+        Ok(())
+    }
+
+    /// Ends the forward of a back-end server that answered the first
+    /// ClientHello without the cookie exchange: nothing would ever
+    /// validate the client's address.
+    fn without_cookie(&mut self) -> Error {
+        self.fail(Fatal(
+            AlertDescription::InternalError,
+            Error::General(String::from(
+                "ECH client-facing server: the back-end server answered without \
+                 the cookie exchange that validates the client's address",
+            )),
+        ))
     }
 }
 
@@ -709,7 +753,7 @@ impl fmt::Debug for DtlsClientFacing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DtlsClientFacing")
             .field("stage", &self.stage)
-            .field("server_name", &self.server_name)
+            .field("has_server_name", &self.server_name.is_some())
             .field("validated", &self.validated)
             .finish_non_exhaustive()
     }

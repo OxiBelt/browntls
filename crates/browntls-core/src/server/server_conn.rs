@@ -246,13 +246,18 @@ pub struct ServerConfig {
     ///
     /// Over DTLS 1.3 the client-facing server is a
     /// [`DtlsClientFacing`](crate::ech::split::DtlsClientFacing), and the
-    /// confirmations use the DTLS 1.3 label. Keep the cookie exchange: a
-    /// HelloRetryRequest for an inner ClientHello stays stateful (a random
-    /// cookie, and the connection kept as
+    /// confirmations use the DTLS 1.3 label. The cookie exchange is
+    /// required: a HelloRetryRequest for an inner ClientHello stays
+    /// stateful (32 random bytes kept with the connection, as
     /// [`dtls::Accepted::EchRetry`](crate::dtls::Accepted::EchRetry)), and
-    /// its cookie, bound to the address of the client-facing server's
-    /// socket for that client, is what validates the client's address
-    /// there; a second ClientHello with a stateless cookie and an inner ECH
+    /// its cookie, which the client-facing server relays only to the
+    /// address it opened this server's socket for, is what validates the
+    /// client's address there. A back-end server that answers the first
+    /// inner ClientHello without a cookie makes the client-facing server
+    /// end the forward, so the 0-RTT that skips the cookie exchange
+    /// (`with_early_data_without_cookie` of
+    /// [`dtls::Settings`](crate::dtls::Settings)) cannot be used through
+    /// it. A second ClientHello with a stateless cookie and an inner ECH
     /// extension is refused. Each forwarded client is such an ECH retry:
     /// size [`UdpServer::set_max_ech_retries`] to the client-facing
     /// server's forwards, and keep the back-end server reachable from the

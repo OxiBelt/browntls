@@ -87,7 +87,10 @@ impl<'a> Walked<'a> {
     /// From the client, epoch-0 handshake records are never kept (only
     /// their ClientHello fragments are read), nor are records that cannot
     /// be delimited or have no place in DTLS 1.3; epoch-0 alerts and ACKs,
-    /// and everything from the first unified header on, are. From the
+    /// and everything from the first unified header on, are. A record that
+    /// cannot be delimited, or an epoch-0 handshake record whose fragments
+    /// cannot, ends the walk: what follows it, which may be part of a
+    /// ClientHelloOuter, is not kept. From the
     /// back-end server everything is kept but epoch-0 ACKs, which number
     /// the records the client-facing server wrote rather than the client's.
     pub(super) fn new(datagram: &'a [u8], from_client: bool) -> Self {
@@ -139,9 +142,11 @@ impl<'a> Walked<'a> {
             }
             match (typ, epoch) {
                 (ContentType::Handshake, 0) => {
-                    walked.hello_fragments(body, hello, seq, version);
+                    let whole = walked.hello_fragments(body, hello, seq, version);
                     if !from_client {
                         walked.kept.push(range);
+                    } else if !whole {
+                        break;
                     }
                 }
                 (ContentType::Ack, 0) if !from_client => {}
@@ -173,17 +178,19 @@ impl<'a> Walked<'a> {
         }
     }
 
+    /// Reads the fragments of an epoch-0 handshake record's `body`; false
+    /// if they cannot all be delimited.
     fn hello_fragments(
         &mut self,
         mut body: &'a [u8],
         hello: u8,
         seq: u64,
         version: ProtocolVersion,
-    ) {
+    ) -> bool {
         while !body.is_empty() {
             let Some((header, bytes, rest)) = HandshakeHeader::read(body) else {
                 self.other_handshake = true;
-                return;
+                return false;
             };
             body = rest;
             if header.typ != hello {
@@ -197,6 +204,7 @@ impl<'a> Walked<'a> {
                 version,
             });
         }
+        true
     }
 
     /// The kept records as a datagram: `datagram` itself when nothing was

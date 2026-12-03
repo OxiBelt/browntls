@@ -144,8 +144,9 @@ fn dtls_split_reassembles_a_fragmented_second_hello_out_of_order() {
 }
 
 /// Inner hellos are fragmented to the back-end MTU, which a back-end
-/// server reassembles (one behind a `dtls::Acceptor` needs the first
-/// whole in one datagram).
+/// server reassembles; the first one takes a datagram as large as the
+/// client's, as a back-end server behind a `dtls::Acceptor` needs it whole
+/// in one datagram.
 #[test]
 fn dtls_split_fragments_inner_hellos_to_the_backend_mtu() {
     let (certs, keys) = split_keys(44);
@@ -155,30 +156,51 @@ fn dtls_split_fragments_inner_hellos_to_the_backend_mtu() {
         let acceptor = DtlsClientFacingAcceptor::new(keys.clone());
         assert!(acceptor.with_backend_mtu(mtu).is_err());
     }
-    let acceptor = acceptor.with_backend_mtu(256).unwrap();
-    let mut client = split_client(&certs, &keys);
-    let backend_config = split_backend_config(&certs, &keys);
-    let mut backend =
-        SplitBackend::connected(dtls::ServerConnection::new(backend_config, PEER).unwrap());
-    let mut sim = SplitSim::new(
-        acceptor,
-        [
-            Link::perfect(),
-            Link::perfect(),
-            Link::new(|n, _| [Fate::Hold, Fate::Deliver, Fate::Drop][n % 3]),
-            Link::perfect(),
-        ],
-    );
-    sim.handshake(&mut client, &mut backend).unwrap();
-    assert_split_accepted(&client, &mut backend);
-    let hellos: Vec<_> = sim
-        .to_backend
-        .iter()
-        .filter(|d| d[0] == 22 && d[13] == 1)
-        .collect();
-    assert!(hellos.len() > 4, "{} fragments", hellos.len());
-    assert!(hellos.iter().all(|d| d.len() <= 256));
-    assert!(sim.forward().is_relaying());
+    // A hybrid key share does not fit the client's first datagram: the
+    // second hello carries it, fragmented. An X25519 one does, and with a
+    // long ALPN list the first inner hello is over the back-end MTU, yet
+    // whole.
+    for x25519 in [false, true] {
+        let mut client = match x25519 {
+            true => {
+                let mut config = certs.client_config(ech_enable(&keys), x25519_provider(), None);
+                config.alpn_protocols.push(vec![b'x'; 100]);
+                ech_client(Arc::new(config))
+            }
+            false => split_client(&certs, &keys),
+        };
+        let acceptor = DtlsClientFacingAcceptor::new(keys.clone())
+            .with_backend_mtu(256)
+            .unwrap();
+        let mut backend = SplitBackend::accepting(split_backend_config(&certs, &keys));
+        let mut sim = SplitSim::new(
+            acceptor,
+            [
+                Link::perfect(),
+                Link::perfect(),
+                Link::new(|n, _| [Fate::Hold, Fate::Deliver, Fate::Drop][n % 3]),
+                Link::perfect(),
+            ],
+        );
+        sim.handshake(&mut client, &mut backend).unwrap();
+        assert_split_accepted(&client, &mut backend);
+        let hellos = |seq: u8| -> Vec<&Vec<u8>> {
+            sim.to_backend
+                .iter()
+                .filter(|d| d[0] == 22 && d[13] == 1 && d[17..19] == [0, seq])
+                .collect()
+        };
+        let (first, second) = (hellos(0), hellos(1));
+        // Whole: the fragment length is the message length.
+        assert!(!first.is_empty() && first.iter().all(|d| d[14..17] == d[22..25]));
+        if x25519 {
+            assert!(first.iter().all(|d| d.len() > 256), "{}", first[0].len());
+        } else {
+            assert!(second.len() > 4, "{} fragments", second.len());
+        }
+        assert!(second.iter().all(|d| d.len() <= 256));
+        assert!(sim.forward().is_relaying());
+    }
 }
 
 /// GREASE, a stale configuration and no ECH at all keep nothing and go to
@@ -252,11 +274,8 @@ fn dtls_split_second_hello_failure_alerts_both_sides() {
     let backend_acceptor = dtls::Acceptor::new(split_backend_config(&certs, &keys)).unwrap();
     let now = Duration::from_secs(5);
     let alert = browntls_core::AlertDescription::DecryptError;
-    for too_large in [false, true] {
-        let mut acceptor = DtlsClientFacingAcceptor::new(keys.clone());
-        if too_large {
-            acceptor = acceptor.with_max_second_hello(64);
-        }
+    {
+        let acceptor = DtlsClientFacingAcceptor::new(keys.clone());
         // One key share in the first ClientHello: the HelloRetryRequest
         // only asks for the cookie, and the second fits one datagram.
         let config = certs.client_config(ech_enable(&keys), x25519_provider(), None);
@@ -282,12 +301,8 @@ fn dtls_split_second_hello_failure_alerts_both_sides() {
         let range = hello_extension(&second[0], ECH_EXTENSION).unwrap();
         second[0][range.end - 1] ^= 1;
         let err = front.read_client(&second[0]).unwrap_err();
-        let expected = match too_large {
-            true => Error::InvalidMessage(browntls_core::InvalidMessage::HandshakePayloadTooLarge),
-            false => {
-                Error::PeerMisbehaved(browntls_core::PeerMisbehaved::EchDecryptionFailedOnRetry)
-            }
-        };
+        let expected =
+            Error::PeerMisbehaved(browntls_core::PeerMisbehaved::EchDecryptionFailedOnRetry);
         assert_eq!(err, expected);
         assert!(front.is_failed() && !front.is_relaying());
         assert_eq!(front.read_client(&second[0]), Err(err.clone()));
@@ -297,9 +312,7 @@ fn dtls_split_second_hello_failure_alerts_both_sides() {
         assert_eq!((to_client.len(), to_backend.len()), (1, 1));
         let sent = alert_of(&to_client[0]);
         assert_eq!(sent, alert_of(&to_backend[0]));
-        if !too_large {
-            assert_eq!(sent, alert);
-        }
+        assert_eq!(sent, alert);
         assert_eq!(
             backend.read_datagram(&mut to_backend[0], now),
             Err(Error::AlertReceived(sent))
@@ -339,38 +352,134 @@ fn dtls_split_refuses_an_inner_extension_from_the_client() {
     ));
 }
 
-/// Until the address is validated, the client is sent at most three times
-/// what it sent: a back-end server without the cookie exchange leaves it
-/// unvalidated.
+/// Split mode over DTLS requires the back-end server's cookie exchange: a
+/// back-end server that answers the first ClientHello with its
+/// ServerHello, or with a HelloRetryRequest without a cookie, would leave
+/// the client's address unvalidated, and the client limited, for the
+/// whole connection. The forward ends instead, with an alert to both sides
+/// and nothing of the back-end server's answer relayed.
 #[test]
-fn dtls_split_limits_what_an_unvalidated_client_receives() {
+fn dtls_split_requires_the_backend_cookie_exchange() {
     let (certs, keys) = split_keys(49);
-    let mut client = split_client(&certs, &keys);
-    let conn = dtls::ServerConnection::new_without_cookie_exchange(
-        split_backend_config(&certs, &keys),
-        PEER,
-    )
-    .unwrap();
-    let mut backend = SplitBackend::connected(conn);
-    let mut sim = SplitSim::perfect(DtlsClientFacingAcceptor::new(keys.clone()));
-    // The limit holds at every step (`SplitSim::drain_front`).
-    sim.handshake(&mut client, &mut backend).unwrap();
-    assert_split_accepted(&client, &mut backend);
-    let forward = sim.forward();
-    assert!(!forward.is_address_validated() && !forward.is_relaying());
-    // Data from the back-end server beyond the limit is dropped.
-    for _ in 0..20 {
-        let mut out = Vec::new();
-        backend.conn().send(&[7; 1000], &mut out).unwrap();
-        sim.b2f.inbox.push_back(out);
+    // One key share: a ServerHello at once. A key share the client could
+    // not fit: a HelloRetryRequest for the group, without a cookie.
+    for x25519 in [true, false] {
+        let mut client = match x25519 {
+            true => ech_client(Arc::new(certs.client_config(
+                ech_enable(&keys),
+                x25519_provider(),
+                None,
+            ))),
+            false => split_client(&certs, &keys),
+        };
+        let conn = dtls::ServerConnection::new_without_cookie_exchange(
+            split_backend_config(&certs, &keys),
+            PEER,
+        )
+        .unwrap();
+        let mut backend = SplitBackend::connected(conn);
+        let mut sim = SplitSim::perfect(DtlsClientFacingAcceptor::new(keys.clone()));
+        let internal = browntls_core::AlertDescription::InternalError;
+        match sim.handshake(&mut client, &mut backend) {
+            Err(Failure::Server(Error::AlertReceived(alert))) => assert_eq!(alert, internal),
+            other => panic!("{other:?}"),
+        }
+        assert!(
+            matches!(sim.front_error, Some(Error::General(_))),
+            "{:?}",
+            sim.front_error
+        );
+        let forward = sim.forward();
+        assert!(forward.is_failed() && !forward.is_address_validated());
+        assert!(!forward.is_relaying());
+        let debug = format!("{forward:?}");
+        assert!(!debug.contains(ECH_SECRET), "{debug}");
+        // Only the alert went to the client.
+        assert_eq!(sim.sent_to_client, 15);
+        let mut alert = sim.f2c.inbox.pop_front().unwrap();
+        assert_eq!(alert_of(&alert), internal);
+        assert_eq!(
+            client.read_datagram(&mut alert, sim.now),
+            Err(Error::AlertReceived(internal))
+        );
+        assert!(client.is_handshaking());
     }
-    sim.run(&mut *client, &mut backend, settled).unwrap();
-    assert!(
-        sim.client_received.len() < 20,
-        "{}",
-        sim.client_received.len()
-    );
-    assert!(sim.sent_to_client <= 3 * sim.client_bytes);
+}
+
+/// Anyone can forge a fragment of the second ClientHello: one larger than
+/// the bound, or a second ClientHello over it, is dropped rather than
+/// ending the forward, and the real one still completes. A client
+/// datagram whose epoch-0 handshake record cannot be delimited passes
+/// nothing after it to the back-end server.
+#[test]
+fn dtls_split_drops_forged_second_hello_fragments() {
+    let (certs, keys) = split_keys(53);
+    let backend_acceptor = dtls::Acceptor::new(split_backend_config(&certs, &keys)).unwrap();
+    let now = Duration::from_secs(5);
+    for bound in [None, Some(64)] {
+        let mut acceptor = DtlsClientFacingAcceptor::new(keys.clone());
+        if let Some(bound) = bound {
+            acceptor = acceptor.with_max_second_hello(bound);
+        }
+        let config = certs.client_config(ech_enable(&keys), x25519_provider(), None);
+        let mut client = ech_client(Arc::new(config));
+        let first = client_datagrams(&mut client, now);
+        let mut front = forwarded(acceptor.accept(&first[0]));
+        let mut inner = for_backend(&mut front);
+        let mut retry = Vec::new();
+        let mut backend = match backend_acceptor
+            .accept(&mut inner[0], PEER, &mut retry, now)
+            .unwrap()
+        {
+            dtls::Accepted::EchRetry(conn) => *conn,
+            other => panic!("{other:?}"),
+        };
+        front.read_backend(&retry).unwrap();
+        for mut datagram in for_client(&mut front) {
+            client.read_datagram(&mut datagram, now).unwrap();
+        }
+        let second = client_datagrams(&mut client, now);
+        assert_eq!(second.len(), 1);
+
+        // A record whose fragments cannot be delimited, then an ACK.
+        let mut ack = vec![26, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 0, 0];
+        let mut broken = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 8, 0, 3, 1, 0, 0];
+        broken.extend_from_slice(&ack);
+        front.read_client(&broken).unwrap();
+        assert_eq!(for_backend(&mut front), Vec::<Vec<u8>>::new());
+        // An empty handshake record does not stop the walk.
+        let mut empty = vec![22, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 8, 0, 0];
+        empty.extend_from_slice(&ack);
+        front.read_client(&empty).unwrap();
+        assert_eq!(for_backend(&mut front), vec![std::mem::take(&mut ack)]);
+
+        // The real fragment with a length over 16 KiB.
+        let mut forged = second[0].clone();
+        forged[14..17].copy_from_slice(&[0, 0x40, 0x01]);
+        front.read_client(&forged).unwrap();
+        assert!(!front.is_failed());
+        assert_eq!(for_backend(&mut front), Vec::<Vec<u8>>::new());
+        assert_eq!(for_client(&mut front), Vec::<Vec<u8>>::new());
+
+        front.read_client(&second[0]).unwrap();
+        assert!(!front.is_failed());
+        let forwarded = for_backend(&mut front);
+        if bound.is_some() {
+            // Over the bound: dropped, the forward waits.
+            assert_eq!(forwarded, Vec::<Vec<u8>>::new());
+            continue;
+        }
+        assert!(!forwarded.is_empty());
+        for mut datagram in forwarded {
+            backend.read_datagram(&mut datagram, now).unwrap();
+        }
+        let mut flight = Vec::new();
+        while backend.write_datagram(&mut flight, now).unwrap() {
+            front.read_backend(&flight).unwrap();
+            flight.clear();
+        }
+        assert!(front.is_address_validated() && !front.is_failed());
+    }
 }
 
 /// The back-end role over DTLS: an inner first ClientHello keeps its

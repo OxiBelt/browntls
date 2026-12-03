@@ -53,7 +53,9 @@
 //! datagram of a client address without keeping anything, and a
 //! [`DtlsClientFacing`] forwards the inner ClientHellos as DTLS handshake
 //! fragments and relays the other datagrams; the back-end server is a DTLS
-//! server with [`ServerConfig::ech_backend`]. See the [`dtls`] module.
+//! server with [`ServerConfig::ech_backend`] and its cookie exchange, which
+//! validates the client's address and is required. See the [`dtls`]
+//! module.
 
 use alloc::boxed::Box;
 use alloc::string::String;

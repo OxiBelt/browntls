@@ -11,10 +11,12 @@
 //! address is validated, the client is sent at most three times the bytes
 //! it sent; each call queues a bounded number of bytes; only accepted
 //! offers are forwarded, and the others are left to a shared-mode
-//! `dtls::Acceptor`, which answers them statelessly; over a network that
-//! damages and forges nothing, an accepted offer completes with the
-//! back-end server's cookie validating the address, and the client-facing
-//! server then only relays, application data passing unmodified.
+//! `dtls::Acceptor` with the same keys, which must not accept them either;
+//! over a network that damages and forges nothing, an accepted offer
+//! completes with the back-end server's cookie validating the address, and
+//! the client-facing server then only relays, application data passing
+//! unmodified, while a back-end server without the cookie exchange ends the
+//! forward.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -254,6 +256,7 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
             dropped: 0,
         },
         acceptor,
+        shared: None,
         forward: None,
         locals: 0,
         front_error: None,
@@ -281,12 +284,19 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         assert!(forward.is_address_validated() && !forward.is_failed());
     }
     if backend_kind == 2 {
-        assert!(!forward.is_address_validated());
+        // Nothing validates the address: the forward ends.
+        assert!(!forward.is_address_validated() && !forward.is_relaying());
+        if gentle {
+            assert!(forward.is_failed(), "{forward:?}");
+            assert!(
+                matches!(run.front_error, Some(Error::General(_))),
+                "{:?}",
+                run.front_error
+            );
+            assert!(client.is_handshaking());
+        }
     }
-    // A back-end server behind an acceptor needs the inner first
-    // ClientHello whole in one datagram.
-    let whole = backend_kind == 1 || (backend_kind == 0 && mtu == 255);
-    if gentle && max_second == 0 && whole {
+    if gentle && max_second == 0 && backend_kind != 2 {
         assert!(
             client_error.is_none() && run.front_error.is_none() && backend.error.is_none(),
             "{client_error:?} {:?} {:?}",
@@ -309,6 +319,8 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
 struct Run<'a> {
     net: Net<'a>,
     acceptor: DtlsClientFacingAcceptor,
+    /// A shared-mode acceptor with the same keys, made on first use.
+    shared: Option<dtls::Acceptor>,
     forward: Option<Box<DtlsClientFacing>>,
     locals: usize,
     front_error: Option<Error>,
@@ -410,7 +422,9 @@ impl Run<'_> {
                 }
                 Ok(_) => {
                     self.locals += 1;
-                    local(datagram);
+                    let keys = self.acceptor.config().clone();
+                    let shared = self.shared.get_or_insert_with(|| shared_acceptor(keys));
+                    local(shared, datagram, self.net.damaged);
                     Ok(())
                 }
                 Err(e) => Err(e),
@@ -454,29 +468,27 @@ impl Run<'_> {
     }
 }
 
-/// A first datagram the client-facing server left local: a shared-mode
-/// acceptor answers it without keeping anything (for an offer that did not
-/// decrypt) or ignores it.
-fn local(datagram: &[u8]) {
+/// A first datagram the client-facing server left local: the shared-mode
+/// acceptor with the same keys answers it without keeping anything (for an
+/// offer that did not decrypt, with the retry configurations) or ignores
+/// it. Unless a datagram was `damaged` (which can make the two read
+/// different records of a datagram), it must not accept an offer there.
+fn local(shared: &dtls::Acceptor, datagram: &[u8], damaged: bool) {
     let mut datagram = datagram.to_vec();
     let mut out = Vec::new();
-    let shared = shared_acceptor();
-    if let Ok(dtls::Accepted::EchRetry(_)) = shared.accept(&mut datagram, PEER, &mut out, START) {
-        panic!("an accepted offer was left local");
+    let accepted = shared.accept(&mut datagram, PEER, &mut out, START);
+    if let Ok(dtls::Accepted::EchRetry(_)) = accepted {
+        assert!(damaged, "an accepted offer was left local");
     }
 }
 
-/// A shared-mode acceptor with keys none of the offers uses: whatever the
-/// client-facing server leaves local must not decrypt there either when
-/// the keys differ, and the acceptor stays stateless.
-fn shared_acceptor() -> &'static dtls::Acceptor {
-    static ACCEPTOR: std::sync::OnceLock<dtls::Acceptor> = std::sync::OnceLock::new();
-    ACCEPTOR.get_or_init(|| {
-        let mut config: ServerConfig = (*server_config(None, false)).clone();
-        config.hello_retry_cookies =
-            Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("cookie sealer"));
-        dtls::Acceptor::new(Arc::new(config)).expect("acceptor")
-    })
+/// A shared-mode acceptor holding `keys`, as the client-facing server
+/// pairs with its `DtlsClientFacingAcceptor`.
+fn shared_acceptor(keys: Arc<EchServerConfig>) -> dtls::Acceptor {
+    let mut config: ServerConfig = (*server_config(Some(keys), false)).clone();
+    config.hello_retry_cookies =
+        Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("cookie sealer"));
+    dtls::Acceptor::new(Arc::new(config)).expect("acceptor")
 }
 
 /// The last 16 bytes of the outer ECH extension of the ClientHello that the

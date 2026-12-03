@@ -3555,12 +3555,17 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   nothing limits the rate of ClientHellos, by design: an attacker sending
   about `max_unvalidated` spoofed first ClientHellos (from enough
   sources) per honest round trip can evict honest unvalidated forwards
-  before their cookie returns, though never a validated one; a rate
-  limiter in front of the server is the operator's. A first ClientHello from an
-  address that has a forward belongs to that forward (which answers it as
-  a retransmission), never to a new one. Every end of a forward (an
-  error or alert of either side, a timeout, an eviction, a socket error,
-  cancellation) releases its state and its back-end socket.
+  before their cookie returns, though never a validated one. When the
+  forwards are nearly all validated, the free unvalidated slots (at most
+  `max_forwards` minus the validated forwards) per round trip are
+  enough. A rate limiter in front of the server is the operator's. A
+  first ClientHello from an address that has a forward belongs to that
+  forward (which answers it as a retransmission), never to a new one.
+  Every end of a forward (an error or alert of either side, a timeout, an
+  eviction, a socket error, cancellation) releases its state and its
+  back-end socket. An eviction sends the back-end server nothing, so its
+  own state for that forward (an ECH retry, say) lasts until its own
+  timeout.
 - Connection IDs and migration: forwards are found by client address. A
   connection ID passes through untouched, but a datagram from a new address
   belongs to no forward (it goes to the local acceptor, which drops it), so
@@ -3590,15 +3595,17 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   several sockets without `unsafe`, and polling them would delay every
   back-end datagram by the polling period and cost a system call per
   forward per period, while a blocked thread costs nothing until a
-  datagram arrives. A forward told to end (an eviction, a timeout of the
-  server's thread) stops counting against `max_forwards` at once; its
+  datagram arrives. A forward the server's thread ends (an eviction, or
+  an error in a client's datagram; the timeouts end in the relay thread)
+  stops counting against `max_forwards` at once; its
   thread is woken by an empty datagram the back-end socket, connected to
   itself, sends to itself (nothing more reaches the back-end server), and
   looks at its stop flag every 100 milliseconds should that fail. At most
   `max_unvalidated` such forwards may wait for their thread, beyond which
   new ClientHellos are dropped, so there are at most `max_forwards +
-  max_unvalidated` relay threads, each with a 256 KiB stack; dropping
-  the server stops and joins them. A new forward's thread starts before
+  max_unvalidated` relay threads, each with a 1 MiB stack (of which only
+  the pages used are committed); dropping the server wakes, stops and
+  joins them. A new forward's thread starts before
   anything else, so that a failed start evicts no one. A forward's ended
   ephemeral port may serve a later forward to the same back-end server,
   whose late datagram of the old handshake then reaches the new client,

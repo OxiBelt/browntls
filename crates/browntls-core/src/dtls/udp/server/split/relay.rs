@@ -19,9 +19,10 @@ use crate::sync::Arc;
 /// wake-up not reach it.
 pub(super) const POLL: Duration = Duration::from_millis(100);
 
-/// The stack of a relay thread: it parses datagrams on the heap, and never
-/// decrypts.
-pub(super) const STACK: usize = 256 * 1024;
+/// The stack of a relay thread, which reassembles the back-end server's
+/// hellos: room for debug and sanitizer builds, whose frames are much
+/// larger. Only the pages a thread touches are committed.
+pub(super) const STACK: usize = 1024 * 1024;
 
 /// One forward's thread.
 pub(super) struct Relay {

@@ -475,10 +475,13 @@ impl Drop for Split {
     fn drop(&mut self) {
         for forward in self.forwards.values_mut() {
             forward.shared.stop.store(true, Ordering::Release);
+            if let Err(err) = wake(&forward.backend) {
+                debug!("ECH split: could not wake a relay thread: {err}");
+            }
         }
         for forward in self.forwards.values_mut() {
             if let Some(thread) = forward.thread.take() {
-                // Each thread looks at its stop flag at least every
+                // Woken, or looking at its stop flag at least every
                 // `relay::POLL`.
                 let _ = thread.join();
             }

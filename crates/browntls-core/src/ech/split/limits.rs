@@ -39,8 +39,12 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// an attacker that sends about `max_unvalidated` spoofed first
 /// ClientHellos, from enough sources, per round trip of honest clients can
 /// evict their unvalidated forwards before the back-end server's cookie
-/// comes back. Validated forwards are never evicted. A rate limiter in
-/// front of the server is the operator's, by design.
+/// comes back. When the forwards are nearly all validated, the free
+/// unvalidated slots (at most `max_forwards` minus the validated
+/// forwards) per round trip are enough. Validated forwards are never
+/// evicted. A rate limiter in front of the server is the operator's, by
+/// design. An eviction sends the back-end server nothing: its own state
+/// for the forward (an ECH retry, say) lasts until its own timeout.
 ///
 /// The fields are public, without `#[non_exhaustive]`, like the
 /// `SessionLimits` of the Tokio DTLS server: a configuration builds on

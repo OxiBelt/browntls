@@ -22,6 +22,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
             put_short_field(out, b"hello through tokio");
         }
         op(out, Op::Pump, 0);
+        // The client's through its stream, the server's on its connection.
+        op(out, Op::KeyUpdate, CLIENT | 2);
         op(out, Op::KeyUpdate, SERVER);
         op(out, Op::Write, SERVER);
         out.push(0);

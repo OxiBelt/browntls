@@ -90,6 +90,14 @@
 //! it without waiting: the peer may wait for it before sending what the
 //! read is waiting for. What is left goes out with the next write or flush.
 //!
+//! # Key updates
+//!
+//! `refresh_traffic_keys` on a TLS 1.3 stream ([`client::TlsStream`],
+//! [`server::TlsStream`], [`TlsStream`], the [`unbuffered`] streams) and on
+//! the [`WriteHalf`] that its `into_split` gives sends a KeyUpdate (RFC 9846
+//! §4.7.3) and flushes it: the sending key rotates and the peer is asked to
+//! rotate its own. The peer's KeyUpdates are answered by reads, as above.
+//!
 //! # Closing
 //!
 //! [`shutdown`] sends `close_notify` and then shuts the transport's write
@@ -237,6 +245,7 @@ mod common;
 #[cfg(feature = "dtls")]
 pub mod dtls;
 pub mod kernel;
+mod key_update;
 #[cfg(feature = "ocsp")]
 pub mod revocation;
 pub mod server;

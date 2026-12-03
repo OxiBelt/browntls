@@ -585,6 +585,11 @@ the transport through `get_ref` and `get_mut`.
   read takes no more input and waits for the transport to take them (a
   write on another task that sends them wakes it), so a peer that keeps
   asking and reads nothing cannot make them pile up.
+- **Key updates.** `refresh_traffic_keys` on a TLS 1.3 stream, or on the
+  `WriteHalf` its `into_split` gives, sends a `KeyUpdate` (RFC 9846 §4.7.3)
+  and flushes it: the sending key rotates and the peer is asked to rotate its
+  own. It ends a 0-RTT phase first, as a flush does, and fails with
+  `Unsupported` on TLS 1.2 and with `BrokenPipe` after `shutdown`.
 - **Cooperative scheduling.** With the `coop` feature the streams and
   handshake futures take part in Tokio's
   [cooperative scheduling](https://docs.rs/tokio/1/tokio/task/coop/index.html),

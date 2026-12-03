@@ -25,10 +25,15 @@
 //! [`UnbufferedClientConnection`](crate::client::UnbufferedClientConnection)
 //! and
 //! [`UnbufferedServerConnection`](crate::server::UnbufferedServerConnection)
-//! (also without `std`). Both APIs run the same code on the connection's state
-//! machine, so the checks below hold for both; an unbuffered connection is used
-//! between calls to `process_tls_records`, since the messages never touch its
-//! records. QUIC connections do not offer exported authenticators. Without
+//! (also without `std`), and the DTLS connections
+//! [`dtls::ClientConnection`](crate::dtls::ClientConnection) and
+//! [`dtls::ServerConnection`](crate::dtls::ServerConnection) (DTLS 1.3, and
+//! DTLS 1.2, whose handshakes always use the extended master secret; RFC 9261
+//! §1 covers both). All of
+//! them run the same code on the connection's state machine, so the checks
+//! below hold for each; an unbuffered or DTLS connection is used between calls
+//! that process records, since the messages never touch its records. QUIC
+//! connections do not offer exported authenticators. Without
 //! `std` the configurations' default time provider has no clock, so
 //! `validate_authenticator` fails with [`Error::FailedToGetCurrentTime`] unless
 //! one is configured (`builder_with_details`).

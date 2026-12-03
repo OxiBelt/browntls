@@ -2,6 +2,8 @@
 //! §7.1): bounded programs of requests, application data, key updates and
 //! closure over the fuzz-driven network, after a handshake on either
 //! provider with or without the cookie exchange or through the `Acceptor`.
+//! The same programs make and validate exported authenticators (RFC 9261)
+//! between the two connections, whose certificates they hold.
 //!
 //! Checked properties: a request is accepted exactly when the handshake is
 //! complete, the client offered `post_handshake_auth`, no request is
@@ -9,10 +11,18 @@
 //! at most [`super::net::MAX_LOSS`] datagrams (forgeries allowed, as none
 //! authenticates) every request completes, the server then reports the
 //! client's certificate and nothing waits on a timer; the client counts one
-//! answer per request; data sent during an answer arrives.
+//! answer per request; data sent during an answer arrives; nothing is
+//! exported before the handshake completes; afterwards every exported
+//! authenticator round trip (server authentication on the client's
+//! request, client authentication on the server's, the empty
+//! authenticator, a spontaneous server authenticator) validates to the
+//! certificates that made it, whatever traffic and key updates came
+//! between, and a tampered one fails.
 
-use browntls_core::dtls;
+use browntls_core::exported_authenticator::AuthenticatorRequestExtensions;
 use browntls_core::server::PostHandshakeAuthStatus;
+use browntls_core::sign::CertifiedKey;
+use browntls_core::{Error, dtls};
 
 use super::{Net, PEER, START, accept, settled, setup};
 use crate::input::Input;
@@ -30,9 +40,13 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
             for offer in [true, false] {
                 let mut seed = PREFIX.to_vec();
                 seed.extend_from_slice(&[provider, mode, u8::from(offer)]);
-                // Request, run, data, request, client key update, run,
-                // server key update, run losing one datagram, close.
-                seed.extend_from_slice(&[0, 1, 0, 0, 2, 0, 3, 1, 0, 0, 4, 1, 1, 4, 0, 5]);
+                // Request, run, data, request, exported authenticators
+                // (all four sequences), client key update, run, server key
+                // update, tampered authenticators (on the client's request),
+                // run losing one datagram, close.
+                seed.extend_from_slice(&[
+                    0, 1, 0, 0, 2, 0, 6, 15, 3, 1, 0, 0, 4, 6, 17, 1, 1, 4, 0, 5,
+                ]);
                 seeds.push(seed);
             }
         }
@@ -41,9 +55,10 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
 }
 
 /// Program: provider, mode (0: cookie, 1: no cookie, 2: `Acceptor`), the
-/// client's offer, then operations (modulo 6): 0 request, 1 run (8-bit
+/// client's offer, then operations (modulo 7): 0 request, 1 run (8-bit
 /// prefixed fates and clock), 2 client data, 3 client key update, 4 server
-/// key update, 5 client close_notify (which ends the program).
+/// key update, 5 client close_notify (which ends the program), 6 exported
+/// authenticators (a byte of [`exported`] sequences).
 pub(super) fn run(data: &[u8]) {
     let mut input = Input::new(data);
     let rustcrypto = input.bool();
@@ -64,6 +79,15 @@ pub(super) fn run(data: &[u8]) {
     };
     // Not before the handshake completes.
     assert!(server.request_client_auth().is_err());
+    let keys = Keys::new(rustcrypto);
+    assert_eq!(
+        server.authenticator(None, Some(&keys.server)),
+        Err(Error::HandshakeNotComplete)
+    );
+    assert_eq!(
+        client.validate_authenticator(None, &[]),
+        Err(Error::HandshakeNotComplete)
+    );
     let mut net = Net::new(START);
     net.run(&mut client, &mut server, settled)
         .expect("PHA handshake");
@@ -79,11 +103,12 @@ pub(super) fn run(data: &[u8]) {
     let mut key_updates = 0;
     let mut since_data = 0;
     let mut sent = Vec::new();
+    let mut contexts = 0u8;
     for _ in 0..MAX_OPS {
         if input.is_empty() {
             break;
         }
-        match input.choose(6) {
+        match input.choose(7) {
             0 if since_data < 8 => {
                 let pending =
                     server.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Requested);
@@ -145,7 +170,99 @@ pub(super) fn run(data: &[u8]) {
                 assert!(server.request_client_auth().is_err());
                 return;
             }
+            6 => exported(&mut client, &mut server, &keys, input.byte(), &mut contexts),
             _ => {}
+        }
+    }
+}
+
+/// The certificates of both connections, as signing keys.
+struct Keys {
+    server: CertifiedKey,
+    client: CertifiedKey,
+}
+
+impl Keys {
+    fn new(rustcrypto: bool) -> Self {
+        let pki = Pki::get();
+        let provider = setup::provider(rustcrypto);
+        let key = |chain: &[_], der| CertifiedKey::from_der(chain.to_vec(), der, provider);
+        Self {
+            server: key(&pki.server_chain, pki.server_key()).expect("server key"),
+            client: key(&pki.client_chain, pki.client_key()).expect("client key"),
+        }
+    }
+}
+
+/// Exported authenticator sequences (RFC 9261 §3) between the established
+/// connections, by bit of `which`: 0 server authentication on the client's
+/// request, 1 client authentication on the server's request, 2 the empty
+/// authenticator declining the server's request, 3 a spontaneous server
+/// authenticator; bit 4 tampers with the last byte of each authenticator,
+/// which must then fail. `contexts` numbers the contexts, unique per
+/// connection.
+fn exported(
+    client: &mut dtls::ClientConnection,
+    server: &mut dtls::ServerConnection,
+    keys: &Keys,
+    which: u8,
+    contexts: &mut u8,
+) {
+    let tamper = which & 16 != 0;
+    let pki = Pki::get();
+    let mut context = || {
+        *contexts = contexts.wrapping_add(1);
+        [b'c', *contexts]
+    };
+    let no_extensions = AuthenticatorRequestExtensions::default();
+    let spoil = |mut auth: Vec<u8>| {
+        if tamper {
+            *auth
+                .last_mut()
+                .expect("an authenticator ends in a Finished") ^= 1;
+        }
+        auth
+    };
+    if which & 1 != 0 {
+        let request = client
+            .request_authenticator(&context(), &no_extensions)
+            .expect("client request");
+        let auth = server
+            .authenticator(Some(&request), Some(&keys.server))
+            .expect("server authenticator");
+        let result = client.validate_authenticator(Some(&request), &spoil(auth));
+        if tamper {
+            assert_eq!(result, Err(Error::DecryptError));
+        } else {
+            assert_eq!(result, Ok(Some(pki.server_chain.clone())));
+        }
+    }
+    for (bit, key) in [(2, Some(&keys.client)), (4, None)] {
+        if which & bit == 0 {
+            continue;
+        }
+        let request = server
+            .request_authenticator(&context(), &no_extensions)
+            .expect("server request");
+        let auth = client
+            .authenticator(&request, key)
+            .expect("client authenticator");
+        let result = server.validate_authenticator(&request, &spoil(auth));
+        match (tamper, key) {
+            (true, _) => assert_eq!(result, Err(Error::DecryptError)),
+            (false, Some(_)) => assert_eq!(result, Ok(Some(pki.client_chain.clone()))),
+            (false, None) => assert_eq!(result, Ok(None)),
+        }
+    }
+    if which & 8 != 0 {
+        let auth = server
+            .authenticator(None, Some(&keys.server))
+            .expect("spontaneous authenticator");
+        let result = client.validate_authenticator(None, &spoil(auth));
+        if tamper {
+            assert_eq!(result, Err(Error::DecryptError));
+        } else {
+            assert_eq!(result, Ok(Some(pki.server_chain.clone())));
         }
     }
 }

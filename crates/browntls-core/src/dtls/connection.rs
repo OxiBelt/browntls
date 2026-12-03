@@ -69,7 +69,9 @@ impl Received {
 /// handshake progress; [`CommonState::protocol_version`] reports
 /// [`ProtocolVersion::DTLSv1_3`] or [`ProtocolVersion::DTLSv1_2`].
 pub struct ConnectionCommon<Data> {
-    pub(super) core: ConnectionCore<Data>,
+    /// Crate-visible for the exported authenticators (RFC 9261), whose
+    /// methods run on the core of every connection type.
+    pub(crate) core: ConnectionCore<Data>,
 }
 
 impl<Data: SideData> ConnectionCommon<Data> {

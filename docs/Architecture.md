@@ -3117,8 +3117,14 @@ be built with a struct literal; `CertifiedKey::new` remains.
 `browntls_core::exported_authenticator` adds `request_authenticator`,
 `authenticator` and `validate_authenticator` to `ClientConnection` and
 `ServerConnection` (with `std`) and to `UnbufferedClientConnection` and
-`UnbufferedServerConnection` (also without `std`); QUIC connections do not
-have them. The `browntls-tokio` streams, buffered and unbuffered, reach
+`UnbufferedServerConnection` (also without `std`) and to the DTLS
+`dtls::ClientConnection` and `dtls::ServerConnection` (RFC 9261 §1 covers
+DTLS 1.2 and later; the DTLS 1.3 exporter differs from TLS 1.3's only in
+its HKDF label prefix, and DTLS 1.2 handshakes always negotiate the
+extended master secret that the TLS 1.2 exporter requires). The blocking
+`dtls::UdpClient` and `dtls::UdpServer` reach them through
+`connection_mut`. QUIC connections do not have them. The
+`browntls-tokio` streams, buffered and unbuffered, reach
 them through `get_mut`, and their split halves through `with_stream`; the
 methods do no I/O, so the streams add none of their own. One macro per
 side defines the methods, with the same signatures and documentation, on
@@ -3170,6 +3176,12 @@ a random 32-byte context.
   every sequence through each kind of stream and half, carry the messages
   over the connection from two tasks, and show that a stream returned
   before its handshake (0-RTT) exports only once a flush completed it.
+  The DTLS tests (`dtls_exported_authenticators.rs` and
+  `dtls_udp_exported_authenticators.rs` in
+  `crates/browntls-core/tests/cases/`) run every sequence over DTLS 1.3
+  and DTLS 1.2 on the simulated network and over loopback UDP, across
+  KeyUpdates and lossy handshakes, and show that an authenticator binds to
+  its connection.
 
 ### Encrypted Client Hello (RFC 9849)
 

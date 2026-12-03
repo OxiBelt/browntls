@@ -212,9 +212,27 @@ pub(crate) struct Choice {
 }
 
 pub(crate) fn configs(choice: &Choice) -> Configs {
+    configs_with(choice, false)
+}
+
+/// [`configs`] whose TLS 1.2 suites are the ECDHE AES-CBC ones alone, for
+/// DTLS 1.2 with Encrypt-then-MAC (native provider; the RustCrypto one has
+/// none, so its configurations keep no TLS 1.2 suite).
+pub(crate) fn configs_tls12_cbc(choice: &Choice) -> Configs {
+    configs_with(choice, true)
+}
+
+fn configs_with(choice: &Choice, tls12_cbc: bool) -> Configs {
     let pki = pki(choice.key_type);
-    let (client_provider, client_usable) = choice.client.provider();
+    let (mut client_provider, client_usable) = choice.client.provider();
     let (mut server_provider, server_usable) = choice.server.provider();
+    if tls12_cbc {
+        for provider in [&mut client_provider, &mut server_provider] {
+            provider
+                .cipher_suites
+                .retain(|s| *s.version() != version::TLS12 || s.is_tls12_block_cipher());
+        }
+    }
     if let Some(group) = choice.server_group {
         let groups: Vec<&'static dyn SupportedKxGroup> = server_provider.kx_groups.clone();
         server_provider.kx_groups = vec![groups[group % groups.len()]];

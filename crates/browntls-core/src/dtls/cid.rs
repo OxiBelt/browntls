@@ -198,7 +198,9 @@ impl Cids {
         };
         let (send, receive) = match cipher {
             Tls12RecordProtection::Aead(algorithm) => algorithm.dtls12_cid_support(),
-            Tls12RecordProtection::BlockCipher(_) => (false, false),
+            // RFC 9146 §5.2: DTLS uses block ciphers with Encrypt-then-MAC
+            // only, which the handshake requires separately.
+            Tls12RecordProtection::BlockCipher(algorithm) => algorithm.dtls12_cid_support(),
         };
         (peer.0.is_empty() || send) && (policy.receive_len == 0 || receive)
     }

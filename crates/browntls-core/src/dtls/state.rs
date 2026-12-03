@@ -957,10 +957,7 @@ impl Dtls {
     pub(super) fn record_room(&self, epoch: u64, space: usize) -> Option<usize> {
         #[cfg(feature = "tls12")]
         if self.is_v12() && epoch == 1 {
-            let overhead = self.record_len(epoch, 0)?;
-            return space
-                .checked_sub(overhead)
-                .map(|room| room.min(self.outbound_content_limit(epoch)));
+            return self.v12_record_room(space);
         }
         let write = self.write.iter().find(|w| w.epoch == epoch)?;
         let room = match &write.keys {

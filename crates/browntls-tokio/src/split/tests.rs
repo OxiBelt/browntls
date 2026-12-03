@@ -3,6 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
@@ -451,4 +452,115 @@ fn a_dropped_half_leaves_the_stream_to_the_other() {
     assert!(matches!(read_once(&mut read), Poll::Ready(Ok(()))));
     entered.recv().unwrap();
     assert_eq!(format!("{read:?}"), "ReadHalf { .. }");
+}
+
+/// Polls `future` once with `waker`.
+fn poll_with_waker<F: Future>(future: Pin<&mut F>, waker: &Waker) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(waker))
+}
+
+#[test]
+fn with_stream_takes_a_turn_and_runs_once_the_other_halfs_poll_ends() {
+    let (stream, entered, then) = slow();
+    let (mut read, mut write) = split(stream);
+    // A free stream: the closure runs in the first poll, with the stream.
+    let mut cx = Context::from_waker(Waker::noop());
+    let first = std::pin::pin!(read.with_stream(|stream: &mut Slow| {
+        stream.writes += 10;
+        stream.writes
+    }))
+    .poll(&mut cx);
+    assert!(matches!(first, Poll::Ready(Ok(10))));
+
+    let reader = thread::spawn(move || {
+        let poll = read_once(&mut read);
+        (read, poll)
+    });
+    entered.recv().unwrap();
+
+    // The read's poll has the stream: the closure waits, and does not run.
+    let ran = AtomicUsize::new(0);
+    let wakeups = Arc::new(Wakeups::default());
+    let waker = Waker::from(wakeups.clone());
+    let read = {
+        let mut turn = std::pin::pin!(write.with_stream(|stream: &mut Slow| {
+            ran.fetch_add(1, Ordering::SeqCst);
+            stream.writes += 1;
+            stream.writes
+        }));
+        assert!(poll_with_waker(turn.as_mut(), &waker).is_pending());
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+
+        then.send(Then::Return).unwrap();
+        let (read, poll) = reader.join().unwrap();
+        assert!(matches!(poll, Poll::Ready(Ok(()))));
+        assert_eq!(wakeups.count(), 1);
+        assert!(matches!(
+            poll_with_waker(turn.as_mut(), &waker),
+            Poll::Ready(Ok(11))
+        ));
+        read
+    };
+    assert_eq!(ran.load(Ordering::SeqCst), 1);
+    let stream = read.reunite(write).unwrap();
+    assert_eq!(stream.writes, 11);
+}
+
+#[test]
+fn with_stream_dropped_before_its_turn_runs_nothing() {
+    let (stream, entered, then) = slow();
+    let (mut read, mut write) = split(stream);
+    let reader = thread::spawn(move || {
+        let _ = read_once(&mut read);
+        read
+    });
+    entered.recv().unwrap();
+    {
+        let mut turn = std::pin::pin!(
+            write.with_stream(|_: &mut Slow| -> () { panic!("a dropped future ran its closure") })
+        );
+        assert!(poll_with_waker(turn.as_mut(), Waker::noop()).is_pending());
+    }
+    then.send(Then::Return).unwrap();
+    let read = reader.join().unwrap();
+    // The waker the dropped future left is harmless, and the stream works.
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(matches!(
+        Pin::new(&mut write).poll_write(&mut cx, b"w"),
+        Poll::Ready(Ok(1))
+    ));
+    assert_eq!(read.reunite(write).unwrap().writes, 1);
+}
+
+#[test]
+fn a_panic_in_with_stream_fails_both_halves() {
+    for side in [Side::Read, Side::Write] {
+        let (stream, _entered, _then) = slow();
+        let (mut read, mut write) = split(stream);
+        let panicked = catch_unwind(AssertUnwindSafe(|| {
+            let boom = |_: &mut Slow| -> () { panic!("the closure panics, as the test asked") };
+            let mut cx = Context::from_waker(Waker::noop());
+            match side {
+                Side::Read => {
+                    let _ = std::pin::pin!(read.with_stream(boom)).poll(&mut cx);
+                }
+                Side::Write => {
+                    let _ = std::pin::pin!(write.with_stream(boom)).poll(&mut cx);
+                }
+            }
+        }));
+        assert!(panicked.is_err());
+
+        // Neither half runs a closure or polls the stream again.
+        let mut cx = Context::from_waker(Waker::noop());
+        let never = |_: &mut Slow| -> () { panic!("ran on a poisoned stream") };
+        let poll = std::pin::pin!(read.with_stream(never)).poll(&mut cx);
+        assert!(matches!(poll, Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Other));
+        let poll = std::pin::pin!(write.with_stream(never)).poll(&mut cx);
+        assert!(matches!(poll, Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Other));
+        assert!(
+            matches!(read_once(&mut read), Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Other)
+        );
+        assert!(read.reunite(write).is_ok());
+    }
 }

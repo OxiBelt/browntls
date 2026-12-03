@@ -98,6 +98,18 @@
 //! §4.7.3) and flushes it: the sending key rotates and the peer is asked to
 //! rotate its own. The peer's KeyUpdates are answered by reads, as above.
 //!
+//! # Exported authenticators
+//!
+//! The exported authenticators of RFC 9261 (`request_authenticator`,
+//! `authenticator` and `validate_authenticator` on the client and server
+//! connections) do no I/O: the application carries their messages, over
+//! this stream or another channel. Call them on the connection that
+//! `get_mut` gives, or, on a split stream, through
+//! [`with_stream`](WriteHalf::with_stream). Making or validating an
+//! authenticator needs the connection's exporter, so the completed
+//! handshake; a stream returned before it (see [`TlsConnector::early_data`]
+//! and [`TlsAcceptor::early_data`]) completes it with a flush.
+//!
 //! # Closing
 //!
 //! [`shutdown`] sends `close_notify` and then shuts the transport's write
@@ -114,11 +126,13 @@
 //! connection state. `into_split` (on [`client::TlsStream`],
 //! [`server::TlsStream`] and [`TlsStream`]) gives a [`ReadHalf`] and a
 //! [`WriteHalf`] for concurrent use from two tasks, and
-//! [`ReadHalf::reunite`] gives the stream back. The halves take turns with
-//! the stream, one poll at a time, and never wait for each other's poll:
-//! a half that finds the other half's poll in progress returns `Pending`
-//! and is woken when that poll ends. Turns are not queued, so a half may
-//! be woken and find the stream taken again. If a poll of one half panics,
+//! [`ReadHalf::reunite`] gives the stream back; in between,
+//! [`ReadHalf::with_stream`] and [`WriteHalf::with_stream`] reach the
+//! stream (its `get_mut`, its connection). The halves take turns with the
+//! stream, one poll at a time, and never wait for each other's poll: a
+//! half that finds the other half's poll in progress returns `Pending` and
+//! is woken when that poll ends. Turns are not queued, so a half may be
+//! woken and find the stream taken again. If a poll of one half panics,
 //! every later operation of either half fails.
 //!
 //! [`tokio::io::split`] works too. It takes a blocking lock for every poll,

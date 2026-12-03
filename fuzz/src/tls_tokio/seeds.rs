@@ -119,8 +119,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(s);
     }
     // Split halves, of the unified stream and of each side's own, in every
-    // way to write and to reunite; each side reads what the peer's halves
-    // wrote in the round before.
+    // way to write and to reunite, exporting through both halves in half of
+    // the rounds; each side reads what the peer's halves wrote in the round
+    // before.
     for versions in [1u8, 2] {
         let mut s = vec![versions, 0, 0, 0, 0, 0, 255, 0, 255, 0];
         op(&mut s, Op::Pump, 0);
@@ -236,6 +237,8 @@ mod tests {
             assert_eq!(world.received[SERVER], all);
             assert!(matches!(world.client, Client::Ready(_)));
             assert!(matches!(world.server, Server::Ready(_)));
+            // Bit 4 of `how` in half of the rounds, on each side.
+            assert_eq!(world.exported_through_halves, usize::from(SPLIT_ROUNDS));
         }
 
         let refused = seeds

@@ -284,6 +284,25 @@ impl<S> ReadHalf<S> {
         .await
     }
 
+    /// Runs `f` on the shared stream, in a turn of this half: waits while
+    /// a poll of the write half has the stream.
+    ///
+    /// This is the way to the stream's own methods while it is split: its
+    /// `get_ref` and `get_mut` (the connection's exporters, its exported
+    /// authenticators of RFC 9261, the peer's certificates), and the
+    /// methods of the client and server streams. `get_mut`'s warnings
+    /// apply: do not read from or write to the transport in `f`. `f` runs
+    /// on the polling thread with the stream locked, so keep it short; it
+    /// is not cancelled, and a future dropped before its turn does not run
+    /// it.
+    ///
+    /// Fails, without running `f`, after a panic in a poll of either half,
+    /// as every operation of a half does then. A panic in `f` counts as
+    /// one.
+    pub async fn with_stream<T>(&mut self, f: impl FnOnce(&mut S) -> T) -> io::Result<T> {
+        with_stream(&self.shared, Side::Read, f).await
+    }
+
     /// Whether `write` is the other half of the same stream.
     pub fn is_pair_of(&self, write: &WriteHalf<S>) -> bool {
         Arc::ptr_eq(&self.shared, &write.shared)
@@ -323,6 +342,13 @@ impl<S> WriteHalf<S> {
         .await
     }
 
+    /// Runs `f` on the shared stream, in a turn of this half: waits while
+    /// a poll of the read half has the stream. See
+    /// [`ReadHalf::with_stream`].
+    pub async fn with_stream<T>(&mut self, f: impl FnOnce(&mut S) -> T) -> io::Result<T> {
+        with_stream(&self.shared, Side::Write, f).await
+    }
+
     /// Whether `read` is the other half of the same stream.
     pub fn is_pair_of(&self, read: &ReadHalf<S>) -> bool {
         read.is_pair_of(self)
@@ -339,6 +365,25 @@ impl<S> WriteHalf<S> {
     pub fn reunite(self, read: ReadHalf<S>) -> Result<S, ReuniteError<S>> {
         reunite(read, self)
     }
+}
+
+/// Runs `f` on the stream in a turn of `side`.
+async fn with_stream<S, T>(
+    shared: &Shared<S>,
+    side: Side,
+    f: impl FnOnce(&mut S) -> T,
+) -> io::Result<T> {
+    let mut f = Some(f);
+    std::future::poll_fn(|cx| {
+        let mut turn = ready!(shared.poll_lock(side, cx))?;
+        // Not reached without `f`: the poll that takes a turn returns
+        // `Ready`, and `.await` polls no further.
+        let Some(f) = f.take() else {
+            return Poll::Ready(Err(io::Error::other("polled after completion")));
+        };
+        Poll::Ready(Ok(f(&mut turn.stream)))
+    })
+    .await
 }
 
 fn reunite<S>(read: ReadHalf<S>, write: WriteHalf<S>) -> Result<S, ReuniteError<S>> {

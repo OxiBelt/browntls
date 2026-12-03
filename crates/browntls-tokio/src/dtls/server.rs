@@ -109,20 +109,27 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// authentication, whoever completes a handshake from that address takes
 /// it over.
 ///
-/// There is at most one such handshake per established peer, with the
-/// handshake timeout, beyond the handshake limit: each established peer can
-/// add one. A ClientHello with another `random` than that handshake's
-/// (`Acceptor::client_hello_random`) goes through the cookie exchange
-/// again, and once its cookie comes back takes that handshake's place, so a
-/// handshake that the client abandoned, or that someone else started, does
-/// not hold the place. An accepted Encrypted Client Hello offer is the
-/// exception to the cookie exchange, as for new peers: its connection is
-/// kept unverified, counted by [`Self::ech_retries`] under
-/// [`Self::set_max_ech_retries`] and the ECH retry timeout, and never takes
-/// the place of a handshake whose address its cookie verified. Its
-/// HelloRetryRequest, like the rest of that handshake's output, goes out
-/// apart from the association's, so a failed send ends only the new
-/// handshake. If the old association ends first, the new handshake
+/// There is at most one such handshake per established peer whose address
+/// was verified, with the handshake timeout, beyond the handshake limit:
+/// each established peer can add one. It ignores unprotected alerts, which
+/// anyone who knows the address could forge to end it. A ClientHello with
+/// another `random` than that handshake's (`Acceptor::client_hello_random`)
+/// goes through the cookie exchange again, and once its cookie comes back
+/// takes that handshake's place, so a handshake that the client abandoned,
+/// or that someone else started, does not hold the place. So can a second
+/// ClientHello of another handshake, replayed from the address by someone
+/// who cannot receive there: the pending handshake may then have to start
+/// over, while the association stays. An accepted Encrypted Client Hello
+/// offer is the exception to the cookie exchange, as for new peers: its
+/// connection is kept unverified, counted by [`Self::ech_retries`] under
+/// [`Self::set_max_ech_retries`] and the ECH retry timeout, evicted like
+/// other ECH retries, and never takes the place of a handshake whose
+/// address its cookie verified. Up to four are kept per established peer,
+/// one per `random`, so that a forged one does not displace the client's
+/// own; the one whose second ClientHello verifies the address drops the
+/// others. Its HelloRetryRequest, like the rest of that handshake's output,
+/// goes out apart from the association's, so a failed send ends only the
+/// new handshake. If the old association ends first, the new handshake
 /// continues as a pending one, under the limits. Restarts are taken only
 /// from the address a peer was admitted from and is still on: a peer that
 /// migrated to another address keeps its admission address reserved, and a
@@ -175,9 +182,10 @@ struct Peer {
     active: SocketAddr,
     paths: Option<UdpPathValidation>,
     probe: Option<(SocketAddr, Vec<u8>)>,
-    // The handshake of a client restarted on this address, while this
-    // association still works (RFC 9147 §5.11).
-    replacement: Option<Box<restart::Replacement>>,
+    // The handshakes of clients restarted on this address, while this
+    // association still works (RFC 9147 §5.11): one whose address was
+    // verified, or a few unverified ECH retries.
+    replacements: Vec<restart::Replacement>,
 }
 
 impl Peer {
@@ -195,7 +203,7 @@ impl Peer {
                     .as_ref()
                     .and_then(UdpPathValidation::next_timeout),
             )
-            .chain(self.replacement.as_ref().map(|r| r.next_due()))
+            .chain(self.replacements.iter().map(restart::Replacement::next_due))
             .min();
         if self.connected {
             timer
@@ -425,9 +433,8 @@ impl UdpServer {
         self.cids.remove(peer);
         self.touched.remove(&peer);
         self.replies.retain(|(owner, _, _)| *owner != peer);
-        if let Some(replacement) = entry.replacement.take() {
-            self.keep_replacement(peer, *replacement);
-        }
+        let replacements = std::mem::take(&mut entry.replacements);
+        self.keep_replacements(peer, replacements);
         Some(entry.conn)
     }
 
@@ -475,11 +482,11 @@ impl UdpServer {
     pub fn ech_retries(&self) -> usize {
         self.peers
             .values()
-            .filter(|entry| {
-                (!entry.connected && entry.ech_retry)
-                    || entry.replacement.as_ref().is_some_and(|r| r.unverified())
+            .map(|entry| {
+                usize::from(!entry.connected && entry.ech_retry)
+                    + entry.replacements.iter().filter(|r| r.unverified()).count()
             })
-            .count()
+            .sum()
     }
 
     /// The socket supplied by the caller.
@@ -653,9 +660,14 @@ impl UdpServer {
                 return;
             }
             let datagram = &mut self.buf[..len];
-            // While a restarted client's handshake is under way, what this
-            // association does not authenticate goes to that handshake.
-            let copy = (source == peer && entry.replacement.is_some()).then(|| datagram.to_vec());
+            // While a verified restarted client's handshake is under way,
+            // what this association does not authenticate goes to it.
+            let verified = entry
+                .replacements
+                .iter()
+                .find_map(restart::Replacement::verified)
+                .filter(|_| source == peer);
+            let copy = verified.map(|_| datagram.to_vec());
             let mut unclaimed = false;
             let result = entry
                 .conn
@@ -696,9 +708,9 @@ impl UdpServer {
                 self.refresh_peer(peer);
             }
             self.after_input(peer, result);
-            if let Some(copy) = copy.filter(|_| unclaimed) {
+            if let (Some(copy), Some(random)) = (copy.filter(|_| unclaimed), verified) {
                 self.buf[..len].copy_from_slice(&copy);
-                self.replacement_input(peer, len, now);
+                self.replacement_input(peer, random, len, now);
             }
             return;
         }

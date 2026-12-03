@@ -172,13 +172,16 @@ impl UdpClient {
     /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
     /// spares ahead of time with [`Self::request_connection_ids`]. A
     /// datagram that an interrupted operation sealed before then, under the
-    /// old CID, goes out on the old socket at once, or is lost.
+    /// old CID, goes out on the old socket at once, or is lost. This covers
+    /// what the client sends only: the server's CID for the client does not
+    /// change, so the server's records still link the two paths.
     ///
     /// For three seconds (the old-path stage of the server's enhanced
     /// validation, and more) operations also read a duplicate of the old
     /// socket and answer a challenge there with `path_drop` (RFC 9853
-    /// §5.2), under the old CID: the server then validates the new path at
-    /// once instead of waiting for its old-path timeout. Application data
+    /// §5.2), under the CID that the old path used (nothing is sent once it
+    /// is no longer valid): the server then validates the new path at once
+    /// instead of waiting for its old-path timeout. Application data
     /// that arrives there meanwhile is still delivered. The duplicate joins
     /// the runtime when an operation first polls it, and closes when its
     /// time is up, at the latest when an operation runs after that. Do not
@@ -205,9 +208,15 @@ impl UdpClient {
                 "replacement socket has a different remote address",
             ));
         }
+        // The ID the old path used, for what is still answered there.
+        let path_id = self
+            .conn
+            .outbound_connection_id()
+            .unwrap_or_default()
+            .to_vec();
         let rotated = self.rotate_for_new_path();
         let old = std::mem::replace(&mut self.socket, socket);
-        self.old = old_path::OldPath::new(&old, self.now() + old_path::TIME);
+        self.old = old_path::OldPath::new(&old, self.now() + old_path::TIME, path_id);
         if rotated {
             // Ciphertext sealed before the rotation carries the retired
             // ID: it leaves on the old path now or is lost, but never
@@ -692,21 +701,29 @@ impl UdpClient {
             let Some(paths) = &mut self.paths else {
                 return Ok(received.app_data().to_vec());
             };
-            let (probes, old) = (&mut self.probes, &self.old);
-            paths.input_with_preference(
-                &mut self.conn,
-                &received,
-                datagram,
-                source,
-                preferred,
-                now,
-                &mut |data, _| match old {
-                    // Replies go out on the socket the challenge came in
-                    // on; one the old socket cannot take now is lost.
-                    Some(old) if !preferred => old.try_send(data),
-                    _ => probes.push_back(data.to_vec()),
-                },
-            )
+            let probes = &mut self.probes;
+            match self.old.as_ref().filter(|_| !preferred) {
+                // Replies go out on the socket the challenge came in on,
+                // under the ID its path used; one the old socket cannot
+                // take now is lost.
+                Some(old) => paths.input_on_old_path(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    &old.id,
+                    now,
+                    &mut |data, _| old.try_send(data),
+                ),
+                None => paths.input(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    now,
+                    &mut |data, _| probes.push_back(data.to_vec()),
+                ),
+            }
         });
         match result {
             Ok(ranges) => self.received.extend(ranges),

@@ -424,11 +424,11 @@ mod protected {
             .receive_new(&update(&[&[1; 8], &[2; 8], &[1; 8]], 1))
             .unwrap();
         assert_eq!(a.cid.spare_count(), 2);
-        assert_eq!(a.cid.retired(), None);
         assert!(a.rotate_peer_cid().unwrap());
         assert_eq!(a.cid.outbound(), [1; 8]);
-        // The retired ID stands in for an old path, then comes back out.
-        assert_eq!(a.cid.retired(), Some(&first[..]));
+        // A retired ID stays valid for an old path, and stands in for it.
+        assert!(a.cid.is_valid_peer_id(&first));
+        assert!(!a.cid.is_valid_peer_id(&[7; 8]));
         assert_eq!(a.cid.swap_outbound(first.clone()), [1; 8]);
         assert_eq!(a.cid.outbound(), first);
         a.cid.swap_outbound(alloc::vec![1; 8]);
@@ -445,9 +445,15 @@ mod protected {
         assert!(a.rotate_peer_cid().is_err());
         assert_eq!(a.cid.outbound(), [2; 8]);
         assert_eq!(a.cid.spare_count(), 1);
-        assert_eq!(a.cid.retired(), Some(&[1; 8][..]));
+        // Every ID used so far stays valid for the path that used it.
+        for id in [&first[..], &[1; 8], &[2; 8], &[9; 255]] {
+            assert!(a.cid.is_valid_peer_id(id));
+        }
         // An immediate update moves every path to the peer's choice.
         a.cid.receive_new(&update(&[&[3; 8]], 0)).unwrap();
-        assert_eq!(a.cid.retired(), None);
+        for id in [&first[..], &[1; 8], &[2; 8]] {
+            assert!(!a.cid.is_valid_peer_id(id));
+        }
+        assert!(a.cid.is_valid_peer_id(&[3; 8]));
     }
 }

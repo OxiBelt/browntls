@@ -3776,17 +3776,20 @@ record and handshake details describe DTLS 1.3.
   validation is pending. Blocking and Tokio clients can replace a
   connected local UDP socket while retaining the association and clock;
   `replace_socket` sends with the server's next spare CID when it has one,
-  so the two paths are not linked by an ID (RFC 9147 §11, RFC 9853 §9),
-  and keeps reading the old socket for three seconds, answering a
-  challenge there with `path_drop` (RFC 9853 §5.2, through
-  `UdpPathValidation::input_with_preference`) so that a server validating
+  so the two paths are not linked by the ID the client sends (RFC 9147
+  §11, RFC 9853 §9), and keeps reading the old socket for three seconds,
+  answering a challenge there with `path_drop` (RFC 9853 §5.2, through
+  `UdpPathValidation::input_on_old_path`) so that a server validating
   its old path first moves to the new one at once. That reply carries the
-  CID that the rotation retired, so the new one never appears on the old
-  path (it is left out if the two differ in length), and a Tokio client
-  sends ciphertext sealed before the rotation on the old socket or drops
-  it. The server's ID for the client does not change. A connected client
-  socket receives only from the server, so a client never has a peer
-  address to select and has no path selection setting.
+  CID that the old path used when the socket was replaced, so no ID used
+  since appears on the old path; nothing is sent once the server made
+  that ID invalid with an immediate update, or if it differs in length
+  from the current one. A Tokio client sends ciphertext sealed before the
+  rotation on the old socket or drops it. The server's ID for the client
+  does not change, so the records the server sends still link the two
+  paths: the unlinkability covers the client-to-server direction only.
+  A connected client socket receives only from the server, so a client
+  never has a peer address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
   local socket independently of validation of the peer's address.
   A server handle stays bound to the originally admitted address and its
@@ -3932,12 +3935,21 @@ clock origin.
   only when no record in them authenticates; ClientHellos with that
   handshake's `random` (`Acceptor::client_hello_random`), their later
   fragments, and datagrams with a CID that no association owns go to the
-  handshake. There is at most one such handshake per association, beyond
-  the handshake limit, under the handshake timeout. A ClientHello with
-  another random goes through the cookie exchange again, and once its
-  cookie comes back takes the place of the unfinished handshake, so a
-  handshake someone else started cannot hold it; an unverified one never
-  takes the place of a verified one. When its Finished arrives the old
+  handshake. It ignores unprotected alerts, which anyone who knows the
+  address could forge to end it; it ends on a protected alert, an error
+  or the handshake timeout. There is at most one verified handshake per
+  association, beyond the handshake limit, under the handshake timeout. A
+  ClientHello with another random goes through the cookie exchange again,
+  and once its cookie comes back takes the place of the unfinished
+  handshake, so a handshake someone else started cannot hold it; that
+  includes a second ClientHello replayed by someone who can send but not
+  receive at the address, which can thus restart a pending handshake
+  (not the association) but not finish it. Unverified ECH connections
+  never take the place of a verified one: up to four are kept per
+  association, one per `random` (a fifth takes the place of the oldest),
+  all counted as ECH retries, and evicted like other ECH retries, oldest
+  first. The one whose second ClientHello verifies the address drops the
+  others. When its Finished arrives the old
   association is abandoned: `Failed` (unless its `Closed` is queued),
   then `Connected` and the data that came with the Finished, under the
   same handle; the old CIDs leave the lookup and the new ones join it.
@@ -4016,9 +4028,12 @@ asserts the cookie contains the source address, scope ID and port.
 `dtls_udp_restart.rs` and `crates/browntls-tokio/tests/dtls_restart.rs`
 cover a client restarted on its address (DTLS 1.3 and 1.2, with and
 without CIDs), a foreign handshake from a connected address that leaves
-the association working, spare-CID rotation and `path_drop` on socket
-replacement, CID requests through the adapters, the session's connection
-calls, and DTLS 1.2 resumption over the adapters.
+the association working, a forged unprotected alert that leaves a restart
+going, spare-CID rotation and `path_drop` on socket replacement, CID
+requests through the adapters, the session's connection calls, and DTLS
+1.2 resumption over the adapters. `dtls_udp_ech.rs` and the Tokio
+`dtls_ech.rs` cover unverified ECH restarts side by side, their bound per
+address and their eviction as ECH retries.
 Post-handshake authentication through both blocking adapters is tested on
 both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
 requests, one made through `connection_mut`, a declined request, requests

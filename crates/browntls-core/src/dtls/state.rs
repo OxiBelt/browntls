@@ -168,6 +168,10 @@ pub(crate) struct Dtls {
     /// Whether a record from the peer authenticated: from then on,
     /// unprotected alerts and acknowledgements are ignored.
     pub(super) peer_authenticated: bool,
+    /// Ignore unprotected alerts altogether: the handshake of a client
+    /// restarted beside a live association, which anyone can end otherwise
+    /// with one forged alert from that address.
+    pub(super) ignore_unprotected_alerts: bool,
     /// The highest record sequence number of an unprotected ClientHello
     /// received: a server's unprotected records continue from it, so that
     /// a server answering after a stateless HelloRetryRequest does not
@@ -228,6 +232,7 @@ impl Dtls {
             read: Vec::new(),
             early: EarlyData::default(),
             peer_authenticated: false,
+            ignore_unprotected_alerts: false,
             client_hello_seq: None,
             peer_triggered_retransmission: None,
             reassembler: Reassembler::new(MAX_HANDSHAKE_SIZE as usize, MAX_REASSEMBLY_BUFFER),
@@ -528,18 +533,20 @@ impl Dtls {
             // warning, close_notify or user_canceled (at any level), which
             // anyone can forge, would otherwise end a handshake that then
             // never fails.
-            ContentType::Alert if !self.peer_authenticated => Ok(match body {
-                [level, description]
-                    if AlertLevel::from(*level) == AlertLevel::Fatal
-                        && !matches!(
-                            AlertDescription::from(*description),
-                            AlertDescription::CloseNotify | AlertDescription::UserCanceled
-                        ) =>
-                {
-                    Incoming::Alert(AlertLevel::Fatal, AlertDescription::from(*description))
-                }
-                _ => Incoming::Handled,
-            }),
+            ContentType::Alert if !self.peer_authenticated && !self.ignore_unprotected_alerts => {
+                Ok(match body {
+                    [level, description]
+                        if AlertLevel::from(*level) == AlertLevel::Fatal
+                            && !matches!(
+                                AlertDescription::from(*description),
+                                AlertDescription::CloseNotify | AlertDescription::UserCanceled
+                            ) =>
+                    {
+                        Incoming::Alert(AlertLevel::Fatal, AlertDescription::from(*description))
+                    }
+                    _ => Incoming::Handled,
+                })
+            }
             _ => Ok(Incoming::Handled),
         }
     }

@@ -22,18 +22,22 @@ pub(super) struct OldPath {
     unregistered: Option<std::net::UdpSocket>,
     socket: Option<UdpSocket>,
     pub(super) until: Duration,
+    /// The peer CID that the old path used: what is still answered there
+    /// carries it, never one used since (RFC 9853 §9).
+    pub(super) id: Vec<u8>,
 }
 
 impl OldPath {
     /// A non-blocking duplicate of `socket`, or `None` where the platform
     /// cannot make one.
-    pub(super) fn new(socket: &UdpSocket, until: Duration) -> Option<Self> {
+    pub(super) fn new(socket: &UdpSocket, until: Duration, id: Vec<u8>) -> Option<Self> {
         let copy = clone_std(socket).ok()?;
         copy.set_nonblocking(true).ok()?;
         Some(Self {
             unregistered: Some(copy),
             socket: None,
             until,
+            id,
         })
     }
 
@@ -77,8 +81,12 @@ impl UdpClient {
             return None;
         }
         if let Some(copy) = old.unregistered.take() {
-            // Polled by an operation: within the runtime that drives the
-            // current socket.
+            // `from_std` needs a runtime context: an operation polled
+            // outside one does without the old path.
+            if tokio::runtime::Handle::try_current().is_err() {
+                self.old = None;
+                return None;
+            }
             match UdpSocket::from_std(copy) {
                 Ok(socket) => old.socket = Some(socket),
                 Err(_) => {

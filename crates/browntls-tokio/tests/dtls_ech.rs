@@ -300,6 +300,118 @@ async fn ech_retries_are_bounded_apart_from_pending_handshakes() {
     .await;
 }
 
+/// Discards what waits on `socket`, such as the acknowledgment of a
+/// finished handshake, which is for nobody who reads there next.
+async fn drain(socket: &UdpSocket) {
+    let mut buf = vec![0; 65535];
+    while timeout(Duration::from_millis(100), socket.recv(&mut buf))
+        .await
+        .is_ok()
+    {}
+}
+
+#[tokio::test]
+async fn unverified_ech_restarts_do_not_displace_one_another() {
+    bounded(async {
+        let pki = Pki::new();
+        let keys = ech_keys(37);
+        let mut server = server(server_config(&pki, &keys)).await;
+        let config = client_config(&pki, enabled(&keys));
+        let (mut first, socket) = peer(config.clone(), &server).await;
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        let peer = finish(&mut server, &mut first, &socket).await;
+        drain(&socket).await;
+        let new = || ClientConnection::new(config.clone(), localhost()).unwrap();
+
+        // Anyone with the public ECH configuration can forge a first
+        // ClientHello from the client's address, before and after the
+        // restarted client's own: each keeps an unverified connection,
+        // under its own random.
+        exchange(&mut server, &mut new(), &socket).await.unwrap();
+        assert_eq!(counts(&server), (0, 1));
+        let mut restarted = new();
+        exchange(&mut server, &mut restarted, &socket)
+            .await
+            .unwrap();
+        assert_eq!(counts(&server), (0, 2));
+        exchange(&mut server, &mut new(), &socket).await.unwrap();
+        assert_eq!(counts(&server), (0, 3));
+
+        // The client's second ClientHello verifies the address; the
+        // unverified ones go, and its handshake replaces the association.
+        exchange(&mut server, &mut restarted, &socket)
+            .await
+            .unwrap();
+        assert_eq!(counts(&server), (0, 0));
+        alongside(&mut server, async {
+            while restarted.is_handshaking() {
+                client_reads(&mut restarted, &socket).await.unwrap();
+            }
+        })
+        .await;
+        send_all(&mut restarted, &socket).await;
+        server.set_read_timeout(Some(DEADLINE));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Failed(addr, _) if addr == peer
+        ));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Connected(addr) if addr == peer
+        ));
+        assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+        assert_eq!(counts(&server), (0, 0));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
+    bounded(async {
+        let pki = Pki::new();
+        let keys = ech_keys(38);
+        let mut server = server(server_config(&pki, &keys)).await;
+        let config = client_config(&pki, enabled(&keys));
+        let (mut first, socket) = peer(config.clone(), &server).await;
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        finish(&mut server, &mut first, &socket).await;
+        drain(&socket).await;
+
+        // A few unverified restarts per address: a fifth one takes the
+        // place of the oldest.
+        for n in 1..=5 {
+            let mut forged = ClientConnection::new(config.clone(), localhost()).unwrap();
+            exchange(&mut server, &mut forged, &socket).await.unwrap();
+            assert_eq!(counts(&server), (0, n.min(4)), "restart {n}");
+        }
+
+        // They count as ECH retries, and the oldest make room for a new
+        // one from another address.
+        server.set_max_ech_retries(4);
+        let (mut other, other_socket) = peer_pair(&pki, &keys, &server).await;
+        exchange(&mut server, &mut other, &other_socket)
+            .await
+            .unwrap();
+        assert_eq!(counts(&server), (0, 4));
+        server.set_max_ech_retries(1);
+        assert_eq!(counts(&server), (0, 1));
+        let (mut last, last_socket) = peer_pair(&pki, &keys, &server).await;
+        exchange(&mut server, &mut last, &last_socket)
+            .await
+            .unwrap();
+        assert_eq!(counts(&server), (0, 1));
+        exchange(&mut server, &mut last, &last_socket)
+            .await
+            .unwrap();
+        let peer = finish(&mut server, &mut last, &last_socket).await;
+        assert_eq!(peer, last_socket.local_addr().unwrap());
+        assert_eq!(counts(&server), (0, 0));
+    })
+    .await;
+}
+
 async fn peer_pair(
     pki: &Pki,
     keys: &EchServerConfig,

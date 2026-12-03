@@ -463,7 +463,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// leave room at the MTU for a handshake fragment and an ACK.
     ///
     /// The peer keeps accepting every ID it issued, so records in flight
-    /// under the retired one still arrive.
+    /// under the retired one still arrive. Only the ID this side sends
+    /// with changes: the peer's records keep the ID it sends with, which
+    /// only this side's new IDs ([`Self::issue_connection_ids`]) and the
+    /// peer's own rotation change.
     pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
         self.check_cid_rotation_ready()?;
         self.dtls_mut().rotate_peer_cid()

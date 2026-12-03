@@ -177,7 +177,10 @@ impl Acceptor {
     /// the new connection completes its handshake, then abandon it: a
     /// ClientHello forged with the address must not end it. Keep unverified
     /// connections under the same bound as other ECH retries, and let a
-    /// verified one take the place of an unverified one.
+    /// verified one take the place of an unverified one. The new connection
+    /// ignores unprotected (epoch 0) alerts, which anyone who knows the
+    /// address could forge: it ends only on a protected alert, an error, or
+    /// a timeout.
     pub fn accept_restart(
         &self,
         datagram: &mut [u8],
@@ -185,7 +188,7 @@ impl Acceptor {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<Accepted, Error> {
-        self.accept_with(&self.restart, datagram, peer_address, out, now)
+        self.accept_with(true, datagram, peer_address, out, now)
     }
 
     fn valid_v12_cookie(&self, cookie: &[u8], address: &[u8]) -> bool {
@@ -303,12 +306,12 @@ impl Acceptor {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<Accepted, Error> {
-        self.accept_with(&self.settings, datagram, peer_address, out, now)
+        self.accept_with(false, datagram, peer_address, out, now)
     }
 
     fn accept_with(
         &self,
-        settings: &Settings,
+        restart: bool,
         datagram: &mut [u8],
         peer_address: &[u8],
         out: &mut Vec<u8>,
@@ -363,11 +366,22 @@ impl Acceptor {
                 None => return Ok(Accepted::Ignored),
             },
         };
+        let settings = if restart {
+            &self.restart
+        } else {
+            &self.settings
+        };
         let mut conn = ServerConnection::new_with_settings(
             self.config.clone(),
             peer_address,
             settings.clone(),
         )?;
+        if restart {
+            // An off-path attacker who knows the address could end the
+            // restart with one forged plaintext alert. The existing
+            // association keeps working, so the replacement only times out.
+            conn.inner.dtls_mut().ignore_unprotected_alerts = true;
+        }
         if retried {
             conn.continue_after_stateless_retry(header.message_seq);
         }

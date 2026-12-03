@@ -230,6 +230,73 @@ async fn a_pending_restart_does_not_lock_out_another_one() {
 }
 
 #[tokio::test]
+async fn a_forged_plaintext_alert_does_not_end_a_restart() {
+    use browntls_core::version::TLS13;
+    let pki = Pki::new();
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let remote = socket.local_addr().unwrap();
+    let mut server = UdpServer::new(Arc::new(config(&pki, &TLS13)), socket).unwrap();
+    let client_config = Arc::new(pki.client_config_with_cert(&TLS13));
+    let clients = async {
+        let socket = connected_socket("127.0.0.1:0".parse().unwrap(), remote).await;
+        let local = socket.local_addr().unwrap();
+        let mut first = UdpClient::new(client_config.clone(), common::localhost(), socket).unwrap();
+        echo(&mut first, b"first").await;
+        drop(first);
+        // The client restarts on its address, driven by hand up to its
+        // second ClientHello, after which an off-path attacker who knows
+        // the address forges an unprotected fatal alert from it.
+        let socket = connected_socket(local, remote).await;
+        let start = std::time::Instant::now();
+        let mut conn =
+            browntls_core::dtls::ClientConnection::new(client_config.clone(), common::localhost())
+                .unwrap();
+        let mut buf = vec![0; 65_535];
+        let mut out = Vec::new();
+        while conn.write_datagram(&mut out, start.elapsed()).unwrap() {
+            socket.send(&out).await.unwrap();
+            out.clear();
+        }
+        let len = loop {
+            let len = socket.recv(&mut buf).await.unwrap();
+            if buf[0] == 22 && len > 13 && buf[13] == 2 {
+                break len;
+            }
+        };
+        conn.read_datagram(&mut buf[..len], start.elapsed())
+            .unwrap();
+        while conn.write_datagram(&mut out, start.elapsed()).unwrap() {
+            socket.send(&out).await.unwrap();
+            out.clear();
+        }
+        // handshake_failure, at epoch 0.
+        let alert = [21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 2, 40];
+        socket.send(&alert).await.unwrap();
+        // The restarted handshake carries on, and replaces the association.
+        let mut second = UdpClient::from_connection(conn, socket).unwrap();
+        echo(&mut second, b"second").await;
+        second.close().await.unwrap();
+    };
+    let (log, ()) = timeout(DEADLINE, async {
+        tokio::join!(serve(&mut server), clients)
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        log,
+        [
+            "connected",
+            "first",
+            "replaced",
+            "connected",
+            "second",
+            "closed"
+        ]
+    );
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+#[tokio::test]
 async fn a_restarted_client_ends_the_old_session_and_gets_a_new_one() {
     use browntls_core::version::TLS13;
     let pki = Pki::new();

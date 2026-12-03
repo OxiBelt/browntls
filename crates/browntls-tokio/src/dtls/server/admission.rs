@@ -57,7 +57,7 @@ impl UdpServer {
                 active: peer,
                 paths: None,
                 probe: None,
-                replacement: None,
+                replacements: Vec::new(),
             },
         );
         self.physical.insert(peer, peer);
@@ -83,16 +83,20 @@ impl UdpServer {
     }
 
     /// Evicts the oldest pending handshake, or with `ech_retry` the oldest
-    /// unverified ECH retry; returns whether there was one. Restarted
-    /// clients' handshakes are not among them.
+    /// unverified ECH retry, including those of clients restarted on an
+    /// established peer's address; returns whether there was one.
     pub(super) fn drop_oldest_handshake(&mut self, ech_retry: bool) -> bool {
         let oldest = self
             .peers
             .iter()
             .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
             .min_by_key(|(_, entry)| entry.started)
-            .map(|(peer, _)| *peer);
-        if let Some(peer) = oldest {
+            .map(|(peer, entry)| (*peer, entry.started));
+        if ech_retry && self.drop_oldest_unverified_replacement(oldest.map(|(_, started)| started))
+        {
+            return true;
+        }
+        if let Some((peer, _)) = oldest {
             if self
                 .peers
                 .get(&peer)

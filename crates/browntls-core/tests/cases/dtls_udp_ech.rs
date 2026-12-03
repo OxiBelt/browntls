@@ -350,12 +350,17 @@ fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
     drain();
 
-    // The client restarts there: its first ClientHello takes that place,
-    // and its second verifies the address.
+    // The client restarts there: its first ClientHello keeps another
+    // unverified connection beside that one, under its own random, and so
+    // does one forged after it; the client's second ClientHello verifies
+    // the address, and the unverified ones are dropped.
     let mut restarted = new();
     first_hello(&mut server, &mut restarted, &socket);
-    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
     client_reads(&mut restarted, &socket);
+    first_hello(&mut server, &mut new(), &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 3));
+    drain();
     send_all(&mut restarted, &socket);
     serve_quietly(&mut server);
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
@@ -383,6 +388,46 @@ fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
     assert_eq!(conn.ech_status(), EchStatus::Accepted);
     assert_eq!(conn.server_name(), Some(ECH_INNER));
     assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+#[test]
+fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
+    let setup = EchSetup::new(29);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    finish_connected(&mut server, &mut first, &socket);
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+
+    // A few unverified restarts per address: a fifth one takes the place
+    // of the oldest.
+    for n in 1..=5 {
+        first_hello(&mut server, &mut new(), &socket);
+        assert_eq!(server.ech_retries(), n.min(4), "restart {n}");
+    }
+
+    // They count as ECH retries, and the oldest make room for a new one
+    // from another address.
+    server.set_max_ech_retries(4);
+    let (mut other, other_socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut other, &other_socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 4));
+    server.set_max_ech_retries(1);
+    let (mut last, last_socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut last, &last_socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    client_reads(&mut last, &last_socket);
+    send_all(&mut last, &last_socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut last, &last_socket);
+    assert_eq!(peer, last_socket.local_addr().unwrap());
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
 }
 

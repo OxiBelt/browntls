@@ -160,9 +160,10 @@ pub(crate) struct Cids {
     request_unfulfilled: bool,
     /// Coalesce a request while our previous NewConnectionId awaits ACK.
     requested: Option<u8>,
-    /// The peer ID that the last rotation retired: a path left behind
-    /// by it is answered under this one, never under the new one.
-    retired: Option<Vec<u8>>,
+    /// The peer IDs that rotations retired since the peer last asked for
+    /// an immediate change (at most [`MAX_CONNECTION_IDS`], oldest first):
+    /// still valid for a path left behind with one of them.
+    retired: Vec<Vec<u8>>,
 }
 
 impl Cids {
@@ -259,9 +260,10 @@ impl Cids {
         self.peer.len().saturating_sub(1)
     }
 
-    /// The peer ID that the last rotation retired, if any.
-    pub(super) fn retired(&self) -> Option<&[u8]> {
-        self.retired.as_deref()
+    /// Whether `id` is the peer ID in use, a spare, or one that a rotation
+    /// retired since the peer last asked for an immediate change.
+    pub(super) fn is_valid_peer_id(&self, id: &[u8]) -> bool {
+        self.peer.iter().chain(&self.retired).any(|peer| peer == id)
     }
 
     /// Puts `id` in place of the peer ID in use and returns that one.
@@ -346,7 +348,7 @@ impl Cids {
         if usage == 0 {
             // The peer chose the ID every path uses from now on.
             self.peer = ids;
-            self.retired = None;
+            self.retired.clear();
         } else {
             for id in ids {
                 if self.peer.len() < MAX_CONNECTION_IDS && !self.peer.contains(&id) {
@@ -466,7 +468,10 @@ impl Dtls {
             self.cid.peer.insert(0, retired);
             return Err(err);
         }
-        self.cid.retired = Some(retired);
+        if self.cid.retired.len() >= MAX_CONNECTION_IDS {
+            self.cid.retired.remove(0);
+        }
+        self.cid.retired.push(retired);
         Ok(true)
     }
 

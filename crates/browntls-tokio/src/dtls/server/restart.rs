@@ -13,8 +13,10 @@ use browntls_core::dtls::{Accepted, Acceptor, ServerConnection};
 use super::super::poll_send_output;
 use super::{Peer, ServerEvent, UdpServer, address_bytes};
 
-/// The handshake of a client restarted on an established peer's address.
-/// There is at most one per association, kept in its [`Peer`].
+/// The handshake of a client restarted on an established peer's address,
+/// kept in its [`Peer`]: there is either one whose address was verified,
+/// or up to [`MAX_UNVERIFIED`] unverified ECH retries, one per random,
+/// beside any that only send their alert.
 pub(super) struct Replacement {
     conn: ServerConnection,
     started: Duration,
@@ -24,6 +26,9 @@ pub(super) struct Replacement {
     ech_retry: bool,
     // The `random` of its ClientHellos: another one is another client's.
     random: [u8; 32],
+    // When it last read a datagram: a ClientHello fragment without the
+    // random goes to the latest one.
+    fed: Duration,
     // Failed: it only sends its alert, then goes.
     closing: bool,
     // As for a peer: an expired timer serviced while output waits.
@@ -45,7 +50,17 @@ impl Replacement {
     pub(super) fn unverified(&self) -> bool {
         self.ech_retry && !self.closing
     }
+
+    /// Its random, if its address was verified and it has not failed.
+    pub(super) fn verified(&self) -> Option<[u8; 32]> {
+        (!self.ech_retry && !self.closing).then_some(self.random)
+    }
 }
+
+/// How many unverified ECH retries of restarted clients an association
+/// keeps at most, each under its own random: one forged ClientHello does
+/// not displace another client's.
+const MAX_UNVERIFIED: usize = 4;
 
 /// Why the replaced association ended.
 fn replaced() -> Error {
@@ -55,7 +70,7 @@ fn replaced() -> Error {
 impl UdpServer {
     /// Takes a datagram from `source`, the admission address of an
     /// established peer still on it, that belongs to a new handshake from
-    /// that address: a ClientHello, or once such a handshake is under way, a
+    /// that address: a ClientHello, or once a verified one is under way, a
     /// datagram with a CID that no association owns. Returns whether it took
     /// the datagram. `owner` is the association that the CID or the address
     /// routes to.
@@ -74,35 +89,38 @@ impl UdpServer {
         if !entry.connected || entry.active != source {
             return false;
         }
-        let pending = entry
-            .replacement
-            .as_ref()
-            .filter(|r| !r.closing)
-            .map(|r| (r.random, r.ech_retry));
+        let verified = entry.replacements.iter().find_map(Replacement::verified);
         if has_cid {
             // The new handshake's IDs join the demux only once it replaces
             // the association.
-            if owner.is_some() || pending.is_none() {
+            let Some(verified) = verified.filter(|_| owner.is_none()) else {
                 return false;
-            }
-            self.replacement_input(source, len, now);
+            };
+            self.replacement_input(source, verified, len, now);
             return true;
         }
         if !Acceptor::is_client_hello(&self.buf[..len]) {
             return false;
         }
         let random = Acceptor::client_hello_random(&self.buf[..len]);
-        // The pending handshake's own ClientHello (retransmitted, or
+        // A pending handshake's own ClientHello (retransmitted, or
         // answering its HelloRetryRequest), or a later fragment of one.
-        if let Some((pending, _)) = pending
-            && random.is_none_or(|random| random == pending)
-        {
-            self.replacement_input(source, len, now);
+        let mut live = entry.replacements.iter().filter(|r| !r.closing);
+        let pending = match random {
+            Some(random) => live.find(|r| r.random == random),
+            None => live.max_by_key(|r| r.fed),
+        };
+        if let Some(pending) = pending.map(|r| r.random) {
+            self.replacement_input(source, pending, len, now);
             return true;
         }
         if entry.retiring {
             return false;
         }
+        // A later fragment of no handshake under way.
+        let Some(random) = random else {
+            return true;
+        };
         // Another client: the cookie exchange proves that it receives at
         // this address before anything is kept (RFC 9147 §5.11), so a
         // forged ClientHello costs one datagram no larger than its own.
@@ -124,56 +142,86 @@ impl UdpServer {
             Ok(Accepted::EchRetry(conn)) => (conn, true),
             _ => return true,
         };
-        // Unverified, it never takes the place of a handshake whose
-        // address was verified.
-        if ech_retry && pending.is_some_and(|(_, unverified)| !unverified) {
-            return true;
-        }
-        if let Some(entry) = self.peers.get_mut(&source) {
-            entry.replacement = None;
-        }
-        // Under the bound of other unverified ECH retries.
-        while ech_retry && self.ech_retries() >= self.max_ech_retries {
-            if !self.drop_oldest_handshake(true) {
+        let timeout = if ech_retry {
+            // Unverified, it never takes the place of a handshake whose
+            // address was verified.
+            if verified.is_some() || !self.make_room_for_unverified(source) {
                 return true;
             }
-        }
-        let timeout = if ech_retry {
             self.handshake_timeout.min(self.ech_retry_timeout)
         } else {
+            // The client receives at this address: its handshake takes the
+            // place of any other under way there, verified or not.
+            if let Some(entry) = self.peers.get_mut(&source) {
+                entry.replacements.retain(|r| r.closing);
+            }
             self.handshake_timeout
         };
         if let Some(entry) = self.peers.get_mut(&source) {
-            entry.replacement = Some(Box::new(Replacement {
+            entry.replacements.retain(|r| r.random != random);
+            entry.replacements.push(Replacement {
                 conn: *conn,
                 started: now,
                 expires: now.saturating_add(timeout),
                 ech_retry,
-                random: random.unwrap_or_default(),
+                random,
+                fed: now,
                 closing: false,
                 serviced_timeout: None,
                 out: if ech_retry { out } else { Vec::new() },
-            }));
+            });
         }
         true
     }
 
-    /// Reads `self.buf[..len]` into `peer`'s replacement handshake.
-    pub(super) fn replacement_input(&mut self, peer: SocketAddr, len: usize, now: Duration) {
-        let Some(replacement) = self
-            .peers
-            .get_mut(&peer)
-            .and_then(|entry| entry.replacement.as_mut())
-            .filter(|replacement| !replacement.closing)
-        else {
+    /// Makes room for one more unverified ECH retry of a client restarted
+    /// at `peer`: under the bound per address, then under that of all ECH
+    /// retries. Returns false, having dropped nothing but the replacements
+    /// of `peer` over its bound, when there is none.
+    fn make_room_for_unverified(&mut self, peer: SocketAddr) -> bool {
+        if let Some(entry) = self.peers.get_mut(&peer)
+            && entry.replacements.len() >= MAX_UNVERIFIED
+            && let Some(oldest) = entry
+                .replacements
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, r)| r.started)
+                .map(|(index, _)| index)
+        {
+            entry.replacements.remove(oldest);
+        }
+        while self.ech_retries() >= self.max_ech_retries {
+            if !self.drop_oldest_handshake(true) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Reads `self.buf[..len]` into `peer`'s replacement handshake with
+    /// `random`.
+    pub(super) fn replacement_input(
+        &mut self,
+        peer: SocketAddr,
+        random: [u8; 32],
+        len: usize,
+        now: Duration,
+    ) {
+        let Some(replacement) = self.peers.get_mut(&peer).and_then(|entry| {
+            entry
+                .replacements
+                .iter_mut()
+                .find(|r| r.random == random && !r.closing)
+        }) else {
             return;
         };
+        replacement.fed = now;
         match replacement.conn.read_datagram(&mut self.buf[..len], now) {
             Ok(received) => {
                 let app = received.app_data().to_vec();
-                self.after_replacement_input(peer, app, now);
+                self.after_replacement_input(peer, random, app, now);
             }
-            Err(_) => self.fail_replacement(peer, now),
+            Err(_) => self.fail_replacement(peer, random, now),
         }
     }
 
@@ -181,23 +229,28 @@ impl UdpServer {
     /// it replaces (RFC 9147 §5.11) and reports it: [`ServerEvent::Failed`],
     /// then [`ServerEvent::Connected`] and the data that came with the
     /// Finished. Its pending output is discarded.
-    fn after_replacement_input(&mut self, peer: SocketAddr, app: Vec<Range<usize>>, now: Duration) {
+    fn after_replacement_input(
+        &mut self,
+        peer: SocketAddr,
+        random: [u8; 32],
+        app: Vec<Range<usize>>,
+        now: Duration,
+    ) {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        let Some(replacement) = entry.replacement.as_ref() else {
+        let Some(index) = entry.replacements.iter().position(|r| r.random == random) else {
             return;
         };
-        if replacement.conn.pending_revocation().is_some() || replacement.conn.peer_has_closed() {
-            entry.replacement = None;
+        let conn = &entry.replacements[index].conn;
+        if conn.pending_revocation().is_some() || conn.peer_has_closed() {
+            entry.replacements.remove(index);
             return;
         }
-        if replacement.conn.is_handshaking() {
+        if conn.is_handshaking() {
             return;
         }
-        let Some(replacement) = entry.replacement.take() else {
-            return;
-        };
+        let replacement = entry.replacements.remove(index);
         let old = std::mem::replace(
             entry,
             Peer {
@@ -214,7 +267,7 @@ impl UdpServer {
                 active: peer,
                 paths: None,
                 probe: None,
-                replacement: None,
+                replacements: Vec::new(),
             },
         );
         self.touched.remove(&peer);
@@ -230,15 +283,16 @@ impl UdpServer {
         self.refresh_peer(peer);
     }
 
-    /// After `peer`'s replacement handshake failed: keeps it only to send
-    /// the alert it queued, as the blocking server does.
-    fn fail_replacement(&mut self, peer: SocketAddr, now: Duration) {
+    /// After `peer`'s replacement handshake with `random` failed: keeps it
+    /// only to send the alert it queued, as the blocking server does.
+    fn fail_replacement(&mut self, peer: SocketAddr, random: [u8; 32], now: Duration) {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        let Some(replacement) = entry.replacement.as_mut() else {
+        let Some(index) = entry.replacements.iter().position(|r| r.random == random) else {
             return;
         };
+        let replacement = &mut entry.replacements[index];
         replacement.closing = true;
         replacement.out.clear();
         if !replacement
@@ -246,54 +300,79 @@ impl UdpServer {
             .write_datagram(&mut replacement.out, now)
             .unwrap_or(false)
         {
-            entry.replacement = None;
+            entry.replacements.remove(index);
         }
     }
 
-    /// Acts on the replacement's timer and expiry, if due.
+    fn replacement_randoms(&self, peer: SocketAddr) -> Vec<[u8; 32]> {
+        self.peers
+            .get(&peer)
+            .map(|entry| entry.replacements.iter().map(|r| r.random).collect())
+            .unwrap_or_default()
+    }
+
+    /// Acts on the replacements' timers and expiry, if due.
     pub(super) fn replacement_timers(&mut self, peer: SocketAddr, now: Duration) {
-        let Some(entry) = self.peers.get_mut(&peer) else {
-            return;
-        };
-        let Some(replacement) = entry.replacement.as_mut() else {
-            return;
-        };
-        if replacement.expires <= now {
-            entry.replacement = None;
-            return;
-        }
-        let previous = replacement.conn.next_timeout();
-        if replacement.closing
-            || !previous.is_some_and(|due| due <= now && Some(due) != replacement.serviced_timeout)
-        {
-            return;
-        }
-        match replacement.conn.handle_timeout(now) {
-            Ok(()) => {
-                replacement.serviced_timeout =
-                    previous.filter(|previous| Some(*previous) == replacement.conn.next_timeout());
+        for random in self.replacement_randoms(peer) {
+            let Some(entry) = self.peers.get_mut(&peer) else {
+                return;
+            };
+            let Some(index) = entry.replacements.iter().position(|r| r.random == random) else {
+                continue;
+            };
+            let replacement = &mut entry.replacements[index];
+            if replacement.expires <= now {
+                entry.replacements.remove(index);
+                continue;
             }
-            Err(_) => self.fail_replacement(peer, now),
+            let previous = replacement.conn.next_timeout();
+            if replacement.closing
+                || !previous
+                    .is_some_and(|due| due <= now && Some(due) != replacement.serviced_timeout)
+            {
+                continue;
+            }
+            match replacement.conn.handle_timeout(now) {
+                Ok(()) => {
+                    replacement.serviced_timeout = previous
+                        .filter(|previous| Some(*previous) == replacement.conn.next_timeout());
+                }
+                Err(_) => self.fail_replacement(peer, random, now),
+            }
         }
     }
 
-    /// Sends one datagram of `peer`'s replacement handshake, if it has one.
-    /// Returns whether it sent one. A failure ends that handshake only.
+    /// Sends one datagram of one of `peer`'s replacement handshakes, if
+    /// they have one. Returns whether it sent one. A failure ends that
+    /// handshake only.
     pub(super) fn poll_replacement_output(
         &mut self,
         cx: &mut Context<'_>,
         peer: SocketAddr,
         now: Duration,
     ) -> bool {
+        self.replacement_randoms(peer)
+            .into_iter()
+            .any(|random| self.poll_one_replacement_output(cx, peer, random, now))
+    }
+
+    fn poll_one_replacement_output(
+        &mut self,
+        cx: &mut Context<'_>,
+        peer: SocketAddr,
+        random: [u8; 32],
+        now: Duration,
+    ) -> bool {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return false;
         };
-        let Some(replacement) = entry.replacement.as_mut() else {
+        let Some(mut index) = entry.replacements.iter().position(|r| r.random == random) else {
             return false;
         };
+        let replacement = &mut entry.replacements[index];
         if replacement.out.is_empty() {
             if replacement.closing {
-                entry.replacement = None;
+                entry.replacements.remove(index);
                 return false;
             }
             match replacement.conn.write_datagram(&mut replacement.out, now) {
@@ -301,45 +380,86 @@ impl UdpServer {
                     replacement.serviced_timeout = None;
                     if replacement.ech_retry && !replacement.conn.answered_with_retry() {
                         // The second ClientHello returned the cookie, and
-                        // the ServerHello flight is going out.
+                        // the ServerHello flight is going out: the address
+                        // is verified, and the other unverified handshakes
+                        // from it go.
                         replacement.ech_retry = false;
                         replacement.started = now;
                         replacement.expires = now.saturating_add(self.handshake_timeout);
+                        entry
+                            .replacements
+                            .retain(|r| r.random == random || !r.unverified());
+                        let Some(kept) = entry.replacements.iter().position(|r| r.random == random)
+                        else {
+                            return false;
+                        };
+                        index = kept;
                     }
                 }
                 Ok(false) => return false,
                 Err(_) => {
                     // A failure queued its alert: send that once.
-                    self.fail_replacement(peer, now);
+                    self.fail_replacement(peer, random, now);
                     return false;
                 }
             }
         }
+        let replacement = &mut entry.replacements[index];
         let too_big = |len| replacement.conn.datagram_too_big(len);
         match poll_send_output(&mut replacement.out, too_big, |out| {
             self.socket.poll_send_to(cx, out, peer)
         }) {
             Poll::Ready(Ok(())) => {
                 if replacement.closing {
-                    entry.replacement = None;
+                    entry.replacements.remove(index);
                 }
                 true
             }
             Poll::Ready(Err(_)) => {
-                entry.replacement = None;
+                entry.replacements.remove(index);
                 false
             }
             Poll::Pending => false,
         }
     }
 
-    /// After `peer`'s association was removed: its replacement handshake, if
-    /// one was under way, carries on as a pending handshake, admitted under
-    /// the limits like a new one.
-    pub(super) fn keep_replacement(&mut self, peer: SocketAddr, replacement: Replacement) {
-        if replacement.closing {
-            return;
+    /// Evicts the oldest unverified ECH retry of a client restarted on an
+    /// established peer's address, if it started before `before` (or there
+    /// is no `before`); returns whether there was one.
+    pub(super) fn drop_oldest_unverified_replacement(&mut self, before: Option<Duration>) -> bool {
+        let oldest = self
+            .peers
+            .iter()
+            .flat_map(|(peer, entry)| {
+                entry
+                    .replacements
+                    .iter()
+                    .filter(|r| r.unverified())
+                    .map(|r| (r.started, *peer, r.random))
+            })
+            .min_by_key(|(started, ..)| *started)
+            .filter(|(started, ..)| before.is_none_or(|before| *started < before));
+        let Some((_, peer, random)) = oldest else {
+            return false;
+        };
+        if let Some(entry) = self.peers.get_mut(&peer) {
+            entry.replacements.retain(|r| r.random != random);
         }
+        true
+    }
+
+    /// After `peer`'s association was removed: the replacement handshake
+    /// whose address was verified, or else the newest unverified one,
+    /// carries on as a pending handshake, admitted under the limits like a
+    /// new one. The others are forgotten.
+    pub(super) fn keep_replacements(&mut self, peer: SocketAddr, replacements: Vec<Replacement>) {
+        let kept = replacements
+            .into_iter()
+            .filter(|r| !r.closing)
+            .max_by_key(|r| (!r.ech_retry, r.started));
+        let Some(replacement) = kept else {
+            return;
+        };
         if replacement.ech_retry {
             while self.ech_retries() >= self.max_ech_retries {
                 if !self.drop_oldest_handshake(true) {
@@ -369,7 +489,7 @@ impl UdpServer {
                 active: peer,
                 paths: None,
                 probe: None,
-                replacement: None,
+                replacements: Vec::new(),
             },
         );
         self.physical.insert(peer, peer);

@@ -221,6 +221,67 @@ fn a_pending_restart_does_not_lock_out_another_one() {
 }
 
 #[test]
+fn a_forged_plaintext_alert_does_not_end_a_restart() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let server = server(&chain);
+    let remote = server.socket().local_addr().unwrap();
+    let serving = thread::spawn(move || echo_restarts(server));
+    let config = Arc::new(client_config(&chain));
+    let (_, socket) = connected_client(&config, remote).into_parts();
+    // The client restarts on its socket; it is driven by hand up to its
+    // second ClientHello, after which an off-path attacker, who knows
+    // the address, forges an unprotected fatal alert from it.
+    let start = Instant::now();
+    let mut conn = dtls::ClientConnection::new(config, server_name()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = [0; 65_535];
+    let mut out = Vec::new();
+    let mut flush = |conn: &mut dtls::ClientConnection| {
+        while conn.write_datagram(&mut out, start.elapsed()).unwrap() {
+            socket.send(&out).unwrap();
+            out.clear();
+        }
+    };
+    flush(&mut conn);
+    let len = loop {
+        let len = socket.recv(&mut buf).unwrap();
+        if buf[0] == 22 && len > 13 && buf[13] == 2 {
+            break len;
+        }
+    };
+    conn.read_datagram(&mut buf[..len], start.elapsed())
+        .unwrap();
+    flush(&mut conn);
+    // handshake_failure, at epoch 0.
+    let alert = [21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 2, 40];
+    socket.send(&alert).unwrap();
+
+    // The restarted handshake carries on, and replaces the association.
+    let mut client = UdpClient::from_connection(conn, socket);
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.complete_handshake().unwrap();
+    client.send(b"second").unwrap();
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"second");
+    client.close().unwrap();
+    let (log, handshakes) = serving.join().unwrap();
+    assert_eq!(
+        log,
+        [
+            "connected",
+            "before",
+            "replaced",
+            "connected",
+            "second",
+            "closed"
+        ]
+    );
+    assert_eq!(handshakes, 0);
+}
+
+#[test]
 fn socket_replacement_uses_a_spare_cid_and_drops_the_old_path() {
     let chain = server_chain(KeyType::EcdsaP256);
     let settings = migration_settings(dtls::Versions::V1_3, 8);

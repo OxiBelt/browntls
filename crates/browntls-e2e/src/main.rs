@@ -93,6 +93,9 @@
 //! relays the connection to the back-end server named by the inner server
 //! name, or completes the handshake itself (with the public name's
 //! certificate and the retry configurations) when ECH is not accepted.
+//! With `--async` or `--unbuffered` it runs over `browntls::tokio::ech_split`
+//! instead: the relay is `Forward::relay`, and a local connection is
+//! completed through the buffered or unbuffered Tokio streams.
 //! `--sni-cert` adds a certificate for one server name, such as the public
 //! name. For RFC 9934, `ech-keygen --ech-pem` writes `ech.pem` and
 //! `ech-public.pem`. Shared and client-facing servers take repeatable
@@ -113,7 +116,9 @@
 //! the harness to check: `listening`, `connection` (negotiated protocol
 //! version, cipher suite, key exchange group, handshake kind, ECH status,
 //! the server name a server saw, and the data exchanged), `client-facing`
-//! (the client-facing server's decision), `ech-rejected` (a client's
+//! (the client-facing server's decision), `relayed` (the bytes a Tokio
+//! client-facing server relayed each way, or `reset` when a peer reset the
+//! connection at its end), `ech-rejected` (a client's
 //! rejection), `ech-required` (a server whose client refused the rejection,
 //! as expected before a retry) and `error`. The exit status is non-zero
 //! after any error.
@@ -129,6 +134,7 @@
 
 mod async_io;
 mod client_facing;
+mod client_facing_tokio;
 mod dtls;
 mod early_data;
 mod ech_options;

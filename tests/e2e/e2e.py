@@ -770,6 +770,23 @@ SCENARIOS: tuple[Scenario, ...] = (
         Ech("split", random_config_id=True),
         requires=frozenset({"browntls-ech-client"}),
     ),
+    # The client-facing server over the buffered and unbuffered Tokio
+    # streams (`browntls::tokio::ech_split`): a relayed HelloRetryRequest, a
+    # rejection completed locally before the retry is relayed, and a GREASE
+    # connection completed locally.
+    *(
+        _ech(f"{prefix}-{name}", ech, **kw, **{io: True})
+        for prefix, io in (("async", "async_io"), ("unbuffered", "unbuffered_io"))
+        for name, ech, kw in (
+            ("ech-split-hello-retry-request", Ech("split", hrr=True), {}),
+            ("ech-split-retry-configs", Ech("split", client="stale", retry=True), {}),
+            (
+                "ech-split-grease",
+                Ech("split", client="grease"),
+                {"requires": frozenset({"browntls-ech-client"})},
+            ),
+        )
+    ),
 )
 
 
@@ -1478,6 +1495,10 @@ def ech_client_facing_args(sc: Scenario) -> list[str]:
     args += ["--wait", str(CONNECT_WAIT)]
     if ech.random_config_id:
         args += ["--ech-trial-decryption", "--ech-public-name-check"]
+    if sc.async_io:
+        args.append("--async")
+    if sc.unbuffered_io:
+        args.append("--unbuffered")
     return args
 
 
@@ -1613,6 +1634,21 @@ def check_client_facing(sc: Scenario, c: Container) -> list[str]:
         if e.get("event") == "client-facing" and e.get("decision") == "Forward":
             if e.get("server_name") != SERVER_ALIAS:
                 problems.append(f"client-facing forwarded {e.get('server_name')!r}")
+    # Over Tokio every decision, completion, refusal and relay names its
+    # streams, and each forwarded connection ends with a `relayed` event:
+    # bytes both ways, or a peer that reset the connection at its end.
+    io = "async" if sc.async_io else "tokio-unbuffered" if sc.unbuffered_io else None
+    if io is not None:
+        kinds = ("client-facing", "connection", "ech-required", "relayed")
+        for e in evs:
+            if e.get("event") in kinds and e.get("io") != io:
+                problems.append(f"client-facing {e.get('event')} event without io={io!r}")
+        relayed = [e for e in evs if e.get("event") == "relayed"]
+        if len(relayed) != ech.forwarded:
+            problems.append(f"{len(relayed)} relayed connections, expected {ech.forwarded}")
+        for e in relayed:
+            if e.get("reset") is not True and not (e.get("to_backend") and e.get("to_client")):
+                problems.append(f"relayed {e.get('to_backend')!r} up, {e.get('to_client')!r} down")
     return problems
 
 

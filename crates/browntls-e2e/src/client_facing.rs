@@ -20,9 +20,15 @@ pub(super) fn client_facing(o: &Options) -> Result<()> {
     if o.backends.is_empty() {
         return Err("--backend is required".into());
     }
+    if o.async_io && o.unbuffered_io {
+        return Err("--async and --unbuffered are mutually exclusive".into());
+    }
     // The local server: the public name's certificate, the same keys (for
     // the retry configurations).
     let local = server_config(o, Some(ech.clone()))?;
+    if o.async_io || o.unbuffered_io {
+        return super::client_facing_tokio::client_facing(o, ech, local);
+    }
     let listener = listen(o)?;
     let mut failed = None;
     for index in 0..o.accept {

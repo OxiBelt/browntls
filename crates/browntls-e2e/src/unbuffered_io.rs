@@ -10,14 +10,15 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use browntls::pki_types::ServerName;
-use browntls::tokio::unbuffered::{TlsAcceptor, TlsConnector};
+use browntls::tokio::unbuffered::{ServerTlsStream, TlsAcceptor, TlsConnector};
 use browntls::{ClientConfig, ClientServerIdentity, ServerConfig, ServiceIdentity};
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::timeout;
 
+use crate::async_io::{ech_required, read_line};
 use crate::output::{Value, emit, negotiated};
-use crate::{IO_TIMEOUT, MAX_LINE, Options, Result, required};
+use crate::{IO_TIMEOUT, Options, Result, required};
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
@@ -33,21 +34,6 @@ async fn bounded<T>(what: &str, fut: impl Future<Output = std::io::Result<T>>) -
         Ok(Err(error)) => Err(format!("{what}: {error}")),
         Err(_) => Err(format!("{what}: timed out")),
     }
-}
-
-async fn read_line<R: AsyncRead + Unpin>(reader: R) -> Result<String> {
-    let mut line = Vec::new();
-    let mut limited = BufReader::new(reader.take(MAX_LINE as u64 + 1));
-    bounded("read", limited.read_until(b'\n', &mut line)).await?;
-    if line.last() == Some(&b'\n') {
-        line.pop();
-    } else if line.len() > MAX_LINE {
-        return Err("line too long".into());
-    }
-    if line.last() == Some(&b'\r') {
-        line.pop();
-    }
-    String::from_utf8(line).map_err(|_| "line is not UTF-8".into())
 }
 
 async fn close<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S) {
@@ -100,7 +86,17 @@ async fn serve(
 ) -> Result<()> {
     #[cfg(feature = "zstd")]
     super::observed_zstd::reset();
-    let mut tls = bounded("handshake", acceptor.accept(socket)).await?;
+    let tls = bounded("handshake", acceptor.accept(socket)).await?;
+    answer(tls, index, options).await
+}
+
+/// Answers one request on the established (or, with early data, still
+/// handshaking) `tls`, reports the connection and closes it.
+pub(super) async fn answer(
+    mut tls: ServerTlsStream<TcpStream>,
+    index: usize,
+    options: &Options,
+) -> Result<()> {
     // A request sent as early data is read before the handshake completes;
     // early data that ends before a line came (the client sent its request
     // after the handshake) leaves it to an ordinary read.
@@ -111,7 +107,18 @@ async fn serve(
     let early_data = early.is_some();
     let request = match early {
         Some(request) => request,
-        None => read_line(&mut tls).await?,
+        // A client refusing the rejection of its ECH offer sends
+        // `ech_required` after its Finished: the handshake completed, and
+        // the first read takes the alert.
+        None => match read_line(&mut tls).await {
+            Ok(request) => request,
+            Err(error) if error.is_ech_required() => {
+                let ech = tls.get_ref().1.ech_status();
+                ech_required(index, ech, "tokio-unbuffered");
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        },
     };
     let reply: String = request.chars().rev().collect();
     if options.key_update {
@@ -143,6 +150,7 @@ async fn serve(
             "record_size_limit_configured",
             super::configured_record_size_limit(options),
         ),
+        ("ech", format!("{:?}", connection.ech_status()).into()),
         (
             "server_name",
             connection.server_name().unwrap_or("none").to_owned().into(),

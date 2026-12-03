@@ -3382,9 +3382,10 @@ connections completed through an unbuffered server in
 HelloRetryRequest over small and partial transports, local buffered and
 unbuffered streams, refusals with their alert), the `tls_ech` fuzz target
 (split mode in fuzz-chosen pieces, and over Tokio), and the Docker E2E
-matrix (`ech-*`
-scenarios: browntls in every role, and Go crypto/tls 1.27 as client and
-shared-mode server, also as the client of the browntls split-mode servers).
+matrix (`ech-*` scenarios: browntls in every role, and Go crypto/tls 1.27 as
+client and shared-mode server, also as the client of the browntls split-mode
+servers; `async-ech-split*` and `unbuffered-ech-split*` run the client-facing
+server over the Tokio streams).
 
 Over DTLS 1.3 (RFC 9849 §§5.1-5.2, §7.2) shared mode works with the same
 configuration: the encoded inner ClientHello is a DTLS 1.3 ClientHello, with

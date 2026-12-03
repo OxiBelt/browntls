@@ -59,8 +59,9 @@ mod keyed {
     use super::*;
     use crate::crypto::tls13::OkmBlock;
 
-    /// An engine sending under the handshake epoch (2), and the number of
-    /// records a `len`-byte Certificate takes there.
+    /// An engine sending under the handshake epoch (2) a `len`-byte
+    /// Certificate queued while processing input at `T0`, and the number
+    /// of records it takes.
     fn keyed_engine(mtu: usize, len: usize) -> (Dtls, usize) {
         #[cfg(feature = "native")]
         let suite = crate::crypto::native::cipher_suite::TLS13_AES_128_GCM_SHA256;
@@ -69,6 +70,7 @@ mod keyed {
         let mut dtls = engine(mtu);
         dtls.set_write_secret(suite.tls13().unwrap(), &OkmBlock::new(&[0x42; 32]));
         let room = dtls.record_room(2, mtu).unwrap() - wire::HANDSHAKE_HEADER_LEN;
+        dtls.begin_input(T0);
         dtls.queue_handshake(&encoded(HandshakeType::Certificate, len));
         let records = len.div_ceil(room);
         assert!(records > MAX_BURST);
@@ -134,6 +136,24 @@ mod keyed {
     }
 
     #[test]
+    fn a_new_flight_answering_a_repetition_is_a_first_transmission() {
+        // The input that repeats the peer's flight also completes it: our
+        // new flight answers, and is not a retransmission.
+        let (mut dtls, _) = keyed_engine(256, 4000);
+        dtls.note_retransmission();
+        dtls.end_input(true, T0);
+        drain(&mut dtls, T0);
+        let deadline = dtls.next_timeout().unwrap();
+        dtls.handle_timeout(deadline).unwrap();
+        assert_eq!(dtls.out.retransmissions, 0);
+        assert_eq!(dtls.out.timeout(), INITIAL_TIMEOUT);
+        drain(&mut dtls, deadline);
+        let acked = deadline + Duration::from_millis(30);
+        ack_all(&mut dtls, acked);
+        assert_eq!(dtls.out.rtt, Some(Duration::from_millis(30)));
+    }
+
+    #[test]
     fn forged_repetitions_cannot_hold_a_flight_back_for_ever() {
         let (mut dtls, _) = keyed_engine(256, 4000);
         let mut now = T0;
@@ -144,7 +164,7 @@ mod keyed {
             // anyone can forge, as often as it is answered: it restarts
             // the flight from its first ten records.
             dtls.begin_input(now);
-            dtls.saw_retransmission = true;
+            dtls.note_retransmission();
             dtls.end_input(true, now);
             drain(&mut dtls, now);
             now = dtls.next_timeout().unwrap();

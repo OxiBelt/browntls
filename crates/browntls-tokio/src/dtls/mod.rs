@@ -107,6 +107,10 @@ fn poll_send_output(
 /// What the socket answers to a send, in tests that cannot make a real
 /// socket refuse a datagram or hold it back.
 #[cfg(test)]
+#[cfg_attr(
+    not(any(feature = "native", feature = "rustcrypto")),
+    allow(dead_code, reason = "only the tests with a provider use the hook")
+)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum SendHook {
     /// The socket answers.

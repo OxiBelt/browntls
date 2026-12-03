@@ -11,7 +11,9 @@
 //! [`ConnectionCommon::write_datagram`] produces: handshake fragments,
 //! ACKs and alerts. It stays for the rest of the connection, as later
 //! flights would meet the same path, until [`ConnectionCommon::set_mtu`]
-//! sets a size again. Application data is not affected: [`Settings`] and
+//! sets a size again; a peer CID selected or changed since, which leaves
+//! the smaller size no room, moves it up the ladder or ends it.
+//! Application data is not affected: [`Settings`] and
 //! [`ConnectionCommon::set_mtu`] alone decide its size and
 //! [`ConnectionCommon::max_application_data`], as a back-off on timeouts
 //! only guesses that the path is smaller (the loss may have had another

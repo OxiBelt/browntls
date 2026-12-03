@@ -2,26 +2,20 @@
 //! backs off, application data is dropped with an error for its sender.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::future::Future;
-use std::net::SocketAddr;
-use std::pin::pin;
-use std::sync::Arc;
-use std::task::{Context, Waker};
-use std::time::Duration;
+use std::sync::OnceLock;
 
 use browntls_core::dtls::is_datagram_too_big;
-use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
-use browntls_core::{ClientConfig, RootCertStore, ServerConfig};
-use tokio::net::UdpSocket;
-use tokio::time::timeout;
 
 use super::*;
 
-/// The platform's `EMSGSIZE`, as `browntls_core` recognises it.
+/// The platform's `EMSGSIZE` (or `WSAEMSGSIZE`, 10040), as `browntls_core`
+/// recognises it.
 pub(super) fn too_big_error() -> Option<io::Error> {
-    (1..300)
-        .map(io::Error::from_raw_os_error)
-        .find(is_datagram_too_big)
+    static CODE: OnceLock<Option<i32>> = OnceLock::new();
+    let code = CODE.get_or_init(|| {
+        (1..=10_040).find(|&code| is_datagram_too_big(&io::Error::from_raw_os_error(code)))
+    });
+    code.map(io::Error::from_raw_os_error)
 }
 
 fn refused() -> Poll<io::Result<usize>> {
@@ -84,6 +78,18 @@ fn application_data_too_big_fails_without_touching_the_connection() {
 
 #[cfg(any(feature = "native", feature = "rustcrypto"))]
 mod adapters {
+    use std::future::Future;
+    use std::net::SocketAddr;
+    use std::pin::pin;
+    use std::sync::Arc;
+    use std::task::{Context, Waker};
+    use std::time::Duration;
+
+    use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+    use browntls_core::{ClientConfig, RootCertStore, ServerConfig};
+    use tokio::net::UdpSocket;
+    use tokio::time::timeout;
+
     use super::*;
 
     const WAIT: Duration = Duration::from_secs(10);

@@ -12,7 +12,7 @@ use browntls_core::server::AcceptedAlert;
 use browntls_core::{ConnectionCommon, SideData};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use super::{Stream, StreamState, coop, poll_send_alert};
+use super::{PeerRevocation, Stream, StreamState, coop, poll_send_alert};
 
 /// A stream whose handshake [`MidHandshake`] can drive.
 pub(crate) trait IoSession {
@@ -185,6 +185,115 @@ where
         }
 
         Poll::Ready(Ok(stream))
+    }
+}
+
+impl<IO, C, SD> Stream<'_, IO, C>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
+    SD: SideData,
+{
+    /// Makes as much handshake progress as the transport allows. Returns the
+    /// TLS bytes `(read, written)`; `Pending` only when nothing moved.
+    ///
+    /// A certificate status query the connection waits on is answered
+    /// through `revocation`. Nothing is read while its answer is fetched.
+    pub(crate) fn handshake(
+        &mut self,
+        cx: &mut Context<'_>,
+        revocation: &mut PeerRevocation,
+    ) -> Poll<io::Result<(usize, usize)>> {
+        let mut wrlen = 0;
+        let mut rdlen = 0;
+
+        loop {
+            let mut write_would_block = false;
+            let mut read_would_block = false;
+            let mut revocation_pending = false;
+
+            while self.session.wants_write() {
+                match self.write_io(cx) {
+                    Poll::Ready(Ok(0)) => {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::WriteZero,
+                            "transport accepted no TLS bytes",
+                        )));
+                    }
+                    Poll::Ready(Ok(n)) => {
+                        wrlen += n;
+                        self.need_flush = true;
+                    }
+                    Poll::Pending => {
+                        write_would_block = true;
+                        break;
+                    }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                }
+            }
+
+            if self.need_flush {
+                match Pin::new(&mut *self.io).poll_flush(cx) {
+                    Poll::Ready(Ok(())) => self.need_flush = false,
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => write_would_block = true,
+                }
+            }
+
+            loop {
+                match self.poll_revocation(cx, revocation) {
+                    Poll::Ready(Ok(())) => {}
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                    Poll::Pending => {
+                        revocation_pending = true;
+                        break;
+                    }
+                }
+                // Our flight waiting for the transport does not stop reads:
+                // over one that holds a few bytes, the peer's writes (and so
+                // ours) wait for them.
+                let blocked = write_would_block && self.session.wants_read_while_writing();
+                if self.eof || !(self.session.wants_read() || blocked) {
+                    break;
+                }
+                match self.read_io(cx) {
+                    Poll::Ready(Ok(0)) => self.eof = true,
+                    Poll::Ready(Ok(n)) => rdlen += n,
+                    Poll::Pending => {
+                        read_would_block = true;
+                        break;
+                    }
+                    Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
+                }
+            }
+
+            if !self.session.is_handshaking() {
+                return Poll::Ready(Ok((rdlen, wrlen)));
+            }
+            // Our flight goes out before the peer's end is reported.
+            if self.eof && !write_would_block {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "peer closed connection during handshake",
+                )));
+            }
+            if write_would_block || read_would_block || revocation_pending {
+                return if rdlen != 0 || wrlen != 0 {
+                    Poll::Ready(Ok((rdlen, wrlen)))
+                } else {
+                    Poll::Pending
+                };
+            }
+            // Neither direction blocked, yet the handshake goes on. Unless
+            // the connection still wants to move bytes, it never will (the
+            // peer sent close_notify mid-handshake, say): looping would spin.
+            if !self.session.wants_read() && !self.session.wants_write() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::UnexpectedEof,
+                    "TLS handshake cannot make progress",
+                )));
+            }
+        }
     }
 }
 

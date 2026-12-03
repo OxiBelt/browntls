@@ -421,16 +421,39 @@ impl CommonState {
 
     /// Whether the connection wants to read more TLS bytes: not when buffered
     /// plaintext is waiting for the application, not after the peer closed,
-    /// and not while more control records (such as answers the peer's
-    /// messages call for) wait to be written than the send buffer limit,
-    /// capped at 64 KiB, allows.
+    /// not while a certificate status or client certificate URL answer is
+    /// pending, not before we may send application data while our own
+    /// handshake records wait to be written (a caller whose reads block
+    /// must not wait for a peer that waits for those records), and not
+    /// while more control records (such as answers the peer's messages
+    /// call for) wait to be written than the send buffer limit, capped at
+    /// 64 KiB, allows.
     pub fn wants_read(&self) -> bool {
+        self.wants_read_while_writing()
+            && (self.may_send_application_data || self.sendable_tls.is_empty())
+            && !self.control_backlog_full()
+    }
+
+    /// Whether a caller whose reads never wait (a non-blocking or
+    /// asynchronous driver) may read more TLS bytes while records are
+    /// still queued for the peer. Like [`wants_read`](Self::wants_read),
+    /// except that until we may send application data, neither our own
+    /// unwritten handshake records nor their size stop it, just as
+    /// `ConnectionCommon::read_tls` takes input then.
+    ///
+    /// Such a caller should read whenever this holds and the transport
+    /// cannot take more of our records yet: over a transport that holds
+    /// fewer bytes than both peers have queued (a pipe of a few bytes,
+    /// say), two peers that stop reading until their own flight is out
+    /// both wait to write, and the handshake never ends. Reading the
+    /// peer's records lets its writes, and so ours, go on. What a
+    /// handshake queues meanwhile is bounded by the handshake itself.
+    pub fn wants_read_while_writing(&self) -> bool {
         self.received_plaintext.is_empty()
             && self.pending_revocation.is_none()
             && self.pending_certificate_url.is_none()
             && !self.has_received_close_notify
-            && (self.may_send_application_data || self.sendable_tls.is_empty())
-            && !self.control_backlog_full()
+            && !(self.may_send_application_data && self.control_backlog_full())
     }
 
     /// Whether more control records (anything but application data) wait to

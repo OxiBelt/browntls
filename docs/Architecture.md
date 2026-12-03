@@ -2124,7 +2124,12 @@ time (`ConnectionCore::process_one`) over a `DeframerBuffer`:
   the bound by what they call for (one KeyUpdate, or one post-handshake
   authentication answer per CertificateRequest among them). Reading resumes once
   `write_tls` has taken the backlog; `complete_io` writes before it reads, so it
-  never meets the bound.
+  never meets the bound. Until we may send application data, `wants_read`
+  is also false while our own handshake records wait to be written, so that
+  a caller whose reads block writes them first; `wants_read_while_writing`
+  drops that condition (and the backlog bound, which `read_tls` does not
+  apply until then either) for callers whose reads never wait, such as the
+  Tokio streams.
 - Unbuffered (`unbuffered.rs`, no `std` needed):
   `UnbufferedClientConnection`/`UnbufferedServerConnection`.
   `process_tls_records(&mut incoming)` parses records from the front of the
@@ -2228,7 +2233,13 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   A handshake that can neither read nor write while still
   in progress (the peer's `close_notify` mid-handshake) ends with
   `UnexpectedEof` instead of polling forever, the asynchronous counterpart
-  of the `complete_io` fix.
+  of the `complete_io` fix. While the transport holds its flight back,
+  the handshake reads anyway (`CommonState::wants_read_while_writing`
+  rather than `wants_read`): over a transport that holds a few bytes, a
+  TLS 1.3 client with its ChangeCipherSpec queued and a server still
+  writing its flight would otherwise both wait to write and neither read
+  (`tests/small_transport.rs`). A peer's end of input met that way is
+  reported once the flight is out, as before.
 - `LazyConfigAcceptor` drives `server::Acceptor` over the transport until
   it yields the ClientHello (`StartHandshake`, which picks the
   `ServerConfig`). A refusal, from the acceptor or from

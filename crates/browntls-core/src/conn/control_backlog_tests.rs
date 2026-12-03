@@ -60,6 +60,19 @@ impl ServerCertVerifier for AcceptAnything {
 
 /// A TLS 1.3 pair after the handshake; the server's tickets are delivered.
 pub(super) fn connected() -> (ClientConnection, ServerConnection) {
+    let (mut client, mut server) = unconnected();
+    for _ in 0..8 {
+        deliver(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        deliver(&mut server, &mut client);
+        client.process_new_packets().unwrap();
+    }
+    assert!(!client.is_handshaking() && !server.is_handshaking());
+    (client, server)
+}
+
+/// A TLS 1.3 pair before the handshake.
+fn unconnected() -> (ClientConnection, ServerConnection) {
     let provider = Arc::new(crate::crypto::native::default_provider());
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
@@ -81,19 +94,12 @@ pub(super) fn connected() -> (ClientConnection, ServerConnection) {
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnything))
         .with_no_client_auth();
-    let mut client = ClientConnection::new(
+    let client = ClientConnection::new(
         Arc::new(client_config),
         ServerName::try_from("localhost").unwrap(),
     )
     .unwrap();
-    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
-    for _ in 0..8 {
-        deliver(&mut client, &mut server);
-        server.process_new_packets().unwrap();
-        deliver(&mut server, &mut client);
-        client.process_new_packets().unwrap();
-    }
-    assert!(!client.is_handshaking() && !server.is_handshaking());
+    let server = ServerConnection::new(Arc::new(server_config)).unwrap();
     (client, server)
 }
 
@@ -172,6 +178,7 @@ fn key_update_answers_owed_to_a_peer_that_reads_nothing_stay_bounded() {
     let queued = server.core.common_state.sendable_tls.len();
     assert!(queued <= LIMIT + 128, "queued {queued} bytes");
     assert!(!server.wants_read());
+    assert!(!server.wants_read_while_writing());
     assert!(unread > 0);
     let err = server.read_tls(&mut &input[..1]).unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::Other);
@@ -247,4 +254,39 @@ fn data_resets_the_key_update_request_counter() {
             server.write_tls(&mut sink).unwrap();
         }
     }
+}
+
+#[test]
+fn a_queued_handshake_flight_holds_back_only_blocking_reads() {
+    let (mut client, mut server) = unconnected();
+    deliver(&mut client, &mut server);
+    server.process_new_packets().unwrap();
+    let mut flight = Vec::new();
+    while server.wants_write() {
+        server.write_tls(&mut flight).unwrap();
+    }
+
+    // The client takes the server's flight a byte at a time, as a transport
+    // that holds one byte would hand it over, until it has records of its
+    // own to send (its ChangeCipherSpec, after the ServerHello).
+    let mut rest = flight.as_slice();
+    while !client.wants_write() {
+        assert!(client.wants_read());
+        client.read_tls(&mut &rest[..1]).unwrap();
+        rest = &rest[1..];
+        client.process_new_packets().unwrap();
+    }
+    assert!(client.is_handshaking());
+    assert!(!rest.is_empty());
+    // A blocking caller writes those first; a caller whose reads never wait
+    // goes on reading the flight meanwhile, so that a peer stuck writing it
+    // can go on.
+    assert!(!client.wants_read());
+    assert!(client.wants_read_while_writing());
+    while !rest.is_empty() {
+        client.read_tls(&mut rest).unwrap();
+        client.process_new_packets().unwrap();
+    }
+    assert!(!client.is_handshaking());
+    assert!(client.wants_read() && client.wants_read_while_writing());
 }

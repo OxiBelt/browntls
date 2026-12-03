@@ -251,6 +251,11 @@ impl Cids {
         self.peer.first().map_or(&[], Vec::as_slice)
     }
 
+    /// The peer's spare IDs: those after the one in use.
+    pub(super) fn spare_count(&self) -> usize {
+        self.peer.len().saturating_sub(1)
+    }
+
     pub(super) fn local_ids(&self) -> impl Iterator<Item = &[u8]> {
         self.local
             .iter()
@@ -426,6 +431,24 @@ impl Dtls {
         self.cid.request_unfulfilled = true;
         self.queue_cid(HandshakeType::RequestConnectionId, &[count]);
         Ok(())
+    }
+
+    /// Retires the peer ID in use for the first spare, in the order the
+    /// peer provided them (RFC 9147 §9). A retired ID is not used again,
+    /// unless the peer provides it anew. Returns `false`, and changes
+    /// nothing, without a spare.
+    pub(super) fn rotate_peer_cid(&mut self) -> Result<bool, Error> {
+        if self.cid.spare_count() == 0 {
+            return Ok(false);
+        }
+        let retired = self.cid.peer.remove(0);
+        // Spares may be longer than the ID in use: keep one that leaves
+        // no room for a handshake fragment or an ACK.
+        if let Err(err) = self.check_cid_mtu(self.output_mtu()) {
+            self.cid.peer.insert(0, retired);
+            return Err(err);
+        }
+        Ok(true)
     }
 
     fn queue_cid(&mut self, typ: HandshakeType, body: &[u8]) {

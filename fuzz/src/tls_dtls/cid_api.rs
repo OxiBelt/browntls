@@ -127,6 +127,7 @@ pub(super) fn run(data: &[u8]) {
     exchange(&mut server, &mut client, client_id.as_deref(), net.now);
     if v12 {
         assert!(client.request_connection_ids(count).is_err());
+        assert!(client.rotate_outbound_connection_id().is_err());
         assert!(
             server
                 .issue_connection_ids(count, dtls::ConnectionIdUsage::Immediate)
@@ -141,6 +142,15 @@ pub(super) fn run(data: &[u8]) {
         net.run(&mut client, &mut server, settled).unwrap();
         let latest = server.local_connection_ids().last().unwrap().to_vec();
         exchange(&mut client, &mut server, Some(&latest), net.now);
+        // A spare, if the request brought one, takes over in order.
+        let spares = client.spare_outbound_connection_ids();
+        assert_eq!(client.rotate_outbound_connection_id().unwrap(), spares > 0);
+        assert_eq!(
+            client.spare_outbound_connection_ids(),
+            spares.saturating_sub(1)
+        );
+        let current = client.outbound_connection_id().map(<[u8]>::to_vec);
+        exchange(&mut client, &mut server, current.as_deref(), net.now);
         client
             .issue_connection_ids(1, dtls::ConnectionIdUsage::Spare)
             .unwrap();

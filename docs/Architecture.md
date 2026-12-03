@@ -3757,7 +3757,13 @@ record and handshake details describe DTLS 1.3.
   storage is capped at 16 and duplicates are coalesced. Immediate updates
   select the first provided ID; spare updates retain the current one.
   When the local quota is exhausted, spare responses contain no IDs and
-  local immediate issuance fails. DTLS 1.2 uses the RFC 9146 type-25
+  local immediate issuance fails. `spare_outbound_connection_ids` counts
+  the peer's spares and `rotate_outbound_connection_id` (DTLS 1.3, after
+  the handshake) retires the current peer ID for the next spare, in the
+  order the peer gave them (RFC 9147 §9); it returns `false` without a
+  spare and keeps the current ID when the spare leaves no room at the MTU.
+  The peer keeps accepting every ID it issued. DTLS 1.2 uses the RFC 9146
+  type-25
   header and AEAD authentication data, without connection ID rotation.
   Both built-in providers support either CID direction for DTLS 1.2.
 - Path validation: `Settings::with_return_routability_checks` opts into
@@ -3768,7 +3774,15 @@ record and handshake details describe DTLS 1.3.
   three-times received-byte limit. Transport adapters keep ordinary output
   on the validated address and discard candidate application input while
   validation is pending. Blocking and Tokio clients can replace a
-  connected local UDP socket while retaining the association and clock.
+  connected local UDP socket while retaining the association and clock;
+  `replace_socket` sends with the server's next spare CID when it has one,
+  so the two paths are not linked by an ID (RFC 9147 §11, RFC 9853 §9),
+  and keeps reading the old socket for three seconds, answering a
+  challenge there with `path_drop` (RFC 9853 §5.2, through
+  `UdpPathValidation::input_with_preference`) so that a server validating
+  its old path first moves to the new one at once. A connected client
+  socket receives only from the server, so a client never has a peer
+  address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
   local socket independently of validation of the peer's address.
   A server handle stays bound to the originally admitted address and its
@@ -3891,9 +3905,36 @@ clock origin.
   except an exhausted retained-output budget, which fails the association
   and sends its fatal alert. The Tokio `UdpServer` has the same call, the
   Tokio `UdpClient` one like the blocking client's, and a `UdpSession`
-  sends its KeyUpdate through the command queue. A ClientHello from the
-  address of an existing connection, such as a client restarted on the same
-  port, is ignored until that connection is removed. Queued events precede
+  sends its KeyUpdate through the command queue. A `UdpSession` reaches
+  its connection the same way, each call charged as one datagram:
+  `parameters` (a `SessionParameters` snapshot of the version, suite,
+  ALPN, client certificates, handshake kind, server name, MTU and CIDs),
+  `export_keying_material` (output, and label with context, up to 65,535
+  bytes each, otherwise `InvalidInput`), `set_mtu`,
+  `issue_connection_ids`, `request_connection_ids` and
+  `rotate_outbound_connection_id`. The Tokio `UdpClient` has the last
+  four of its own; the CID calls complete the handshake and send what
+  they queue before they return.
+- Restarts: a ClientHello from the address of a connected client that is
+  still on it, such as a client restarted on the same port, goes to
+  `Acceptor::accept_restart`, which always asks for a cookie (also for
+  0-RTT), so a forged ClientHello costs one datagram no larger than its
+  own and keeps nothing (RFC 9147 §5.11, RFC 6347 §4.2.8). Once the
+  address is verified, the new handshake runs beside the association,
+  which keeps working: datagrams go to the association first and to the
+  handshake only when no record in them authenticates; ClientHellos, and
+  datagrams with a CID that no association owns, go to the handshake.
+  There is at most one such handshake per association, outside the
+  handshake limits, under the handshake timeout. When its Finished
+  arrives the old association is abandoned: `Failed` (unless its
+  `Closed` is queued), then `Connected` and the data that came with the
+  Finished, under the same handle; the old CIDs leave the lookup and the
+  new ones join it. If the association ends first, the handshake carries
+  on as an ordinary one. An association that migrated keeps its admitted
+  address reserved, as before. The Tokio event server and listener do
+  the same; a `UdpSession` of the replaced association ends with the
+  error and the listener accepts a new one.
+- Events: queued events precede
   further socket or timer work. If Finished, data and close_notify arrive
   together, the connection remains available through `Connected` and
   `Received`, and is removed when `Closed` is returned. Closing a retained
@@ -3957,6 +3998,12 @@ calls and junk datagrams. Targeted blocking regressions
 cover combined Finished/data/close events, explicit peer removal and a
 retained overdue retransmission after client rewrapping; the IPv6 test
 asserts the cookie contains the source address, scope ID and port.
+`dtls_udp_restart.rs` and `crates/browntls-tokio/tests/dtls_restart.rs`
+cover a client restarted on its address (DTLS 1.3 and 1.2, with and
+without CIDs), a foreign handshake from a connected address that leaves
+the association working, spare-CID rotation and `path_drop` on socket
+replacement, CID requests through the adapters, the session's connection
+calls, and DTLS 1.2 resumption over the adapters.
 Post-handshake authentication through both blocking adapters is tested on
 both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
 requests, one made through `connection_mut`, a declined request, requests

@@ -23,7 +23,10 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 use super::MAX_DATAGRAM;
 use super::server::{ServerEvent, UdpServer};
 
+mod connection;
 mod exported;
+
+pub use connection::SessionParameters;
 
 const MAX_SESSIONS: usize = 1024;
 const RECEIVE_BYTES: usize = 64 * 1024 * 1024;
@@ -57,9 +60,9 @@ pub struct SessionLimits {
     pub accept_queue: usize,
     /// Whole received application datagrams per handle.
     pub receive_queue: usize,
-    /// Send, close, client authentication, KeyUpdate and exported
-    /// authenticator requests waiting for the driver, plus one active
-    /// request.
+    /// Send, close, client authentication, KeyUpdate, exported
+    /// authenticator, parameter, exporter, MTU and CID requests waiting for
+    /// the driver, plus one active request.
     pub command_queue: usize,
 }
 
@@ -134,6 +137,8 @@ enum Request {
     KeyUpdate,
     /// An exported authenticator call (RFC 9261) on the connection.
     Authenticator(exported::Call),
+    /// Parameters, exporters, the MTU or CIDs of the connection.
+    Connection(connection::Call),
 }
 
 struct Command {
@@ -597,7 +602,10 @@ impl SessionDriver {
     fn prune(&mut self) {
         self.peers.retain(|address, peer| {
             if peer.received.is_closed() {
-                self.server.remove(*address);
+                // Not an association that already replaced this handle's.
+                if !self.server.connects_anew(*address) {
+                    self.server.remove(*address);
+                }
                 false
             } else {
                 true
@@ -781,6 +789,13 @@ impl SessionDriver {
             }
             // No I/O: the call's result has its own channel.
             Request::Authenticator(call) => match self.server.connection_mut(command.peer) {
+                Some(conn) => {
+                    call.run(conn);
+                    Ok(())
+                }
+                None => Err(disconnected()),
+            },
+            Request::Connection(call) => match self.server.connection_mut(command.peer) {
                 Some(conn) => {
                     call.run(conn);
                     Ok(())

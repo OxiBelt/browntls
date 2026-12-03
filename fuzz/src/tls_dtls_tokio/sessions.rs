@@ -35,7 +35,7 @@ pub(super) async fn migration(
     config: Arc<ClientConfig>,
     server_config: Arc<ServerConfig>,
     constructor: usize,
-    _flags: u8,
+    flags: u8,
 ) {
     use browntls_core::dtls::{ConnectionIdPolicy, Settings, rrc::Selection};
     let settings = |len| {
@@ -71,9 +71,24 @@ pub(super) async fn migration(
         let mut association = Association::accept(&mut listener, client).await;
         assert_eq!(association.session.original_peer_addr(), original);
         association.send_to_server(b"before migration").await;
+        let spares = flags & 0x10 != 0;
+        association.calls(spares, constructor & 2 != 0).await;
+        let used = association
+            .client
+            .connection()
+            .outbound_connection_id()
+            .unwrap()
+            .to_vec();
         let replacement = connected_socket(server_addr).await;
         let migrated = replacement.local_addr().unwrap();
         drop(association.client.replace_socket(replacement).unwrap());
+        // A spare replaces the ID that the old path used (RFC 9147 §9).
+        let fresh = association
+            .client
+            .connection()
+            .outbound_connection_id()
+            .unwrap();
+        assert_eq!(fresh != used, spares);
         bounded(association.client.send(b"candidate"))
             .await
             .unwrap();
@@ -272,6 +287,78 @@ impl Association {
     }
 
     // Clamp short_field payloads to the client's MTU-dependent limit.
+    /// The connection calls of the session (through the command queue) and
+    /// of the client: parameters, an exporter, the MTU and, with `spares`,
+    /// spare server CIDs; with `client_cid`, a spare client CID too.
+    async fn calls(&mut self, spares: bool, client_cid: bool) {
+        use browntls_core::dtls::ConnectionIdUsage;
+        let parameters = bounded(self.session.parameters()).await.unwrap();
+        assert_eq!(parameters.protocol_version, Some(ProtocolVersion::DTLSv1_3));
+        assert_eq!(parameters.spare_outbound_connection_ids, 0);
+        assert!(parameters.handshake_kind.is_some());
+        let label = b"Tokio DTLS session fuzz";
+        let exported = bounded(self.session.export_keying_material(32, label, None))
+            .await
+            .unwrap();
+        let mut expected = [0; 32];
+        let client = self.client.connection();
+        client
+            .export_keying_material(&mut expected, label, None)
+            .unwrap();
+        assert_eq!(exported, expected);
+        let oversized = self.session.export_keying_material(65_536, label, None);
+        assert_eq!(
+            bounded(oversized).await.unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        bounded(self.session.set_mtu(parameters.mtu)).await.unwrap();
+        let refused = self.session.set_mtu(0);
+        assert_eq!(
+            bounded(refused).await.unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let mtu = self.client.connection().mtu();
+        self.client.set_mtu(mtu).unwrap();
+        assert_eq!(
+            self.client.set_mtu(0).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        assert!(!self.client.rotate_outbound_connection_id().unwrap());
+        assert!(
+            !bounded(self.session.rotate_outbound_connection_id())
+                .await
+                .unwrap()
+        );
+        if client_cid {
+            let issued = self
+                .client
+                .issue_connection_ids(1, ConnectionIdUsage::Spare);
+            assert_eq!(bounded(issued).await.unwrap(), 1);
+            self.send_to_server(b"client spare").await;
+        }
+        if spares {
+            let issue = self
+                .session
+                .issue_connection_ids(2, ConnectionIdUsage::Spare);
+            assert_eq!(bounded(issue).await.unwrap(), 2);
+            while self.client.connection().spare_outbound_connection_ids() < 2 {
+                self.send_to_client(b"spares").await;
+            }
+            bounded(self.client.request_connection_ids(1))
+                .await
+                .unwrap();
+            self.send_to_server(b"request").await;
+            // The server asks the client in turn, if the client has IDs.
+            let asked = bounded(self.session.request_connection_ids(1)).await;
+            assert_eq!(asked.is_ok(), client_cid);
+            if client_cid {
+                self.send_to_client(b"asked").await;
+            }
+            reached("session connection ids");
+        }
+        reached("session calls");
+    }
+
     async fn send_to_server(&mut self, data: &[u8]) {
         let max = self.client.connection().max_application_data().unwrap();
         let data = &data[..data.len().min(max)];

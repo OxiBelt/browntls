@@ -447,6 +447,28 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.check_output_limit()
     }
 
+    /// How many spare peer IDs (from the peer's NewConnectionId messages,
+    /// RFC 9147 §9) wait behind [`Self::outbound_connection_id`].
+    pub fn spare_outbound_connection_ids(&self) -> usize {
+        self.dtls().cid.spare_count()
+    }
+
+    /// Stops using the peer's current ID and sends with its next spare
+    /// one, in the order the peer provided them (RFC 9147 §9), for
+    /// example on a new local address or port, where reusing an ID would
+    /// link the two paths (RFC 9147 §11, RFC 9853 §9). Returns `false`,
+    /// changing nothing, when there is no spare: ask for some with
+    /// [`Self::request_connection_ids`]. DTLS 1.3 only, after the
+    /// handshake; fails, keeping the current ID, when the spare does not
+    /// leave room at the MTU for a handshake fragment and an ACK.
+    ///
+    /// The peer keeps accepting every ID it issued, so records in flight
+    /// under the retired one still arrive.
+    pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
+        self.check_cid_rotation_ready()?;
+        self.dtls_mut().rotate_peer_cid()
+    }
+
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
         self.check_cid_ready()?;
         if self.dtls().is_v12() {

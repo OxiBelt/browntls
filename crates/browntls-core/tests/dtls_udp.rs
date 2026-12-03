@@ -2,7 +2,7 @@
 //!
 //! This target runs the cases in `cases/dtls_udp.rs`,
 //! `cases/dtls_udp_pha.rs`, `cases/dtls_udp_early.rs`,
-//! `cases/dtls_udp_key_update.rs` and
+//! `cases/dtls_udp_key_update.rs`, `cases/dtls_udp_restart.rs` and
 //! `cases/dtls_udp_exported_authenticators.rs` with the RustCrypto
 //! provider; `dtls_udp_native.rs` runs them with the native provider.
 
@@ -18,4 +18,5 @@ include!("cases/dtls_udp.rs");
 include!("cases/dtls_udp_pha.rs");
 include!("cases/dtls_udp_early.rs");
 include!("cases/dtls_udp_key_update.rs");
+include!("cases/dtls_udp_restart.rs");
 include!("cases/dtls_udp_exported_authenticators.rs");

@@ -53,6 +53,8 @@ fn seeds_reach_public_api_sequences() {
         "close polled once",
         "remove",
         "session migration",
+        "session calls",
+        "session connection ids",
     ] {
         assert!(
             reached.contains(expected),

@@ -20,6 +20,9 @@ pub enum ServerEvent {
     /// An established peer sent authenticated `close_notify`.
     Closed(SocketAddr),
     /// An established peer failed; other associations remain usable. Also
+    /// when a client restarted on its address completed a new handshake,
+    /// reported next as [`Self::Connected`] (see
+    /// [`UdpServer`](super::UdpServer)). Also
     /// reported for a peer whose [`Self::EarlyData`] was reported when its
     /// handshake fails, closes, expires or is evicted before
     /// [`Self::Connected`].

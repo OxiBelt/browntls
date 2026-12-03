@@ -61,6 +61,60 @@ mod resumption_cases {
     }
 
     #[test]
+    fn resumed_sessions_negotiate_connection_ids_afresh() {
+        // RFC 9146 §3: the extension is negotiated in every handshake,
+        // resumed or not; nothing of the earlier IDs carries over.
+        let settings = |len: u8| {
+            dtls::Settings::default()
+                .with_versions(dtls::Versions::V1_2)
+                .with_connection_ids(dtls::ConnectionIdPolicy::new(len, true).unwrap())
+        };
+        for tickets in [false, true] {
+            let (client, server, _) = configs(tickets);
+            let mut seen = Vec::new();
+            for (expected, client_len, server_len) in [
+                (HandshakeKind::Full, 8, 16),
+                (HandshakeKind::Resumed, 8, 16),
+                (HandshakeKind::Resumed, 0, 8),
+            ] {
+                let mut pair = Pair {
+                    client: dtls::ClientConnection::new_with_settings(
+                        client.clone(),
+                        server_name(),
+                        settings(client_len),
+                    )
+                    .unwrap(),
+                    server: dtls::ServerConnection::new_with_settings(
+                        server.clone(),
+                        PEER,
+                        settings(server_len),
+                    )
+                    .unwrap(),
+                };
+                let mut sim = Sim::perfect();
+                pair.handshake(&mut sim).unwrap();
+                kind(&pair, expected);
+                let server_id = pair.server.local_connection_ids().next().unwrap().to_vec();
+                assert_eq!(server_id.len(), usize::from(server_len));
+                assert_eq!(pair.client.outbound_connection_id(), Some(&server_id[..]));
+                let client_ids = pair.client.local_connection_ids().count();
+                assert_eq!(client_ids, usize::from(client_len != 0));
+                assert!(!seen.contains(&server_id));
+                seen.push(server_id);
+                // Type-25 records with the new ID, both ways as negotiated.
+                let mut data = Vec::new();
+                pair.client.send(b"cid", &mut data).unwrap();
+                assert_eq!(data[0], 25);
+                assert_eq!(
+                    &data[11..11 + usize::from(server_len)],
+                    &seen[seen.len() - 1][..]
+                );
+                pair.exchange(&mut sim, "resumed with CIDs");
+            }
+        }
+    }
+
+    #[test]
     fn session_ids_and_rfc5077_tickets_resume_through_public_apis() {
         for tickets in [false, true] {
             let (client, server, store) = configs(tickets);

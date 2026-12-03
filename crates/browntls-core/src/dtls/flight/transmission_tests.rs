@@ -134,6 +134,33 @@ mod keyed {
     }
 
     #[test]
+    fn forged_repetitions_cannot_hold_a_flight_back_for_ever() {
+        let (mut dtls, _) = keyed_engine(256, 4000);
+        let mut now = T0;
+        drain(&mut dtls, now);
+        let mut expiries = 0;
+        loop {
+            // An unprotected repetition of the peer's last flight, which
+            // anyone can forge, as often as it is answered: it restarts
+            // the flight from its first ten records.
+            dtls.begin_input(now);
+            dtls.saw_retransmission = true;
+            dtls.end_input(true, now);
+            drain(&mut dtls, now);
+            now = dtls.next_timeout().unwrap();
+            expiries += 1;
+            assert!(expiries <= 2 * (MAX_RETRANSMISSIONS + 1), "never expires");
+            if dtls.handle_timeout(now).is_err() {
+                break;
+            }
+            drain(&mut dtls, now);
+        }
+        // Between counted expiries, at most one released the eight held
+        // back records; the counted ones doubled the timer.
+        assert!(now - T0 >= INITIAL_TIMEOUT * 2u32.pow(5));
+    }
+
+    #[test]
     fn queued_alerts_lift_the_burst_limit() {
         let (mut dtls, total) = keyed_engine(256, 4000);
         dtls.alerts

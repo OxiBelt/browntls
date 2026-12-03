@@ -51,6 +51,7 @@ impl UdpServer {
                 serviced_timeout: None,
                 out: Vec::new(),
                 out_protocol: false,
+                refused: None,
                 active: peer,
                 paths: None,
                 probe: None,

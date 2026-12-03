@@ -104,58 +104,30 @@ fn poll_send_output(
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
-mod tests {
-    use super::*;
+/// What the socket answers to a send, in tests that cannot make a real
+/// socket refuse a datagram or hold it back.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SendHook {
+    /// The socket answers.
+    #[default]
+    Off,
+    /// The socket is not ready (no wakeup follows).
+    Pending,
+    /// The socket refuses every datagram as too big.
+    TooBig,
+}
 
-    const EMSGSIZE: i32 = 90;
-
-    #[test]
-    fn a_datagram_too_big_is_handed_to_the_connection() {
-        let refused = || Poll::Ready(Err(io::Error::from_raw_os_error(EMSGSIZE)));
-        let mut out = vec![0; 1200];
-        let mut size = None;
-        let too_big = |len| {
-            size = Some(len);
-            true
-        };
-        let result = poll_send_output(&mut out, true, too_big, |_| refused());
-        assert!(matches!(result, Poll::Ready(Ok(()))));
-        assert_eq!(size, Some(1200));
-        assert!(out.is_empty());
-
-        // Nothing smaller left: the error stands, and the datagram, which
-        // can never go, is dropped.
-        let mut out = vec![0; 256];
-        let result = poll_send_output(&mut out, true, |_| false, |_| refused());
-        assert!(matches!(result, Poll::Ready(Err(_))));
-        assert!(out.is_empty());
-
-        // Other errors do not concern the datagram size.
-        let mut out = vec![0; 256];
-        let result = poll_send_output(
-            &mut out,
-            true,
-            |_| panic!("not too big"),
-            |_| Poll::Ready(Err(io::ErrorKind::PermissionDenied.into())),
-        );
-        assert!(matches!(result, Poll::Ready(Err(_))));
-        assert_eq!(out.len(), 256);
-    }
-
-    #[test]
-    fn application_data_too_big_fails_without_touching_the_connection() {
-        let mut out = vec![0; 1200];
-        let result = poll_send_output(
-            &mut out,
-            false,
-            |_| panic!("application data is not handshake output"),
-            |_| Poll::Ready(Err(io::Error::from_raw_os_error(EMSGSIZE))),
-        );
-        match result {
-            Poll::Ready(Err(err)) => assert_eq!(err.raw_os_error(), Some(EMSGSIZE)),
-            other => panic!("{other:?}"),
+#[cfg(test)]
+impl SendHook {
+    fn answer(self) -> Option<Poll<io::Result<usize>>> {
+        match self {
+            Self::Off => None,
+            Self::Pending => Some(Poll::Pending),
+            Self::TooBig => Some(Poll::Ready(Err(too_big_tests::too_big_error()?))),
         }
-        assert!(out.is_empty());
     }
 }
+
+#[cfg(test)]
+mod too_big_tests;

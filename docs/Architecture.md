@@ -3629,17 +3629,20 @@ record and handshake details describe DTLS 1.3.
   next expiry. An expiry that only releases what was held back
   retransmits nothing: it neither doubles the timer nor counts towards
   giving up or backing off; the following one retransmits everything
-  unacknowledged. DTLS 1.2, which has no ACK, a flight of unprotected
-  messages only (which no protected ACK can acknowledge), a last flight
-  sent once after the peer's close_notify, and a flight that a queued
-  close_notify must follow are not limited. Compatibility: a sans-I/O
-  caller must therefore read the peer's datagrams and call
-  `handle_timeout` on an advancing clock for a flight of more than ten
-  records to complete; looping over `write_datagram` alone at a fixed time
-  stops after the first ten. From the third retransmission of a flight on,
-  each one backs off to a smaller datagram (RFC 9147 §4.4, RFC 6347
-  §4.1.1.1): 1200 bytes, then 548 (the 576-byte IPv4 datagram less its
-  headers), then 256, never below what a selected peer CID needs. A flight
+  unacknowledged. After the peer's repetition (which anyone can forge)
+  made us send the flight again, the next expiry counts in any case, so
+  repetitions cannot keep a flight from failing. DTLS 1.2, which has no
+  ACK, a flight of unprotected messages only (which no protected ACK can
+  acknowledge), a last flight sent once after the peer's close_notify, and
+  a flight that a queued close_notify must follow are not limited.
+  Compatibility: a sans-I/O caller must therefore read the peer's
+  datagrams and call `handle_timeout` on an advancing clock for a flight
+  of more than ten records to complete; looping over `write_datagram`
+  alone at a fixed time stops after the first ten. From the third
+  retransmission of a flight on, each one backs off to a smaller datagram
+  (RFC 9147 §4.4, RFC 6347 §4.1.1.1): 1200 bytes, then 548 (the 576-byte
+  IPv4 datagram less its headers), then 256, never below what a selected
+  peer CID needs. A flight
   that holds a ClientHello keeps its size, since a stateless server may not
   reassemble a fragmented one. `datagram_too_big(len)` takes the
   transport's "too big" indication for a datagram it produced and backs off
@@ -3649,7 +3652,8 @@ record and handshake details describe DTLS 1.3.
   `write_datagram` produces for the rest of the connection, until `set_mtu`
   sets a size again; `mtu`, `max_application_data` and `send` keep the
   configured size, since a back-off on timeouts only guesses at the path.
-  A peer CID that no longer fits the smaller size ends the back-off. After
+  A peer CID that no longer fits the smaller size moves the back-off up to
+  the next size that has room, or ends it. After
   `datagram_too_big`, the first ACK of a renumbered record can schedule
   the refused records once more, which costs one duplicate transmission.
   Each connection retains at most 64 outgoing handshake
@@ -3939,9 +3943,12 @@ clock origin.
   fails the client's call, or the server's connection with that client.
   Application data never goes this way: refused as too big, it fails
   `send` (or `send_to`), and the Tokio adapters drop that datagram instead
-  of retrying it. Other send errors are unchanged: the blocking server
-  treats the datagram as lost, the Tokio server fails that peer, the
-  clients fail the call.
+  of retrying it; the connection, or the Tokio server's association,
+  stays. A datagram of a cancelled Tokio send that a later operation
+  sends fails that operation on the client, and is dropped silently on
+  the server. Other send errors are unchanged: the blocking server treats
+  the datagram as lost, the Tokio server fails that peer, the clients fail
+  the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after

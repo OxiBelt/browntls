@@ -94,6 +94,10 @@ pub(super) struct Outgoing {
     deadline: Option<Duration>,
     /// Timeouts since the last acknowledgement.
     retransmissions: u32,
+    /// A repetition by the peer, which anyone can forge, sent the flight
+    /// again since the last counted timeout: the next expiry counts even
+    /// if it would only release records the burst limit held back.
+    repeated: bool,
     /// The peer sent a message since our last flight: the next message of
     /// the main handshake we queue starts a new flight.
     flight_closed: bool,
@@ -135,6 +139,7 @@ impl Outgoing {
             timeout: initial_timeout,
             deadline: None,
             retransmissions: 0,
+            repeated: false,
             flight_closed: true,
             flight_started_this_input: false,
             abandoned: false,
@@ -237,6 +242,7 @@ impl Outgoing {
         for message in self.messages.iter_mut().filter(|m| !m.post_handshake) {
             message.pending = message.unacked.clone();
         }
+        self.repeated = true;
         self.retransmitting();
     }
 
@@ -261,6 +267,7 @@ impl Outgoing {
     /// times the round-trip time (`timer`).
     fn progress(&mut self, sample: bool) {
         self.retransmissions = 0;
+        self.repeated = false;
         self.burst = MAX_BURST;
         if self.messages.is_empty() {
             self.sent.clear();
@@ -317,6 +324,7 @@ impl Dtls {
             out.flight_closed = false;
             out.flight_started_this_input = true;
             out.retransmissions = 0;
+            out.repeated = false;
             out.deadline = None;
         }
         // A new message is a new transmission (RFC 9147 §5.8.3).
@@ -764,21 +772,27 @@ impl Dtls {
     /// datagram, and on a retransmission timeout everything unacknowledged
     /// is sent again with the timeout doubled (RFC 9147 §5.8.2). An expiry
     /// while the burst limit holds part of the flight back only releases
-    /// it. From the third retransmission on, each one backs off to smaller
-    /// datagrams (`super::pmtu`).
+    /// it, unless a repetition by the peer sent the flight again since the
+    /// last counted expiry. From the third retransmission on, each one
+    /// backs off to smaller datagrams (`super::pmtu`).
     pub(crate) fn handle_timeout(&mut self, now: Duration) -> Result<(), Error> {
         if self.out.deadline.is_none_or(|deadline| deadline > now) {
             return Ok(());
         }
         self.out.deadline = None;
-        if self.held_back() {
+        if self.held_back() && !self.out.repeated {
             // The peer has not acknowledged the first part of the flight
             // yet: the rest goes now, which retransmits nothing, so the
             // timeout neither doubles nor counts towards giving up or
-            // backing off. The next expiry retransmits.
+            // backing off. The next expiry retransmits. This happens at
+            // most once per ten records of the flight between counted
+            // expiries: a peer's repetition, which restarts the flight
+            // from its first record, makes the next expiry count, or
+            // forged repetitions could hold the flight there for ever.
             self.out.burst = MAX_BURST;
             return Ok(());
         }
+        self.out.repeated = false;
         self.out.retransmissions += 1;
         if self.out.retransmissions > MAX_RETRANSMISSIONS
             && (self.out.closing || (self.is_v12() && self.holds_last_flight()))

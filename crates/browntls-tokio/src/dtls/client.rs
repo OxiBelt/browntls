@@ -37,7 +37,10 @@ mod exported;
 /// have accepted its application datagram: subsequent operations finish
 /// sending that same ciphertext before doing other I/O. Do not blindly
 /// retry the plaintext, since that would enqueue another application
-/// datagram. Dropping the client discards all of this state.
+/// datagram. If the socket then refuses that datagram as too big
+/// (`EMSGSIZE`), it is dropped and the error surfaces from the operation
+/// that tried to send it; the connection stays usable. Dropping the client
+/// discards all of this state.
 ///
 /// A client whose configuration offers post-handshake authentication
 /// (`ClientConfig::enable_post_handshake_auth` and client credentials)
@@ -68,6 +71,8 @@ pub struct UdpClient {
     // `out` came from write_datagram, not from a send of data: protocol
     // output, which backs off when the socket refuses it as too big.
     out_protocol: bool,
+    #[cfg(test)]
+    pub(super) send_hook: super::SendHook,
     paths: Option<UdpPathValidation>,
     probes: VecDeque<Vec<u8>>,
     closing: bool,
@@ -202,6 +207,8 @@ impl UdpClient {
             input: vec![0; MAX_DATAGRAM],
             out: Vec::new(),
             out_protocol: false,
+            #[cfg(test)]
+            send_hook: super::SendHook::Off,
             paths: None,
             probes: VecDeque::new(),
             closing: false,
@@ -517,7 +524,13 @@ impl UdpClient {
                 }
             }
             let too_big = |len| self.conn.datagram_too_big(len);
-            let send = |data: &[u8]| self.socket.poll_send(cx, data);
+            let send = |data: &[u8]| {
+                #[cfg(test)]
+                if let Some(answer) = self.send_hook.answer() {
+                    return answer;
+                }
+                self.socket.poll_send(cx, data)
+            };
             match poll_send_output(&mut self.out, self.out_protocol, too_big, send) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram

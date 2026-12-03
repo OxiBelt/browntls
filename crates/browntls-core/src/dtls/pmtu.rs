@@ -98,13 +98,22 @@ impl Dtls {
             .map_or(self.settings.mtu, |mtu| mtu.min(self.settings.mtu))
     }
 
-    /// Ends a back-off whose size leaves no room for a handshake fragment
-    /// or an ACK with the peer CID selected or changed since: the
+    /// Moves a back-off whose size leaves no room for a handshake fragment
+    /// or an ACK with the peer CID selected or changed since up to the
+    /// smallest larger size of the ladder that has room, or ends it: the
     /// configured MTU, which the same check covers, applies again.
     pub(super) fn fit_backed_off_mtu(&mut self) {
-        if self.out.backed_off_mtu.is_some() && self.check_cid_mtu(self.output_mtu()).is_err() {
-            self.out.backed_off_mtu = None;
+        let Some(current) = self.out.backed_off_mtu else {
+            return;
+        };
+        if self.check_cid_mtu(self.output_mtu()).is_ok() {
+            return;
         }
+        self.out.backed_off_mtu = BACK_OFF
+            .into_iter()
+            .rev()
+            .filter(|&size| size > current && size < self.settings.mtu)
+            .find(|&size| self.check_cid_mtu(size).is_ok());
     }
 
     /// Steps handshake output down to the next size of the ladder below

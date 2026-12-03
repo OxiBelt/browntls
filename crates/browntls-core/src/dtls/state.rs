@@ -189,7 +189,7 @@ pub(crate) struct Dtls {
     pub(super) alerts: VecDeque<(AlertLevel, AlertDescription)>,
     /// During the processing of one datagram: whether the peer
     /// retransmitted a handshake message already delivered.
-    saw_retransmission: bool,
+    pub(super) saw_retransmission: bool,
     /// During the processing of one datagram: whether a handshake record
     /// of the peer was accepted.
     saw_handshake: bool,

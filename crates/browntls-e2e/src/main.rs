@@ -7,7 +7,7 @@
 //!                        [--ech-pem [--ech-kem KEM]]
 //! browntls-e2e server --listen ADDR --cert FILE --key FILE [--client-ca FILE]
 //!                     [--accept N] [--sni-cert NAME,CERT,KEY]...
-//!                     [ECH-SERVER...] [COMMON...]
+//!                     [--early-data] [ECH-SERVER...] [COMMON...]
 //! browntls-e2e client-facing --listen ADDR --cert FILE --key FILE
 //!                     --ech-config FILE --ech-key FILE
 //!                     --backend NAME=HOST:PORT... [--accept N]
@@ -49,6 +49,14 @@
 //! makes the client send its second request as 0-RTT data on a resumed
 //! connection and the server accept it without the cookie exchange.
 //! `--ech-config`/`--ech-key`, `--ech-config-list` and `--ech-grease` apply.
+//!
+//! `server --early-data` (with `--unbuffered`) issues tickets that allow
+//! 0-RTT data and sends application data ahead of the client's Finished
+//! (`send_half_rtt_data`). On a connection that accepted early data it reads
+//! the request from the early data before the handshake completes and
+//! answers it at once, as 0.5-RTT data; its `connection` event reports
+//! `early_data` and `half_rtt` (the reply left while the handshake was
+//! still in progress).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -150,6 +158,10 @@ const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The longest line either side accepts.
 const MAX_LINE: usize = 16 * 1024;
+
+/// The `max_early_data_size` of `server --early-data`: room for a request
+/// line.
+const EARLY_DATA_ALLOWANCE: u32 = MAX_LINE as u32 + 2;
 
 type Result<T, E = String> = std::result::Result<T, E>;
 
@@ -344,7 +356,9 @@ impl Options {
                 "--post-handshake-auth" if command.starts_with("dtls-") => {
                     Some(&mut o.post_handshake_auth)
                 }
-                "--early-data" if command.starts_with("dtls-") => Some(&mut o.early_data),
+                "--early-data" if command.starts_with("dtls-") || command == "server" => {
+                    Some(&mut o.early_data)
+                }
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
                 "--ml-dsa" => Some(&mut o.ml_dsa),
@@ -696,6 +710,10 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    if o.early_data {
+        config.max_early_data_size = EARLY_DATA_ALLOWANCE;
+        config.send_half_rtt_data = true;
+    }
     config.ech = ech;
     config.ech_backend = o.ech_backend;
     Ok(Arc::new(config))
@@ -716,6 +734,9 @@ fn server(o: &Options) -> Result<()> {
     let config = server_config(o, o.ech_server()?)?;
     if o.async_io && o.unbuffered_io {
         return Err("--async and --unbuffered are mutually exclusive".into());
+    }
+    if o.early_data && !o.unbuffered_io {
+        return Err("server --early-data needs --unbuffered".into());
     }
     if o.unbuffered_io {
         return unbuffered_io::server(o, config);

@@ -486,8 +486,6 @@ impl TlsAcceptor {
     /// - a write waits for the handshake too, unless
     ///   [`ServerConfig::send_half_rtt_data`] is set: it is then encrypted
     ///   and sent at once, ahead of the client's Finished (0.5-RTT data).
-    ///   (The connection holds 0.5-RTT data back while a client
-    ///   certificate's revocation status is open; a write then waits.)
     ///
     /// A handshake that fails in this phase fails every later operation
     /// with its error. Every other connection is accepted as without this
@@ -508,19 +506,21 @@ impl TlsAcceptor {
     /// connection reports from the resumed session in this phase (the
     /// client's certificates, the resumption data).
     ///
-    /// What `browntls-core` does against replay is limited to resumed sessions:
-    /// the session is taken out of the session storage, which makes each
-    /// ticket good for one attempt (RFC 9846 §8.1) as long as every server
-    /// that honours the ticket shares that storage and its `take` is
-    /// atomic. Early data under an external PSK is as safe as the replay
-    /// policy that authorized it. Without this option, `accept` hands the
-    /// early data over only after the client's Finished, which a replay
-    /// cannot produce. With it, act before the handshake completes only on
+    /// What `browntls-core` does against replay: a resumed session is taken
+    /// out of the session storage, which makes each ticket good for one
+    /// attempt (RFC 9846 §8.1) as long as every server that honours the
+    /// ticket shares that storage and its `take` is atomic; early data under
+    /// an external PSK is accepted only when the configuration's
+    /// `external_psk_replay_policy` authorizes it, and is as safe as that
+    /// policy. The library records no ClientHellos and keeps no other
+    /// anti-replay store. Without this option, `accept` hands the early
+    /// data over only after the client's Finished, which a replay cannot
+    /// produce. With it, act before the handshake completes only on
     /// requests that are safe to repeat (RFC 9846 §2.3 and §8; for HTTP,
     /// RFC 8470), and remember that a 0.5-RTT answer goes to a client that
-    /// has not proved it holds the session's keys now. Early data also lacks
-    /// forward secrecy with respect to the resumption secret or the external
-    /// PSK.
+    /// has not proved it holds the session's keys now. Early data also
+    /// lacks forward secrecy with respect to the resumption secret or the
+    /// external PSK.
     pub fn early_data(mut self, enabled: bool) -> Self {
         self.early_data = enabled;
         self

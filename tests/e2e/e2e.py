@@ -153,7 +153,9 @@ class Suite:
     # (GREASE and random configuration identifiers in split mode);
     # "mldsa": ML-DSA certificates from gen-pki.sh (OpenSSL 3.5 or later in
     # the peer image) and TLS 1.3 ML-DSA authentication (mldsa44/65/87,
-    # draft-ietf-tls-mldsa-06) in the peer.
+    # draft-ietf-tls-mldsa-06) in the peer;
+    # "early-data": a peer client that resumes and sends TLS 1.3 0-RTT data
+    # (`s_client -sess_in -early_data`).
     features: frozenset[str]
     # Architectures (`Arch.name`) whose runner cannot run the peer image.
     skip_arches: frozenset[str] = frozenset()
@@ -170,14 +172,14 @@ SUITES: dict[str, Suite] = {
             "OpenSSL 3.5+ (Alpine 3.24)",
             "openssl",
             "alpine",
-            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa"}),
+            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data"}),
         ),
         Suite(
             "openssl-3.0",
             "OpenSSL 3.0 (Ubuntu 24.04)",
             "openssl",
             "ubuntu",
-            frozenset({"etm-toggle"}),
+            frozenset({"etm-toggle", "early-data"}),
         ),
         # The current Ubuntu LTS release. Its riscv64 image requires RVA23,
         # which the native riscv64 runner lacks (peers run natively).
@@ -186,7 +188,7 @@ SUITES: dict[str, Suite] = {
             "OpenSSL 3.5 (Ubuntu 26.04)",
             "openssl",
             "ubuntu-26.04",
-            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa"}),
+            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data"}),
             skip_arches=frozenset({"riscv64"}),
         ),
         Suite(
@@ -356,6 +358,14 @@ class Scenario:
     # The browntls side runs its connections through browntls-tokio
     # (`--async`), which its output must confirm (`"io":"async"`).
     async_io: bool = False
+    # The browntls side runs through the unbuffered streams of browntls-tokio
+    # (`--unbuffered`, `"io":"tokio-unbuffered"`).
+    unbuffered_io: bool = False
+    # A resumed connection carries the request as 0-RTT data: the peer
+    # client sends it with `-early_data`, and the browntls server
+    # (`--early-data`) must read it before the handshake completes and send
+    # the reply as 0.5-RTT data (`"early_data"` and `"half_rtt"`).
+    early_data: bool = False
     # ML-DSA authentication (`key` is mldsa44, mldsa65 or mldsa87): browntls
     # opts in (`--ml-dsa`) and an OpenSSL peer is restricted to the key's
     # signature scheme (`-sigalgs`), so the scheme is the one under test.
@@ -680,6 +690,21 @@ SCENARIOS: tuple[Scenario, ...] = (
         roles=("client",),
         async_io=True,
     ),
+    # The unbuffered streams of browntls-tokio as a TLS 1.3 server that
+    # takes 0-RTT data: the peer client's second connection resumes and
+    # sends its request as early data, which the server answers as 0.5-RTT
+    # data, ahead of the client's Finished.
+    _tls13(
+        "unbuffered-tls13-early-data",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        connections=2,
+        roles=("server",),
+        requires=frozenset({"early-data"}),
+        unbuffered_io=True,
+        early_data=True,
+    ),
     # TLS 1.3 authentication with ML-DSA certificates
     # (draft-ietf-tls-mldsa-06): each parameter set with browntls as the
     # client, ML-DSA-65 in both roles, and mutual authentication.
@@ -795,6 +820,10 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args += ["--record-size-limit", str(sc.browntls_record_size_limit)]
     if sc.async_io:
         args.append("--async")
+    if sc.unbuffered_io:
+        args.append("--unbuffered")
+    if sc.early_data and role == "server":
+        args.append("--early-data")
     if sc.ml_dsa:
         args.append("--ml-dsa")
     return args
@@ -884,7 +913,21 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
             cmd += ["-sigalgs", sc.key]
         if sc.client_auth:
             cmd += ["-cert", cert, "-key", key]
-        script = f"printf '%s\\n' {line} | {shlex.join(cmd)}"
+        if sc.early_data:
+            # The first connection saves the session; the second resumes it
+            # and sends the request as early data, with nothing after the
+            # handshake.
+            first = shlex.join([*cmd, "-sess_out", "/tmp/session"])
+            second = shlex.join(
+                [*cmd, "-sess_in", "/tmp/session", "-early_data", "/tmp/early"]
+            )
+            script = (
+                f"printf '%s\\n' {line} > /tmp/early"
+                f" && printf '%s\\n' {line} | {first}"
+                f" && {second} < /dev/null"
+            )
+        else:
+            script = f"printf '%s\\n' {line} | {shlex.join(cmd)}"
     elif implementation == "gnutls":
         # gnutls-cli ends the session at end of input: keep standard input
         # open until the browntls server has replied and closed.
@@ -1231,6 +1274,17 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
             problems.append(f"browntls server received {e.get('received')!r}")
         if sc.async_io and e.get("io") != "async":
             problems.append(f"browntls {role} #{e.get('index')} did not use the asynchronous streams")
+        if sc.unbuffered_io and e.get("io") != "tokio-unbuffered":
+            problems.append(f"browntls {role} #{e.get('index')} did not use the unbuffered streams")
+        if sc.early_data and role == "server":
+            # The resumed connection's request came as early data and was
+            # answered before the handshake completed.
+            early = not first
+            for k in ("early_data", "half_rtt"):
+                if e.get(k) is not early:
+                    problems.append(
+                        f"browntls server #{e.get('index')}: {k}={e.get(k)!r}, expected {early!r}"
+                    )
     return problems
 
 
@@ -1292,13 +1346,19 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
         if impl == "gnutls":
             problems += check_gnutls_record_size_limit(sc, client)
         reply = expected_reply("browntls", sc)
-        got_reply = any(line.strip() == reply for line in client.stdout.splitlines())
+        replies = sum(line.strip() == reply for line in client.stdout.splitlines())
         if sc.refused:
-            if got_reply:
+            if replies:
                 problems.append(f"{impl} client received data although the handshake must fail")
         else:
-            if not got_reply:
+            if not replies:
                 problems.append(f"{impl} client did not print the reply {reply!r}")
+            elif sc.early_data and replies < sc.connections:
+                # The early request has its own reply too.
+                problems.append(
+                    f"{impl} client printed the reply {replies} times, "
+                    f"expected {sc.connections}"
+                )
             if client.exit_code != 0:
                 problems.append(f"{impl} client exit status {client.exit_code}")
         negotiated = summarize(server, "server")

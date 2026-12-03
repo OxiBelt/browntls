@@ -66,8 +66,9 @@
 //! client streams have a native `into_split`; its server streams split with
 //! [`tokio::io::split`]. The `coop` feature does not cover them yet. Its
 //! connector and acceptors have the same `early_data` options as the ones
-//! here: the client writes 0-RTT data, and the server reads it before the
-//! handshake completes and answers it as 0.5-RTT data.
+//! here: the client writes 0-RTT data, and a server that accepted early
+//! data reads it before the handshake completes and, with
+//! `ServerConfig::send_half_rtt_data`, answers it as 0.5-RTT data.
 //!
 //! # Flushing
 //!

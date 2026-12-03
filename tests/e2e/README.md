@@ -99,6 +99,19 @@ allows it, with browntls as server against the peer's client:
   `"io":"async"` in the output):
   TLS 1.3 with client authentication and TLS 1.2 in both roles, and TLS 1.3
   resumption as a client;
+- 0-RTT and 0.5-RTT data on a browntls server built on the unbuffered streams of
+  `browntls-tokio` (`unbuffered-tls13-early-data`, OpenSSL suites, browntls as
+  server only): `browntls-e2e server --unbuffered --early-data` issues tickets
+  allowing early data and sets `send_half_rtt_data`, and its acceptor returns
+  before the handshake completes when a connection accepted early data. The
+  OpenSSL client saves the first connection's session (`s_client -sess_out`) and
+  resumes it, sending its request only as early data (`-sess_in -early_data`).
+  The server reads the request through `early_data_reader` and writes the reply
+  before it processes the client's Finished. The harness requires a resumed
+  second connection that reports `"io":"tokio-unbuffered"`, `"early_data":true`
+  and `"half_rtt":true` (the handshake still in progress after the reply was
+  written), a full first connection that reports neither, and the reply printed
+  by both client runs;
 - TLS 1.3 authentication with ML-DSA certificates (`draft-ietf-tls-mldsa-06`,
   an Internet-Draft; suites `openssl`, `openssl-ubuntu-26.04` and
   `browntls`): `tls13-mldsa44`, `tls13-mldsa65` and `tls13-mldsa87` (CA and

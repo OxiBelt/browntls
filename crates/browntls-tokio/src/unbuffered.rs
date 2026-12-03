@@ -72,9 +72,10 @@
 //!   acknowledgement as the buffered client. A server that accepts early
 //!   data keeps it apart from ordinary reads, in [`TlsStream::early_data`].
 //!   With [`TlsAcceptor::early_data`] the server's stream is returned before
-//!   the client's Finished: [`TlsStream::early_data_reader`] reads the early
-//!   data as it arrives, and with `ServerConfig::send_half_rtt_data` writes
-//!   go out at once, as 0.5-RTT data. Early data is replayable; see
+//!   the client's Finished when the connection accepted early data:
+//!   [`TlsStream::early_data_reader`] reads the early data as it arrives,
+//!   and with `ServerConfig::send_half_rtt_data` writes go out at once, as
+//!   0.5-RTT data. Early data is replayable; see
 //!   [`TlsAcceptor::early_data`].
 //!
 //! Flushing, closing and errors are as described at the
@@ -240,10 +241,13 @@ impl<IO, C> TlsStream<IO, C> {
 
     /// Takes the stream apart without losing what it buffered.
     ///
-    /// Settle client early data and flush the stream first. The adapter's
-    /// pending resend state is dropped, and TLS bytes already written to
-    /// the transport are not flushed here. After the peer closes and
-    /// reads return EOF, the connection reports `WriteTraffic` or `Closed`.
+    /// Settle client early data and flush the stream first; the flush also
+    /// completes the handshake of a server stream returned before it (see
+    /// [`TlsAcceptor::early_data`]), whose early phase, with a failure it
+    /// recorded, is not kept. The adapter's pending resend state is
+    /// dropped, and TLS bytes already written to the transport are not
+    /// flushed here. After the peer closes and reads return EOF, the
+    /// connection reports `WriteTraffic` or `Closed`.
     pub fn into_parts(self) -> StreamParts<IO, C> {
         let (plaintext, incoming_tls) = self.incoming.into_parts();
         StreamParts {
@@ -368,7 +372,7 @@ pub struct StreamParts<IO, C> {
     /// TLS bytes encoded and not written yet: they go to the transport
     /// before anything else the connection sends.
     pub outgoing_tls: Vec<u8>,
-    /// 0-RTT data a server accepted and that was not taken; see
+    /// 0-RTT data a server accepted and that was not read or taken; see
     /// [`TlsStream::early_data`].
     pub early_data: Vec<u8>,
     /// The local client early-data outcome, if any.

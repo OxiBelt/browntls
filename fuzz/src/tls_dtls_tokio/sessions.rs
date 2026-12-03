@@ -443,11 +443,14 @@ impl World {
                 12 => self.peers[index].inspect(),
                 13 => {
                     // A KeyUpdate first: the client's read acknowledges it,
-                    // and the session's read takes the ACK in.
+                    // and the session's read takes the ACK in. Data follows
+                    // it, since a client takes only a few update requests
+                    // without data between them (TooManyKeyUpdateRequests).
                     bounded(self.peers[index].session.refresh_traffic_keys())
                         .await
                         .expect("session key update");
                     reached("session key update");
+                    self.peers[index].send_to_client(b"new keys").await;
                     self.peers[index].send_to_client(b"").await;
                     self.peers[index].send_to_server(b"").await;
                 }

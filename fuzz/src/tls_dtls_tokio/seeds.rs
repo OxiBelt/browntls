@@ -64,6 +64,7 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
         (2, 0x25, 0, &[10][..]),      // cancel driver with live handles
         (3, 0x2a, 1, &[11][..]),      // drop handle, then driver shutdown
         (0, 0x21, 1, &[7][..]),       // idle checks after listener drop
+        (0, 0x30, 2, &[13; 9][..]),   // more KeyUpdates than requests allowed
     ]
     .into_iter()
     .map(|(constructor, flags, mtu, tail)| {
@@ -77,7 +78,7 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
             put_short_field(&mut seed, data);
         }
         seed.extend_from_slice(&[
-            13, // a KeyUpdate, then empty datagrams both ways
+            13, // a KeyUpdate and data, then empty datagrams both ways
             3,  // cancel receive/accept, then resume
             4,  // cancel queued send and queued/capacity-blocked close
             5,  // reject above the session byte cap, then usable traffic

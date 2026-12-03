@@ -114,6 +114,9 @@ async fn serve(
         None => read_line(&mut tls).await?,
     };
     let reply: String = request.chars().rev().collect();
+    if options.key_update {
+        bounded("key update", tls.refresh_traffic_keys()).await?;
+    }
     bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
     // Still handshaking: the reply left as 0.5-RTT data, before the server
     // processed the client's Finished. The flush completes the handshake.
@@ -130,6 +133,7 @@ async fn serve(
     if let Some(field) = super::zstd_compression_diagnostic(options) {
         fields.push(field);
     }
+    fields.extend(super::key_update_field(options));
     fields.extend([
         (
             "delegated_credential",
@@ -175,6 +179,9 @@ pub(super) fn client(
                 None => connector.connect(server_name.clone(), socket),
             };
             let mut tls = bounded("handshake", handshake).await?;
+            if options.key_update {
+                bounded("key update", tls.refresh_traffic_keys()).await?;
+            }
             bounded("write", tls.write_all(format!("{message}\n").as_bytes())).await?;
             bounded("write", tls.flush()).await?;
             let reply = read_line(&mut tls)
@@ -191,6 +198,7 @@ pub(super) fn client(
             if let Some(field) = super::zstd_compression_diagnostic(options) {
                 fields.push(field);
             }
+            fields.extend(super::key_update_field(options));
             fields.extend([
                 (
                     "delegated_credential",

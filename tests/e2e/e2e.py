@@ -366,6 +366,13 @@ class Scenario:
     # (`--early-data`) must read it before the handshake completes and send
     # the reply as 0.5-RTT data (`"early_data"` and `"half_rtt"`).
     early_data: bool = False
+    # browntls sends a KeyUpdate that asks the peer to update too
+    # (`--key-update`, RFC 9846 §4.7.3) after the handshake, ahead of its
+    # request or reply, which the new keys protect; its output must report
+    # `"key_update":true` (the call succeeded). Only an OpenSSL peer proves
+    # the update went out: it logs its messages (`-msg`) and must show the
+    # update it received, and as a server its own answer.
+    key_update: bool = False
     # ML-DSA authentication (`key` is mldsa44, mldsa65 or mldsa87): browntls
     # opts in (`--ml-dsa`) and an OpenSSL peer is restricted to the key's
     # signature scheme (`-sigalgs`), so the scheme is the one under test.
@@ -705,6 +712,21 @@ SCENARIOS: tuple[Scenario, ...] = (
         unbuffered_io=True,
         early_data=True,
     ),
+    # A KeyUpdate that browntls sends after the handshake, through the
+    # blocking, buffered Tokio and unbuffered Tokio streams. Two browntls
+    # peers both send one.
+    *(
+        _tls13(
+            f"{prefix}tls13-key-update",
+            "TLS13_AES_128_GCM_SHA256",
+            "X25519",
+            "ecdsa-p256",
+            key_update=True,
+            async_io=prefix == "async-",
+            unbuffered_io=prefix == "unbuffered-",
+        )
+        for prefix in ("", "async-", "unbuffered-")
+    ),
     # TLS 1.3 authentication with ML-DSA certificates
     # (draft-ietf-tls-mldsa-06): each parameter set with browntls as the
     # client, ML-DSA-65 in both roles, and mutual authentication.
@@ -824,6 +846,8 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args.append("--unbuffered")
     if sc.early_data and role == "server":
         args.append("--early-data")
+    if sc.key_update:
+        args.append("--key-update")
     if sc.ml_dsa:
         args.append("--ml-dsa")
     return args
@@ -879,6 +903,8 @@ def peer_server_command(sc: Scenario, implementation: str) -> list[str]:
         cmd = ["openssl", "s_server", "-accept", str(PORT), "-naccept", str(sc.connections)]
         cmd += ["-rev", "-cert", cert, "-key", key]
         cmd += openssl_protocol_args(sc)
+        if sc.key_update:
+            cmd.append("-msg")
         if sc.ml_dsa:
             cmd += ["-sigalgs", sc.key]
         if sc.client_auth:
@@ -909,6 +935,10 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
         cmd += ["-servername", SERVER_ALIAS, "-verify_hostname", SERVER_ALIAS]
         cmd += ["-CAfile", ca, "-verify_return_error", "-quiet"]
         cmd += openssl_protocol_args(sc, predict_client_share=True)
+        if sc.key_update:
+            # With `-quiet`, the message log goes to standard output, where
+            # the reply keeps its own line.
+            cmd.append("-msg")
         if sc.ml_dsa:
             cmd += ["-sigalgs", sc.key]
         if sc.client_auth:
@@ -963,6 +993,27 @@ def expected_reply(server_impl: str, sc: Scenario) -> str:
     """What a client receives for this scenario's request."""
     message = sc.message or MESSAGE
     return message if server_impl == "gnutls" else message[::-1]
+
+
+# `openssl -msg` lines of a TLS 1.3 KeyUpdate, each followed by its bytes:
+# handshake type 24, length 1, then whether the sender asks for an update.
+OPENSSL_KEY_UPDATE = "TLS 1.3, Handshake [length 0005], KeyUpdate"
+
+
+def check_openssl_key_update(sc: Scenario, implementation: str, peer_role: str,
+                             peer: Container) -> list[str]:
+    """The KeyUpdate an OpenSSL peer logged: the one browntls sent, asking
+    for an update, and as a server the answer that does not ask again."""
+    if not sc.key_update or implementation != "openssl":
+        return []
+    lines = [line.strip() for line in peer.stdout.splitlines()]
+    logged = {(line[:3], after) for line, after in zip(lines, lines[1:])
+              if line.endswith(OPENSSL_KEY_UPDATE)}
+    expected = {("<<<", "18 00 00 01 01")}
+    if peer_role == "server":
+        expected.add((">>>", "18 00 00 01 00"))
+    return [f"OpenSSL {peer_role} logged no KeyUpdate {direction} {data}"
+            for direction, data in sorted(expected - logged)]
 
 
 def check_gnutls_record_size_limit(sc: Scenario, peer: Container) -> list[str]:
@@ -1276,6 +1327,8 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
             problems.append(f"browntls {role} #{e.get('index')} did not use the asynchronous streams")
         if sc.unbuffered_io and e.get("io") != "tokio-unbuffered":
             problems.append(f"browntls {role} #{e.get('index')} did not use the unbuffered streams")
+        if sc.key_update and e.get("key_update") is not True:
+            problems.append(f"browntls {role} #{e.get('index')} sent no KeyUpdate")
         if sc.early_data and role == "server":
             # The resumed connection's request came as early data and was
             # answered before the handshake completed.
@@ -1331,6 +1384,7 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
         problems += check_browntls(sc, "client", client, expected_reply(server_impl, sc))
         if impl == "gnutls":
             problems += check_gnutls_record_size_limit(sc, server)
+        problems += check_openssl_key_update(sc, impl, "server", server)
         if impl == "browntls":
             problems += check_browntls(sc, "server", server, None)
         negotiated = summarize(client, "client")
@@ -1345,6 +1399,7 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
         problems += check_browntls(sc, "server", server, None)
         if impl == "gnutls":
             problems += check_gnutls_record_size_limit(sc, client)
+        problems += check_openssl_key_update(sc, impl, "client", client)
         reply = expected_reply("browntls", sc)
         replies = sum(line.strip() == reply for line in client.stdout.splitlines())
         if sc.refused:

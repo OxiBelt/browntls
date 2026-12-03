@@ -24,7 +24,7 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa
+//!         --ml-dsa, --key-update
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
@@ -49,6 +49,10 @@
 //! makes the client send its second request as 0-RTT data on a resumed
 //! connection and the server accept it without the cookie exchange.
 //! `--ech-config`/`--ech-key`, `--ech-config-list` and `--ech-grease` apply.
+//! `--key-update` (DTLS 1.3, not with `--dtls-rebind`) makes the client
+//! send a KeyUpdate before its request and the server one before its reply,
+//! each at once through `refresh_traffic_keys`; the data that follows keeps
+//! the old keys until the peer acknowledges it (RFC 9147 §8).
 //!
 //! `server --early-data` (with `--unbuffered`) issues tickets that allow
 //! 0-RTT data and sends application data ahead of the client's Finished
@@ -57,6 +61,13 @@
 //! answers it at once, as 0.5-RTT data; its `connection` event reports
 //! `early_data` and `half_rtt` (the reply left while the handshake was
 //! still in progress).
+//!
+//! `--key-update` (TLS 1.3) makes the client send a KeyUpdate after the
+//! handshake and before its request, and the server one before its reply,
+//! both asking the peer to update its keys too (RFC 9846 §4.7.3); the
+//! request or reply that follows is protected by the new keys. Both report
+//! `"key_update":true` once `refresh_traffic_keys` succeeded (not with
+//! `server --early-data`).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -222,6 +233,36 @@ fn zstd_compression_diagnostic(options: &Options) -> Option<(&'static str, Value
     None
 }
 
+/// The `key_update` field of a connection that sent a KeyUpdate
+/// (`--key-update`) before its application data.
+fn key_update_field(options: &Options) -> Option<(&'static str, Value)> {
+    options
+        .key_update
+        .then_some(("key_update", Value::Bool(true)))
+}
+
+/// `--key-update` on a blocking TLS stream: completes the handshake, then
+/// queues a KeyUpdate that asks the peer to update its keys too (RFC 9846
+/// §4.7.3). The next write sends it ahead of its data, which the new keys
+/// protect.
+fn key_update<C, S>(tls: &mut StreamOwned<C, TcpStream>) -> Result<()>
+where
+    C: DerefMut + Deref<Target = ConnectionCommon<S>>,
+    S: SideData,
+{
+    if tls.conn.is_handshaking() {
+        tls.conn
+            .complete_io(&mut tls.sock)
+            .map_err(|e| format!("handshake: {e}"))?;
+    }
+    if tls.conn.protocol_version() != Some(browntls::ProtocolVersion::TLSv1_3) {
+        return Err("--key-update needs TLS 1.3".into());
+    }
+    tls.conn
+        .refresh_traffic_keys()
+        .map_err(|e| format!("key update: {e}"))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.split_first() {
@@ -318,6 +359,8 @@ struct Options {
     dtls_cid: bool,
     post_handshake_auth: bool,
     early_data: bool,
+    /// A KeyUpdate before this side's application data (`--key-update`).
+    key_update: bool,
     external_psk_file: Option<String>,
     external_psk_identity: Option<String>,
     zstd_cert_compression: bool,
@@ -358,6 +401,11 @@ impl Options {
                 }
                 "--early-data" if command.starts_with("dtls-") || command == "server" => {
                     Some(&mut o.early_data)
+                }
+                "--key-update"
+                    if matches!(command, "client" | "server") || command.starts_with("dtls-") =>
+                {
+                    Some(&mut o.key_update)
                 }
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
@@ -738,6 +786,9 @@ fn server(o: &Options) -> Result<()> {
     if o.early_data && !o.unbuffered_io {
         return Err("server --early-data needs --unbuffered".into());
     }
+    if o.early_data && o.key_update {
+        return Err("server --early-data and --key-update are separate cases".into());
+    }
     if o.unbuffered_io {
         return unbuffered_io::server(o, config);
     }
@@ -794,6 +845,9 @@ fn serve(
             };
         }
     };
+    if o.key_update {
+        key_update(&mut tls)?;
+    }
     let reply: String = line.chars().rev().collect();
     tls.write_all(format!("{reply}\n").as_bytes())
         .map_err(|e| format!("write: {e}"))?;
@@ -807,6 +861,7 @@ fn serve(
     if let Some(field) = zstd_compression_diagnostic(o) {
         fields.push(field);
     }
+    fields.extend(key_update_field(o));
     fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
     fields.push((
         "delegated_credential",

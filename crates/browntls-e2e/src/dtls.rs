@@ -123,6 +123,13 @@ pub(super) fn client(options: &Options) -> Result<()> {
             .expect_reply
             .clone()
             .unwrap_or_else(|| reverse(message));
+        // With --key-update, the KeyUpdate leaves before the request; the
+        // request keeps the old keys until the server acknowledges it.
+        if options.key_update {
+            client
+                .refresh_traffic_keys()
+                .map_err(|error| format!("key update: {error}"))?;
+        }
         if !early || !client.is_early_data_accepted() {
             client
                 .send(message.as_bytes())
@@ -219,6 +226,9 @@ fn tokio_client(
                     .expect_reply
                     .clone()
                     .unwrap_or_else(|| reverse(message));
+                if options.key_update {
+                    bounded("key update", client.refresh_traffic_keys()).await?;
+                }
                 bounded("send", client.send(message.as_bytes())).await?;
                 let mut reply = [0u8; 1200];
                 let len = match bounded("reply", client.recv(&mut reply)).await? {
@@ -395,6 +405,11 @@ fn answer(
     options: &Options,
 ) -> Result<(std::net::SocketAddr, Vec<(&'static str, super::Value)>)> {
     let reply = reverse(message);
+    if options.key_update {
+        server
+            .refresh_traffic_keys(peer)
+            .map_err(|error| format!("key update: {error}"))?;
+    }
     server
         .send_to(reply.as_bytes(), peer)
         .map_err(|error| format!("send: {error}"))?;
@@ -431,7 +446,7 @@ fn request_client_auth(server: &mut UdpServer, peer: std::net::SocketAddr) -> Re
 }
 
 /// `--post-handshake-auth` and `--early-data` drive the blocking UDP
-/// adapters, one feature at a time.
+/// adapters, one feature at a time; `--key-update` needs DTLS 1.3.
 fn check_post_handshake_auth(options: &Options) -> Result<()> {
     let blocking_only = options.async_io
         || options.dtls_rebind.is_some()
@@ -446,6 +461,14 @@ fn check_post_handshake_auth(options: &Options) -> Result<()> {
     }
     if options.early_data && (blocking_only || options.dtls_cid) {
         return Err("--early-data needs the blocking adapter without CIDs".into());
+    }
+    // DTLS 1.2 has no KeyUpdate; the rebind exchanges send none.
+    let dtls12 = options
+        .versions
+        .iter()
+        .any(|v| v.version != browntls::version::TLS13.version);
+    if options.key_update && (dtls12 || options.dtls_rebind.is_some()) {
+        return Err("--key-update needs DTLS 1.3 alone and no --dtls-rebind".into());
     }
     Ok(())
 }
@@ -480,6 +503,12 @@ fn tokio_server(options: &Options, config: Arc<browntls::ServerConfig>) -> Resul
                         let message =
                             std::str::from_utf8(&data).map_err(|error| error.to_string())?;
                         let reply = reverse(message);
+                        if options.key_update {
+                            server
+                                .refresh_traffic_keys(peer)
+                                .await
+                                .map_err(|error| format!("key update: {error}"))?;
+                        }
                         server
                             .send_to(reply.as_bytes(), peer)
                             .await
@@ -599,10 +628,9 @@ fn connection_fields(
     options: Option<&Options>,
 ) -> Vec<(&'static str, super::Value)> {
     let mut fields = negotiated(common);
-    if let Some(options) = options
-        && let Some(field) = super::zstd_compression_diagnostic(options)
-    {
-        fields.push(field);
+    if let Some(options) = options {
+        fields.extend(super::zstd_compression_diagnostic(options));
+        fields.extend(super::key_update_field(options));
     }
     fields.extend([
         ("event", "connection".into()),

@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <wolfssl/options.h>
 #include <wolfssl/ssl.h>
+/* The epoch of the records a connection receives (KEY_UPDATE). */
+#include <wolfssl/internal.h>
 
 static const char request[] = "hello from browntls";
 static const char reply[] = "sltnworb morf olleh";
@@ -19,11 +21,12 @@ static const char path[] = "/pki/ecdsa-p256/";
 /* The public name of the ECH configuration of a wolfSSL server. */
 static const char ech_public_name[] = "ech-public.test";
 static const char usage[] = "usage: wolfssl-dtls server|client HOST PORT "
-    "[--cid 1.2|1.3 | --group NAME | --post-handshake-auth | --ech-grease | --early-data]";
+    "[--cid 1.2|1.3 | --group NAME | --post-handshake-auth | --ech-grease | --early-data |"
+    " --key-update]";
 
 /* The optional DTLS 1.3 feature of one case. A new case adds its own value,
  * option and branches next to these. */
-enum feature { PLAIN, POST_HANDSHAKE_AUTH, ECH_GREASE, EARLY_DATA };
+enum feature { PLAIN, POST_HANDSHAKE_AUTH, ECH_GREASE, EARLY_DATA, KEY_UPDATE };
 static const unsigned short pqc_groups[] = {
     WOLFSSL_X25519MLKEM768,
     WOLFSSL_SECP256R1MLKEM768,
@@ -319,6 +322,20 @@ static void early_data(WOLFSSL_CTX *ctx, int server, const char *host, const cha
            server ? "received" : "accepted");
 }
 
+/* Fails unless this connection processed a KeyUpdate of its peer: the
+ * epoch it expects from the peer moved past 3, the first application data
+ * epoch, which only a received KeyUpdate raises (RFC 9147 §8). */
+static void check_key_update(const WOLFSSL *ssl)
+{
+#if defined(WORD64_AVAILABLE) && !defined(WOLFSSL_W64_WRAPPER_TEST)
+    int updated = ssl->dtls13PeerEpoch.n > 3;
+#else
+    int updated = ssl->dtls13PeerEpoch.n[0] != 0 || ssl->dtls13PeerEpoch.n[1] > 3;
+#endif
+    if (!updated)
+        fail("expected a KeyUpdate from the peer");
+}
+
 int main(int argc, char **argv)
 {
     const char *cid_version = NULL;
@@ -338,6 +355,10 @@ int main(int argc, char **argv)
         }
         if (feature == PLAIN && strcmp(argv[i], "--early-data") == 0) {
             feature = EARLY_DATA;
+            continue;
+        }
+        if (feature == PLAIN && strcmp(argv[i], "--key-update") == 0) {
+            feature = KEY_UPDATE;
             continue;
         }
         if (strcmp(argv[i], "--cid") == 0 && cid_version == NULL &&
@@ -447,8 +468,12 @@ int main(int argc, char **argv)
     }
     if (feature == ECH_GREASE)
         check_ech_grease(ssl, server);
+    /* browntls sends its KeyUpdate ahead of its payload, which therefore
+     * arrives after the update; a closed connection no longer keeps epochs. */
     if (server) {
         expect_data(ssl, request);
+        if (feature == KEY_UPDATE)
+            check_key_update(ssl);
         if (feature == POST_HANDSHAKE_AUTH)
             authenticate_client(ssl, fd);
         send_data(ssl, reply);
@@ -457,6 +482,8 @@ int main(int argc, char **argv)
     } else {
         send_data(ssl, request);
         expect_data(ssl, reply);
+        if (feature == KEY_UPDATE)
+            check_key_update(ssl);
         expect_close(ssl);
         send_close(ssl);
     }
@@ -472,6 +499,8 @@ int main(int argc, char **argv)
     else if (feature == ECH_GREASE)
         printf("verified DTLSv1.3, ECH GREASE %s, payloads and close_notify\n",
                server ? "rejected by a server with an ECH key" : "offered");
+    else if (feature == KEY_UPDATE)
+        puts("verified DTLSv1.3, KeyUpdate received, payloads and close_notify");
     else
         puts("verified DTLSv1.3, payloads and close_notify");
     wolfSSL_free(ssl);

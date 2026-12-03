@@ -100,10 +100,19 @@ pub(super) fn client(o: &Options) -> Result<()> {
         }
         .map_err(|e| e.to_string())?;
         let mut tls = StreamOwned::new(conn, sock);
-        let reply = tls
-            .write_all(format!("{message}\n").as_bytes())
-            .and_then(|()| tls.flush())
-            .map_err(|e| format!("write: {e}"))
+        // With --key-update, the request follows a KeyUpdate under the new
+        // keys.
+        let key_update = if o.key_update {
+            super::key_update(&mut tls)
+        } else {
+            Ok(())
+        };
+        let reply = key_update
+            .and_then(|()| {
+                tls.write_all(format!("{message}\n").as_bytes())
+                    .and_then(|()| tls.flush())
+                    .map_err(|e| format!("write: {e}"))
+            })
             .and_then(|()| read_line(&mut tls));
         let reply = match reply {
             Ok(reply) => reply,
@@ -148,6 +157,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
             "record_size_limit_configured",
             configured_record_size_limit(o),
         ));
+        fields.extend(super::key_update_field(o));
         fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));

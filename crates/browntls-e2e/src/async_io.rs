@@ -102,6 +102,9 @@ async fn serve(acceptor: &TlsAcceptor, sock: TcpStream, index: usize, o: &Option
     let mut tls = bounded("handshake", acceptor.accept(sock)).await?;
     let line = read_line(&mut tls).await?;
     let reply: String = line.chars().rev().collect();
+    if o.key_update {
+        bounded("key update", tls.refresh_traffic_keys()).await?;
+    }
     bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
     bounded("write", tls.flush()).await?;
     let conn = tls.get_ref().1;
@@ -115,6 +118,7 @@ async fn serve(acceptor: &TlsAcceptor, sock: TcpStream, index: usize, o: &Option
     if let Some(field) = super::zstd_compression_diagnostic(o) {
         fields.push(field);
     }
+    fields.extend(super::key_update_field(o));
     fields.push(("ech", format!("{:?}", conn.ech_status()).into()));
     fields.push((
         "delegated_credential",
@@ -157,6 +161,9 @@ pub(super) fn client(
                 None => connector.connect(server_name.clone(), sock),
             };
             let mut tls = bounded("handshake", handshake).await?;
+            if o.key_update {
+                bounded("key update", tls.refresh_traffic_keys()).await?;
+            }
             bounded("write", tls.write_all(format!("{message}\n").as_bytes())).await?;
             bounded("write", tls.flush()).await?;
             let reply = read_line(&mut tls)
@@ -173,6 +180,7 @@ pub(super) fn client(
             if let Some(field) = super::zstd_compression_diagnostic(o) {
                 fields.push(field);
             }
+            fields.extend(super::key_update_field(o));
             fields.push((
                 "delegated_credential",
                 Value::Bool(conn.delegated_credential().is_some()),

@@ -12,7 +12,9 @@
 //! through split mode (RFC 9849 §3.1): a [`ClientFacing`] server forwarding to
 //! a back-end server ([`ServerConfig::ech_backend`]) or completing the
 //! handshake locally, fed in fuzz-chosen pieces, optionally with trial
-//! decryption, random configuration identifiers and the public name check.
+//! decryption, random configuration identifiers and the public name check;
+//! and split mode through `browntls_tokio::ech_split` (the relay, and local
+//! connections on buffered and unbuffered Tokio streams).
 //!
 //! Checked properties: the configuration parsers agree with an independent
 //! model of RFC 9849 §4 (version, mandatory extensions, public name rules of
@@ -26,7 +28,8 @@
 //! mode the client-facing server forwards exactly the accepted offers,
 //! names the inner server, relays application data unmodified, keeps every
 //! byte it received for a local server, and reports a fatal error with a
-//! plaintext alert.
+//! plaintext alert; over Tokio, the relay and the local streams complete
+//! without stalling on transports of any capacity.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its
 //! arguments (see [`run`]); at most two handshake operations per input.
@@ -54,6 +57,7 @@ mod pem;
 mod seeds;
 mod service_binding;
 mod split;
+mod split_tokio;
 
 pub use self::seeds::seeds;
 
@@ -429,9 +433,12 @@ impl State {
 /// 6. GREASE: suite and placeholder key, or a generated one;
 /// 7. handshake: scenario (shared mode: accepted, stale, no server ECH,
 ///    GREASE; split mode: accepted, stale or GREASE, and accepted with
-///    random identifiers), HelloRetryRequest flag, stale configuration
-///    fields, an optional edit of the client's first flight, and for split
-///    mode the variant and the size of the pieces;
+///    random identifiers; split mode through `browntls-tokio`: accepted,
+///    stale, GREASE, no ECH or raw client bytes), HelloRetryRequest flag,
+///    stale configuration fields, an optional edit of the client's first
+///    flight, and for split mode the variant and the size of the pieces
+///    (through Tokio: the transports' capacity, the local stream, and
+///    whether the decided connection is taken apart and decided again);
 /// 8. PEM: arbitrary RFC 9934 bytes or PKCS #8, or a fixture-key round trip.
 ///
 /// [`EchConfig::new`]: browntls_core::ech::EchConfig::new

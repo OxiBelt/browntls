@@ -549,11 +549,34 @@ impl TlsAcceptor {
         IO: AsyncRead + AsyncWrite + Unpin,
         F: FnOnce(&mut UnbufferedServerConnection),
     {
-        match UnbufferedServerConnection::new(self.inner.clone()) {
-            Ok(mut conn) => {
+        let conn = UnbufferedServerConnection::new(self.inner.clone());
+        self.accept_received(stream, conn.map(|conn| (conn, Vec::new())), f)
+    }
+
+    /// Goes on with the handshake of `conn` over `stream`, as
+    /// [`accept`](Self::accept) would, with `received` (bytes `conn` has not
+    /// processed yet) at the start of the receive buffer: `conn` was made
+    /// for this acceptor's configuration (for a local connection of the ECH
+    /// client-facing server, say).
+    pub(crate) fn accept_received<IO, F>(
+        &self,
+        stream: IO,
+        parts: Result<(UnbufferedServerConnection, Vec<u8>), browntls_core::Error>,
+        f: F,
+    ) -> Accept<IO>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin,
+        F: FnOnce(&mut UnbufferedServerConnection),
+    {
+        match parts {
+            Ok((mut conn, received)) => {
                 f(&mut conn);
-                let mut stream =
-                    TlsStream::new(stream, conn, Incoming::new(), self.revocation.for_stream());
+                let mut stream = TlsStream::new(
+                    stream,
+                    conn,
+                    Incoming::with_received(received),
+                    self.revocation.for_stream(),
+                );
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }

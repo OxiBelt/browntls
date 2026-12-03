@@ -167,6 +167,13 @@
 //! [cooperative scheduling]: https://docs.rs/tokio/1/tokio/task/coop/index.html
 //! [`unconstrained`]: https://docs.rs/tokio/1/tokio/task/coop/fn.unconstrained.html
 //!
+//! # ECH split mode
+//!
+//! [`ech_split`] runs the client-facing server of RFC 9849 split mode over
+//! a Tokio transport: it reads the client's first ClientHello, then relays
+//! a connection whose ECH offer it decrypted to the back-end server, or
+//! completes the others itself on a buffered or unbuffered stream.
+//!
 //! # Kernel TLS
 //!
 //! [`client::TlsStream::into_kernel_handoff`] and its server counterpart
@@ -258,6 +265,7 @@ mod client_early;
 mod common;
 #[cfg(feature = "dtls")]
 pub mod dtls;
+pub mod ech_split;
 pub mod kernel;
 mod key_update;
 #[cfg(feature = "ocsp")]

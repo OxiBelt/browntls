@@ -10,6 +10,7 @@ use std::task::{Context, Poll};
 use browntls_core::crypto::hpke::Hpke;
 use browntls_core::ech::EchServerConfig;
 use browntls_core::ech::pem::{EchPem, EchPemError};
+use browntls_core::server::AcceptedAlert;
 use browntls_core::{ServerConfig, ServerConnection};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
@@ -164,7 +165,29 @@ impl TlsAcceptor {
         IO: AsyncRead + AsyncWrite + Unpin,
         F: FnOnce(&mut ServerConnection),
     {
-        let mut session = match ServerConnection::new(self.inner.clone()) {
+        let session = ServerConnection::new(self.inner.clone()).map(|mut session| {
+            f(&mut session);
+            session
+        });
+        self.accept_session(stream, session)
+    }
+
+    /// Goes on with the handshake of `session` over `stream`, as
+    /// [`accept`](Self::accept) would: `session` was made for this
+    /// acceptor's configuration, and may have read the client's first
+    /// bytes already (a local connection of the ECH client-facing server).
+    /// An error those bytes caused is reported at once, after its alert
+    /// was written, as the unbuffered acceptor does: the handshake would
+    /// otherwise wait for more client input before reporting it.
+    pub(crate) fn accept_session<IO>(
+        &self,
+        stream: IO,
+        session: Result<ServerConnection, browntls_core::Error>,
+    ) -> Accept<IO>
+    where
+        IO: AsyncRead + AsyncWrite + Unpin,
+    {
+        let mut session = match session {
             Ok(session) => session,
             Err(error) => {
                 return Accept(MidHandshake::Error {
@@ -173,8 +196,13 @@ impl TlsAcceptor {
                 });
             }
         };
-        f(&mut session);
-
+        if let Err(error) = session.process_new_packets() {
+            return Accept(MidHandshake::SendAlert {
+                io: stream,
+                alert: AcceptedAlert::from(session),
+                error: io::Error::new(io::ErrorKind::InvalidData, error),
+            });
+        }
         Accept(MidHandshake::Handshaking(TlsStream {
             io: stream,
             session,

@@ -15,6 +15,7 @@ use browntls_core::{
 };
 
 use super::split::split;
+use super::split_tokio::split_tokio;
 use super::{ECH_VERSION, Fields, KEMS, PUBLIC, SECRET, State, config_list, fixture};
 use crate::input::Input;
 
@@ -121,16 +122,7 @@ pub(super) fn connect(
     server: &Arc<ServerConfig>,
     must: bool,
 ) -> Option<(ClientConnection, ServerConnection)> {
-    let mut config = ClientConfig::builder_with_provider(Arc::new(
-        browntls_core::crypto::native::default_provider(),
-    ))
-    .with_protocol_versions(&[&version::TLS13])
-    .expect("versions")
-    .with_root_certificates(fixture().roots.clone())
-    .with_no_client_auth();
-    config.alpn_protocols = vec![b"h2".to_vec()];
-    config.ech_mode = Some(mode);
-    config.key_log = Arc::new(NoKeyLogCalls);
+    let config = client_config(Some(mode));
     let name = ServerName::try_from(SECRET).expect("name");
     let client = match ClientConnection::new(Arc::new(config), name) {
         Ok(client) => client,
@@ -141,6 +133,21 @@ pub(super) fn connect(
     };
     let server = ServerConnection::new(server.clone()).expect("server");
     Some((client, server))
+}
+
+/// The client's configuration, offering `mode` (no ECH for `None`).
+pub(super) fn client_config(mode: Option<EchMode>) -> ClientConfig {
+    let mut config = ClientConfig::builder_with_provider(Arc::new(
+        browntls_core::crypto::native::default_provider(),
+    ))
+    .with_protocol_versions(&[&version::TLS13])
+    .expect("versions")
+    .with_root_certificates(fixture().roots.clone())
+    .with_no_client_auth();
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    config.ech_mode = mode;
+    config.key_log = Arc::new(NoKeyLogCalls);
+    config
 }
 
 /// Both sides accepted ECH: the server saw the inner hello.
@@ -178,12 +185,13 @@ pub(super) fn default_key(config_id: u8, maximum_name_length: u8) -> EchServerKe
     .expect("default key")
 }
 
-/// Handshake input: scenario (accepted, stale, no server ECH, GREASE),
+/// Handshake input: scenario (accepted, stale, no server ECH, GREASE;
+/// split mode, also with random identifiers, and through `browntls-tokio`),
 /// HelloRetryRequest flag, config id and maximum name length for the
 /// default and stale keys, whether to serve the kept keys, the flight edit
 /// flag, offset (16 bits) and XOR byte.
 pub(super) fn handshake(input: &mut Input, state: &mut State) {
-    let scenario = input.choose(6);
+    let scenario = input.choose(7);
     let hrr = input.bool();
     let config_id = input.byte();
     let maximum_name_length = input.byte();
@@ -315,6 +323,7 @@ pub(super) fn handshake(input: &mut Input, state: &mut State) {
             scenario == 5,
             edit,
         ),
+        6 => split_tokio(input, &current, sound, hrr),
         _ => {
             // GREASE, against a server with or without ECH.
             let (config, valid) = match &state.grease {

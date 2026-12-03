@@ -102,6 +102,20 @@ Use a TLS 1.3 configuration for the ECH client. The server's resolver
 must also cover the public name so clients can authenticate an ECH
 rejection.
 
+In split mode (RFC 9849 §3.1) the server that holds the ECH keys forwards
+the connections it decrypts to a back-end server and completes the others
+itself. `ech_split::ClientFacingAcceptor::accept` reads a client's first
+ClientHello and resolves to `Decided::Forward` or `Decided::Local`.
+`Forward::server_name` names the back-end server to connect to, and
+`Forward::relay` relays the connection to it: the client-facing server
+inspects the handshake as far as a HelloRetryRequest requires, then copies
+the bytes both ways until both directions end. `Local::into_stream` and
+`Local::into_unbuffered_stream` complete the handshake with a buffered or
+unbuffered `TlsAcceptor` whose configuration holds the same ECH keys, so
+that a rejected client receives the retry configurations. The back-end
+server sets `ServerConfig::ech_backend`. Choosing the back-end server and
+opening its transport are the application's.
+
 ## DTLS over UDP
 
 The optional `dtls` feature provides `dtls::UdpClient` over a Tokio

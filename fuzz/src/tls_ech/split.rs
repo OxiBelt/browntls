@@ -317,6 +317,24 @@ impl SplitRun {
     }
 }
 
+/// An offer under the fixture's stale configuration, which no server key
+/// decrypts.
+pub(super) fn stale_mode() -> EchMode {
+    let fixture = fixture();
+    let stale = Fields {
+        version: ECH_VERSION,
+        config_id: 1,
+        kem: KEMS[0].0,
+        public_key: fixture.stale.0.clone(),
+        suites: vec![(1, 1)],
+        maximum_name_length: 0,
+        public_name: PUBLIC.as_bytes().to_vec(),
+        extensions: Vec::new(),
+    };
+    let list = config_list([&stale.encode()[..]]);
+    EchMode::Enable(EchConfig::new(&list, ALL_SUPPORTED_SUITES).expect("stale config"))
+}
+
 /// Split mode (scenarios 4 and 5): variant (accepted, stale, GREASE) and
 /// piece size. Scenario 5 sends a random configuration identifier to a
 /// client-facing server with trial decryption and the public name check.
@@ -359,21 +377,7 @@ pub(super) fn split(
             assert_eq!(config.random_config_id(), random_ids);
             EchMode::Enable(config)
         }
-        1 => {
-            let fixture = fixture();
-            let stale = Fields {
-                version: ECH_VERSION,
-                config_id: 1,
-                kem: KEMS[0].0,
-                public_key: fixture.stale.0.clone(),
-                suites: vec![(1, 1)],
-                maximum_name_length: 0,
-                public_name: PUBLIC.as_bytes().to_vec(),
-                extensions: Vec::new(),
-            };
-            let list = config_list([&stale.encode()[..]]);
-            EchMode::Enable(EchConfig::new(&list, ALL_SUPPORTED_SUITES).expect("stale config"))
-        }
+        1 => stale_mode(),
         _ => match &state.grease {
             Some((g, true)) => EchMode::Grease(g.clone()),
             _ => {

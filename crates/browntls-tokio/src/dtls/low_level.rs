@@ -112,6 +112,14 @@
 //! the operation that tried to send it, which for a cancelled send is the
 //! next one, fails with that error, and the connection stays usable.
 //!
+//! When nothing smaller is left (the output is at 256 bytes already, or a
+//! peer connection ID needs more), the refused datagram is lost with any
+//! ACK or alert it carried, and the operation fails with `EMSGSIZE`; this
+//! holds for clients and servers alike, and the connection stays. Later
+//! operations that write the connection's output, its retransmissions
+//! included, meet the same refusal: a flight or KeyUpdate that never gets
+//! through fails the connection at the retransmission limit.
+//!
 //! Each poll does a bounded amount of work and then yields. The clock of
 //! the connection is the Tokio time elapsed since one origin
 //! ([`DtlsDriver::clock_origin`]), which operation deadlines measure too.
@@ -289,6 +297,7 @@ impl<T, C> DtlsDriver<T, C> {
             transport: self.transport,
             connection: self.conn,
             clock_origin: self.origin,
+            unsent_is_protocol: self.out_protocol && !self.out.is_empty(),
             unsent: self.out,
             received,
             early_data: self.early.into(),
@@ -337,6 +346,9 @@ where
     /// error fails the operation that tried to send it (this one, or the
     /// next one after a cancellation), while the connection stays usable.
     /// Send less, or lower the connection's MTU through [`Self::get_mut`].
+    /// So after a cancelled send whose datagram is then refused, the next
+    /// send fails with that earlier datagram's error, before it seals its
+    /// own data: nothing of `data` is sent, and it can be sent again.
     pub async fn send(&mut self, data: &[u8]) -> io::Result<()> {
         self.check_open()?;
         let mut wait = self.wait();
@@ -448,6 +460,10 @@ where
     /// afterwards; receiving goes on after a completed handshake, while
     /// the handshake and receiving fail with `ConnectionAborted` if it had
     /// not completed.
+    ///
+    /// A pending datagram of a cancelled send that the transport refuses
+    /// as too big fails the close with that error (see [`Self::send`]);
+    /// `close_notify` stays queued, and calling again sends it.
     pub async fn close(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
         self.closing = true;
@@ -499,7 +515,11 @@ impl<T: DatagramTransport> DtlsDriver<T, ClientConnection> {
     /// again when the server rejects it: check
     /// [`Self::is_early_data_accepted`] once the handshake completes, and
     /// send what still matters with [`DtlsDriver::send`]. Cancellation
-    /// after sealing leaves the datagram pending, as for a send.
+    /// after sealing leaves the datagram pending, as for a send, and a
+    /// transport that refuses it as too big (`EMSGSIZE`) has it dropped,
+    /// as for a send: the operation that tried to send it fails with that
+    /// error, the connection stays, and the data still counts in
+    /// [`Self::early_data_sent`].
     pub async fn send_early_data(&mut self, data: &[u8]) -> io::Result<()> {
         self.check_open()?;
         let mut wait = self.wait();
@@ -605,6 +625,12 @@ pub struct DriverParts<T, C> {
     /// A sealed datagram the transport has not accepted yet, or nothing:
     /// send it before anything the connection writes.
     pub unsent: Vec<u8>,
+    /// Whether `unsent` is the connection's own output (from
+    /// `write_datagram`: handshake messages, ACKs, alerts), rather than
+    /// application or 0-RTT data; `false` when it is empty. Refused as too
+    /// big, such output is handed to `datagram_too_big`, which writes it
+    /// again in smaller datagrams, while application data is dropped.
+    pub unsent_is_protocol: bool,
     /// The plaintext of application records received and not returned
     /// yet, one entry per record, in order.
     pub received: Vec<Vec<u8>>,
@@ -622,6 +648,7 @@ impl<T: fmt::Debug, C: fmt::Debug> fmt::Debug for DriverParts<T, C> {
             .field("connection", &self.connection)
             .field("clock_origin", &self.clock_origin)
             .field("unsent", &self.unsent.len())
+            .field("unsent_is_protocol", &self.unsent_is_protocol)
             .field("received", &self.received.len())
             .field("early_data", &self.early_data.len())
             .finish()

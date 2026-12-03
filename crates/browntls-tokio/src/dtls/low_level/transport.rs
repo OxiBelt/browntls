@@ -73,7 +73,12 @@ pub trait DatagramTransport {
     /// write that output again in smaller datagrams (RFC 9147 §4.4). A
     /// refused datagram of application data, which cannot shrink, fails
     /// the operation that sent it with this error instead; the
-    /// association stays. Any other error for an oversized datagram
+    /// association stays. So does output that has nothing smaller left
+    /// (256 bytes, or what a peer connection ID needs): the operation
+    /// fails with this error, the datagram is lost with any ACK or alert
+    /// it carried, and later operations meet the same refusal, until the
+    /// retransmission limit fails the connection for a flight or KeyUpdate
+    /// that never gets through. Any other error for an oversized datagram
     /// makes every operation fail on it.
     fn poll_send(&mut self, cx: &mut Context<'_>, datagram: &[u8]) -> Poll<io::Result<usize>>;
 }

@@ -437,6 +437,11 @@ fn accept(
         other => panic!("a second ClientHello gave {other:?}"),
     };
     for mut datagram in second {
+        // A later fragment of the second ClientHello, which carries no
+        // random, continues the partial message; nothing else does.
+        let later_fragment = dtls::Acceptor::is_client_hello(&datagram)
+            && dtls::Acceptor::client_hello_random(&datagram).is_none();
+        assert_eq!(server.continues_client_hello(&datagram), later_fragment);
         let result = server.read_datagram(&mut datagram, now);
         if result.is_err() {
             assert!(stolen, "{result:?}");

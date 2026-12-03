@@ -256,17 +256,18 @@ ClientHello keeps no state unless the server accepts its Encrypted Client
 Hello offer, whose connection counts as an unverified ECH retry (evicted like
 the others, oldest first) and never displaces a restart whose cookie came
 back. Up to four such unverified connections are kept per address, one per
-ClientHello `random`; at that bound one that read nothing since its first
-ClientHello goes first, then the one that read least recently. One forged
-offer thus does not displace the client's own, but four, or a flood of ECH
-retries, can. A retransmitted first ClientHello makes such a connection send
-its HelloRetryRequest again (reflection, without amplification), and a later
-ClientHello fragment, which has no `random`, goes only to the connection whose
-reassembly it continues. The first whose second ClientHello returns its cookie
-drops the others. A ClientHello with another random, once its cookie comes
-back, takes the place of an unfinished restart, so a handshake someone else
-started does not lock the client out. For the same reason, someone who can
-send from the address could replay a recent second ClientHello of another
+ClientHello `random`; at that bound the oldest goes. One forged offer thus
+does not displace the client's own, but four created after its first
+ClientHello, or a flood of ECH retries, can. A retransmitted first ClientHello
+makes such a connection send its HelloRetryRequest again (reflection, without
+amplification), and a later ClientHello fragment, which has no `random`, goes
+to every connection whose reassembly it continues, and is dropped otherwise
+(also when it arrives before its own first fragment, which the client's
+retransmission recovers). The first whose second ClientHello returns its
+cookie drops the others. A ClientHello with another random, once its cookie
+comes back, takes the place of an unfinished restart, so a handshake someone
+else started does not lock the client out. For the same reason, someone who
+can send from the address could replay a recent second ClientHello of another
 handshake there and displace a pending restart, which may then have to start
 over; the association stays. Only the address a peer was admitted from, while
 the peer is still on it, can restart.

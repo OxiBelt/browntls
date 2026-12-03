@@ -26,9 +26,6 @@ pub(super) struct Replacement {
     ech_retry: bool,
     // The `random` of its ClientHellos: another one is another client's.
     random: [u8; 32],
-    // When it last read a datagram: at the bound per address, the
-    // handshake that read last longest ago goes first.
-    fed: Duration,
     // Failed: it only sends its alert, then goes.
     closing: bool,
     // As for a peer: an expired timer serviced while output waits.
@@ -40,11 +37,11 @@ pub(super) struct Replacement {
 
 impl Replacement {
     /// Which of an address's handshakes goes first at its bound (the
-    /// smallest): one that only sends its alert, then one that read
-    /// nothing since its first ClientHello, then the one that read last
-    /// longest ago.
-    fn staleness(&self) -> (bool, bool, Duration) {
-        (!self.closing, self.fed > self.started, self.fed)
+    /// smallest): one that only sends its alert, then the oldest. Not the
+    /// one that read least recently: an attacker refreshes its own for
+    /// free with replayed ClientHellos.
+    fn eviction_order(&self) -> (bool, Duration) {
+        (!self.closing, self.started)
     }
 
     pub(super) fn next_due(&self) -> Duration {
@@ -66,9 +63,9 @@ impl Replacement {
 }
 
 /// How many unverified ECH retries of restarted clients an association
-/// keeps at most, each under its own random: one forged ClientHello does
-/// not displace another client's, though four or a flood of ECH retries
-/// can.
+/// keeps at most, each under its own random, the oldest evicted first:
+/// one forged ClientHello does not displace another client's, though four
+/// sent after it, or a flood of ECH retries, can.
 const MAX_UNVERIFIED: usize = 4;
 
 /// Why the replaced association ended.
@@ -113,16 +110,28 @@ impl UdpServer {
         }
         let random = Acceptor::client_hello_random(&self.buf[..len]);
         // A pending handshake's own ClientHello (retransmitted, or
-        // answering its HelloRetryRequest), or a later fragment of one.
-        // A later fragment has no random: it goes only to a handshake that
-        // holds the start of that ClientHello, which came with the random.
-        let mut live = entry.replacements.iter().filter(|r| !r.closing);
-        let pending = match random {
-            Some(random) => live.find(|r| r.random == random),
-            None => live.find(|r| r.conn.continues_client_hello(&self.buf[..len])),
-        };
-        if let Some(pending) = pending.map(|r| r.random) {
-            self.replacement_input(source, pending, len, now);
+        // answering its HelloRetryRequest), or a later fragment of one,
+        // which has no random: it goes to every handshake that holds the
+        // start of a ClientHello it continues, as an attacker's handshake
+        // may hold one too.
+        let pending: Vec<[u8; 32]> = entry
+            .replacements
+            .iter()
+            .filter(|r| !r.closing)
+            .filter(|r| match random {
+                Some(random) => r.random == random,
+                None => r.conn.continues_client_hello(&self.buf[..len]),
+            })
+            .map(|r| r.random)
+            .collect();
+        if !pending.is_empty() {
+            let datagram = (pending.len() > 1).then(|| self.buf[..len].to_vec());
+            for (n, random) in pending.into_iter().enumerate() {
+                if let Some(datagram) = datagram.as_ref().filter(|_| n > 0) {
+                    self.buf[..len].copy_from_slice(datagram);
+                }
+                self.replacement_input(source, random, len, now);
+            }
             return true;
         }
         if entry.retiring {
@@ -178,7 +187,6 @@ impl UdpServer {
                 expires: now.saturating_add(timeout),
                 ech_retry,
                 random,
-                fed: now,
                 closing: false,
                 serviced_timeout: None,
                 out: if ech_retry { out } else { Vec::new() },
@@ -198,7 +206,7 @@ impl UdpServer {
                 .replacements
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, r)| r.staleness())
+                .min_by_key(|(_, r)| r.eviction_order())
                 .map(|(index, _)| index)
         {
             entry.replacements.remove(stale);
@@ -231,7 +239,6 @@ impl UdpServer {
         }) else {
             return;
         };
-        replacement.fed = now;
         match replacement.conn.read_datagram(&mut self.buf[..len], now) {
             Ok(received) => {
                 let app = received.app_data().to_vec();

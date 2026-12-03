@@ -468,6 +468,84 @@ async fn a_restarts_later_hello_fragments_reach_only_its_own_handshake() {
 }
 
 #[tokio::test]
+async fn an_attackers_matching_partial_hello_does_not_take_a_restarts_fragments() {
+    bounded(async {
+        let pki = Pki::new();
+        let keys = ech_keys(40);
+        let mut server = server(server_config(&pki, &keys)).await;
+        let config = client_config(&pki, enabled(&keys));
+        let (mut first, socket) = peer(config.clone(), &server).await;
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        let peer = finish(&mut server, &mut first, &socket).await;
+        drain(&socket).await;
+        let new = || ClientConnection::new(config.clone(), localhost()).unwrap();
+
+        // An attacker's unverified restart, then the client's own.
+        let mut forged_hello = Vec::new();
+        assert!(
+            new()
+                .write_datagram(&mut forged_hello, Duration::ZERO)
+                .unwrap()
+        );
+        let forged_random =
+            browntls_core::dtls::Acceptor::client_hello_random(&forged_hello).unwrap();
+        socket.send(&forged_hello).await.unwrap();
+        pump(&mut server).await;
+        drain(&socket).await;
+        let mut restarted = new();
+        exchange(&mut server, &mut restarted, &socket)
+            .await
+            .unwrap();
+        let mut hellos = Vec::new();
+        let mut out = Vec::new();
+        while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {
+            hellos.push(std::mem::take(&mut out));
+        }
+        let [head, tail] = &hellos[..] else {
+            panic!("{} datagrams", hellos.len());
+        };
+
+        // The attacker starts a second ClientHello in its own handshake,
+        // of the length the client's has (which is predictable), before
+        // the client's first fragment arrives.
+        let length = u32::from_be_bytes([0, head[14], head[15], head[16]]) as usize;
+        let mut start = vec![0xfe, 0xfd];
+        start.extend_from_slice(&forged_random);
+        start.extend_from_slice(&[0; 8]);
+        socket
+            .send(&hello_fragment(1, 1, length, 0, &start))
+            .await
+            .unwrap();
+        pump(&mut server).await;
+        socket.send(head).await.unwrap();
+        pump(&mut server).await;
+        // The client's later fragment continues both: it reaches its own.
+        socket.send(tail).await.unwrap();
+        pump(&mut server).await;
+        assert_eq!(counts(&server), (0, 0));
+
+        alongside(&mut server, async {
+            while restarted.is_handshaking() {
+                client_reads(&mut restarted, &socket).await.unwrap();
+            }
+        })
+        .await;
+        send_all(&mut restarted, &socket).await;
+        server.set_read_timeout(Some(DEADLINE));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Failed(addr, _) if addr == peer
+        ));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Connected(addr) if addr == peer
+        ));
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
     bounded(async {
         let pki = Pki::new();

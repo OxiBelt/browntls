@@ -168,9 +168,8 @@ pub(crate) struct Dtls {
     /// Whether a record from the peer authenticated: from then on,
     /// unprotected alerts and acknowledgements are ignored.
     pub(super) peer_authenticated: bool,
-    /// Ignore unprotected alerts altogether: the handshake of a client
-    /// restarted beside a live association, which anyone can end otherwise
-    /// with one forged alert from that address.
+    /// Ignore unprotected alerts: a restarted client's handshake beside a
+    /// live association, which one forged alert could otherwise end.
     pub(super) ignore_unprotected_alerts: bool,
     /// The highest record sequence number of an unprotected ClientHello
     /// received: a server's unprotected records continue from it, so that

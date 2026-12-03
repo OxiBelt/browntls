@@ -3951,45 +3951,50 @@ clock origin.
   `random` (`Acceptor::client_hello_random`), later fragments of the
   ClientHello it is reassembling (the same `message_seq` and length:
   `ServerConnection::continues_client_hello`), and datagrams with a CID
-  that no association owns go to the handshake. Any other fragment without
-  a random is dropped, so that a forged one, under a length of its
-  choosing, cannot start the message the real fragments must match. The
-  handshake ignores unprotected alerts, which anyone who knows the address
-  could forge to end it; it ends on a protected alert, an error or the
-  handshake timeout. The cost is that a real client's unprotected failure
-  alert (DTLS 1.3 before handshake keys, DTLS 1.2 before ChangeCipherSpec)
-  leaves the handshake in place until the handshake timeout, or the ECH
-  retry timeout while unverified, one verified handshake per association
-  at most. The setting stays with a handshake that carries on after its
-  association ends, which is harmless. There is at most one verified
-  handshake per association, beyond the handshake limit, under the
-  handshake timeout. A ClientHello with another random goes through the
-  cookie exchange again, and once its cookie comes back takes the place of
-  the unfinished handshake, so a handshake someone else started cannot
-  hold it; that includes a second ClientHello replayed by someone who can
-  send but not receive at the address, which can thus restart a pending
-  handshake (not the association) but not finish it. Unverified ECH
-  connections never take the place of a verified one: up to four are kept
-  per association, one per `random`, all counted as ECH retries and
-  evicted like other ECH retries, oldest first. At the bound per
-  association, a fifth takes the place of one that read nothing since its
-  first ClientHello, or else of the one that read least recently: one
-  forged offer does not displace the client's own, but four of them, or a
-  flood of ECH retries, can. A retransmitted first ClientHello makes such
-  a handshake send its HelloRetryRequest again: reflection, without
-  amplification. The one whose second ClientHello verifies the address
-  drops the others. When its Finished arrives the old association is
-  abandoned: `Failed` (unless its `Closed` is queued), then `Connected`
-  and the data that came with the Finished, under the same handle; the old
-  CIDs leave the lookup and the new ones join it. Applications should
-  check the new connection's identity again: without client
-  authentication, whoever completes a handshake from that address takes it
-  over. If the association ends first, the handshake carries on as an
-  ordinary one, admitted under the limits. Restarts come only from the
-  admission address: an association that migrated keeps that address
-  reserved, as before. The Tokio event server and listener do the same; a
-  `UdpSession` of the replaced association ends with the error and the
-  listener accepts a new one.
+  that no association owns go to the handshake. A fragment without a
+  random goes to every handshake whose reassembly it continues, since an
+  attacker's own unverified handshake can hold a matching start too; any
+  other is dropped, also one that arrives before its own first fragment
+  (the client's retransmission recovers). A forged fragment thus cannot
+  start a message under a length of its choosing in the client's
+  handshake, but one that matches the real partial message can still spoil
+  that attempt if it arrives first (the first bytes received win), as for
+  any fragmented handshake. The handshake ignores unprotected alerts,
+  which anyone who knows the address could forge to end it; it ends on a
+  protected alert, an error or the handshake timeout. The cost is that a
+  real client's unprotected failure alert (DTLS 1.3 before handshake keys,
+  DTLS 1.2 before ChangeCipherSpec) leaves the handshake in place until
+  the handshake timeout, or the ECH retry timeout while unverified, one
+  verified handshake per association at most. The setting stays with a
+  handshake that carries on after its association ends, which is harmless.
+  There is at most one verified handshake per association, beyond the
+  handshake limit, under the handshake timeout. A ClientHello with another
+  random goes through the cookie exchange again, and once its cookie comes
+  back takes the place of the unfinished handshake, so a handshake someone
+  else started cannot hold it; that includes a second ClientHello replayed
+  by someone who can send but not receive at the address, which can thus
+  restart a pending handshake (not the association) but not finish it.
+  Unverified ECH connections never take the place of a verified one: up to
+  four are kept per association, one per `random`, all counted as ECH
+  retries and evicted like other ECH retries, oldest first. At the bound
+  per association, a fifth takes the place of the oldest (not of the one
+  that read least recently, which an attacker could keep fresh with free
+  replays): one forged offer does not displace the client's own, but four
+  created after its first ClientHello, or a flood of ECH retries, can. A
+  retransmitted first ClientHello makes such a handshake send its
+  HelloRetryRequest again: reflection, without amplification. The one
+  whose second ClientHello verifies the address drops the others. When its
+  Finished arrives the old association is abandoned: `Failed` (unless its
+  `Closed` is queued), then `Connected` and the data that came with the
+  Finished, under the same handle; the old CIDs leave the lookup and the
+  new ones join it. Applications should check the new connection's
+  identity again: without client authentication, whoever completes a
+  handshake from that address takes it over. If the association ends
+  first, the handshake carries on as an ordinary one, admitted under the
+  limits. Restarts come only from the admission address: an association
+  that migrated keeps that address reserved, as before. The Tokio event
+  server and listener do the same; a `UdpSession` of the replaced
+  association ends with the error and the listener accepts a new one.
 - Events: queued events precede
   further socket or timer work. If Finished, data and close_notify arrive
   together, the connection remains available through `Connected` and

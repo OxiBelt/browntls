@@ -25,19 +25,9 @@ pub(super) struct Replacement {
     pub(super) ech_retry: bool,
     /// The `random` of its ClientHellos: another one is another client's.
     random: [u8; 32],
-    /// When it last read a datagram: at the bound per address, the
-    /// handshake that read last longest ago goes first.
-    fed: Duration,
 }
 
 impl Replacement {
-    /// Which of an address's unverified handshakes goes first at its
-    /// bound (the smallest): one that read nothing since its first
-    /// ClientHello, then the one that read last longest ago.
-    fn staleness(&self) -> (bool, Duration) {
-        (self.fed > self.started, self.fed)
-    }
-
     pub(super) fn next_due(&self) -> Duration {
         self.conn
             .next_timeout()
@@ -46,9 +36,9 @@ impl Replacement {
 }
 
 /// How many unverified ECH retries of restarted clients an association
-/// keeps at most, each under its own random: one forged ClientHello does
-/// not displace another client's, though four or a flood of ECH retries
-/// can.
+/// keeps at most, each under its own random, the oldest evicted first:
+/// one forged ClientHello does not displace another client's, though four
+/// sent after it, or a flood of ECH retries, can.
 const MAX_UNVERIFIED: usize = 4;
 
 /// Why the replaced association ended.
@@ -98,17 +88,26 @@ impl UdpServer {
         let random = Acceptor::client_hello_random(&self.buf[..len]);
         // A pending handshake's own ClientHello (retransmitted, or
         // answering its HelloRetryRequest), or a later fragment of one,
-        // which has no random: it goes only to a handshake that holds the
-        // start of that ClientHello, which came with the random.
-        let pending = match random {
-            Some(random) => entry.replacements.iter().find(|r| r.random == random),
-            None => entry
-                .replacements
-                .iter()
-                .find(|r| r.conn.continues_client_hello(&self.buf[..len])),
-        };
-        if let Some(pending) = pending.map(|r| r.random) {
-            self.replacement_input(source, pending, len, now);
+        // which has no random: it goes to every handshake that holds the
+        // start of a ClientHello it continues, as an attacker's handshake
+        // may hold one too.
+        let pending: Vec<[u8; 32]> = entry
+            .replacements
+            .iter()
+            .filter(|r| match random {
+                Some(random) => r.random == random,
+                None => r.conn.continues_client_hello(&self.buf[..len]),
+            })
+            .map(|r| r.random)
+            .collect();
+        if !pending.is_empty() {
+            let datagram = (pending.len() > 1).then(|| self.buf[..len].to_vec());
+            for (n, random) in pending.into_iter().enumerate() {
+                if let Some(datagram) = datagram.as_ref().filter(|_| n > 0) {
+                    self.buf[..len].copy_from_slice(datagram);
+                }
+                self.replacement_input(source, random, len, now);
+            }
             return true;
         }
         // A later fragment that continues no handshake's ClientHello is
@@ -175,7 +174,6 @@ impl UdpServer {
             expires: now.saturating_add(timeout),
             ech_retry,
             random,
-            fed: now,
         });
         self.after_replacement_input(source, random, Vec::new());
         true
@@ -186,15 +184,15 @@ impl UdpServer {
     /// retries. Returns false, having dropped nothing but the replacements
     /// of `peer` over its bound, when there is none.
     fn make_room_for_unverified(&mut self, peer: SocketAddr) -> bool {
-        let stale = self.peers.get(&peer).and_then(|entry| {
+        let oldest = self.peers.get(&peer).and_then(|entry| {
             (entry.replacements.len() >= MAX_UNVERIFIED)
-                .then(|| entry.replacements.iter().min_by_key(|r| r.staleness()))
+                .then(|| entry.replacements.iter().min_by_key(|r| r.started))
                 .flatten()
                 .map(|r| r.random)
         });
-        if let Some(stale) = stale {
-            debug!("DTLS: too many restarts from one address, dropping the stalest");
-            self.take_replacement(peer, stale);
+        if let Some(oldest) = oldest {
+            debug!("DTLS: too many restarts from one address, dropping the oldest");
+            self.take_replacement(peer, oldest);
         }
         while self.ech_retries >= self.max_ech_retries {
             if !self.drop_oldest_handshake(true) {
@@ -239,7 +237,6 @@ impl UdpServer {
         else {
             return;
         };
-        replacement.fed = now;
         match replacement.conn.read_datagram(&mut self.buf[..len], now) {
             Ok(received) => {
                 let app = received.app_data().to_vec();

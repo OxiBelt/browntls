@@ -815,14 +815,14 @@ impl ServerConnection {
     }
 
     /// Whether `datagram` starts with a later fragment of a ClientHello
-    /// whose first fragment this connection holds while it waits for the
-    /// rest: an unprotected ClientHello fragment, not at offset 0, with the
-    /// `message_seq` and length of the one being reassembled. Such a
-    /// fragment carries no `random`
-    /// ([`crate::dtls::Acceptor::client_hello_random`]), so a server that
-    /// keeps several handshakes for one address routes it by this instead.
-    /// Nothing is authenticated: a forged fragment that matches still
-    /// passes.
+    /// of which this connection holds a partial message: an unprotected
+    /// ClientHello fragment, not at offset 0, with the `message_seq` and
+    /// length of the one being reassembled. Such a fragment carries no
+    /// `random` ([`crate::dtls::Acceptor::client_hello_random`]), so a
+    /// server that keeps several handshakes for one address routes it by
+    /// this instead. Nothing is authenticated: a forged fragment that
+    /// matches still passes, and another connection may hold a matching
+    /// partial message too.
     pub fn continues_client_hello(&self, datagram: &[u8]) -> bool {
         super::acceptor::first_client_hello(datagram).is_some_and(|(header, ..)| {
             header.fragment_offset != 0

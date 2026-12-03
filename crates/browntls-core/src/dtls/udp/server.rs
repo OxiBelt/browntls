@@ -190,37 +190,42 @@ pub enum ServerEvent {
 /// connection's identity again, since without client authentication
 /// whoever completes a handshake from that address takes it over.
 ///
-/// There is at most one such handshake per connected client whose address was
-/// verified, with the handshake timeout, beyond the handshake limit: each
-/// connected client can add one. It ignores unprotected alerts, which anyone
-/// who knows the address could forge to end it; a real client's unprotected
-/// failure alert then leaves it in place until its timeout. A ClientHello with
-/// another `random` than that handshake's ([`Acceptor::client_hello_random`])
-/// goes through the cookie exchange again, and once its cookie comes back takes
-/// that handshake's place, so a handshake that the client abandoned, or that
-/// someone else started, does not hold the place. So can a second ClientHello
-/// of another handshake, replayed from the address by someone who cannot
-/// receive there: the pending handshake may then have to start over, while the
-/// association stays. An accepted Encrypted Client Hello offer is the exception
-/// to the cookie exchange, as for new clients: its connection is kept
-/// unverified, counted with [`Self::ech_retries`] under
-/// [`Self::set_max_ech_retries`] and the ECH retry timeout, evicted like other
-/// ECH retries, and never takes the place of a handshake whose address its
-/// cookie verified. Up to four are kept per connected client, one per `random`;
-/// at that bound, one that read nothing since its first ClientHello goes first,
-/// then the one that read least recently. One forged offer thus does not
-/// displace the client's own, but four of them, or a flood of ECH retries, can.
-/// A retransmitted first ClientHello makes such a connection send its
-/// HelloRetryRequest again: reflection, without amplification. A later fragment
-/// of a ClientHello, which has no `random`, goes only to the connection whose
-/// reassembly it continues (`ServerConnection::continues_client_hello`), and is
-/// dropped otherwise. The one whose second ClientHello verifies the address
-/// drops the others. If the old association ends first, the new handshake
-/// continues as an ordinary one, under the limits. Restarts are taken only from
-/// the address a client was admitted from and is still on: a client that
-/// migrated to another address keeps its admission address reserved, and a
-/// ClientHello from there is ignored, as is one from a client whose handshake
-/// is still under way.
+/// There is at most one such handshake per connected client whose address
+/// was verified, with the handshake timeout, beyond the handshake limit:
+/// each connected client can add one. It ignores unprotected alerts, which
+/// anyone who knows the address could forge to end it; a real client's
+/// unprotected failure alert then leaves it in place until its timeout. A
+/// ClientHello with another `random` than that handshake's
+/// ([`Acceptor::client_hello_random`]) goes through the cookie exchange
+/// again, and once its cookie comes back takes that handshake's place, so a
+/// handshake that the client abandoned, or that someone else started, does
+/// not hold the place. So can a second ClientHello of another handshake,
+/// replayed from the address by someone who cannot receive there: the
+/// pending handshake may then have to start over, while the association
+/// stays. An accepted Encrypted Client Hello offer is the exception to the
+/// cookie exchange, as for new clients: its connection is kept unverified,
+/// counted with [`Self::ech_retries`] under [`Self::set_max_ech_retries`]
+/// and the ECH retry timeout, evicted like other ECH retries, and never
+/// takes the place of a handshake whose address its cookie verified. Up to
+/// four are kept per connected client, one per `random`; at that bound, the
+/// oldest goes. One forged offer thus does not displace the client's own,
+/// but four created after its first ClientHello, or a flood of ECH retries,
+/// can. A retransmitted first ClientHello makes such a connection send its
+/// HelloRetryRequest again: reflection, without amplification. A later
+/// fragment of a ClientHello, which has no `random`, goes to every
+/// connection whose reassembly it continues
+/// (`ServerConnection::continues_client_hello`), as an attacker's may hold
+/// a matching start too, and is dropped otherwise, also when it arrives
+/// before its own first fragment (the client's retransmission recovers). A
+/// forged fragment that matches the real partial message can still spoil
+/// that attempt if it arrives first, as for any fragmented handshake. The
+/// one whose second ClientHello verifies the address drops the others. If
+/// the old association ends first, the new handshake continues as an
+/// ordinary one, under the limits. Restarts are taken only from the address
+/// a client was admitted from and is still on: a client that migrated to
+/// another address keeps its admission address reserved, and a ClientHello
+/// from there is ignored, as is one from a client whose handshake is still
+/// under way.
 ///
 /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 pub struct UdpServer {

@@ -3122,8 +3122,15 @@ be built with a struct literal; `CertifiedKey::new` remains.
 DTLS 1.2 and later; the DTLS 1.3 exporter differs from TLS 1.3's only in
 its HKDF label prefix, and DTLS 1.2 handshakes always negotiate the
 extended master secret that the TLS 1.2 exporter requires). The blocking
-`dtls::UdpClient` and `dtls::UdpServer` reach them through
-`connection_mut`. QUIC connections do not have them. The
+`dtls::UdpClient` and `dtls::UdpServer` and the Tokio event server reach
+them through `connection_mut`; the Tokio `dtls::UdpClient` has the three
+methods itself (making or validating an authenticator completes the
+handshake first), and a Tokio `UdpSession` has them as calls through the
+driver's command queue, each charged as one datagram (larger input,
+request extensions included, is `InvalidInput`; a client authenticator
+with a chain that large has to be validated through the event server),
+with the result on a channel of its own. QUIC connections do not have
+them. The
 `browntls-tokio` streams, buffered and unbuffered, reach
 them through `get_mut`, and their split halves through `with_stream`; the
 methods do no I/O, so the streams add none of their own. One macro per
@@ -3181,7 +3188,8 @@ a random 32-byte context.
   `crates/browntls-core/tests/cases/`) run every sequence over DTLS 1.3
   and DTLS 1.2 on the simulated network and over loopback UDP, across
   KeyUpdates and lossy handshakes, and show that an authenticator binds to
-  its connection.
+  its connection; `crates/browntls-tokio/tests/dtls_exported_authenticators.rs`
+  runs them through the Tokio client, event server and session.
 
 ### Encrypted Client Hello (RFC 9849)
 

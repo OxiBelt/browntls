@@ -22,6 +22,8 @@ use tokio::time::{Instant, Sleep, sleep_until};
 
 use super::{IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram};
 
+mod exported;
+
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.
 ///
 /// Calls borrow the client exclusively. No task runs while it is idle:

@@ -114,6 +114,8 @@ fn pha_seeds_reach_client_authentication() {
         "event server auth refused",
         "session auth",
         "session auth refused",
+        "event server authenticators",
+        "session authenticators",
     ] {
         assert!(
             reached.contains(expected),

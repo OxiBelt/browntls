@@ -10,7 +10,8 @@
 //! accepted request is reported once as `Authenticated` (by the event
 //! server with the client's certificate), and the client counts one answer
 //! per request; a session's outcome wait consumes nothing when cancelled
-//! and fails once the session is closed.
+//! and fails once the session is closed. The same associations exchange
+//! exported authenticators first (see [`exported`]).
 
 use std::io;
 
@@ -19,22 +20,27 @@ use browntls_core::server::PostHandshakeAuthStatus;
 use browntls_tokio::dtls::{Recv, SessionLimits, UdpListener};
 
 use super::*;
+use crate::tls_dtls_tokio::exported;
 
 /// Requests per association.
 const MAX_ROUNDS: usize = 3;
 
-/// `flags` bit 0: RustCrypto; bit 4: the client does not offer.
+/// `flags` bit 0: RustCrypto; bit 4: the client does not offer; bit 3:
+/// the exported authenticators (see [`exported`]) are tampered with.
 /// `constructor` (modulo [`MAX_ROUNDS`]) adds requests to the first.
 pub(super) async fn exercise(constructor: usize, flags: u8) {
     let offer = flags & 0x10 == 0;
+    let rustcrypto = flags & 1 != 0;
+    let tamper = flags & 8 != 0;
     let rounds = 1 + constructor % MAX_ROUNDS;
     let (config, server_config) = setup::pha_configs(flags & 1 != 0, offer);
     // Keep idle checks about application records rather than tickets.
     let mut server_config = (*server_config).clone();
     server_config.send_tls13_tickets = 0;
     let server_config = Arc::new(server_config);
-    event_server(config.clone(), server_config.clone(), offer, rounds).await;
-    session_handles(config, server_config, offer, rounds).await;
+    let ea = (rustcrypto, tamper);
+    event_server(config.clone(), server_config.clone(), offer, rounds, ea).await;
+    session_handles(config, server_config, offer, rounds, ea).await;
 }
 
 async fn event_server(
@@ -42,6 +48,7 @@ async fn event_server(
     server_config: Arc<ServerConfig>,
     offer: bool,
     rounds: usize,
+    (rustcrypto, tamper): (bool, bool),
 ) {
     let mut server = UdpServer::new(server_config, socket().await).expect("event server");
     server.set_read_timeout(Some(LIMIT));
@@ -60,6 +67,8 @@ async fn event_server(
             .kind(),
         ErrorKind::NotConnected
     );
+    let conn = server.connection_mut(peer).unwrap();
+    exported::with_event_server(&mut client, conn, rustcrypto, tamper).await;
     let conn = server.connection(peer).unwrap();
     assert_eq!(conn.post_handshake_auth_offered(), offer);
     assert_eq!(conn.peer_certificates().is_none(), offer, "deferred");
@@ -129,6 +138,7 @@ async fn session_handles(
     server_config: Arc<ServerConfig>,
     offer: bool,
     rounds: usize,
+    (rustcrypto, tamper): (bool, bool),
 ) {
     let transport = socket().await;
     let server_addr = transport.local_addr().unwrap();
@@ -153,6 +163,7 @@ async fn session_handles(
         handshake.expect("PHA session handshake");
         let mut session = accepted.expect("session");
         drop(listener);
+        exported::with_session(&mut client, &session, rustcrypto, tamper).await;
         assert_eq!(session.client_auth_status(), None);
         if !offer {
             assert_eq!(

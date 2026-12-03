@@ -36,6 +36,7 @@ use crate::tls_dtls::setup::{self, Choice, Side};
 
 mod early;
 mod ech;
+mod exported;
 mod ops;
 mod pha;
 mod seeds;

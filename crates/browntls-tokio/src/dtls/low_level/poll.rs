@@ -1,0 +1,265 @@
+//! The poll loop of [`DtlsDriver`]: flushing, timers and reading.
+//!
+//! It follows `UdpClient::poll_run` and `UdpClient::poll_flush` without
+//! the path validation those run, over any [`DatagramTransport`].
+
+use std::future::poll_fn;
+use std::io;
+use std::ops::DerefMut;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use browntls_core::dtls::ConnectionCommon;
+use browntls_core::{Error, SideData};
+use tokio::io::ReadBuf;
+
+use super::super::wait::{Wait, transient};
+use super::super::{IO_BURST, io_error, poll_send_datagram};
+use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
+
+/// What an operation waits for before it returns.
+#[derive(Clone, Copy)]
+pub(super) enum Goal {
+    /// The handshake completed.
+    Handshake,
+    /// A record of application data, or the peer's `close_notify`.
+    Receive,
+    /// A datagram of early data, or the end of the handshake (server).
+    EarlyData,
+}
+
+impl<T, C> DtlsDriver<T, C> {
+    pub(super) fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    pub(super) fn wait(&self) -> Wait {
+        Wait {
+            deadline: self
+                .timeout
+                .map(|timeout| self.now().saturating_add(timeout)),
+            sleep: None,
+        }
+    }
+}
+
+impl<T, C, D> DtlsDriver<T, C>
+where
+    T: DatagramTransport,
+    C: DerefMut<Target = ConnectionCommon<D>>,
+    D: SideData,
+{
+    pub(super) async fn handshake_until(&mut self, wait: &mut Wait) -> io::Result<()> {
+        if self.closing && self.conn.is_handshaking() {
+            return Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "DTLS connection closed during the handshake",
+            ));
+        }
+        poll_fn(|cx| self.poll_run(cx, wait, Goal::Handshake)).await
+    }
+
+    pub(super) async fn flush_until(&mut self, wait: &mut Wait) -> io::Result<()> {
+        poll_fn(|cx| {
+            let mut budget = IO_BURST;
+            self.poll_flush(cx, wait, &mut budget)
+        })
+        .await?;
+        // A failure while writing is reported once its alert is sent, to
+        // this and every later operation that flushes.
+        match &self.failure {
+            Some(error) => Err(io_error(error.clone())),
+            None => Ok(()),
+        }
+    }
+
+    /// Sends the pending datagram, then everything the connection has to
+    /// send. A datagram leaves `out` only once the transport took it all.
+    pub(super) fn poll_flush(
+        &mut self,
+        cx: &mut Context<'_>,
+        wait: &mut Wait,
+        budget: &mut usize,
+    ) -> Poll<io::Result<()>> {
+        loop {
+            wait.check(self.now())?;
+            if *budget == 0 {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            *budget -= 1;
+            if self.out.is_empty() {
+                let now = self.now();
+                match self.conn.write_datagram(&mut self.out, now) {
+                    Ok(true) => {}
+                    Ok(false) => return Poll::Ready(Ok(())),
+                    Err(error) => {
+                        self.out.clear();
+                        if self.failure.is_some() {
+                            return Poll::Ready(Err(io_error(error)));
+                        }
+                        // The connection failed while writing (its output
+                        // limit, say) and queued its fatal alert: this
+                        // loop sends it, and operations report the error.
+                        self.failure = Some(error);
+                        continue;
+                    }
+                }
+            }
+            let transport = &mut self.transport;
+            match poll_send_datagram(&mut self.out, |data| transport.poll_send(cx, data)) {
+                Poll::Pending => {
+                    // Do not advance core timers while this exact datagram
+                    // still waits for the transport. The operation timer
+                    // must still wake a blocked transport at its deadline.
+                    wait.poll_wake(cx, self.origin, None);
+                    return Poll::Pending;
+                }
+                Poll::Ready(Err(err)) if err.kind() == io::ErrorKind::Interrupted => continue,
+                Poll::Ready(result) => result?,
+            }
+        }
+    }
+
+    /// Fails the driver for too many unread early data records. The core
+    /// has no fatal alert to queue for this: a `close_notify`, sent best
+    /// effort like an alert, ends the peer's handshake.
+    fn fail_early_overflow(&mut self) {
+        self.conn.send_close_notify();
+        self.failure = Some(Error::General(
+            "too many unread DTLS early data records".into(),
+        ));
+    }
+
+    pub(super) fn poll_run(
+        &mut self,
+        cx: &mut Context<'_>,
+        wait: &mut Wait,
+        goal: Goal,
+    ) -> Poll<io::Result<()>> {
+        let mut budget = IO_BURST;
+        loop {
+            if let Some(error) = self.failure.clone() {
+                // Best effort to send the alert without hiding the
+                // original failure behind blocked I/O or another error.
+                let _ = self.poll_flush(cx, wait, &mut budget);
+                return Poll::Ready(Err(io_error(error)));
+            }
+            ready!(self.poll_flush(cx, wait, &mut budget))?;
+            if self.failure.is_some() {
+                continue;
+            }
+            let now = self.now();
+            wait.check(now)?;
+            // Even a send-only caller must service elapsed retransmission
+            // and ACK timers before considering the operation complete.
+            if self.conn.next_timeout().is_some_and(|timer| timer <= now) {
+                if budget == 0 {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                budget -= 1;
+                if let Err(error) = self.conn.handle_timeout(now) {
+                    self.failure = Some(error);
+                }
+                continue;
+            }
+            if self.conn.return_routability_checks_negotiated() {
+                // The core never answers the peer's path challenges, and
+                // this driver runs no path validation: the peer's checks
+                // would fail and the association stall. The pending
+                // flight (the client's Finished, say) has been flushed.
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "DTLS return routability checks are not supported by the DTLS driver",
+                )));
+            }
+            let handshaking = self.conn.is_handshaking();
+            let done = match goal {
+                Goal::Handshake => !handshaking,
+                Goal::Receive => {
+                    !self.received.is_empty() || (!handshaking && self.conn.peer_has_closed())
+                }
+                Goal::EarlyData => !self.early.is_empty() || !handshaking,
+            };
+            if done {
+                return Poll::Ready(Ok(()));
+            }
+            if handshaking && self.conn.peer_has_closed() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::ConnectionAborted,
+                    "peer closed during the DTLS handshake",
+                )));
+            }
+            if self.conn.pending_revocation().is_some() {
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "live OCSP checks are not supported by the DTLS driver",
+                )));
+            }
+            if !self.received.is_empty() {
+                // The connection reports application data only once the
+                // handshake completed, so this is not reached. Reading on
+                // would overwrite that plaintext: refuse instead, and let
+                // `recv` take it.
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "DTLS application data arrived before the handshake completed",
+                )));
+            }
+            if budget == 0 {
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            budget -= 1;
+            // No plaintext range refers to `input` here (checked above):
+            // this read may overwrite it.
+            let base = self.input.as_ptr();
+            let mut input = ReadBuf::new(&mut self.input);
+            match self.transport.poll_recv(cx, &mut input) {
+                Poll::Pending => {
+                    wait.poll_wake(cx, self.origin, self.conn.next_timeout());
+                    return Poll::Pending;
+                }
+                Poll::Ready(Err(error)) if transient(&error) => continue,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => {
+                    // A transport may replace the `ReadBuf` it was lent;
+                    // only a datagram written into `input` is accepted.
+                    let filled = input.filled();
+                    let len = filled.len();
+                    let in_place = std::ptr::eq(filled.as_ptr(), base);
+                    let now = self.now();
+                    let Some(datagram) = self.input.get_mut(..len).filter(|_| in_place) else {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "datagram transport filled a buffer other than the one lent",
+                        )));
+                    };
+                    match self.conn.read_datagram(datagram, now) {
+                        Ok(received) => {
+                            self.received.extend(received.app_data().iter().cloned());
+                            // Early data is copied out at once: the next
+                            // read of the handshake overwrites `input`. The
+                            // cap counts the records queued here, whatever
+                            // their size; `max_early_data_size` bounds the
+                            // bytes. The connection counts a record past the
+                            // cap as accepted, so it fails the driver rather
+                            // than being dropped.
+                            for range in received.early_data() {
+                                if self.early.len() >= MAX_EARLY_DATAGRAMS {
+                                    self.fail_early_overflow();
+                                    break;
+                                }
+                                if let Some(data) = datagram.get(range.clone()) {
+                                    self.early.push_back(data.to_vec());
+                                }
+                            }
+                        }
+                        Err(error) => self.failure = Some(error),
+                    }
+                }
+            }
+        }
+    }
+}

@@ -103,7 +103,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
         self.dtls_mut().note_received_datagram(datagram.len());
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let mut at = 0;
         loop {
             let common = &mut self.core.common_state;
@@ -337,8 +337,13 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
-        if result.is_ok() && !self.dtls().key_update_pending() && self.core.state.is_ok() {
-            self.request_peer_key_update()?;
+        if result.is_ok()
+            && !self.dtls().key_update_pending()
+            && self.core.state.is_ok()
+            && let Err(err) = self.request_peer_key_update()
+        {
+            out.truncate(start);
+            return Err(err);
         }
         if result.is_ok()
             && !self.dtls().key_update_pending()
@@ -442,6 +447,28 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.check_output_limit()
     }
 
+    /// How many spare peer IDs (from the peer's NewConnectionId messages,
+    /// RFC 9147 §9) wait behind [`Self::outbound_connection_id`].
+    pub fn spare_outbound_connection_ids(&self) -> usize {
+        self.dtls().cid.spare_count()
+    }
+
+    /// Stops using the peer's current ID and sends with its next spare
+    /// one, in the order the peer provided them (RFC 9147 §9), for
+    /// example on a new local address or port, where reusing an ID would
+    /// link the two paths (RFC 9147 §11, RFC 9853 §9). Returns `false`,
+    /// changing nothing, when there is no spare: ask for some with
+    /// [`Self::request_connection_ids`]. DTLS 1.3 only, after the
+    /// handshake; fails, keeping the current ID, when the spare does not
+    /// leave room at the MTU for a handshake fragment and an ACK.
+    ///
+    /// The peer keeps accepting every ID it issued, so records in flight
+    /// under the retired one still arrive.
+    pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
+        self.check_cid_rotation_ready()?;
+        self.dtls_mut().rotate_peer_cid()
+    }
+
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
         self.check_cid_ready()?;
         if self.dtls().is_v12() {
@@ -535,7 +562,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ) -> Result<(), Error> {
         self.core.resolve_peer_revocation(id, response)?;
         let state = self.core.take_state()?;
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let state = self.deliver_handshake(state)?;
         self.core.state = Ok(state);
         self.after_input(now)

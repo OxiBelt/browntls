@@ -11,6 +11,11 @@
 //! These suites form the non-preferred tier of the TLS 1.2 list (see the
 //! crate documentation): a browntls peer uses one only when nothing better is
 //! shared, and by default only with Encrypt-then-MAC.
+//!
+//! Over DTLS 1.2 they are used with Encrypt-then-MAC only. The record MAC
+//! covers `epoch || sequence_number` in place of the TLS sequence number
+//! (RFC 6347 §4.1.2.1, RFC 7366 §3), which the record layer passes as `seq`;
+//! a record with a connection ID uses the MAC input of RFC 9146 §5.2.
 
 use alloc::boxed::Box;
 use core::fmt;
@@ -21,6 +26,7 @@ use browntls_crypto::tls_cbc::{MacAlgorithm, MacOrder, RecordKey};
 
 use super::{hash, prf};
 use crate::crypto::KeyExchangeAlgorithm;
+use crate::crypto::cipher::dtls12::{CidPrefix, cid_inner_len, unpad_cid};
 use crate::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, KeyBlockShape, MessageDecrypter,
     MessageEncrypter, OutboundOpaqueMessage, OutboundPlainMessage, Tls12BlockCipherAlgorithm,
@@ -187,6 +193,11 @@ impl Tls12BlockCipherAlgorithm for AesCbcHmac {
         }
     }
 
+    fn dtls12_cid_support(&self) -> (bool, bool) {
+        // RFC 9146 §5.2, for Encrypt-then-MAC instances only.
+        (true, true)
+    }
+
     fn key_block_shape(&self) -> KeyBlockShape {
         KeyBlockShape {
             mac_key_len: self.mac.mac_len(),
@@ -242,9 +253,68 @@ impl CbcEncrypter {
         }
         Ok(())
     }
+
+    /// Seals a DTLS 1.2 record body with a connection ID: room for the IV,
+    /// the `DTLSInnerPlaintext`, then room for the padding and the MAC of
+    /// RFC 9146 §5.2.
+    fn seal_cid(&self, prefix: &CidPrefix, inner_len: usize, body: &mut [u8]) -> Result<(), Error> {
+        let mut iv = [0u8; BLOCK_LEN];
+        OsRng.fill(&mut iv).map_err(|_| Error::EncryptError)?;
+        let written = self
+            .key
+            .seal_prefixed(prefix.as_ref(), &iv, body, inner_len)
+            .map_err(|_| Error::EncryptError)?;
+        if written != body.len() {
+            return Err(Error::EncryptError);
+        }
+        Ok(())
+    }
+
+    fn encrypt_then_mac(&self) -> bool {
+        self.key.mac_order() == MacOrder::EncryptThenMac
+    }
 }
 
 impl MessageEncrypter for CbcEncrypter {
+    fn supports_dtls12_cid(&self) -> bool {
+        // RFC 9146 §5.1 (MAC-then-encrypt) is not implemented.
+        self.encrypt_then_mac()
+    }
+
+    fn encrypt_dtls12_cid(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+        cid: &[u8],
+        padding_len: usize,
+    ) -> Result<OutboundOpaqueMessage, Error> {
+        if !self.encrypt_then_mac() {
+            return Err(Error::EncryptError);
+        }
+        let (content_len, inner_len) = cid_inner_len(&msg, padding_len)?;
+        let prefix = CidPrefix::new(msg.version, seq, cid).ok_or(Error::EncryptError)?;
+        // RFC 9146 §5: the DTLSInnerPlaintext is at most 2^14 bytes.
+        if inner_len > MAX_PLAINTEXT_LEN {
+            return Err(Error::EncryptError);
+        }
+        let body_len = self.encrypted_payload_len(inner_len);
+        seal_record(
+            ContentType::Tls12Cid,
+            msg.version,
+            &msg.payload,
+            BLOCK_LEN,
+            body_len,
+            |body| {
+                // The content type follows the content; the zeros of the
+                // inner padding are already in place.
+                *body
+                    .get_mut(BLOCK_LEN + content_len)
+                    .ok_or(Error::EncryptError)? = msg.typ.into();
+                self.seal_cid(&prefix, inner_len, body)
+            },
+        )
+    }
+
     fn encrypt(
         &mut self,
         msg: OutboundPlainMessage<'_>,
@@ -291,6 +361,33 @@ struct CbcDecrypter {
 }
 
 impl MessageDecrypter for CbcDecrypter {
+    fn supports_dtls12_cid(&self) -> bool {
+        // RFC 9146 §5.1 (MAC-then-encrypt) is not implemented.
+        self.key.mac_order() == MacOrder::EncryptThenMac
+    }
+
+    fn decrypt_dtls12_cid<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+        cid: &[u8],
+    ) -> Result<InboundPlainMessage<'a>, Error> {
+        if !self.supports_dtls12_cid() || msg.typ != ContentType::Tls12Cid {
+            return Err(Error::DecryptError);
+        }
+        let prefix = CidPrefix::new(msg.version, seq, cid).ok_or(Error::DecryptError)?;
+        // The MAC is checked before decryption; every failure, a bad length,
+        // MAC or padding, is the same error, and the padding check is
+        // constant time.
+        let range = self
+            .key
+            .open_prefixed(prefix.as_ref(), msg.payload.as_mut())
+            .map_err(|_| Error::DecryptError)?;
+        msg.payload.consume_prefix(range.start);
+        msg.payload.truncate(range.len());
+        unpad_cid(msg)
+    }
+
     fn decrypt<'a>(
         &mut self,
         mut msg: InboundOpaqueMessage<'a>,
@@ -317,6 +414,9 @@ impl MessageDecrypter for CbcDecrypter {
         Ok(msg.into_plain_message())
     }
 }
+
+#[cfg(test)]
+mod dtls_tests;
 
 #[cfg(test)]
 mod tests {

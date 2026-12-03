@@ -2,10 +2,9 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::io;
 use std::ops::Range;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -18,11 +17,16 @@ use browntls_core::svcb::PreparedAttempt;
 use browntls_core::{ClientConfig, ClientServerIdentity, Error};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
-use tokio::time::{Instant, Sleep, sleep_until};
+use tokio::time::Instant;
 
-use super::{IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram};
+use super::wait::{Wait, transient};
+use super::{
+    IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram, poll_send_output,
+};
 
+mod cid;
 mod exported;
+mod old_path;
 
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.
 ///
@@ -65,6 +69,9 @@ pub struct UdpClient {
     out: Vec<u8>,
     paths: Option<UdpPathValidation>,
     probes: VecDeque<Vec<u8>>,
+    // A duplicate of the socket that `replace_socket` replaced, read until
+    // the deadline to answer challenges there with `path_drop`.
+    old: Option<(UdpSocket, Duration)>,
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
@@ -158,6 +165,19 @@ impl UdpClient {
     /// socket must be connected to the same server. Pending ciphertext and
     /// the connection clock are retained. Drive receive to answer probes;
     /// application data sent before path validation can be discarded.
+    ///
+    /// When the server gave spare CIDs, the next one is used from now on
+    /// (see [`Self::rotate_outbound_connection_id`]), so that the new path
+    /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
+    /// spares ahead of time with [`Self::request_connection_ids`].
+    ///
+    /// Called within a Tokio runtime, for three seconds (the old-path stage
+    /// of the server's enhanced validation, and more) receive operations
+    /// also read a duplicate of the old socket and answer a challenge there
+    /// with `path_drop` (RFC 9853 §5.2): the server then validates the new
+    /// path at once instead of waiting for its old-path timeout. Application
+    /// data that arrives there meanwhile is still delivered. Do not read the
+    /// returned old socket meanwhile.
     pub fn replace_socket(&mut self, socket: UdpSocket) -> io::Result<UdpSocket> {
         if !self.conn.return_routability_checks_negotiated()
             || self.conn.peer_has_closed()
@@ -180,7 +200,10 @@ impl UdpClient {
                 "replacement socket has a different remote address",
             ));
         }
-        Ok(std::mem::replace(&mut self.socket, socket))
+        self.rotate_for_new_path();
+        let old = std::mem::replace(&mut self.socket, socket);
+        self.old = old_path::duplicate(&old).map(|copy| (copy, self.now() + old_path::TIME));
+        Ok(old)
     }
 
     /// Takes a freshly created connection, configured as needed (for
@@ -198,6 +221,7 @@ impl UdpClient {
             out: Vec::new(),
             paths: None,
             probes: VecDeque::new(),
+            old: None,
             closing: false,
             failure: None,
             early_sealed: 0,
@@ -508,7 +532,10 @@ impl UdpClient {
                     }
                 }
             }
-            match poll_send_datagram(&mut self.out, |data| self.socket.poll_send(cx, data)) {
+            let too_big = |len| self.conn.datagram_too_big(len);
+            match poll_send_output(&mut self.out, too_big, |data| {
+                self.socket.poll_send(cx, data)
+            }) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram
                     // still waits for the socket. The operation timer must
@@ -594,6 +621,10 @@ impl UdpClient {
             // Application data cannot precede handshake completion (0-RTT
             // flows only to the server); the goal check above stops reading
             // while any plaintext ranges remain in this input buffer.
+            if let Some(len) = self.poll_old_socket(cx) {
+                self.process(len, false)?;
+                continue;
+            }
             let mut input = ReadBuf::new(&mut self.input);
             match self.socket.poll_recv(cx, &mut input) {
                 Poll::Pending => {
@@ -616,41 +647,54 @@ impl UdpClient {
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Ready(Ok(())) => {
                     let len = input.filled().len();
-                    let now = self.now();
-                    let source = self.socket.peer_addr()?;
-                    let datagram = &mut self.input[..len];
-                    let result = self.conn.read_datagram(datagram, now).and_then(|received| {
-                        if self.paths.is_none()
-                            && self.conn.return_routability_checks_negotiated()
-                            && !self.conn.peer_has_closed()
-                            && !self.conn.local_close_notify_queued()
-                        {
-                            self.paths = Some(UdpPathValidation::new(
-                                &self.conn,
-                                source,
-                                Selection::Basic,
-                            )?);
-                        }
-                        if let Some(paths) = &mut self.paths {
-                            paths.input(
-                                &mut self.conn,
-                                &received,
-                                datagram,
-                                source,
-                                now,
-                                &mut |data, _| self.probes.push_back(data.to_vec()),
-                            )
-                        } else {
-                            Ok(received.app_data().to_vec())
-                        }
-                    });
-                    match result {
-                        Ok(ranges) => self.received.extend(ranges),
-                        Err(error) => self.failure = Some(error),
-                    }
+                    self.process(len, true)?;
                 }
             }
         }
+    }
+
+    /// Processes the datagram in `self.input[..len]`, which arrived on the
+    /// current socket when `preferred`, otherwise on the replaced one.
+    fn process(&mut self, len: usize, preferred: bool) -> io::Result<()> {
+        let now = self.now();
+        let source = self.socket.peer_addr()?;
+        let datagram = &mut self.input[..len];
+        let result = self.conn.read_datagram(datagram, now).and_then(|received| {
+            if self.paths.is_none()
+                && self.conn.return_routability_checks_negotiated()
+                && !self.conn.peer_has_closed()
+                && !self.conn.local_close_notify_queued()
+            {
+                self.paths = Some(UdpPathValidation::new(
+                    &self.conn,
+                    source,
+                    Selection::Basic,
+                )?);
+            }
+            let Some(paths) = &mut self.paths else {
+                return Ok(received.app_data().to_vec());
+            };
+            let (probes, old) = (&mut self.probes, &self.old);
+            paths.input_with_preference(
+                &mut self.conn,
+                &received,
+                datagram,
+                source,
+                preferred,
+                now,
+                &mut |data, _| match old {
+                    // Replies go out on the socket the challenge came in
+                    // on; one the old socket cannot take now is lost.
+                    Some((old, _)) if !preferred => drop(old.try_send(data)),
+                    _ => probes.push_back(data.to_vec()),
+                },
+            )
+        });
+        match result {
+            Ok(ranges) => self.received.extend(ranges),
+            Err(error) => self.failure = Some(error),
+        }
+        Ok(())
     }
 }
 
@@ -670,58 +714,11 @@ enum Goal {
     Receive,
 }
 
-// Owned by an operation future, never by the connection: dropping a
-// future releases its timer but preserves the client's fixed clock origin.
-struct Wait {
-    deadline: Option<Duration>,
-    sleep: Option<Pin<Box<Sleep>>>,
-}
-
-impl Wait {
-    fn check(&self, now: Duration) -> io::Result<()> {
-        if self.deadline.is_some_and(|deadline| deadline <= now) {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "DTLS operation timeout",
-            ));
-        }
-        Ok(())
-    }
-
-    fn poll_wake(&mut self, cx: &mut Context<'_>, origin: Instant, timer: Option<Duration>) {
-        let Some(deadline) = self.deadline.into_iter().chain(timer).min() else {
-            return;
-        };
-        // A duration beyond Instant's range is not a reachable wakeup;
-        // avoid panicking for caller-supplied Duration::MAX timeouts.
-        let Some(instant) = origin.checked_add(deadline) else {
-            return;
-        };
-        let sleep = self
-            .sleep
-            .get_or_insert_with(|| Box::pin(sleep_until(instant)));
-        if sleep.deadline() != instant {
-            sleep.as_mut().reset(instant);
-        }
-        if sleep.as_mut().poll(cx).is_ready() {
-            cx.waker().wake_by_ref();
-        }
-    }
-}
-
-fn transient(error: &io::Error) -> bool {
-    // ICMP is unauthenticated and must not masquerade as close_notify.
-    matches!(
-        error.kind(),
-        io::ErrorKind::Interrupted
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::ConnectionReset
-    )
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::future::Future;
 
     use super::*;
 
@@ -818,52 +815,5 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&input[..len], ciphertext);
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn operation_timer_wakes_at_elapsed_deadline_and_does_not_restart() {
-        let origin = Instant::now();
-        let mut wait = Wait {
-            deadline: Some(Duration::from_millis(100)),
-            sleep: None,
-        };
-        // Register an earlier core wakeup, then move it later. The fixed
-        // operation deadline must still win over the moved core timer.
-        poll_fn(|cx| {
-            wait.poll_wake(cx, origin, Some(Duration::from_millis(20)));
-            Poll::Ready(())
-        })
-        .await;
-        tokio::time::advance(Duration::from_millis(30)).await;
-        assert!(wait.check(origin.elapsed()).is_ok());
-        poll_fn(|cx| {
-            wait.poll_wake(cx, origin, Some(Duration::from_secs(1)));
-            Poll::Ready(())
-        })
-        .await;
-        assert_eq!(
-            wait.sleep.as_ref().unwrap().deadline(),
-            origin + Duration::from_millis(100)
-        );
-        tokio::time::advance(Duration::from_millis(70)).await;
-        assert_eq!(
-            wait.check(origin.elapsed()).unwrap_err().kind(),
-            io::ErrorKind::TimedOut
-        );
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_timeout_beyond_instants_range_does_not_panic() {
-        let origin = Instant::now();
-        let mut wait = Wait {
-            deadline: Some(Duration::MAX),
-            sleep: None,
-        };
-        poll_fn(|cx| {
-            wait.poll_wake(cx, origin, None);
-            Poll::Ready(())
-        })
-        .await;
-        assert!(wait.check(origin.elapsed()).is_ok());
     }
 }

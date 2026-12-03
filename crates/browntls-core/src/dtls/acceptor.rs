@@ -50,13 +50,21 @@ use crate::sync::Arc;
 /// connections to one per ticket, and until the client's handshake keys
 /// validate the address the connection sends at most three times what it
 /// received.
+///
+/// A server that keeps an association with an address hands a ClientHello
+/// from that address to [`Self::accept_restart`] instead: a client
+/// restarted on the same address and port (RFC 9147 §5.11, RFC 6347
+/// §4.2.8), which always goes through the cookie exchange.
 pub struct Acceptor {
     config: Arc<crate::ServerConfig>,
     settings: Settings,
+    /// `settings` without the cookie exchange skip for 0-RTT.
+    restart: Settings,
 }
 
 /// What [`Acceptor::accept`] made of a datagram.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Accepted {
     /// Nothing that starts a handshake: drop the datagram.
     Ignored,
@@ -97,11 +105,13 @@ pub enum Accepted {
     ///
     /// A second DTLS 1.3 ClientHello whose cookie is not valid for this
     /// address (forged, expired, sealed under a retired key, or issued to
-    /// another address) gets `illegal_parameter` (RFC 9147 §5.1), so that
-    /// the client starts again without a cookie. A second ClientHello whose
-    /// cookie is valid but which then fails (for example because the
-    /// configuration changed since the cookie was issued) gets the alert
-    /// of that failure. The datagram is no larger than the one received.
+    /// another address) gets `illegal_parameter` (RFC 9147 §5.1): the
+    /// client's handshake fails with that alert, and the application may
+    /// start a new one, which begins without a cookie. A second
+    /// ClientHello whose cookie is valid but which then fails (for example
+    /// because the configuration changed since the cookie was issued) gets
+    /// the alert of that failure. The datagram is no larger than the one
+    /// received.
     Rejected,
 }
 
@@ -127,7 +137,39 @@ impl Acceptor {
         settings: Settings,
     ) -> Result<Self, Error> {
         ServerConnection::new_with_settings(config.clone(), &[], settings.clone())?;
-        Ok(Self { config, settings })
+        let mut restart = settings.clone();
+        restart.early_data_without_cookie = false;
+        Ok(Self {
+            config,
+            settings,
+            restart,
+        })
+    }
+
+    /// Whether `datagram` starts with an unprotected epoch-0 record that
+    /// holds a ClientHello fragment, as the datagram of a client starting
+    /// a handshake does. Nothing is authenticated: it may be forged.
+    pub fn is_client_hello(datagram: &[u8]) -> bool {
+        first_client_hello(datagram).is_some()
+    }
+
+    /// Like [`Self::accept`], for a ClientHello from the address of an
+    /// association the server keeps, such as a client restarted on the same
+    /// address and port (RFC 9147 §5.11, RFC 6347 §4.2.8). The cookie
+    /// exchange is never skipped, also not for 0-RTT under
+    /// [`Settings::with_early_data_without_cookie`]: until a ClientHello
+    /// returns a valid cookie, which proves that the client receives at that
+    /// address, nothing is kept. Keep the existing association until the new
+    /// connection completes its handshake, then abandon it: a ClientHello
+    /// forged with the address must not end it.
+    pub fn accept_restart(
+        &self,
+        datagram: &mut [u8],
+        peer_address: &[u8],
+        out: &mut Vec<u8>,
+        now: Duration,
+    ) -> Result<Accepted, Error> {
+        self.accept_with(&self.restart, datagram, peer_address, out, now)
     }
 
     fn valid_v12_cookie(&self, cookie: &[u8], address: &[u8]) -> bool {
@@ -178,8 +220,9 @@ impl Acceptor {
     ///   unprotected fatal `illegal_parameter` alert (RFC 9147 §5.1, also
     ///   §5.3 for a `legacy_cookie` on a DTLS 1.3-only endpoint). A second
     ///   HelloRetryRequest is no answer: the client must abort on one
-    ///   (RFC 9846 §4.1.4), and the alert lets it start again without a
-    ///   cookie. An expired cookie is an invalid one.
+    ///   (RFC 9846 §4.1.4). The alert fails the client's handshake; a new
+    ///   one, if the application starts it, begins without a cookie. An
+    ///   expired cookie is an invalid one.
     ///
     /// Anything else (a ClientHello no browntls or RFC client sends) is
     /// ignored.
@@ -244,6 +287,17 @@ impl Acceptor {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<Accepted, Error> {
+        self.accept_with(&self.settings, datagram, peer_address, out, now)
+    }
+
+    fn accept_with(
+        &self,
+        settings: &Settings,
+        datagram: &mut [u8],
+        peer_address: &[u8],
+        out: &mut Vec<u8>,
+        now: Duration,
+    ) -> Result<Accepted, Error> {
         let Some((header, fragment, record_seq)) = first_client_hello(datagram) else {
             return Ok(Accepted::Ignored);
         };
@@ -296,7 +350,7 @@ impl Acceptor {
         let mut conn = ServerConnection::new_with_settings(
             self.config.clone(),
             peer_address,
-            self.settings.clone(),
+            settings.clone(),
         )?;
         if retried {
             conn.continue_after_stateless_retry(header.message_seq);

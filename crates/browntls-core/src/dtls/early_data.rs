@@ -322,7 +322,7 @@ impl Dtls {
     /// The largest datagram to send now: the MTU, or less while the
     /// amplification limit holds.
     pub(super) fn datagram_limit(&self) -> usize {
-        let mtu = self.settings.mtu;
+        let mtu = self.output_mtu();
         self.send_allowance()
             .map_or(mtu, |allowed| allowed.min(mtu))
     }

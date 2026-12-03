@@ -20,6 +20,9 @@ use crate::msgs::message::{
     OutboundPlainMessage,
 };
 
+/// The largest cipher block of a DTLS 1.2 block cipher suite (AES).
+const MAX_BLOCK_LEN: usize = 16;
+
 pub(super) struct State {
     pub(super) enc: Option<Box<dyn MessageEncrypter>>,
     dec: Option<Box<dyn MessageDecrypter>>,
@@ -88,8 +91,12 @@ impl Dtls {
         enc: Box<dyn MessageEncrypter>,
         dec: Box<dyn MessageDecrypter>,
         limit: u64,
+        mac_then_encrypt: bool,
     ) {
-        if (!self.cid.outbound().is_empty() && !enc.supports_dtls12_cid())
+        // RFC 9146 §5.1 and RFC 6347 MAC-then-encrypt are not used: a block
+        // cipher needs Encrypt-then-MAC (RFC 7366) over DTLS.
+        if mac_then_encrypt
+            || (!self.cid.outbound().is_empty() && !enc.supports_dtls12_cid())
             || (self.cid.receive_len() != 0 && !dec.supports_dtls12_cid())
         {
             self.broken = true;
@@ -98,6 +105,25 @@ impl Dtls {
         self.v12.enc = Some(enc);
         self.v12.dec = Some(dec);
         self.v12.limit = limit.min(wire::MAX_SEQ);
+    }
+
+    /// The most content one epoch-1 record carries within `space`. Block
+    /// cipher padding makes the record grow in steps of a block, so the
+    /// answer lies within a block either side of the room an empty record
+    /// leaves; an AEAD record grows with its content alone.
+    pub(super) fn v12_record_room(&self, space: usize) -> Option<usize> {
+        let overhead = self.record_len(1, 0)?;
+        let estimate = space.checked_sub(overhead)?;
+        let mut room = estimate
+            .saturating_add(MAX_BLOCK_LEN - 1)
+            .min(self.outbound_content_limit(1));
+        for _ in 0..2 * MAX_BLOCK_LEN {
+            if self.record_len(1, room).is_some_and(|len| len <= space) {
+                return Some(room);
+            }
+            room = room.checked_sub(1)?;
+        }
+        None
     }
 
     pub(crate) fn activate_v12_write(&mut self) {
@@ -262,7 +288,7 @@ impl Dtls {
             },
             ContentType::ApplicationData if !handshaking => {
                 // Authenticated application data acknowledges the final flight.
-                self.out.flight_acknowledged_implicitly();
+                self.out.flight_acknowledged_implicitly(true);
                 Ok(Incoming::ApplicationData(start..start + len))
             }
             _ => Ok(Incoming::Handled),

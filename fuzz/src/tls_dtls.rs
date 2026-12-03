@@ -250,18 +250,27 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
     let (Some(client_config), Some(server_config)) = (&configs.client, &configs.server) else {
         return;
     };
-    let settings = || {
+    // A server starts at its MTU, if one is set; the client sets its own
+    // after its ClientHello was sized.
+    let settings = |mtu: Option<usize>| {
         let settings = dtls::Settings::default()
             .with_record_size_limit(Some(1024))
             .expect("record size limit is valid");
+        let settings = match mtu {
+            Some(mtu) => settings.with_mtu(mtu).expect("MTU in range"),
+            None => settings,
+        };
         if session.migration {
             settings.with_return_routability_checks(dtls::ConnectionIdPolicy::new(8, true).unwrap())
         } else {
             settings
         }
     };
-    let client =
-        dtls::ClientConnection::new_with_settings(client_config.clone(), localhost(), settings());
+    let client = dtls::ClientConnection::new_with_settings(
+        client_config.clone(),
+        localhost(),
+        settings(None),
+    );
     assert_eq!(
         client.is_ok(),
         configs.client_usable,
@@ -279,6 +288,7 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
         assert_eq!(client.mtu(), client_mtu);
     }
 
+    let server_mtu = session.mtu.map(|m| m.1);
     let needs_cookies = session.mode != Mode::NoCookie;
     let server_ok = configs.server_usable && (configs.cookies || !needs_cookies);
     let net = &mut session.net;
@@ -286,12 +296,16 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
     let mut server = match session.mode {
         Mode::Cookie | Mode::NoCookie => {
             let server = if session.mode == Mode::Cookie {
-                dtls::ServerConnection::new_with_settings(server_config.clone(), PEER, settings())
+                dtls::ServerConnection::new_with_settings(
+                    server_config.clone(),
+                    PEER,
+                    settings(server_mtu),
+                )
             } else {
                 dtls::ServerConnection::new_without_cookie_exchange_with_settings(
                     server_config.clone(),
                     PEER,
-                    settings(),
+                    settings(server_mtu),
                 )
             };
             assert_eq!(server.is_ok(), server_ok, "server: {:?}", server.err());
@@ -299,7 +313,8 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
             server
         }
         Mode::Acceptor | Mode::Stolen => {
-            let acceptor = dtls::Acceptor::new_with_settings(server_config.clone(), settings());
+            let acceptor =
+                dtls::Acceptor::new_with_settings(server_config.clone(), settings(server_mtu));
             assert_eq!(
                 acceptor.is_ok(),
                 server_ok,
@@ -315,7 +330,9 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
             server
         }
     };
-    if let Some((_, server_mtu)) = session.mtu {
+    if let Some(server_mtu) = server_mtu {
+        // The configured MTU, also through the `Acceptor`.
+        assert_eq!(server.mtu(), server_mtu);
         server.set_mtu(server_mtu).expect("MTU in range");
     }
     server.set_resumption_data(&session.resumption_data);
@@ -671,8 +688,10 @@ fn replay(pair: &mut Pair, net: &mut Net, input: &mut Input) {
     assert!(received.is_empty(), "a replay delivered data");
 }
 
-/// Sub-operation (modulo 3): an MTU (16 bits, then side); timers (byte of
-/// seconds) and a lossless run; oversized application data (side).
+/// Sub-operation (modulo 3): an MTU (16 bits, then side), also as a
+/// configured MTU, an initial retransmission timeout in milliseconds and the
+/// size of a datagram refused as too big; timers (byte of seconds) and a
+/// lossless run; oversized application data (side).
 fn misc<'a>(pair: &mut Pair, net: &mut Net<'a>, input: &mut Input<'a>) {
     match input.choose(3) {
         0 => {
@@ -685,6 +704,19 @@ fn misc<'a>(pair: &mut Pair, net: &mut Net<'a>, input: &mut Input<'a>) {
             let before = pair.server.mtu();
             assert_eq!(pair.server.set_mtu(mtu).is_ok(), ok);
             assert_eq!(pair.server.mtu(), if ok { mtu } else { before });
+            assert_eq!(dtls::Settings::default().with_mtu(mtu).is_ok(), ok);
+            // The same number as milliseconds of retransmission timeout.
+            let timeout = Duration::from_millis(mtu as u64);
+            let ok = (100..=60_000).contains(&mtu);
+            let settings = dtls::Settings::default().with_initial_retransmission_timeout(timeout);
+            assert_eq!(settings.is_ok(), ok);
+            // The transport refused a datagram of that size as too big: the
+            // client backs off below it, unless nothing smaller is left.
+            let configured = pair.client.mtu();
+            let smaller = pair.client.datagram_too_big(mtu);
+            assert!(!smaller || mtu > 256);
+            // Application data keeps the configured size.
+            assert_eq!(pair.client.mtu(), configured);
         }
         1 => {
             let later = net.now + Duration::from_secs(u64::from(input.byte()));
@@ -693,6 +725,10 @@ fn misc<'a>(pair: &mut Pair, net: &mut Net<'a>, input: &mut Input<'a>) {
                 pair.server.wants_write(later),
             );
             let _ = (pair.client.next_timeout(), pair.server.next_timeout());
+            // Measured on the virtual clock, from protected answers only.
+            for rtt in [pair.client.rtt_estimate(), pair.server.rtt_estimate()] {
+                assert!(rtt.is_none_or(|rtt| rtt <= net.now - START));
+            }
             let _ = pair.client.handle_timeout(later);
             let _ = pair.server.handle_timeout(later);
             net.now = later;
@@ -750,14 +786,19 @@ fn default_configs() -> &'static Configs {
 }
 
 /// Target (client, server, server without cookies, acceptor), a clock
-/// byte, an 8-bit-prefixed address, then one to three shaped datagrams.
+/// byte (odd: the acceptor's restart entry), an 8-bit-prefixed address,
+/// then one to three shaped datagrams.
 fn fresh(input: &mut Input, session: Option<&mut Session>) {
     let (configs, tickets) = match session {
         Some(s) if s.configs.compatible && s.configs.cookies => (&s.configs, Some(&mut s.tickets)),
         _ => (default_configs(), None),
     };
     let target = input.choose(4);
-    let now = START + Duration::from_millis(u64::from(input.byte()) * 100);
+    let clock = input.byte();
+    let now = START + Duration::from_millis(u64::from(clock) * 100);
+    // An odd clock byte takes the acceptor's restart entry (a ClientHello
+    // from the address of a kept association), which never skips the cookie.
+    let restart = clock & 1 == 1;
     let address = input.short_field();
     let count = 1 + input.choose(3);
     let datagrams: Vec<Vec<u8>> = (0..count).map(|_| shape::datagram(input)).collect();
@@ -788,7 +829,15 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
             for mut datagram in datagrams.by_ref() {
                 let mut out = Vec::new();
                 let len = datagram.len();
-                match acceptor.accept(&mut datagram, address, &mut out, now) {
+                let hello = dtls::Acceptor::is_client_hello(&datagram);
+                let accepted = if restart {
+                    acceptor.accept_restart(&mut datagram, address, &mut out, now)
+                } else {
+                    acceptor.accept(&mut datagram, address, &mut out, now)
+                };
+                // Only a ClientHello is answered or kept.
+                assert!(hello || matches!(accepted, Ok(dtls::Accepted::Ignored)));
+                match accepted {
                     Ok(dtls::Accepted::Retry) => assert!(!out.is_empty() && out.len() <= 1200),
                     // An invalid cookie: one alert datagram, no amplification.
                     Ok(dtls::Accepted::Rejected) => assert!(!out.is_empty() && out.len() <= len),
@@ -798,6 +847,7 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                         return;
                     }
                     Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),
+                    Ok(other) => panic!("unexpected {other:?}"),
                     Err(err) => panic!("the acceptor failed: {err:?}"),
                 }
             }

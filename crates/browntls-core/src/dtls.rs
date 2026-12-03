@@ -63,6 +63,7 @@ mod flight;
 mod integrity;
 mod keys;
 mod output_limit;
+mod pmtu;
 mod post_handshake;
 pub(crate) mod reassembly;
 mod replay;
@@ -87,7 +88,9 @@ pub(crate) use flight::MAX_TICKETS;
 pub use state::Settings;
 pub(crate) use state::{DEFAULT_MTU, Dtls, MAX_MTU, MIN_MTU};
 #[cfg(feature = "std")]
-pub use udp::{CidDemux, ServerEvent, UdpClient, UdpPathValidation, UdpServer};
+pub use udp::{
+    CidDemux, ServerEvent, UdpClient, UdpPathValidation, UdpServer, is_datagram_too_big,
+};
 
 /// How many HelloVerifyRequests a DTLS 1.2 client answers with a new
 /// ClientHello in one handshake (RFC 6347 §4.2.1); one more fails the

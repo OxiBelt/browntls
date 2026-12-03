@@ -82,6 +82,12 @@ impl State {
         if self.clients.len() == MAX_CLIENTS {
             return;
         }
+        // Only `EMSGSIZE` (90 on Linux) is a datagram too big.
+        let error = io::Error::from_raw_os_error(i32::from(flags));
+        let too_big = dtls::is_datagram_too_big(&error);
+        assert!(
+            !cfg!(all(target_os = "linux", target_arch = "x86_64")) || too_big == (flags == 90)
+        );
         let defer = flags & 1 != 0;
         let config = self.client_config(defer);
         let mut conn = dtls::ClientConnection::new(config, setup::localhost()).expect("client");

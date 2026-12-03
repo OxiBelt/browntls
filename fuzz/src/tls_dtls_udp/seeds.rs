@@ -133,6 +133,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for mode in 0..4 {
         seeds.push(vec![0x80 | mode]);
     }
+    // A restart on the client's address, spare CIDs for the replacement
+    // socket, and both, on both path selections.
+    for mode in [0x05, 0x0a, 0x0f] {
+        seeds.push(vec![0x80 | mode]);
+    }
     // Post-handshake client authentication: one request on the native
     // provider, two on RustCrypto, three with the first through
     // `connection_mut`, and a client that does not offer.

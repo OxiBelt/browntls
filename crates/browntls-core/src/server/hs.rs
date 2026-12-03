@@ -505,9 +505,10 @@ impl ExpectClientHello {
                 .is_none_or(|curve| client_groups.contains(&curve));
         // RFC 7366 §2 and RFC 9325 §4.2: a block cipher suite is only
         // usable with Encrypt-then-MAC unless the configuration allows
-        // MAC-then-encrypt.
+        // MAC-then-encrypt, which DTLS never uses.
         let client_offers_etm = client_hello.extensions.encrypt_then_mac.is_some();
-        let block_ciphers_usable = client_offers_etm || self.config.allow_mac_then_encrypt;
+        let block_ciphers_usable =
+            client_offers_etm || (self.config.allow_mac_then_encrypt && !cx.common.is_dtls());
         let mut suitable: Vec<SupportedCipherSuite> = self
             .config
             .provider

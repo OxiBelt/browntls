@@ -3,6 +3,9 @@
 //! [`UdpClient`] drives a single connected socket. [`UdpServer`] drives
 //! multiple peers through an unconnected socket and reports peer events.
 //! Both use explicit calls and the runtime's I/O and time drivers.
+//! [`low_level`] drives one connection over a datagram transport the
+//! caller supplies, with the same invariants, and leaves demultiplexing,
+//! admission and path validation to the caller.
 //!
 //! Transport state-machine invariants:
 //!
@@ -21,12 +24,14 @@ use std::io;
 use std::task::Poll;
 
 pub mod client;
+pub mod low_level;
 mod server;
 mod session;
+mod wait;
 
 pub use client::UdpClient;
 pub use server::{ServerEvent, UdpServer};
-pub use session::{SessionDriver, SessionLimits, UdpListener, UdpSession};
+pub use session::{SessionDriver, SessionLimits, SessionParameters, UdpListener, UdpSession};
 
 /// The result of receiving one application record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,5 +79,65 @@ fn poll_send_datagram(
         ))),
         Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
         Poll::Pending => Poll::Pending,
+    }
+}
+
+/// Sends `out` like [`poll_send_datagram`]. A datagram the socket refuses
+/// as too big (`EMSGSIZE`) is dropped instead once `too_big`, the
+/// connection's `datagram_too_big`, has backed its handshake output off to
+/// a smaller size and scheduled it again (RFC 9147 §4.4).
+fn poll_send_output(
+    out: &mut Vec<u8>,
+    too_big: impl FnOnce(usize) -> bool,
+    send: impl FnOnce(&[u8]) -> Poll<io::Result<usize>>,
+) -> Poll<io::Result<()>> {
+    match poll_send_datagram(out, send) {
+        Poll::Ready(Err(err))
+            if browntls_core::dtls::is_datagram_too_big(&err) && too_big(out.len()) =>
+        {
+            out.clear();
+            Poll::Ready(Ok(()))
+        }
+        other => other,
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    const EMSGSIZE: i32 = 90;
+
+    #[test]
+    fn a_datagram_too_big_is_handed_to_the_connection() {
+        let refused = || Poll::Ready(Err(io::Error::from_raw_os_error(EMSGSIZE)));
+        let mut out = vec![0; 1200];
+        let mut size = None;
+        let result = poll_send_output(
+            &mut out,
+            |len| {
+                size = Some(len);
+                true
+            },
+            |_| refused(),
+        );
+        assert!(matches!(result, Poll::Ready(Ok(()))));
+        assert_eq!(size, Some(1200));
+        assert!(out.is_empty());
+
+        // Nothing smaller left: the error stands and the datagram stays.
+        let mut out = vec![0; 256];
+        let result = poll_send_output(&mut out, |_| false, |_| refused());
+        assert!(matches!(result, Poll::Ready(Err(_))));
+        assert_eq!(out.len(), 256);
+
+        // Other errors do not concern the datagram size.
+        let mut out = vec![0; 256];
+        let result = poll_send_output(
+            &mut out,
+            |_| panic!("not too big"),
+            |_| Poll::Ready(Err(io::ErrorKind::PermissionDenied.into())),
+        );
+        assert!(matches!(result, Poll::Ready(Err(_))));
     }
 }

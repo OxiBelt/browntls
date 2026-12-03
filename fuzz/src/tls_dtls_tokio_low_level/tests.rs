@@ -43,6 +43,7 @@ fn seeds_reach_the_driver_api() {
         "unsent datagram",
         "accessors",
         "oversized",
+        "too big",
         "complete",
         "early data sent",
         "coalesced hello",

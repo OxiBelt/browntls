@@ -77,6 +77,20 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seed.extend_from_slice(&[14, 12, 0, 0, 3, b'x', b'y', b'z', 3, 4]);
         seeds.push(seed);
     }
+    // Links that refuse datagrams over 260 bytes as too big (MTU 1200):
+    // full short fields are refused both ways, and each side goes on.
+    let mut seed = vec![0x00, 0x00, 0];
+    seed.extend_from_slice(&[13, 5]);
+    for (op, body) in [(0, [0x42; 255]), (1, [0x24; 255])] {
+        seed.push(op);
+        put_short_field(&mut seed, &body);
+    }
+    for (op, body) in [(0, &b"after"[..]), (1, b"back")] {
+        seed.push(op);
+        put_short_field(&mut seed, body);
+    }
+    seed.extend_from_slice(&[3, 4, 2, 4, 5]); // receives, KeyUpdates
+    seeds.push(seed);
     // Loopback UDP, borrowed and owned client sockets.
     for flags in [0x80, 0x93] {
         let mut seed = vec![flags];

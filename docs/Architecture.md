@@ -4026,17 +4026,18 @@ clock origin.
   socket refuses with `EMSGSIZE` ("message too long",
   `dtls::is_datagram_too_big`, which reads the raw OS error number, as Rust
   maps it to no stable `io::ErrorKind`) goes to `datagram_too_big`, and the
-  connection's output continues at the smaller size at once, in both
-  blocking and Tokio adapters. When nothing smaller is left, the error
-  fails the client's call, or the server's connection with that client.
+  connection's output continues at the smaller size at once, in the
+  blocking and Tokio adapters and the low-level Tokio driver. When nothing
+  smaller is left, the error fails the client's call, or the server's
+  connection with that client.
   Application data never goes this way: refused as too big, it fails
   `send` (or `send_to`), and the Tokio adapters drop that datagram instead
   of retrying it; the connection, or the Tokio server's association,
   stays. A datagram of a cancelled Tokio send that a later operation
-  sends fails that operation on the client, and is dropped silently on
-  the server. Other send errors are unchanged: the blocking server treats
-  the datagram as lost, the Tokio server fails that peer, the clients fail
-  the call.
+  sends fails that operation on the client and the low-level driver, and
+  is dropped silently on the server. Other send errors are unchanged: the
+  blocking server treats the datagram as lost, the Tokio server fails
+  that peer, the clients fail the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after
@@ -4132,6 +4133,16 @@ network.
   state and received plaintext; protocol failures are terminal with the
   alert sent best effort; core time is Tokio time from one fixed origin;
   each poll does at most 32 units of work.
+- Datagrams too big are handled as on `UdpClient` (`poll_send_output` in
+  `dtls/mod.rs`). A transport reports one as the platform's `EMSGSIZE`
+  (what a `UdpSocket` returns, and what `dtls::is_datagram_too_big`
+  recognises); the driver then drops that datagram rather than offering
+  it again. The connection's own output, from `write_datagram`, goes to
+  `datagram_too_big` and is written again at the smaller size within the
+  same operation. A sealed datagram of application (or 0-RTT) data
+  cannot shrink: its error fails the operation that flushes it (`send`,
+  or the next operation after a cancelled send), and the connection
+  stays. Any other error leaves the datagram pending.
 - `recv` lends the plaintext of one record where `read_datagram` decrypted
   it, in the driver's 65,535-byte receive buffer; no datagram is read while
   plaintext of the last one remains, and the poll loop refuses to read
@@ -4157,9 +4168,13 @@ and receives cancelled at arbitrary polls (the pending datagram offered
 again byte for byte), operation timeouts, several records and a
 `close_notify` in one datagram, `into_parts`, a failed handshake, 0-RTT
 with a ticket through an `Acceptor` (also with the early data in the
-ClientHello's datagram) and post-handshake authentication. The
+ClientHello's datagram), post-handshake authentication, and a transport
+that refuses datagrams over a size with `EMSGSIZE` (a handshake that
+backs off and completes, and application data refused with an error
+while the connection goes on, also after a cancelled send). The
 `tls_dtls_tokio_low_level` fuzz target drives the same API through
-fuzz-chosen programs over a faulty in-memory link and over loopback UDP
+fuzz-chosen programs over a faulty in-memory link, which can also refuse
+datagrams over a size as too big, and over loopback UDP
 ([`fuzz/`](../fuzz/README.md)).
 
 ### Cargo features (`browntls-core`)

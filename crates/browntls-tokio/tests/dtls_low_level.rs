@@ -2,7 +2,7 @@
 //! servers over connected loopback UDP sockets, a server behind a
 //! demultiplexer of the test's own built on `dtls::Acceptor`, and pairs on
 //! an in-memory network that loses, duplicates and reorders datagrams or
-//! holds sends back.
+//! holds sends back, or refuses datagrams over a size as too big.
 #![cfg(all(feature = "dtls", any(feature = "native", feature = "rustcrypto")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -15,6 +15,8 @@ mod demux;
 mod early;
 #[path = "dtls_low_level/net.rs"]
 mod net;
+#[path = "dtls_low_level/too_big.rs"]
+mod too_big;
 
 use std::io;
 use std::sync::Arc;

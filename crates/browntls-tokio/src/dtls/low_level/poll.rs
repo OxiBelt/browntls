@@ -14,7 +14,7 @@ use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
 use super::super::wait::{Wait, transient};
-use super::super::{IO_BURST, io_error, poll_send_datagram};
+use super::super::{IO_BURST, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
 
 /// What an operation waits for before it returns.
@@ -74,7 +74,10 @@ where
     }
 
     /// Sends the pending datagram, then everything the connection has to
-    /// send. A datagram leaves `out` only once the transport took it all.
+    /// send. A datagram leaves `out` only once the transport took it all,
+    /// or refused it as too big: the connection's own output then backs
+    /// off and is written again, and application data is dropped with the
+    /// error, as on `UdpClient`.
     pub(super) fn poll_flush(
         &mut self,
         cx: &mut Context<'_>,
@@ -91,7 +94,7 @@ where
             if self.out.is_empty() {
                 let now = self.now();
                 match self.conn.write_datagram(&mut self.out, now) {
-                    Ok(true) => {}
+                    Ok(true) => self.out_protocol = true,
                     Ok(false) => return Poll::Ready(Ok(())),
                     Err(error) => {
                         self.out.clear();
@@ -106,8 +109,11 @@ where
                     }
                 }
             }
+            let conn = &mut self.conn;
+            let too_big = |len| conn.datagram_too_big(len);
             let transport = &mut self.transport;
-            match poll_send_datagram(&mut self.out, |data| transport.poll_send(cx, data)) {
+            let send = |data: &[u8]| transport.poll_send(cx, data);
+            match poll_send_output(&mut self.out, self.out_protocol, too_big, send) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram
                     // still waits for the transport. The operation timer

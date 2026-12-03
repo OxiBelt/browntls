@@ -28,12 +28,16 @@ impl UdpServer {
     ) {
         let timeout = if ech_retry {
             while self.ech_retries() >= self.max_ech_retries {
-                self.drop_oldest_handshake(true);
+                if !self.drop_oldest_handshake(true) {
+                    break;
+                }
             }
             self.handshake_timeout.min(self.ech_retry_timeout)
         } else {
             while self.handshakes() >= self.max_handshakes {
-                self.drop_oldest_handshake(false);
+                if !self.drop_oldest_handshake(false) {
+                    break;
+                }
             }
             self.handshake_timeout
         };
@@ -50,10 +54,12 @@ impl UdpServer {
                 early: false,
                 serviced_timeout: None,
                 out: Vec::new(),
+                out_protocol: false,
+                refused: None,
                 active: peer,
                 paths: None,
                 probe: None,
-                replacement: None,
+                replacements: Vec::new(),
             },
         );
         self.physical.insert(peer, peer);
@@ -67,7 +73,9 @@ impl UdpServer {
     pub(super) fn promote(&mut self, peer: SocketAddr, now: Duration) {
         // `peer` is still an ECH retry, which this does not evict.
         while self.handshakes() >= self.max_handshakes {
-            self.drop_oldest_handshake(false);
+            if !self.drop_oldest_handshake(false) {
+                break;
+            }
         }
         if let Some(entry) = self.peers.get_mut(&peer) {
             entry.ech_retry = false;
@@ -77,15 +85,20 @@ impl UdpServer {
     }
 
     /// Evicts the oldest pending handshake, or with `ech_retry` the oldest
-    /// unverified ECH retry.
-    pub(super) fn drop_oldest_handshake(&mut self, ech_retry: bool) {
+    /// unverified ECH retry, including those of clients restarted on an
+    /// established peer's address; returns whether there was one.
+    pub(super) fn drop_oldest_handshake(&mut self, ech_retry: bool) -> bool {
         let oldest = self
             .peers
             .iter()
             .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
             .min_by_key(|(_, entry)| entry.started)
-            .map(|(peer, _)| *peer);
-        if let Some(peer) = oldest {
+            .map(|(peer, entry)| (*peer, entry.started));
+        if ech_retry && self.drop_oldest_unverified_replacement(oldest.map(|(_, started)| started))
+        {
+            return true;
+        }
+        if let Some((peer, _)) = oldest {
             if self
                 .peers
                 .get(&peer)
@@ -95,6 +108,27 @@ impl UdpServer {
                     .push_back(ServerEvent::Failed(peer, handshake_ended("was evicted")));
             }
             self.remove(peer);
+            return true;
+        }
+        false
+    }
+}
+
+/// The bytes a cookie binds a client to: its address family, address,
+/// IPv6 scope identifier (when present), and port.
+pub(crate) fn address_bytes(peer: SocketAddr) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(23);
+    match peer {
+        SocketAddr::V4(peer) => {
+            bytes.push(4);
+            bytes.extend_from_slice(&peer.ip().octets());
+        }
+        SocketAddr::V6(peer) => {
+            bytes.push(6);
+            bytes.extend_from_slice(&peer.ip().octets());
+            bytes.extend_from_slice(&peer.scope_id().to_be_bytes());
         }
     }
+    bytes.extend_from_slice(&peer.port().to_be_bytes());
+    bytes
 }

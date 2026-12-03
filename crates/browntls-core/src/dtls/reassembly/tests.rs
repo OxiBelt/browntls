@@ -480,3 +480,21 @@ fn shuffled_fragments_reassemble_exactly() {
         assert!(!r.has_buffered() && !r.has_gap());
     }
 }
+
+#[test]
+fn a_partial_message_is_recognised_by_seq_type_length_and_epoch() {
+    let mut r = Reassembler::new(LARGE, LARGE);
+    let hello = body(1, 100);
+    assert!(!r.is_reassembling(1, 1, 100, 0));
+    r.set_next_receive_seq(1);
+    assert_eq!(push(&mut r, 1, 1, &hello, 0..40, 0), Fragment::Accepted);
+    assert!(r.is_reassembling(1, 1, 100, 0));
+    // Another seq, type, length or epoch is another message.
+    assert!(!r.is_reassembling(2, 1, 100, 0));
+    assert!(!r.is_reassembling(1, 2, 100, 0));
+    assert!(!r.is_reassembling(1, 1, 99, 0));
+    assert!(!r.is_reassembling(1, 1, 100, 1));
+    // Complete, it is no longer being reassembled.
+    assert_eq!(push(&mut r, 1, 1, &hello, 40..100, 0), Fragment::Accepted);
+    assert!(!r.is_reassembling(1, 1, 100, 0));
+}

@@ -531,3 +531,122 @@ fn socket_path_validation(versions: dtls::Versions) {
         assert!(output.is_empty());
     }
 }
+
+/// What a client sends on a path it left: always under the peer CID that
+/// path used, whatever rotations followed (RFC 9853 §9), and nothing once
+/// the server asked for an immediate change.
+#[cfg(feature = "std")]
+#[test]
+fn an_old_path_challenge_is_answered_under_that_paths_cid() {
+    use dtls::rrc::{Message, MessageType, Selection};
+    use dtls::{ConnectionIdUsage, UdpPathValidation};
+    use std::net::SocketAddr;
+
+    let server_addr = SocketAddr::from(([127, 0, 0, 1], 4433));
+    let mut pair = cid_pair(rrc_settings(8, true), rrc_settings(8, true));
+    let mut sim = Sim::perfect();
+    pair.handshake(&mut sim).unwrap();
+    pair.server
+        .issue_connection_ids(2, ConnectionIdUsage::Spare)
+        .unwrap();
+    pair.run(&mut sim, settled).unwrap();
+    let mut paths = UdpPathValidation::new(&pair.client, server_addr, Selection::Basic).unwrap();
+    // Answers a challenge on the path that used `old` (`None`: the
+    // preferred one): the CID of the answer and its kind, if any.
+    let now = sim.now;
+    let mut answer = |pair: &mut Pair, old: Option<&[u8]>| {
+        let mut challenge = Vec::new();
+        pair.server
+            .send_rrc(
+                &Message {
+                    kind: MessageType::Challenge,
+                    cookie: [9; 8],
+                },
+                &mut challenge,
+            )
+            .unwrap();
+        let received = pair.client.read_datagram(&mut challenge, now).unwrap();
+        let mut replies = Vec::new();
+        let mut send = |data: &[u8], _| replies.push(data.to_vec());
+        match old {
+            Some(id) => paths.input_on_old_path(
+                &mut pair.client,
+                &received,
+                &challenge,
+                server_addr,
+                id,
+                now,
+                &mut send,
+            ),
+            None => paths.input(
+                &mut pair.client,
+                &received,
+                &challenge,
+                server_addr,
+                now,
+                &mut send,
+            ),
+        }
+        .unwrap();
+        assert!(replies.len() <= 1);
+        let mut reply = replies.pop()?;
+        let received = pair.server.read_datagram(&mut reply, now).unwrap();
+        let record = &received.authenticated_records()[0];
+        let cid = record.connection_id().unwrap().to_vec();
+        // The unified header puts the CID right after its first byte.
+        assert_eq!(&reply[1..1 + cid.len()], &cid[..]);
+        let message = Message::decode(&reply[record.rrc_payload_range().unwrap()])
+            .unwrap()
+            .unwrap();
+        Some((cid, message.kind))
+    };
+    let first = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert!(pair.client.rotate_outbound_connection_id().unwrap());
+    let second = pair.client.outbound_connection_id().unwrap().to_vec();
+    // A path left after the rotation used the second ID, which the last
+    // rotation did not retire: its answer carries that one.
+    assert_eq!(
+        answer(&mut pair, Some(&second)),
+        Some((second.clone(), MessageType::Drop))
+    );
+    assert_eq!(
+        answer(&mut pair, Some(&first)),
+        Some((first.clone(), MessageType::Drop))
+    );
+    // Another rotation changes nothing for those paths.
+    assert!(pair.client.rotate_outbound_connection_id().unwrap());
+    let third = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert_eq!(
+        answer(&mut pair, Some(&second)),
+        Some((second.clone(), MessageType::Drop))
+    );
+    assert_eq!(
+        answer(&mut pair, None),
+        Some((third.clone(), MessageType::Response))
+    );
+    // A socket replaced without a spare: both paths use the current ID.
+    assert_eq!(
+        answer(&mut pair, Some(&third)),
+        Some((third.clone(), MessageType::Drop))
+    );
+    // An ID the server never gave is not used.
+    assert_eq!(answer(&mut pair, Some(&[0xaa; 8])), None);
+
+    // The server asks for an immediate change: the IDs used so far are
+    // over, and a path that used one gets no answer rather than the new ID.
+    pair.server
+        .issue_connection_ids(1, ConnectionIdUsage::Immediate)
+        .unwrap();
+    pair.run(&mut sim, settled).unwrap();
+    let fourth = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert!(![&first, &second, &third].contains(&&fourth));
+    assert_eq!(answer(&mut pair, Some(&second)), None);
+    assert_eq!(answer(&mut pair, Some(&third)), None);
+    assert_eq!(
+        answer(&mut pair, None),
+        Some((fourth.clone(), MessageType::Response))
+    );
+    let mut data = Vec::new();
+    pair.client.send(b"new path", &mut data).unwrap();
+    assert_eq!(&data[1..9], &fourth[..]);
+}

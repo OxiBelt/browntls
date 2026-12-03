@@ -285,19 +285,45 @@ existing `UdpSession` stays usable and exposes its latest validated address
 through `peer_addr` and `peer_addr_changed`. `replace_socket` sends with the
 server's next spare connection ID, if it has one (ask for spares with
 `request_connection_ids`), and answers path checks that still reach the old
-socket with `path_drop` for three seconds (RFC 9853 §5.2). The client and a
+socket with `path_drop` for three seconds (RFC 9853 §5.2), under the ID the
+old path used, so that no ID used since appears on the old path (nothing is
+sent once that ID is no longer valid). This keeps the client's records on
+the two paths unlinked by their ID; the server's ID for the client does not
+change, so the server's records still link them. The client and a
 `UdpSession` (through its command queue) can also `issue_connection_ids`,
 `request_connection_ids`, `rotate_outbound_connection_id` and `set_mtu`; a
 session's `parameters` and `export_keying_material` report what its
 connection negotiated.
 
-A client restarted on the address of an established peer, without closing
-(RFC 9147 §5.11), first answers a cookie; its handshake then runs beside the
+A client restarted on the address of an established peer, without closing (RFC
+9147 §5.11), first answers a cookie; its handshake then runs beside the
 association, which keeps working until the new Finished arrives. The event
 server then reports `Failed` for the old association and `Connected` for the
-new one under the same address; the old `UdpSession` ends with that error
-and the listener accepts a new one. A forged ClientHello keeps no state and
-does not disturb the association.
+new one under the same address; the old `UdpSession` ends with that error and
+the listener accepts a new one: check the new peer's identity again, since
+without client authentication whoever completes a handshake from that address
+takes it over. A forged ClientHello does not disturb the association, nor does
+a forged unprotected alert end the new handshake (a real client's unprotected
+failure alert is ignored too, so its handshake stays until it times out). A
+ClientHello keeps no state unless the server accepts its Encrypted Client
+Hello offer, whose connection counts as an unverified ECH retry (evicted like
+the others, oldest first) and never displaces a restart whose cookie came
+back. Up to four such unverified connections are kept per address, one per
+ClientHello `random`; at that bound the oldest goes. One forged offer thus
+does not displace the client's own, but four created after its first
+ClientHello, or a flood of ECH retries, can. A retransmitted first ClientHello
+makes such a connection send its HelloRetryRequest again (reflection, without
+amplification), and a later ClientHello fragment, which has no `random`, goes
+to every connection whose reassembly it continues, and is dropped otherwise
+(also when it arrives before its own first fragment, which the client's
+retransmission recovers). The first whose second ClientHello returns its
+cookie drops the others. A ClientHello with another random, once its cookie
+comes back, takes the place of an unfinished restart, so a handshake someone
+else started does not lock the client out. For the same reason, someone who
+can send from the address could replay a recent second ClientHello of another
+handshake there and displace a pending restart, which may then have to start
+over; the association stays. Only the address a peer was admitted from, while
+the peer is still on it, can restart.
 
 DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
 client that offers it (`ClientConfig::enable_post_handshake_auth` and client
@@ -734,8 +760,9 @@ counts still does).
 `time` feature for the deadlines, which adds no dependency.
 
 `dtls` enables the datagram adapters and the low-level driver described
-above and Tokio's `net`, `sync` and `time` features. It adds no dependency
-and leaves the default feature set unchanged.
+above and Tokio's `net`, `rt`, `sync` and `time` features (`rt` only to
+check for a runtime before registering the duplicate of a replaced socket).
+It adds no dependency and leaves the default feature set unchanged.
 
 ## Minimum supported Rust and Tokio versions
 

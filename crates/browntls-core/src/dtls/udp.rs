@@ -105,7 +105,7 @@ pub struct UdpClient {
     paths: Option<UdpPathValidation>,
     /// The socket replaced by [`Self::replace_socket`], still read until
     /// the deadline to answer challenges with `path_drop`.
-    old: Option<(UdpSocket, Duration)>,
+    old: Option<(UdpSocket, Duration, Vec<u8>)>,
     /// Bytes sent as 0-RTT data.
     early_sent: usize,
 }
@@ -491,12 +491,16 @@ impl UdpClient {
     /// new path does not carry the old path's CID (RFC 9147 §9 and §11);
     /// ask for spares ahead of time with
     /// [`ConnectionCommon::request_connection_ids`] through
-    /// [`Self::connection_mut`]. Without one, the current CID stays.
+    /// [`Self::connection_mut`]. Without one, the current CID stays. This
+    /// covers what the client sends only: the server's CID for the client
+    /// does not change, so the server's records still link the two paths.
     ///
     /// For three seconds (the old-path stage of the server's enhanced
     /// validation, and more) the calls that read also read a duplicate of
     /// the old socket, without blocking, and answer a challenge there with
-    /// `path_drop` (RFC 9853 §5.2): the server then validates the new path
+    /// `path_drop` (RFC 9853 §5.2), under the CID that the old path used,
+    /// so that no CID used since appears there (nothing is sent once that
+    /// CID is no longer valid): the server then validates the new path
     /// at once instead of waiting for its old-path timeout. Application data
     /// that arrives there meanwhile is still delivered. This puts the old
     /// socket, which the duplicate shares, in non-blocking mode; the caller
@@ -524,6 +528,12 @@ impl UdpClient {
             ));
         }
         socket.set_nonblocking(false)?;
+        // The ID the old path used, for what is still answered there.
+        let path_id = self
+            .conn
+            .outbound_connection_id()
+            .unwrap_or_default()
+            .to_vec();
         if self.conn.spare_outbound_connection_ids() > 0
             && let Err(err) = self.conn.rotate_outbound_connection_id()
         {
@@ -534,7 +544,7 @@ impl UdpClient {
             .try_clone()
             .and_then(|copy| copy.set_nonblocking(true).map(|()| copy))
             .ok()
-            .map(|copy| (copy, self.now().saturating_add(OLD_PATH_TIME)));
+            .map(|copy| (copy, self.now().saturating_add(OLD_PATH_TIME), path_id));
         Ok(old)
     }
 
@@ -656,12 +666,12 @@ impl UdpClient {
         if self
             .old
             .as_ref()
-            .is_some_and(|(_, until)| *until <= self.now())
+            .is_some_and(|(_, until, _)| *until <= self.now())
         {
             self.old = None;
         }
         for _ in 0..LAST_LOOKS {
-            let Some((old, _)) = &self.old else {
+            let Some((old, _, _)) = &self.old else {
                 return Ok(());
             };
             match old.recv(&mut self.buf) {
@@ -700,29 +710,33 @@ impl UdpClient {
                     .map_err(io_error)?,
             );
         }
-        // Replies go out on the socket the challenge came in on.
-        let socket = match (&self.old, preferred) {
-            (Some((old, _)), false) => old,
-            _ => &self.socket,
+        // Replies go out on the socket the challenge came in on, under the
+        // ID that its path used.
+        let (socket, old_path_id) = match (&self.old, preferred) {
+            (Some((old, _, id)), false) => (old, Some(id.as_slice())),
+            _ => (&self.socket, None),
+        };
+        let mut send = |datagram: &[u8], _| {
+            if let Err(err) = socket.send(datagram) {
+                debug!("DTLS: could not send an RRC reply: {err}");
+            }
         };
         // An empty datagram carries nothing, and `recv` returning 0 means
         // that the server closed.
         let ranges = if let Some(paths) = &mut self.paths {
-            paths
-                .input_with_preference(
+            match old_path_id {
+                Some(id) => paths.input_on_old_path(
                     &mut self.conn,
                     &received,
                     datagram,
                     remote,
-                    preferred,
+                    id,
                     now,
-                    &mut |datagram, _| {
-                        if let Err(err) = socket.send(datagram) {
-                            debug!("DTLS: could not send an RRC reply: {err}");
-                        }
-                    },
-                )
-                .map_err(io_error)?
+                    &mut send,
+                ),
+                None => paths.input(&mut self.conn, &received, datagram, remote, now, &mut send),
+            }
+            .map_err(io_error)?
         } else {
             received.app_data().to_vec()
         };

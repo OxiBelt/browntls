@@ -231,7 +231,8 @@ cancellation behave as on `UdpClient`, and `get_ref`, `get_mut` and
 demultiplexing, admission (a server makes a driver from each
 `browntls::dtls::Acceptor` connection with `with_clock_origin`) and
 addresses: the driver runs no path validation and a transport stays bound
-to one peer.
+to one peer. It cannot answer return routability checks either: once they
+are negotiated, its operations fail with `Unsupported`.
 
 ```rust,no_run
 # #[cfg(feature = "dtls")]
@@ -703,8 +704,8 @@ counts still does).
 `time` feature for the deadlines, which adds no dependency.
 
 `dtls` enables the datagram adapters and the low-level driver described
-above and Tokio's `net`, `sync` and `time` features. It adds no dependency and leaves the default feature set
-unchanged.
+above and Tokio's `net`, `sync` and `time` features. It adds no dependency
+and leaves the default feature set unchanged.
 
 ## Minimum supported Rust and Tokio versions
 

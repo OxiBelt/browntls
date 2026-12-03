@@ -154,6 +154,16 @@ where
                 }
                 continue;
             }
+            if self.conn.return_routability_checks_negotiated() {
+                // The core never answers the peer's path challenges, and
+                // this driver runs no path validation: the peer's checks
+                // would fail and the association stall. The pending
+                // flight (the client's Finished, say) has been flushed.
+                return Poll::Ready(Err(io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "DTLS return routability checks are not supported by the DTLS driver",
+                )));
+            }
             let handshaking = self.conn.is_handshaking();
             let done = match goal {
                 Goal::Handshake => !handshaking,
@@ -194,6 +204,7 @@ where
             budget -= 1;
             // No plaintext range refers to `input` here (checked above):
             // this read may overwrite it.
+            let base = self.input.as_ptr();
             let mut input = ReadBuf::new(&mut self.input);
             match self.transport.poll_recv(cx, &mut input) {
                 Poll::Pending => {
@@ -203,14 +214,26 @@ where
                 Poll::Ready(Err(error)) if transient(&error) => continue,
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Ready(Ok(())) => {
-                    let len = input.filled().len();
+                    // A transport may replace the `ReadBuf` it was lent;
+                    // only a datagram written into `input` is accepted.
+                    let filled = input.filled();
+                    let len = filled.len();
+                    let in_place = std::ptr::eq(filled.as_ptr(), base);
                     let now = self.now();
-                    let datagram = &mut self.input[..len];
+                    let Some(datagram) = self.input.get_mut(..len).filter(|_| in_place) else {
+                        return Poll::Ready(Err(io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "datagram transport filled a buffer other than the one lent",
+                        )));
+                    };
                     match self.conn.read_datagram(datagram, now) {
                         Ok(received) => {
                             self.received.extend(received.app_data().iter().cloned());
                             // Early data is copied out at once: the next
-                            // read of the handshake overwrites `input`.
+                            // read of the handshake overwrites `input`. The
+                            // cap counts the records queued here, whatever
+                            // their size; `max_early_data_size` bounds the
+                            // bytes.
                             for range in received.early_data() {
                                 if self.early.len() >= MAX_EARLY_DATAGRAMS {
                                     break;

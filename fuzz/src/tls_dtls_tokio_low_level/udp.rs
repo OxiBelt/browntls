@@ -2,7 +2,8 @@
 //! socket transports (`UdpSocket` owned or borrowed, `Arc<UdpSocket>` in a
 //! `Box<dyn DatagramTransport>` behind `&mut`) and `ClientDriver::connect`.
 //! Up to four fuzzed datagrams go each way, then the client closes. Every
-//! wait has a two-second bound; loopback neither loses nor reorders.
+//! wait has a 30-second bound of real time, as in `tls_dtls_udp`, which a
+//! loaded runner does not reach; loopback neither loses nor reorders.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use super::{PEER, reached, together};
 use crate::input::Input;
 use crate::tls_dtls::setup::{self, Choice, Side};
 
-const LIMIT: Duration = Duration::from_secs(2);
+const LIMIT: Duration = Duration::from_secs(30);
 
 async fn bounded<F: Future>(future: F) -> F::Output {
     timeout(LIMIT, future)

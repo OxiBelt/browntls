@@ -25,6 +25,11 @@ use tokio::net::UdpSocket;
 /// somewhere else: only DTLS path validation (RFC 9853), which this
 /// driver does not run, can authorize that.
 ///
+/// A full link should drop a datagram, as UDP does, rather than wait for
+/// the peer to read: the driver sends what it has before it reads, so two
+/// drivers whose transports wait for each other can deadlock. DTLS
+/// retransmits what is lost.
+///
 /// The trait is implemented for [`UdpSocket`], `&UdpSocket` and
 /// `Arc<UdpSocket>` (through `UdpSocket::poll_recv` and
 /// `UdpSocket::poll_send`, so the socket must be connected), and for
@@ -33,9 +38,11 @@ pub trait DatagramTransport {
     /// Receives one whole datagram into `buf`, which is empty and has room
     /// for 65,535 bytes, the largest ordinary UDP payload.
     ///
-    /// Put the datagram in the buffer's filled part, as
-    /// `UdpSocket::poll_recv` does; a longer one may be truncated, and its
-    /// records then fail to authenticate and are dropped. An empty
+    /// Put the datagram in the filled part of this buffer, as
+    /// `UdpSocket::poll_recv` does; replacing the `ReadBuf` with another
+    /// fails the operation with `InvalidData`. A longer datagram may be
+    /// truncated, and its records then fail to authenticate and are
+    /// dropped. An empty
     /// datagram is legitimate and is ignored. Return an error, never an
     /// endless stream of empty datagrams, when the link has ended
     /// (`UnexpectedEof` or `BrokenPipe`, for example). The kinds
@@ -52,7 +59,10 @@ pub trait DatagramTransport {
     /// length other than `datagram.len()` is reported as a `WriteZero`
     /// error and the datagram stays pending; the transport must not have
     /// delivered part of it. `Interrupted` is retried at once; any other
-    /// error ends the operation, not the association.
+    /// error, transient or not, ends the operation (but not the
+    /// association) and is returned to the caller, as with
+    /// [`UdpClient`](crate::dtls::UdpClient): the next operation offers
+    /// the datagram again.
     fn poll_send(&mut self, cx: &mut Context<'_>, datagram: &[u8]) -> Poll<io::Result<usize>>;
 }
 

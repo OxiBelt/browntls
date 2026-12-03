@@ -316,3 +316,78 @@ async fn dtls12_over_udp_has_no_key_update() {
     .await
     .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn negotiated_return_routability_checks_are_refused() {
+    use browntls_core::dtls::{ConnectionIdPolicy, Settings};
+
+    timeout(LIMIT, async {
+        let pki = Pki::new();
+        let settings = Settings::default()
+            .with_return_routability_checks(ConnectionIdPolicy::new(8, true).unwrap());
+        let (client_link, server_link) = net::pair();
+        let conn =
+            ClientConnection::new_with_settings(client_config(&pki), localhost(), settings.clone())
+                .unwrap();
+        let mut client = ClientDriver::new(conn, client_link);
+        let conn =
+            ServerConnection::new_with_settings(server_config(&pki), b"in-memory peer", settings)
+                .unwrap();
+        let mut server = ServerDriver::new(conn, server_link);
+        // Both sides finish the handshake, and only then refuse: the
+        // driver cannot answer the peer's path challenges.
+        let (a, b) = tokio::join!(client.complete_handshake(), server.complete_handshake());
+        assert_eq!(a.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert_eq!(b.unwrap_err().kind(), io::ErrorKind::Unsupported);
+        assert!(client.get_ref().1.return_routability_checks_negotiated());
+        assert!(server.get_ref().1.return_routability_checks_negotiated());
+        assert!(!client.get_ref().1.is_handshaking());
+        assert!(!server.get_ref().1.is_handshaking());
+        let err = client.send(b"data").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = server.recv().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        let err = client.refresh_traffic_keys().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::Unsupported);
+        client.close().await.unwrap();
+    })
+    .await
+    .unwrap();
+}
+
+/// A transport that fills a buffer of its own, larger than the one lent.
+struct SwappingTransport;
+
+impl DatagramTransport for SwappingTransport {
+    fn poll_recv(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        let other: &'static mut [u8] = Box::leak(vec![0; 70_000].into_boxed_slice());
+        *buf = tokio::io::ReadBuf::new(other);
+        buf.set_filled(70_000);
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn poll_send(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+        datagram: &[u8],
+    ) -> std::task::Poll<io::Result<usize>> {
+        std::task::Poll::Ready(Ok(datagram.len()))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_transport_that_replaces_the_receive_buffer_is_refused() {
+    timeout(LIMIT, async {
+        let pki = Pki::new();
+        let conn = ClientConnection::new(client_config(&pki), localhost()).unwrap();
+        let mut client = ClientDriver::new(conn, SwappingTransport);
+        let err = client.complete_handshake().await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+    })
+    .await
+    .unwrap();
+}

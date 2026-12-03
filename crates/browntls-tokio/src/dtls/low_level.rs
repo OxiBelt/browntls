@@ -67,12 +67,18 @@
 //!   path validation (RFC 9853, [`dtls::UdpPathValidation`]) and never
 //!   changes a peer address: a transport must not follow a datagram that
 //!   arrived from elsewhere, connection ID or not. Use the socket-bound
-//!   adapters for migration.
+//!   adapters for migration. The core never answers the peer's path
+//!   challenges either, so once return routability checks are negotiated
+//!   (`Settings::with_return_routability_checks` on both sides) every
+//!   operation but [`DtlsDriver::close`] fails with `Unsupported`: leave
+//!   them off for a driver.
 //! - **The runtime.** Enable Tokio's time driver (and the I/O driver for
 //!   sockets). No task runs while the driver is idle: retransmissions,
 //!   acknowledgements and the answers to the peer's KeyUpdates and
 //!   post-handshake CertificateRequests happen while an operation is
-//!   polled. Keep a [`DtlsDriver::recv`] running.
+//!   polled. [`DtlsDriver::recv`] is cancellation-safe: while the
+//!   association is otherwise idle, race it (with `tokio::select!`, say)
+//!   against the outgoing work, so that these still run.
 //!
 //! # Buffers and cancellation
 //!
@@ -80,8 +86,10 @@
 //! and decrypts it there; [`DtlsDriver::recv`] lends one record's
 //! plaintext from it, and no other datagram is read while plaintext of
 //! the last one remains. [`DtlsDriver::recv_into`] copies instead. A
-//! server copies 0-RTT data out at once (the handshake reads on), at most
-//! 256 datagrams of it and `max_early_data_size` bytes.
+//! server copies 0-RTT data out at once (the handshake reads on): at most
+//! 256 records of it queue in the driver, besides what a connection from
+//! an `Acceptor` kept from the ClientHello's datagram, and the
+//! configuration's `max_early_data_size` bounds the bytes.
 //!
 //! Each send seals one datagram into a buffer of the driver, which keeps
 //! it until the transport accepts all of it. As with
@@ -171,7 +179,9 @@ where
     /// [`Self::with_clock_origin`] for a server connection that
     /// [`dtls::Acceptor::accept`] returned, or for any connection whose
     /// timers already run. Configure it (its MTU, say) before or through
-    /// [`Self::get_mut`].
+    /// [`Self::get_mut`]. Do not enable return routability checks: the
+    /// driver cannot answer them and fails with `Unsupported` once they
+    /// are negotiated (see the module documentation).
     pub fn new(conn: C, transport: T) -> Self {
         Self::with_clock_origin(conn, transport, Instant::now())
     }
@@ -187,7 +197,8 @@ where
     /// operation runs; send what `accept` appended to its `out` argument
     /// yourself, before. Early data that shared that datagram is kept by
     /// the connection, and [`DtlsDriver::recv_early_data`] returns it
-    /// first.
+    /// first. As for [`Self::new`], return routability checks must stay
+    /// off, in the acceptor's settings too.
     pub fn with_clock_origin(conn: C, transport: T, origin: Instant) -> Self {
         let closing = conn.local_close_notify_queued();
         Self {
@@ -290,7 +301,8 @@ where
     /// after cancellation or a timeout continues it. Closing before the
     /// handshake completes makes it fail with `ConnectionAborted`, and so
     /// does the peer's `close_notify`. A connection that would wait for a
-    /// live OCSP lookup fails with `Unsupported`.
+    /// live OCSP lookup fails with `Unsupported`, and so does one that
+    /// negotiated return routability checks, once its last flight is sent.
     pub async fn complete_handshake(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
         self.handshake_until(&mut wait).await
@@ -378,8 +390,9 @@ where
     /// first: the key this side sends with rotates once the peer
     /// acknowledges it, and the peer is asked to rotate its own. Returns
     /// once the KeyUpdate left through the transport; later operations
-    /// retransmit it until it is acknowledged, so keep a [`Self::recv`]
-    /// running. A request made before then is sent after the
+    /// retransmit it until it is acknowledged, so poll an operation, such
+    /// as a cancellation-safe [`Self::recv`] raced against outgoing work,
+    /// until then. A request made before then is sent after the
     /// acknowledgement.
     ///
     /// Fails with `Unsupported` on DTLS 1.2, which has no KeyUpdate,
@@ -518,7 +531,8 @@ impl<T: DatagramTransport> DtlsDriver<T, ServerConnection> {
     /// connection from [`dtls::Acceptor::accept`]) comes first. The
     /// connection reads early data until the client's Finished, within
     /// `max_early_data_size`, and the driver keeps it apart from 1-RTT data
-    /// until taken here (at most 256 datagrams). Early data can be
+    /// until taken here (at most 256 records queued by the driver, besides
+    /// those the acceptor kept). Early data can be
     /// replayed by an attacker: act on it only where that is safe, or wait
     /// for [`DtlsDriver::complete_handshake`] first, which a replay cannot
     /// complete. Fails as the handshake does.

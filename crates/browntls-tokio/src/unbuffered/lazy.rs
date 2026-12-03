@@ -18,6 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::TlsStream;
 use super::buffers::{Incoming, Outgoing};
+use super::driver::ServerEarly;
 use super::handshake::{Accept, MidHandshake};
 use crate::common::RevocationSource;
 
@@ -192,6 +193,7 @@ where
                             io,
                             incoming: std::mem::replace(&mut this.incoming, Incoming::new()),
                             revocation: this.revocation.clone(),
+                            early_data: false,
                         }));
                     }
                 }
@@ -238,6 +240,7 @@ pub struct StartHandshake<IO> {
     io: IO,
     incoming: Incoming,
     revocation: RevocationSource,
+    early_data: bool,
 }
 
 impl<IO> StartHandshake<IO>
@@ -256,7 +259,17 @@ where
             io,
             incoming: Incoming::with_received(incoming_tls),
             revocation: RevocationSource::default(),
+            early_data: false,
         }
+    }
+
+    /// Whether the handshake future may return before the handshake
+    /// completes, for a connection that accepted early data; see
+    /// [`TlsAcceptor::early_data`](super::TlsAcceptor::early_data). Off by
+    /// default.
+    pub fn early_data(mut self, enabled: bool) -> Self {
+        self.early_data = enabled;
+        self
     }
 
     /// Answers the certificate status (OCSP) queries of the connection
@@ -305,12 +318,12 @@ where
         match self.accepted.into_connection(config) {
             Ok(mut conn) => {
                 f(&mut conn);
-                Accept(MidHandshake::Handshaking(TlsStream::new(
-                    self.io,
-                    conn,
-                    self.incoming,
-                    self.revocation.for_stream(),
-                )))
+                let mut stream =
+                    TlsStream::new(self.io, conn, self.incoming, self.revocation.for_stream());
+                if self.early_data {
+                    stream.server_early = Some(ServerEarly::new());
+                }
+                Accept(MidHandshake::Handshaking(stream))
             }
             Err((error, alert)) => Accept(MidHandshake::SendAlert {
                 io: self.io,

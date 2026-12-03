@@ -1,6 +1,6 @@
-//! The two buffers an unbuffered stream owns: TLS bytes received and not yet
-//! processed (with the plaintext of the record decrypted last, in place), and
-//! TLS bytes encoded and not yet written.
+//! The buffers an unbuffered stream owns: TLS bytes received and not yet
+//! processed (with the plaintext of the record decrypted last, in place), TLS
+//! bytes encoded and not yet written, and the 0-RTT data a server accepted.
 
 use std::fmt;
 use std::io;
@@ -219,6 +219,47 @@ impl Outgoing {
     /// Takes the unsent bytes out.
     pub(crate) fn into_unsent(self) -> Vec<u8> {
         self.unsent().to_vec()
+    }
+}
+
+/// The 0-RTT data a server accepted and the application has not taken:
+/// `bytes[read..]`. Bounded by the configuration's `max_early_data_size`.
+#[derive(Default)]
+pub(crate) struct EarlyData {
+    bytes: Vec<u8>,
+    read: usize,
+}
+
+impl EarlyData {
+    /// The bytes not read yet.
+    pub(crate) fn unread(&self) -> &[u8] {
+        &self.bytes[self.read..]
+    }
+
+    /// Appends the plaintext of an early data record.
+    pub(crate) fn extend(&mut self, payload: &[u8]) {
+        if self.read == self.bytes.len() {
+            self.bytes.clear();
+            self.read = 0;
+        }
+        self.bytes.extend_from_slice(payload);
+    }
+
+    /// Marks `amt` unread bytes read.
+    pub(crate) fn consume(&mut self, amt: usize) {
+        self.read = self.read.saturating_add(amt).min(self.bytes.len());
+    }
+
+    /// Takes the unread bytes out.
+    pub(crate) fn take(&mut self) -> Vec<u8> {
+        let mut bytes = std::mem::take(&mut self.bytes);
+        bytes.drain(..std::mem::take(&mut self.read));
+        bytes
+    }
+
+    /// The unread bytes.
+    pub(crate) fn into_unread(mut self) -> Vec<u8> {
+        self.take()
     }
 }
 

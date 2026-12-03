@@ -18,7 +18,11 @@
 //! with `into_parts`, `from_parts` and `into_stream_with`, the buffered
 //! acceptor of the crate root, or a ClientHello the harness reads itself
 //! for `from_parts`; bit 3 the fallible future, bit 4 a lazily chosen
-//! configuration for other protocol versions, bit 5 as for the client.
+//! configuration for other protocol versions, bit 5 as for the client,
+//! bit 7 the `early_data` option of the acceptor or of the lazy acceptor's
+//! `StartHandshake` (the stream is returned before the handshake completes
+//! when 0-RTT was accepted; with `send_half_rtt_data`, bit 7 of the
+//! configuration flags, it writes 0.5-RTT data).
 //! Bit 6 of the first server mode replaces the configurations by TLS 1.3
 //! ones whose record protection is the identity transform
 //! (`connection.rs`): records the input writes on the wire are then
@@ -31,7 +35,8 @@
 //! wake-ups, so it checks what polls return, not when tasks are woken.
 //!
 //! Checked properties (`model.rs`):
-//! * plaintext a side reads (and accepted 0-RTT data) is a prefix of what
+//! * plaintext a side reads (and accepted 0-RTT data, also as the early
+//!   data reader returns it in the early phase) is a prefix of what
 //!   the peer wrote, whatever happened to the bytes; a stream that ends
 //!   (the peer's `close_notify`) delivered all of it;
 //! * a write takes what the documentation says (65 536 bytes at most, one
@@ -108,9 +113,12 @@ enum Op {
     /// `client mode, server mode`: a new connection with the same
     /// configurations.
     Reconnect,
+    /// `flags, size`: one read of the server's 0-RTT data through its early
+    /// data reader; bit 0 through `poll_fill_buf`.
+    ReadEarly,
 }
 
-const OPS: [Op; 17] = [
+const OPS: [Op; 18] = [
     Op::Poll,
     Op::Write,
     Op::Read,
@@ -128,6 +136,7 @@ const OPS: [Op; 17] = [
     Op::Inject,
     Op::Break,
     Op::Reconnect,
+    Op::ReadEarly,
 ];
 
 /// The bytes a generated write carries.
@@ -224,6 +233,10 @@ fn play(data: &[u8]) -> Option<World> {
                     _ => lane.fail(Fault::ReadError),
                 }
                 world.disturbed = true;
+            }
+            Op::ReadEarly => {
+                let flags = input.byte();
+                world.read_early(flags & 1 != 0, usize::from(input.byte()));
             }
             Op::Reconnect => {
                 let mode = input.array::<2>();

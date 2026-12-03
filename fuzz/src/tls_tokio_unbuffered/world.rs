@@ -91,6 +91,17 @@ impl Stream {
     pub(super) fn unbuffered(&self) -> bool {
         matches!(self, Self::Client(_) | Self::Server(_))
     }
+
+    /// Whether the stream's connection is still handshaking: a stream in
+    /// an early phase.
+    pub(super) fn handshaking(&self) -> bool {
+        match self {
+            Self::Client(s) => s.get_ref().1.is_handshaking(),
+            Self::Server(s) => s.get_ref().1.is_handshaking(),
+            Self::BufferedClient(s) => s.get_ref().1.is_handshaking(),
+            Self::BufferedServer(s) => s.get_ref().1.is_handshaking(),
+        }
+    }
 }
 
 /// A handshake future.
@@ -318,9 +329,10 @@ impl World {
         self.sides[CLIENT] = Side::Handshaking(Box::new(client));
 
         let end = self.end(SERVER);
+        let acceptor = self.acceptor.clone().early_data(self.early_option());
         self.sides[SERVER] = match mode[SERVER] & 7 {
-            1 => self.accepting(self.acceptor.accept_with(end, |conn| {
-                let _ = conn.is_handshaking();
+            1 => self.accepting(acceptor.accept_with(end, |conn| {
+                let _ = conn.is_early_data_accepted();
             })),
             2 | 3 => Side::Lazy(
                 Box::new(ub::LazyConfigAcceptor::new(UnbufferedAcceptor::new(), end)),
@@ -332,8 +344,13 @@ impl World {
                 Side::Handshaking(Box::new(Handshake::BufferedAccept(acceptor.accept(end))))
             }
             5 => Side::ByHand(Box::new(UnbufferedAcceptor::new()), Vec::new(), end),
-            _ => self.accepting(self.acceptor.accept(end)),
+            _ => self.accepting(acceptor.accept(end)),
         };
+    }
+
+    /// Whether the server's stream may be returned in its early phase.
+    pub(super) fn early_option(&self) -> bool {
+        self.mode[SERVER] & 0x80 != 0
     }
 
     fn accepting(&mut self, accept: ub::Accept<End>) -> Side {
@@ -358,6 +375,7 @@ impl World {
         let _ = start.client_hello().server_name();
         let _ = format!("{start:?}");
         let config = self.chosen_config();
+        let start = start.early_data(self.early_option());
         let accept = if self.mode[SERVER] & 7 == 2 {
             start.into_stream(config)
         } else {
@@ -368,6 +386,7 @@ impl World {
                 incoming_tls.len()
             );
             ub::StartHandshake::from_parts(accepted, io, incoming_tls)
+                .early_data(self.early_option())
                 .into_stream_with(config, |conn| conn.set_resumption_data(b"fuzz"))
         };
         self.accepting(accept)
@@ -382,6 +401,16 @@ impl World {
                     self.stats.handshakes += 1;
                     if let Stream::BufferedClient(stream) = &stream {
                         self.early_attempted = stream.get_ref().1.is_handshaking();
+                    }
+                    if let Stream::Server(stream) = &stream {
+                        let conn = stream.get_ref().1;
+                        if conn.is_handshaking() {
+                            assert!(
+                                self.mode[SERVER] & 0x80 != 0 && conn.is_early_data_accepted(),
+                                "a stream returned before its handshake"
+                            );
+                            self.stats.early_returns += 1;
+                        }
                     }
                     Side::Ready(stream)
                 }
@@ -414,7 +443,8 @@ impl World {
                     Ok(Some(accepted)) => {
                         // More than a record may be waiting behind the hello.
                         self.unprocessed_limit = self.unprocessed_limit.max(incoming.len());
-                        let start = ub::StartHandshake::from_parts(accepted, end, incoming);
+                        let start = ub::StartHandshake::from_parts(accepted, end, incoming)
+                            .early_data(self.early_option());
                         let config = self.chosen_config();
                         self.accepting(start.into_stream(config))
                     }
@@ -495,6 +525,14 @@ impl World {
                 assert!(!(unbuffered && notes.shut), "a write after shutdown waits");
             }
         }
+        if let Side::Ready(Stream::Server(stream)) = &self.sides[side]
+            && took
+            && stream.get_ref().1.is_handshaking()
+        {
+            // Only with 0.5-RTT data does a write go ahead of the Finished.
+            assert!(self.server_config.send_half_rtt_data, "an early write");
+            self.stats.half_rtt_writes += 1;
+        }
         self.audit(side);
         took
     }
@@ -569,14 +607,22 @@ impl World {
             return false;
         };
         let mut cx = cx();
+        let was_shut = self.notes[side].shut;
         let poll = if shutdown {
             self.notes[side].shut = true;
             stream.io().poll_shutdown(&mut cx)
         } else {
             stream.io().poll_flush(&mut cx)
         };
+        // An unbuffered stream's shutdown first completes an early phase:
+        // until then nothing was shut, and writes go on (0.5-RTT data
+        // included).
+        let early = shutdown && stream.unbuffered() && stream.handshaking();
         if let Poll::Ready(Err(err)) = &poll {
             self.failed(side, Call::Flush, err);
+        }
+        if early {
+            self.notes[side].shut = was_shut;
         }
         self.audit(side);
         matches!(poll, Poll::Ready(Ok(())))

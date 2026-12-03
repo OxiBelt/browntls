@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use browntls_core::server::{ServerSessionMemoryCache, StoresServerSessions};
 use browntls_core::{ClientConfig, ClientConnection, HandshakeKind, ServerConfig};
-use browntls_tokio::{TlsAcceptor, TlsConnector, server};
+use browntls_tokio::{TlsAcceptor, TlsConnector, server, unbuffered};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
 
 use super::{Pki, localhost};
@@ -47,6 +47,12 @@ impl Setup {
     /// An acceptor that returns before the handshake for early data.
     pub fn acceptor(&self, half_rtt: bool) -> TlsAcceptor {
         TlsAcceptor::from(self.server_config(ALLOWANCE, half_rtt)).early_data(true)
+    }
+
+    /// An unbuffered acceptor that returns before the handshake for early
+    /// data.
+    pub fn unbuffered_acceptor(&self, half_rtt: bool) -> unbuffered::TlsAcceptor {
+        unbuffered::TlsAcceptor::from(self.server_config(ALLOWANCE, half_rtt)).early_data(true)
     }
 
     /// A full handshake that leaves the client a ticket allowing early data.
@@ -113,6 +119,24 @@ where
     let mut got = vec![0; len];
     stream
         .early_data()
+        .expect("early data accepted")
+        .read_exact(&mut got)
+        .await
+        .unwrap();
+    got
+}
+
+/// Reads `len` bytes of early data from an unbuffered server stream.
+pub async fn read_early_unbuffered<IO>(
+    stream: &mut unbuffered::ServerTlsStream<IO>,
+    len: usize,
+) -> Vec<u8>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    let mut got = vec![0; len];
+    stream
+        .early_data_reader()
         .expect("early data accepted")
         .read_exact(&mut got)
         .await

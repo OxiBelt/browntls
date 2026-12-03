@@ -22,7 +22,7 @@ use browntls_core::{ClientConfig, ClientServerIdentity, ServerConfig, SideData};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::buffers::{Incoming, Outgoing};
-use super::driver::ClientEarly;
+use super::driver::{ClientEarly, ServerEarly};
 use super::lazy::poll_send_alert;
 use super::{ClientTlsStream, ServerTlsStream, TlsStream};
 use crate::client_early::{EarlyResult, RejectedEarlyDataPolicy};
@@ -99,7 +99,7 @@ where
         if stream.client_early.is_some() {
             return Poll::Ready(Ok(stream));
         }
-        match stream.poll_handshake(cx) {
+        match stream.poll_accept(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(stream)),
             Poll::Ready(Err(error)) => Poll::Ready(Err((error, stream.io))),
             Poll::Pending => {
@@ -410,6 +410,7 @@ impl fmt::Debug for TlsConnectorWithAlpn<'_> {
 #[derive(Clone)]
 pub struct TlsAcceptor {
     inner: Arc<ServerConfig>,
+    early_data: bool,
     revocation: RevocationSource,
 }
 
@@ -463,8 +464,71 @@ impl TlsAcceptor {
         self
     }
 
+    /// Whether [`accept`](Self::accept) may return before the handshake
+    /// completes, so the server can read the client's 0-RTT ("early") data
+    /// and answer it without waiting for the client's Finished. Off by
+    /// default.
+    ///
+    /// It does when the connection accepted early data, which `browntls-core`
+    /// does in two cases: for a TLS 1.3 session resumed from the server's
+    /// [session storage](ServerConfig::session_storage) (never from a
+    /// stateless ticket) with a non-zero
+    /// [`ServerConfig::max_early_data_size`], and for an external PSK
+    /// configured to allow early data whose use the configuration's
+    /// [`external_psk_replay_policy`](ServerConfig::external_psk_replay_policy)
+    /// authorizes. `accept` then resolves once the server's flight is
+    /// written and flushed, and on the returned stream:
+    ///
+    /// - [`TlsStream::early_data_reader`] reads the early data as it
+    ///   arrives, and [`TlsStream::early_data`] shows what has arrived;
+    /// - an ordinary read, a flush or a shutdown completes the handshake
+    ///   first, and ordinary reads never return early data;
+    /// - a write waits for the handshake too, unless
+    ///   [`ServerConfig::send_half_rtt_data`] is set: it is then encrypted
+    ///   and sent at once, ahead of the client's Finished (0.5-RTT data).
+    ///   (The connection holds 0.5-RTT data back while a client
+    ///   certificate's revocation status is open; a write then waits.)
+    ///
+    /// A handshake that fails in this phase fails every later operation
+    /// with its error. Every other connection is accepted as without this
+    /// option, after its handshake.
+    ///
+    /// A timeout around `accept` no longer bounds the handshake of such a
+    /// stream: the rest of it runs inside the operations above, which a
+    /// client that stops sending holds for as long as the transport stays
+    /// open. Bound them too.
+    ///
+    /// # Replay
+    ///
+    /// Early data is **replayable**: until the handshake completes
+    /// ([`is_handshaking`](browntls_core::CommonState::is_handshaking) on the
+    /// connection is `false`), nothing shows that the client is taking part
+    /// in this connection now, rather than an attacker sending again a
+    /// ClientHello and early data it recorded. The same holds for what the
+    /// connection reports from the resumed session in this phase (the
+    /// client's certificates, the resumption data).
+    ///
+    /// What `browntls-core` does against replay is limited to resumed sessions:
+    /// the session is taken out of the session storage, which makes each
+    /// ticket good for one attempt (RFC 9846 §8.1) as long as every server
+    /// that honours the ticket shares that storage and its `take` is
+    /// atomic. Early data under an external PSK is as safe as the replay
+    /// policy that authorized it. Without this option, `accept` hands the
+    /// early data over only after the client's Finished, which a replay
+    /// cannot produce. With it, act before the handshake completes only on
+    /// requests that are safe to repeat (RFC 9846 §2.3 and §8; for HTTP,
+    /// RFC 8470), and remember that a 0.5-RTT answer goes to a client that
+    /// has not proved it holds the session's keys now. Early data also lacks
+    /// forward secrecy with respect to the resumption secret or the external
+    /// PSK.
+    pub fn early_data(mut self, enabled: bool) -> Self {
+        self.early_data = enabled;
+        self
+    }
+
     /// Accepts a TLS connection over `stream`. The returned future resolves
-    /// once the handshake completes.
+    /// once the handshake completes, or sooner for a connection with early
+    /// data when [`early_data`](Self::early_data) is on.
     ///
     /// Bound the handshake's duration (with [`tokio::time::timeout`], say):
     /// a client that stops sending holds the future, and the transport, for
@@ -488,12 +552,12 @@ impl TlsAcceptor {
         match UnbufferedServerConnection::new(self.inner.clone()) {
             Ok(mut conn) => {
                 f(&mut conn);
-                Accept(MidHandshake::Handshaking(TlsStream::new(
-                    stream,
-                    conn,
-                    Incoming::new(),
-                    self.revocation.for_stream(),
-                )))
+                let mut stream =
+                    TlsStream::new(stream, conn, Incoming::new(), self.revocation.for_stream());
+                if self.early_data {
+                    stream.server_early = Some(ServerEarly::new());
+                }
+                Accept(MidHandshake::Handshaking(stream))
             }
             Err(error) => Accept(MidHandshake::Error {
                 io: stream,
@@ -512,6 +576,7 @@ impl From<Arc<ServerConfig>> for TlsAcceptor {
     fn from(inner: Arc<ServerConfig>) -> Self {
         Self {
             inner,
+            early_data: false,
             revocation: RevocationSource::default(),
         }
     }
@@ -520,6 +585,7 @@ impl From<Arc<ServerConfig>> for TlsAcceptor {
 impl fmt::Debug for TlsAcceptor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TlsAcceptor")
+            .field("early_data", &self.early_data)
             .field("revocation", &self.revocation)
             .finish_non_exhaustive()
     }
@@ -586,6 +652,10 @@ impl<IO> fmt::Debug for FallibleConnect<IO> {
 }
 
 /// A server handshake in progress; resolves to the [`ServerTlsStream`].
+/// With [`TlsAcceptor::early_data`] or
+/// [`StartHandshake::early_data`](super::StartHandshake::early_data) on, it
+/// resolves before the handshake completes for a connection that accepted
+/// early data.
 ///
 /// Errors are `io::Error`s. A TLS failure has kind `InvalidData`, wraps the
 /// [`browntls_core::Error`] (which `get_ref` and `downcast_ref` recover), and

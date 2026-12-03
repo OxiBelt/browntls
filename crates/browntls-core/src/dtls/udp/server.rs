@@ -968,5 +968,6 @@ impl fmt::Debug for UdpServer {
     }
 }
 
+mod key_update;
 #[cfg(all(test, feature = "native"))]
 mod tests;

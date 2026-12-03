@@ -48,6 +48,8 @@ fn seeds_reach_every_operation() {
         "client saw close",
         "client key update",
         "server key update",
+        "client key update sent",
+        "server key update sent",
         "removed connection",
         "removed handshake",
         "client read timeout",

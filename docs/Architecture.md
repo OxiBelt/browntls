@@ -3724,14 +3724,19 @@ clock origin.
   connection configured beforehand, for example its MTU, with a socket, and
   `complete_handshake` runs the handshake). Each `send` is one datagram of
   application data and each `recv` returns one; `recv` skips empty
-  datagrams and returns 0 once the server sent close_notify. `connection_mut`
-  reaches the connection, for example to refresh its keys, and
-  `into_parts` returns it with the socket, dropping what was received and
-  not yet returned. `from_connection` starts a clock at zero and is for a
-  connection not yet driven. To rewrap an in-progress connection, use
-  `into_parts_with_clock` and `from_connection_with_clock`: they transfer
-  the original `Instant`, so retained retransmission and acknowledgement
-  deadlines include time spent outside the wrapper. Low-level I/O between
+  datagrams and returns 0 once the server sent close_notify.
+  `refresh_traffic_keys` completes the handshake if needed and sends a
+  KeyUpdate at once (DTLS 1.3 only: `Unsupported` on DTLS 1.2, and
+  `BrokenPipe` after `close`, `InvalidData` when the connection refuses,
+  with the fatal alert of an exhausted retained-output budget sent first);
+  `recv` retransmits it until the server acknowledges it. `connection_mut`
+  reaches the connection, and `into_parts` returns it with the socket,
+  dropping what was received and not yet returned. `from_connection` starts
+  a clock at zero and is for a connection not yet driven. To rewrap an
+  in-progress connection, use `into_parts_with_clock` and
+  `from_connection_with_clock`: they transfer the original `Instant`, so
+  retained retransmission and acknowledgement deadlines include time spent
+  outside the wrapper. Low-level I/O between
   wrappers must use durations measured as `start.elapsed()`. Neither parts
   method transfers the read timeout or buffered application data. A client
   that offers post-handshake authentication answers the server's
@@ -3754,7 +3759,13 @@ clock origin.
   through `connection_mut`; a refused answer ends the connection with `Failed`.
   A request the connection refuses (no offer from the client, or one still
   unanswered) fails with `io::ErrorKind::InvalidData` and changes nothing.
-  A ClientHello from the
+  `refresh_traffic_keys(peer)` sends a KeyUpdate to a connected client at
+  once, as `request_client_auth` does a request, and `next_event`
+  retransmits it until the client acknowledges it. DTLS 1.2 has no
+  KeyUpdate (`Unsupported`); a refusal of the connection (the KeyUpdate
+  limit, or a failed connection) is `InvalidData` and changes nothing,
+  except an exhausted retained-output budget, which fails the association
+  and sends its fatal alert. A ClientHello from the
   address of an existing connection, such as a client restarted on the same
   port, is ignored until that connection is removed. Queued events precede
   further socket or timer work. If Finished, data and close_notify arrive

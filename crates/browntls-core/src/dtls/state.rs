@@ -168,6 +168,9 @@ pub(crate) struct Dtls {
     /// Whether a record from the peer authenticated: from then on,
     /// unprotected alerts and acknowledgements are ignored.
     pub(super) peer_authenticated: bool,
+    /// Ignore unprotected alerts: a restarted client's handshake beside a
+    /// live association, which one forged alert could otherwise end.
+    pub(super) ignore_unprotected_alerts: bool,
     /// The highest record sequence number of an unprotected ClientHello
     /// received: a server's unprotected records continue from it, so that
     /// a server answering after a stateless HelloRetryRequest does not
@@ -176,7 +179,7 @@ pub(crate) struct Dtls {
     /// When the peer's repetitions last made us retransmit.
     peer_triggered_retransmission: Option<Duration>,
     pub(super) out: Outgoing,
-    reassembler: Reassembler,
+    pub(super) reassembler: Reassembler,
     /// Records of the peer's current flight (or of its post-handshake
     /// messages) to acknowledge, in increasing order.
     pub(super) acks: Vec<RecordNumber>,
@@ -228,6 +231,7 @@ impl Dtls {
             read: Vec::new(),
             early: EarlyData::default(),
             peer_authenticated: false,
+            ignore_unprotected_alerts: false,
             client_hello_seq: None,
             peer_triggered_retransmission: None,
             reassembler: Reassembler::new(MAX_HANDSHAKE_SIZE as usize, MAX_REASSEMBLY_BUFFER),
@@ -528,18 +532,20 @@ impl Dtls {
             // warning, close_notify or user_canceled (at any level), which
             // anyone can forge, would otherwise end a handshake that then
             // never fails.
-            ContentType::Alert if !self.peer_authenticated => Ok(match body {
-                [level, description]
-                    if AlertLevel::from(*level) == AlertLevel::Fatal
-                        && !matches!(
-                            AlertDescription::from(*description),
-                            AlertDescription::CloseNotify | AlertDescription::UserCanceled
-                        ) =>
-                {
-                    Incoming::Alert(AlertLevel::Fatal, AlertDescription::from(*description))
-                }
-                _ => Incoming::Handled,
-            }),
+            ContentType::Alert if !self.peer_authenticated && !self.ignore_unprotected_alerts => {
+                Ok(match body {
+                    [level, description]
+                        if AlertLevel::from(*level) == AlertLevel::Fatal
+                            && !matches!(
+                                AlertDescription::from(*description),
+                                AlertDescription::CloseNotify | AlertDescription::UserCanceled
+                            ) =>
+                    {
+                        Incoming::Alert(AlertLevel::Fatal, AlertDescription::from(*description))
+                    }
+                    _ => Incoming::Handled,
+                })
+            }
             _ => Ok(Incoming::Handled),
         }
     }
@@ -805,6 +811,12 @@ impl Dtls {
         Some((epoch, message))
     }
 
+    /// Lets a test stand for a datagram repeating a handshake message.
+    #[cfg(test)]
+    pub(super) fn note_retransmission(&mut self) {
+        self.saw_retransmission = true;
+    }
+
     /// After a datagram was processed and the state machine has answered:
     /// decides when to acknowledge what came in (RFC 9147 §7.1) and
     /// whether to retransmit our flight (RFC 9147 §5.8.1).
@@ -815,6 +827,11 @@ impl Dtls {
             self.peer_triggered_retransmission = None;
         }
         if self.saw_retransmission {
+            if self.out.flight_started_this_input() {
+                // Our answer is a new flight, not sent yet: it goes out
+                // anyway, as a first transmission.
+                return;
+            }
             if self.out.has_flight() {
                 // The peer has not seen our answer to what it repeated.
                 // Repetitions, which anyone can forge, earn at most one

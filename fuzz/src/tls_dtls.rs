@@ -437,6 +437,11 @@ fn accept(
         other => panic!("a second ClientHello gave {other:?}"),
     };
     for mut datagram in second {
+        // A later fragment of the second ClientHello, which carries no
+        // random, continues the partial message; nothing else does.
+        let later_fragment = dtls::Acceptor::is_client_hello(&datagram)
+            && dtls::Acceptor::client_hello_random(&datagram).is_none();
+        assert_eq!(server.continues_client_hello(&datagram), later_fragment);
         let result = server.read_datagram(&mut datagram, now);
         if result.is_err() {
             assert!(stolen, "{result:?}");
@@ -830,6 +835,9 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                 let mut out = Vec::new();
                 let len = datagram.len();
                 let hello = dtls::Acceptor::is_client_hello(&datagram);
+                // A random comes only from a ClientHello's first fragment.
+                let random = dtls::Acceptor::client_hello_random(&datagram);
+                assert!(hello || random.is_none());
                 let accepted = if restart {
                     acceptor.accept_restart(&mut datagram, address, &mut out, now)
                 } else {
@@ -843,7 +851,16 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                     Ok(dtls::Accepted::Rejected) => assert!(!out.is_empty() && out.len() <= len),
                     Ok(dtls::Accepted::Ignored) => assert!(out.is_empty()),
                     Ok(dtls::Accepted::Connection(mut server)) => {
-                        feed(&mut server, datagrams.collect(), now);
+                        let rest: Vec<_> = datagrams.collect();
+                        // Only a later ClientHello fragment, which carries
+                        // no random, continues one.
+                        for datagram in &rest {
+                            if server.continues_client_hello(datagram) {
+                                assert!(dtls::Acceptor::is_client_hello(datagram));
+                                assert!(dtls::Acceptor::client_hello_random(datagram).is_none());
+                            }
+                        }
+                        feed(&mut server, rest, now);
                         return;
                     }
                     Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),

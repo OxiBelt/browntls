@@ -16,7 +16,12 @@ use crate::log::debug;
 const EMSGSIZE: Option<i32> = if cfg!(windows) {
     Some(10040) // WSAEMSGSIZE
 } else if cfg!(any(target_os = "linux", target_os = "android")) {
-    if cfg!(any(target_arch = "mips", target_arch = "mips64")) {
+    if cfg!(any(
+        target_arch = "mips",
+        target_arch = "mips64",
+        target_arch = "mips32r6",
+        target_arch = "mips64r6",
+    )) {
         Some(97)
     } else if cfg!(any(target_arch = "sparc", target_arch = "sparc64")) {
         Some(40)

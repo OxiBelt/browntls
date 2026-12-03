@@ -156,13 +156,18 @@ pub(super) fn exercise(pair: &mut Pair, net: &mut Net<'_>) {
     let mut ordinary = Vec::new();
     pair.client.send(b"old socket", &mut ordinary).unwrap();
     let received = pair.server.read_datagram(&mut ordinary, net.now).unwrap();
+    let old_path_id = pair
+        .server
+        .outbound_connection_id()
+        .unwrap_or_default()
+        .to_vec();
     let ranges = paths
-        .input_with_preference(
+        .input_on_old_path(
             &mut pair.server,
             &received,
             &ordinary,
             addr,
-            false,
+            &old_path_id,
             net.now,
             &mut sent,
         )

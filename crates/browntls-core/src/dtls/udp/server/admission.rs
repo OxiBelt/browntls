@@ -1,6 +1,7 @@
 //! Admission of new handshakes and of unverified Encrypted Client Hello
 //! retries, each under its own bound, and the timer queue.
 
+use alloc::vec::Vec;
 use core::cmp::Reverse;
 use core::time::Duration;
 use std::net::SocketAddr;
@@ -50,7 +51,8 @@ impl UdpServer {
                 early: false,
                 active: peer,
                 paths: None,
-                replacement: None,
+                replacements: Vec::new(),
+                stale_close: false,
             },
         );
         self.physical.insert(peer, peer);
@@ -95,15 +97,26 @@ impl UdpServer {
     }
 
     /// Makes room for one more handshake, or ECH retry with `ech_retry`;
-    /// returns whether there was one to drop.
+    /// returns whether there was one to drop. An ECH retry is dropped
+    /// from among the unverified ones, including those of clients
+    /// restarted on a connected address, oldest first.
     pub(super) fn drop_oldest_handshake(&mut self, ech_retry: bool) -> bool {
         let oldest = self
             .peers
             .iter()
             .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
             .min_by_key(|(_, entry)| entry.started)
-            .map(|(addr, _)| *addr);
-        let Some(peer) = oldest else {
+            .map(|(addr, entry)| (entry.started, *addr));
+        let replacement = ech_retry
+            .then(|| self.oldest_unverified_replacement())
+            .flatten()
+            .filter(|(started, ..)| oldest.is_none_or(|(oldest, _)| *started < oldest));
+        if let Some((_, peer, random)) = replacement {
+            debug!("DTLS: too many ECH retries, dropping a restarted client's oldest");
+            self.take_replacement(peer, random);
+            return true;
+        }
+        let Some((_, peer)) = oldest else {
             return false;
         };
         debug!("DTLS: too many handshakes or ECH retries, dropping the oldest");

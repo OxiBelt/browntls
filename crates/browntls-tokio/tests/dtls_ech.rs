@@ -366,6 +366,107 @@ async fn unverified_ech_restarts_do_not_displace_one_another() {
     .await;
 }
 
+/// An unprotected record holding one ClientHello fragment: `part` at
+/// `offset` of message `message_seq`, whose body is `length` bytes.
+fn hello_fragment(
+    record_seq: u64,
+    message_seq: u16,
+    length: usize,
+    offset: usize,
+    part: &[u8],
+) -> Vec<u8> {
+    let mut out = vec![22, 0xfe, 0xfd, 0, 0];
+    out.extend_from_slice(&record_seq.to_be_bytes()[2..]);
+    out.extend_from_slice(&(12 + part.len() as u16).to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&(length as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&message_seq.to_be_bytes());
+    out.extend_from_slice(&(offset as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&(part.len() as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(part);
+    out
+}
+
+#[tokio::test]
+async fn a_restarts_later_hello_fragments_reach_only_its_own_handshake() {
+    bounded(async {
+        let pki = Pki::new();
+        let keys = ech_keys(39);
+        let mut server = server(server_config(&pki, &keys)).await;
+        let config = client_config(&pki, enabled(&keys));
+        let (mut first, socket) = peer(config.clone(), &server).await;
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        exchange(&mut server, &mut first, &socket).await.unwrap();
+        let peer = finish(&mut server, &mut first, &socket).await;
+        drain(&socket).await;
+        let new = || ClientConnection::new(config.clone(), localhost()).unwrap();
+
+        // A forged unverified restart, and the client's own.
+        let mut forged_hello = Vec::new();
+        assert!(
+            new()
+                .write_datagram(&mut forged_hello, Duration::ZERO)
+                .unwrap()
+        );
+        socket.send(&forged_hello).await.unwrap();
+        pump(&mut server).await;
+        drain(&socket).await;
+        let mut restarted = new();
+        exchange(&mut server, &mut restarted, &socket)
+            .await
+            .unwrap();
+        assert_eq!(counts(&server), (0, 2));
+
+        // A forged later fragment of the second ClientHello, with a length
+        // of its own, starts no message anywhere.
+        let forged = hello_fragment(70, 1, 5000, 60, &[0; 10]);
+        socket.send(&forged).await.unwrap();
+        pump(&mut server).await;
+        // The client's second ClientHello, with its Encrypted Client Hello,
+        // takes two fragments. Between them, the forged handshake reads its
+        // ClientHello again, which makes it the latest to read, and another
+        // forged fragment arrives.
+        let mut hellos = Vec::new();
+        let mut out = Vec::new();
+        while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {
+            hellos.push(std::mem::take(&mut out));
+        }
+        let [head, tail] = &hellos[..] else {
+            panic!("{} datagrams", hellos.len());
+        };
+        socket.send(head).await.unwrap();
+        pump(&mut server).await;
+        socket.send(&forged_hello).await.unwrap();
+        pump(&mut server).await;
+        drain(&socket).await;
+        let forged = hello_fragment(71, 1, 5000, 60, &[0; 10]);
+        socket.send(&forged).await.unwrap();
+        pump(&mut server).await;
+        socket.send(tail).await.unwrap();
+        pump(&mut server).await;
+        assert_eq!(counts(&server), (0, 0));
+
+        alongside(&mut server, async {
+            while restarted.is_handshaking() {
+                client_reads(&mut restarted, &socket).await.unwrap();
+            }
+        })
+        .await;
+        send_all(&mut restarted, &socket).await;
+        server.set_read_timeout(Some(DEADLINE));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Failed(addr, _) if addr == peer
+        ));
+        assert!(matches!(
+            server.next_event().await.unwrap(),
+            ServerEvent::Connected(addr) if addr == peer
+        ));
+        assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
     bounded(async {

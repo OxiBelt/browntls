@@ -391,6 +391,105 @@ fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
 }
 
+/// An unprotected record holding one ClientHello fragment: `part` at
+/// `offset` of message `message_seq`, whose body is `length` bytes.
+fn hello_fragment(
+    record_seq: u64,
+    message_seq: u16,
+    length: usize,
+    offset: usize,
+    part: &[u8],
+) -> Vec<u8> {
+    let mut out = vec![22, 0xfe, 0xfd, 0, 0];
+    out.extend_from_slice(&record_seq.to_be_bytes()[2..]);
+    out.extend_from_slice(&(12 + part.len() as u16).to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&(length as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&message_seq.to_be_bytes());
+    out.extend_from_slice(&(offset as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&(part.len() as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(part);
+    out
+}
+
+#[test]
+fn a_restarts_later_hello_fragments_reach_only_its_own_handshake() {
+    let setup = EchSetup::new(30);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut first, &socket);
+    let drain = || {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0; 65535];
+        while socket.recv(&mut buf).is_ok() {}
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    };
+    drain();
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+    // A forged unverified restart, and the client's own.
+    let forged_hello = first_hello(&mut server, &mut new(), &socket);
+    drain();
+    let mut restarted = new();
+    first_hello(&mut server, &mut restarted, &socket);
+    client_reads(&mut restarted, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
+
+    // A forged later fragment of the second ClientHello, with a length of
+    // its own, starts no message anywhere.
+    socket
+        .send(&hello_fragment(70, 1, 5000, 60, &[0; 10]))
+        .unwrap();
+    serve_quietly(&mut server);
+    // The client's second ClientHello, with its Encrypted Client Hello,
+    // takes two fragments. Between them, the forged handshake reads its
+    // ClientHello again, which makes it the latest to read, and another
+    // forged fragment arrives.
+    let mut hellos = Vec::new();
+    let mut out = Vec::new();
+    while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {
+        hellos.push(core::mem::take(&mut out));
+    }
+    let [head, tail] = &hellos[..] else {
+        panic!("{} datagrams", hellos.len());
+    };
+    assert!(dtls::Acceptor::client_hello_random(tail).is_none());
+    socket.send(head).unwrap();
+    serve_quietly(&mut server);
+    socket.send(&forged_hello).unwrap();
+    serve_quietly(&mut server);
+    drain();
+    socket
+        .send(&hello_fragment(71, 1, 5000, 60, &[0; 10]))
+        .unwrap();
+    serve_quietly(&mut server);
+    socket.send(tail).unwrap();
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    while restarted.is_handshaking() {
+        client_reads(&mut restarted, &socket);
+    }
+    send_all(&mut restarted, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(5)));
+    assert!(matches!(
+        server.next_event().unwrap(),
+        ServerEvent::Failed(addr, _) if addr == peer
+    ));
+    assert!(matches!(server.next_event().unwrap(), ServerEvent::Connected(addr) if addr == peer));
+    assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+}
+
 #[test]
 fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
     let setup = EchSetup::new(29);

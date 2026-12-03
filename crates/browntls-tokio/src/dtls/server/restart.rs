@@ -26,8 +26,8 @@ pub(super) struct Replacement {
     ech_retry: bool,
     // The `random` of its ClientHellos: another one is another client's.
     random: [u8; 32],
-    // When it last read a datagram: a ClientHello fragment without the
-    // random goes to the latest one.
+    // When it last read a datagram: at the bound per address, the
+    // handshake that read last longest ago goes first.
     fed: Duration,
     // Failed: it only sends its alert, then goes.
     closing: bool,
@@ -39,6 +39,14 @@ pub(super) struct Replacement {
 }
 
 impl Replacement {
+    /// Which of an address's handshakes goes first at its bound (the
+    /// smallest): one that only sends its alert, then one that read
+    /// nothing since its first ClientHello, then the one that read last
+    /// longest ago.
+    fn staleness(&self) -> (bool, bool, Duration) {
+        (!self.closing, self.fed > self.started, self.fed)
+    }
+
     pub(super) fn next_due(&self) -> Duration {
         self.conn
             .next_timeout()
@@ -59,7 +67,8 @@ impl Replacement {
 
 /// How many unverified ECH retries of restarted clients an association
 /// keeps at most, each under its own random: one forged ClientHello does
-/// not displace another client's.
+/// not displace another client's, though four or a flood of ECH retries
+/// can.
 const MAX_UNVERIFIED: usize = 4;
 
 /// Why the replaced association ended.
@@ -105,10 +114,12 @@ impl UdpServer {
         let random = Acceptor::client_hello_random(&self.buf[..len]);
         // A pending handshake's own ClientHello (retransmitted, or
         // answering its HelloRetryRequest), or a later fragment of one.
+        // A later fragment has no random: it goes only to a handshake that
+        // holds the start of that ClientHello, which came with the random.
         let mut live = entry.replacements.iter().filter(|r| !r.closing);
         let pending = match random {
             Some(random) => live.find(|r| r.random == random),
-            None => live.max_by_key(|r| r.fed),
+            None => live.find(|r| r.conn.continues_client_hello(&self.buf[..len])),
         };
         if let Some(pending) = pending.map(|r| r.random) {
             self.replacement_input(source, pending, len, now);
@@ -117,7 +128,9 @@ impl UdpServer {
         if entry.retiring {
             return false;
         }
-        // A later fragment of no handshake under way.
+        // A later fragment that continues no handshake's ClientHello is
+        // dropped: it could only start a message under a length of its
+        // own choosing, which the real fragments would then not match.
         let Some(random) = random else {
             return true;
         };
@@ -181,19 +194,22 @@ impl UdpServer {
     fn make_room_for_unverified(&mut self, peer: SocketAddr) -> bool {
         if let Some(entry) = self.peers.get_mut(&peer)
             && entry.replacements.len() >= MAX_UNVERIFIED
-            && let Some(oldest) = entry
+            && let Some(stale) = entry
                 .replacements
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, r)| r.started)
+                .min_by_key(|(_, r)| r.staleness())
                 .map(|(index, _)| index)
         {
-            entry.replacements.remove(oldest);
+            entry.replacements.remove(stale);
         }
-        while self.ech_retries() >= self.max_ech_retries {
+        // Each eviction takes one unverified ECH retry.
+        let mut retries = self.ech_retries();
+        while retries >= self.max_ech_retries {
             if !self.drop_oldest_handshake(true) {
                 return false;
             }
+            retries -= 1;
         }
         true
     }
@@ -464,10 +480,9 @@ impl UdpServer {
             return;
         };
         if replacement.ech_retry {
-            while self.ech_retries() >= self.max_ech_retries {
-                if !self.drop_oldest_handshake(true) {
-                    break;
-                }
+            let mut retries = self.ech_retries();
+            while retries >= self.max_ech_retries && self.drop_oldest_handshake(true) {
+                retries -= 1;
             }
         } else {
             while self.handshakes() >= self.max_handshakes {

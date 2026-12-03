@@ -107,9 +107,9 @@ impl UdpServer {
             .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
             .min_by_key(|(_, entry)| entry.started)
             .map(|(addr, entry)| (entry.started, *addr));
-        let replacement = self
-            .oldest_unverified_replacement()
-            .filter(|_| ech_retry)
+        let replacement = ech_retry
+            .then(|| self.oldest_unverified_replacement())
+            .flatten()
             .filter(|(started, ..)| oldest.is_none_or(|(oldest, _)| *started < oldest));
         if let Some((_, peer, random)) = replacement {
             debug!("DTLS: too many ECH retries, dropping a restarted client's oldest");

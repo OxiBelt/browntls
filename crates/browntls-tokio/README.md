@@ -250,19 +250,26 @@ new one under the same address; the old `UdpSession` ends with that error and
 the listener accepts a new one: check the new peer's identity again, since
 without client authentication whoever completes a handshake from that address
 takes it over. A forged ClientHello does not disturb the association, nor does
-a forged unprotected alert end the new handshake. A ClientHello keeps no state
-unless the server accepts its Encrypted Client Hello offer, whose connection
-counts as an unverified ECH retry (evicted like the others, oldest first) and
-never displaces a restart whose cookie came back. Up to four such unverified
-connections are kept per address, one per ClientHello `random`, so a forged
-one does not displace the client's own; the first whose second ClientHello
-returns its cookie drops the others. A ClientHello with another random, once
-its cookie comes back, takes the place of an unfinished restart, so a
-handshake someone else started does not lock the client out. For the same
-reason, someone who can send from the address could replay a recent second
-ClientHello of another handshake there and displace a pending restart, which
-may then have to start over; the association stays. Only the address a peer
-was admitted from, while the peer is still on it, can restart.
+a forged unprotected alert end the new handshake (a real client's unprotected
+failure alert is ignored too, so its handshake stays until it times out). A
+ClientHello keeps no state unless the server accepts its Encrypted Client
+Hello offer, whose connection counts as an unverified ECH retry (evicted like
+the others, oldest first) and never displaces a restart whose cookie came
+back. Up to four such unverified connections are kept per address, one per
+ClientHello `random`; at that bound one that read nothing since its first
+ClientHello goes first, then the one that read least recently. One forged
+offer thus does not displace the client's own, but four, or a flood of ECH
+retries, can. A retransmitted first ClientHello makes such a connection send
+its HelloRetryRequest again (reflection, without amplification), and a later
+ClientHello fragment, which has no `random`, goes only to the connection whose
+reassembly it continues. The first whose second ClientHello returns its cookie
+drops the others. A ClientHello with another random, once its cookie comes
+back, takes the place of an unfinished restart, so a handshake someone else
+started does not lock the client out. For the same reason, someone who can
+send from the address could replay a recent second ClientHello of another
+handshake there and displace a pending restart, which may then have to start
+over; the association stays. Only the address a peer was admitted from, while
+the peer is still on it, can restart.
 
 DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
 client that offers it (`ClientConfig::enable_post_handshake_auth` and client
@@ -699,8 +706,9 @@ counts still does).
 `time` feature for the deadlines, which adds no dependency.
 
 `dtls` enables the datagram client and server described above and Tokio's
-`net`, `sync` and `time` features. It adds no dependency and leaves the
-default feature set unchanged.
+`net`, `rt`, `sync` and `time` features (`rt` only to check for a runtime
+before registering the duplicate of a replaced socket). It adds no
+dependency and leaves the default feature set unchanged.
 
 ## Minimum supported Rust and Tokio versions
 

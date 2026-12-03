@@ -25,12 +25,19 @@ pub(super) struct Replacement {
     pub(super) ech_retry: bool,
     /// The `random` of its ClientHellos: another one is another client's.
     random: [u8; 32],
-    /// When it last read a datagram: a ClientHello fragment without the
-    /// random goes to the latest one.
+    /// When it last read a datagram: at the bound per address, the
+    /// handshake that read last longest ago goes first.
     fed: Duration,
 }
 
 impl Replacement {
+    /// Which of an address's unverified handshakes goes first at its
+    /// bound (the smallest): one that read nothing since its first
+    /// ClientHello, then the one that read last longest ago.
+    fn staleness(&self) -> (bool, Duration) {
+        (self.fed > self.started, self.fed)
+    }
+
     pub(super) fn next_due(&self) -> Duration {
         self.conn
             .next_timeout()
@@ -40,7 +47,8 @@ impl Replacement {
 
 /// How many unverified ECH retries of restarted clients an association
 /// keeps at most, each under its own random: one forged ClientHello does
-/// not displace another client's.
+/// not displace another client's, though four or a flood of ECH retries
+/// can.
 const MAX_UNVERIFIED: usize = 4;
 
 /// Why the replaced association ended.
@@ -89,24 +97,23 @@ impl UdpServer {
         }
         let random = Acceptor::client_hello_random(&self.buf[..len]);
         // A pending handshake's own ClientHello (retransmitted, or
-        // answering its HelloRetryRequest), or a later fragment of one.
+        // answering its HelloRetryRequest), or a later fragment of one,
+        // which has no random: it goes only to a handshake that holds the
+        // start of that ClientHello, which came with the random.
         let pending = match random {
-            Some(random) => entry
-                .replacements
-                .iter()
-                .find(|r| r.random == random)
-                .map(|r| r.random),
+            Some(random) => entry.replacements.iter().find(|r| r.random == random),
             None => entry
                 .replacements
                 .iter()
-                .max_by_key(|r| r.fed)
-                .map(|r| r.random),
+                .find(|r| r.conn.continues_client_hello(&self.buf[..len])),
         };
-        if let Some(pending) = pending {
+        if let Some(pending) = pending.map(|r| r.random) {
             self.replacement_input(source, pending, len, now);
             return true;
         }
-        // A later fragment of no handshake under way.
+        // A later fragment that continues no handshake's ClientHello is
+        // dropped: it could only start a message under a length of its
+        // own choosing, which the real fragments would then not match.
         let Some(random) = random else {
             return true;
         };
@@ -179,15 +186,15 @@ impl UdpServer {
     /// retries. Returns false, having dropped nothing but the replacements
     /// of `peer` over its bound, when there is none.
     fn make_room_for_unverified(&mut self, peer: SocketAddr) -> bool {
-        let oldest = self.peers.get(&peer).and_then(|entry| {
+        let stale = self.peers.get(&peer).and_then(|entry| {
             (entry.replacements.len() >= MAX_UNVERIFIED)
-                .then(|| entry.replacements.iter().min_by_key(|r| r.started))
+                .then(|| entry.replacements.iter().min_by_key(|r| r.staleness()))
                 .flatten()
                 .map(|r| r.random)
         });
-        if let Some(oldest) = oldest {
-            debug!("DTLS: too many restarts from one address, dropping the oldest");
-            self.take_replacement(peer, oldest);
+        if let Some(stale) = stale {
+            debug!("DTLS: too many restarts from one address, dropping the stalest");
+            self.take_replacement(peer, stale);
         }
         while self.ech_retries >= self.max_ech_retries {
             if !self.drop_oldest_handshake(true) {

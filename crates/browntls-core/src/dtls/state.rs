@@ -180,7 +180,7 @@ pub(crate) struct Dtls {
     /// When the peer's repetitions last made us retransmit.
     peer_triggered_retransmission: Option<Duration>,
     pub(super) out: Outgoing,
-    reassembler: Reassembler,
+    pub(super) reassembler: Reassembler,
     /// Records of the peer's current flight (or of its post-handshake
     /// messages) to acknowledge, in increasing order.
     pub(super) acks: Vec<RecordNumber>,

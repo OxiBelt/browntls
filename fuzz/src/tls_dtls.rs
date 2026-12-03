@@ -846,7 +846,16 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
                     Ok(dtls::Accepted::Rejected) => assert!(!out.is_empty() && out.len() <= len),
                     Ok(dtls::Accepted::Ignored) => assert!(out.is_empty()),
                     Ok(dtls::Accepted::Connection(mut server)) => {
-                        feed(&mut server, datagrams.collect(), now);
+                        let rest: Vec<_> = datagrams.collect();
+                        // Only a later ClientHello fragment, which carries
+                        // no random, continues one.
+                        for datagram in &rest {
+                            if server.continues_client_hello(datagram) {
+                                assert!(dtls::Acceptor::is_client_hello(datagram));
+                                assert!(dtls::Acceptor::client_hello_random(datagram).is_none());
+                            }
+                        }
+                        feed(&mut server, rest, now);
                         return;
                     }
                     Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),

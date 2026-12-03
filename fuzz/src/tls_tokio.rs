@@ -31,6 +31,8 @@
 //!   for a non-empty buffer;
 //! * the halves of a stream are a pair and reunite into it, and halves of
 //!   two streams do neither and come back unharmed;
+//! * both halves reach the one connection through `with_stream`: what they
+//!   export agrees;
 //! * nothing panics, and no poll loops forever.
 
 mod handoff;
@@ -48,7 +50,7 @@ use browntls_core::server::Acceptor;
 use browntls_core::{ClientConfig, ServerConfig};
 use browntls_tokio::{
     Accept, Connect, FallibleAccept, FallibleConnect, LazyConfigAcceptor, ReadHalf, ReuniteError,
-    StartHandshake, TlsAcceptor, TlsConnector, TlsStream, WriteHalf,
+    StartHandshake, TlsAcceptor, TlsConnector, TlsStream, WriteHalf, client, server,
 };
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
@@ -66,7 +68,7 @@ const MAX_OPS: usize = 96;
 const MAX_CONNECTIONS: usize = 3;
 /// What the split seeds write through a write half, and in how many rounds.
 const SPLIT_DATA: &[u8] = b"through a half";
-const SPLIT_ROUNDS: u8 = 16;
+const SPLIT_ROUNDS: u8 = 32;
 const CLIENT: usize = 0;
 const SERVER: usize = 1;
 /// The most bytes one direction of the transport holds.
@@ -210,7 +212,8 @@ enum Op {
     Reconnect,
     /// `side, how, data (short field), size`: splits that side's stream,
     /// writes, flushes and reads once through the halves (after a KeyUpdate
-    /// through the write half with bit 3 of `how`) and reunites them.
+    /// through the write half with bit 3 of `how`, and after exporting
+    /// through each half's `with_stream` with bit 4) and reunites them.
     Split,
     /// `side, flags`: `into_kernel_handoff` (see `handoff`).
     Handoff,
@@ -255,6 +258,8 @@ struct World {
     /// How many server streams were returned before their handshake
     /// completed.
     server_returned_early: usize,
+    /// How many exports through split halves produced keying material.
+    exported_through_halves: usize,
 }
 
 fn cx() -> Context<'static> {
@@ -278,6 +283,36 @@ fn rejoin<S>(read: ReadHalf<S>, write: WriteHalf<S>, write_first: bool) -> S {
         Ok(stream) => stream,
         Err(_) => panic!("the halves of one stream did not reunite"),
     }
+}
+
+/// Exports keying material through each half's turn with the stream, with
+/// `export`: both halves reach the one connection, so they agree. Neither
+/// half is in a poll here, so each takes its turn at once. Returns whether
+/// the connection exported.
+fn export_through<S>(
+    read: &mut ReadHalf<S>,
+    write: &mut WriteHalf<S>,
+    export: impl Fn(&mut S) -> Option<[u8; 16]>,
+) -> bool {
+    let mut cx = cx();
+    let through_read = std::pin::pin!(read.with_stream(&export)).poll(&mut cx);
+    let through_write = std::pin::pin!(write.with_stream(&export)).poll(&mut cx);
+    match (through_read, through_write) {
+        (Poll::Ready(Ok(a)), Poll::Ready(Ok(b))) => {
+            assert_eq!(a, b, "the halves exported different keying material");
+            a.is_some()
+        }
+        _ => panic!("a half did not take a free stream at once"),
+    }
+}
+
+/// Keying material of `conn`, or `None` while it cannot export (its
+/// handshake runs, or it failed).
+fn export_from<D: browntls_core::SideData>(
+    conn: &browntls_core::ConnectionCommon<D>,
+) -> Option<[u8; 16]> {
+    conn.export_keying_material([0; 16], b"EXPORTER-fuzz halves", None)
+        .ok()
 }
 
 /// What a handshake future's accessors returned: `(get_ref, get_mut)` and
@@ -304,6 +339,7 @@ impl World {
             early: Vec::new(),
             early_attempted: false,
             server_returned_early: 0,
+            exported_through_halves: 0,
         };
         world.connect();
         world
@@ -559,11 +595,19 @@ impl World {
         };
         let (inner, write_first, vectored) = (how & 1 != 0, how & 2 != 0, how & 4 != 0);
         let key_update = how & 8 != 0;
+        let export = how & 16 != 0;
         let stream = match stream {
             TlsStream::Client(client) if inner => {
                 let (mut read, mut write) = client.into_split();
                 if key_update {
                     poll_once(write.refresh_traffic_keys());
+                }
+                if export {
+                    self.exported_through_halves += usize::from(export_through(
+                        &mut read,
+                        &mut write,
+                        |s: &mut client::TlsStream<End>| export_from(s.get_ref().1),
+                    ));
                 }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 TlsStream::Client(rejoin(read, write, write_first))
@@ -573,6 +617,13 @@ impl World {
                 if key_update {
                     poll_once(write.refresh_traffic_keys());
                 }
+                if export {
+                    self.exported_through_halves += usize::from(export_through(
+                        &mut read,
+                        &mut write,
+                        |s: &mut server::TlsStream<End>| export_from(s.get_ref().1),
+                    ));
+                }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 TlsStream::Server(rejoin(read, write, write_first))
             }
@@ -580,6 +631,16 @@ impl World {
                 let (mut read, mut write) = stream.into_split();
                 if key_update {
                     poll_once(write.refresh_traffic_keys());
+                }
+                if export {
+                    self.exported_through_halves += usize::from(export_through(
+                        &mut read,
+                        &mut write,
+                        |s: &mut TlsStream<End>| match s {
+                            TlsStream::Client(c) => export_from(c.get_ref().1),
+                            TlsStream::Server(s) => export_from(s.get_ref().1),
+                        },
+                    ));
                 }
                 self.use_halves(side, (&mut read, &mut write), vectored, data, size);
                 // The peer's stream is another stream: its halves pair with

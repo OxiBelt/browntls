@@ -577,6 +577,15 @@ the transport through `get_ref` and `get_mut`.
   either half fails. `tokio::io::split` works too; it takes a blocking
   lock for every poll (a worker thread waits while the other half's poll
   runs, record protection included) and needs Tokio's `io-util` feature.
+  `with_stream` on either half runs a closure on the stream in that half's
+  turn: the way to `get_ref`, `get_mut` and the connection's methods while
+  the stream is split.
+- **Exported authenticators.** The RFC 9261 methods of the connections
+  (`request_authenticator`, `authenticator`, `validate_authenticator`) need
+  no I/O: call them on the connection that `get_mut` gives, or through a
+  half's `with_stream`, and carry the messages in the application protocol.
+  Making or validating an authenticator needs the completed handshake; a
+  stream returned before it (0-RTT) completes it with a flush.
 - **Errors.** TLS failures are `io::Error`s of kind `InvalidData` wrapping a
   `browntls_core::Error` (`err.get_ref()` then `downcast_ref`).
 - **Handshake state.** The handshake futures (`Connect`, `Accept` and their

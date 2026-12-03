@@ -2387,7 +2387,11 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   ready may take it again and again until its task yields, which the
   `coop` feature makes it do. The read half is not an
   `AsyncBufRead`, since the stream's buffer cannot be lent out between two
-  polls while the other half uses the stream.
+  polls while the other half uses the stream. `with_stream` runs a
+  closure on the stream in a turn of either half (the turn is taken as a
+  poll's is, and a panic in the closure poisons the lock as one in a poll
+  does): the halves' way to the connection, its exporters and its exported
+  authenticators.
 - `into_kernel_handoff` (`browntls_tokio::kernel`) readies a client or
   server stream for
   [kernel TLS offload](#kernel-tls-offload-browntls_corekernel) without
@@ -3114,8 +3118,11 @@ be built with a struct literal; `CertifiedKey::new` remains.
 `authenticator` and `validate_authenticator` to `ClientConnection` and
 `ServerConnection` (with `std`) and to `UnbufferedClientConnection` and
 `UnbufferedServerConnection` (also without `std`); QUIC connections do not
-have them. One macro per side defines the methods, with the same signatures
-and documentation, on the buffered and the unbuffered type, and their
+have them. The `browntls-tokio` streams, buffered and unbuffered, reach
+them through `get_mut`, and their split halves through `with_stream`; the
+methods do no I/O, so the streams add none of their own. One macro per
+side defines the methods, with the same signatures and documentation, on
+the buffered and the unbuffered type, and their
 bodies call the same code on the `ConnectionCore` both APIs drive (the
 exporter, the context lists, the request digests, the verifier calls and
 the clock). Without `std` the default time provider has no clock, so
@@ -3158,7 +3165,11 @@ a random 32-byte context.
 - Errors are returned to the caller; no alert is sent and the connection
   continues, since the messages are outside the TLS record layer.
 - No other implementation the project tests against exposes exported
-  authenticators, so the tests are browntls to browntls only.
+  authenticators, so the tests are browntls to browntls only. The Tokio
+  tests (`crates/browntls-tokio/tests/exported_authenticators.rs`) run
+  every sequence through each kind of stream and half, carry the messages
+  over the connection from two tasks, and show that a stream returned
+  before its handshake (0-RTT) exports only once a flush completed it.
 
 ### Encrypted Client Hello (RFC 9849)
 

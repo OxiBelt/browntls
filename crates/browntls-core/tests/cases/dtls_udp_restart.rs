@@ -103,30 +103,17 @@ fn a_dtls12_client_restarted_on_its_address_replaces_its_association() {
     restart_on_the_same_address(migration_settings(dtls::Versions::V1_2, 8));
 }
 
-#[test]
-fn a_new_handshake_from_a_connected_address_leaves_the_association_working() {
-    let chain = server_chain(KeyType::EcdsaP256);
-    let server = server(&chain);
-    let remote = server.socket().local_addr().unwrap();
-    let serving = thread::spawn(move || echo_restarts(server));
-    let config = Arc::new(client_config(&chain));
+/// Someone who sends and receives at `socket`'s address starts a handshake
+/// there, up to the server's ServerHello. The first ClientHello gets a
+/// cookie and keeps nothing; the second starts a handshake beside the
+/// association.
+fn intrude(config: Arc<ClientConfig>, socket: &UdpSocket) {
     let start = Instant::now();
-    let mut client =
-        UdpClient::connect(config.clone(), server_name(), client_socket(remote)).unwrap();
-    client.set_read_timeout(Some(Duration::from_secs(10)));
-    client.send(b"before").unwrap();
-    let mut buf = [0; 65_535];
-    let len = client.recv(&mut buf).unwrap();
-    assert_eq!(&buf[..len], b"before");
-
-    // Someone who sends and receives at the client's address starts a
-    // handshake there. The first ClientHello gets a cookie and keeps
-    // nothing; the second starts a handshake beside the association.
     let mut intruder = dtls::ClientConnection::new(config, server_name()).unwrap();
-    let socket = client.socket().try_clone().unwrap();
     socket
         .set_read_timeout(Some(Duration::from_secs(5)))
         .unwrap();
+    let mut buf = [0; 65_535];
     let mut out = Vec::new();
     let mut flush = |intruder: &mut dtls::ClientConnection| {
         while intruder.write_datagram(&mut out, start.elapsed()).unwrap() {
@@ -151,9 +138,38 @@ fn a_new_handshake_from_a_connected_address_leaves_the_association_working() {
     flush(&mut intruder);
     let (_, typ) = answer(&mut buf);
     assert_eq!(typ, 2, "the ServerHello of a new handshake");
+    // The rest of that flight is not for whoever reads here next.
+    socket
+        .set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    while socket.recv(&mut buf).is_ok() {}
+}
+
+/// A client connected to `remote`, having echoed "before".
+fn connected_client(config: &Arc<ClientConfig>, remote: SocketAddr) -> UdpClient {
+    let mut client =
+        UdpClient::connect(config.clone(), server_name(), client_socket(remote)).unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.send(b"before").unwrap();
+    let mut buf = [0; 16];
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"before");
+    client
+}
+
+#[test]
+fn a_new_handshake_from_a_connected_address_leaves_the_association_working() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let server = server(&chain);
+    let remote = server.socket().local_addr().unwrap();
+    let serving = thread::spawn(move || echo_restarts(server));
+    let config = Arc::new(client_config(&chain));
+    let mut client = connected_client(&config, remote);
+    intrude(config, &client.socket().try_clone().unwrap());
 
     // The association still works, while that handshake is under way.
     client.send(b"during").unwrap();
+    let mut buf = [0; 16];
     let len = client.recv(&mut buf).unwrap();
     assert_eq!(&buf[..len], b"during");
     client.close().unwrap();
@@ -161,6 +177,108 @@ fn a_new_handshake_from_a_connected_address_leaves_the_association_working() {
     assert_eq!(log, ["connected", "before", "during", "closed"]);
     // The new handshake outlives the association, as an ordinary one.
     assert_eq!(handshakes, 1);
+}
+
+#[test]
+fn a_pending_restart_does_not_lock_out_another_one() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let server = server(&chain);
+    let remote = server.socket().local_addr().unwrap();
+    let serving = thread::spawn(move || echo_restarts(server));
+    let config = Arc::new(client_config(&chain));
+    let client = connected_client(&config, remote);
+    // A handshake from the client's address is under way, and stays
+    // unfinished: it holds the association's one place for a restart.
+    intrude(config.clone(), &client.socket().try_clone().unwrap());
+
+    // The client restarts there all the same: its ClientHello, with
+    // another random, gets a cookie, and once the cookie comes back its
+    // handshake takes that place.
+    let (_, socket) = client.into_parts();
+    let conn = dtls::ClientConnection::new(config, server_name()).unwrap();
+    let mut client = UdpClient::from_connection(conn, socket);
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.complete_handshake().unwrap();
+    client.send(b"second").unwrap();
+    let mut buf = [0; 16];
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"second");
+    client.close().unwrap();
+    let (log, handshakes) = serving.join().unwrap();
+    assert_eq!(
+        log,
+        [
+            "connected",
+            "before",
+            "replaced",
+            "connected",
+            "second",
+            "closed"
+        ]
+    );
+    // Nothing of the abandoned handshake is left.
+    assert_eq!(handshakes, 0);
+}
+
+#[test]
+fn a_forged_plaintext_alert_does_not_end_a_restart() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let server = server(&chain);
+    let remote = server.socket().local_addr().unwrap();
+    let serving = thread::spawn(move || echo_restarts(server));
+    let config = Arc::new(client_config(&chain));
+    let (_, socket) = connected_client(&config, remote).into_parts();
+    // The client restarts on its socket; it is driven by hand up to its
+    // second ClientHello, after which an off-path attacker, who knows
+    // the address, forges an unprotected fatal alert from it.
+    let start = Instant::now();
+    let mut conn = dtls::ClientConnection::new(config, server_name()).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut buf = [0; 65_535];
+    let mut out = Vec::new();
+    let mut flush = |conn: &mut dtls::ClientConnection| {
+        while conn.write_datagram(&mut out, start.elapsed()).unwrap() {
+            socket.send(&out).unwrap();
+            out.clear();
+        }
+    };
+    flush(&mut conn);
+    let len = loop {
+        let len = socket.recv(&mut buf).unwrap();
+        if buf[0] == 22 && len > 13 && buf[13] == 2 {
+            break len;
+        }
+    };
+    conn.read_datagram(&mut buf[..len], start.elapsed())
+        .unwrap();
+    flush(&mut conn);
+    // handshake_failure, at epoch 0.
+    let alert = [21, 0xfe, 0xfd, 0, 0, 0, 0, 0, 0, 0, 9, 0, 2, 2, 40];
+    socket.send(&alert).unwrap();
+
+    // The restarted handshake carries on, and replaces the association.
+    let mut client = UdpClient::from_connection(conn, socket);
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.complete_handshake().unwrap();
+    client.send(b"second").unwrap();
+    let len = client.recv(&mut buf).unwrap();
+    assert_eq!(&buf[..len], b"second");
+    client.close().unwrap();
+    let (log, handshakes) = serving.join().unwrap();
+    assert_eq!(
+        log,
+        [
+            "connected",
+            "before",
+            "replaced",
+            "connected",
+            "second",
+            "closed"
+        ]
+    );
+    assert_eq!(handshakes, 0);
 }
 
 #[test]

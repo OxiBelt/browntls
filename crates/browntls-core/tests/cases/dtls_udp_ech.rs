@@ -316,6 +316,292 @@ fn ech_retries_are_bounded_apart_from_handshakes() {
 }
 
 #[test]
+fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
+    let setup = EchSetup::new(28);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut first, &socket);
+    // What the association still sends (its tickets) is for nobody else.
+    let drain = || {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0; 65535];
+        while socket.recv(&mut buf).is_ok() {}
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    };
+    drain();
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+
+    // Anyone with the public ECH configuration can forge a first
+    // ClientHello from the client's address: its accepted offer keeps a
+    // connection before the address is verified, counted as an ECH retry.
+    let mut forged = new();
+    let forged_hello = first_hello(&mut server, &mut forged, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    drain();
+
+    // The client restarts there: its first ClientHello keeps another
+    // unverified connection beside that one, under its own random, and so
+    // does one forged after it; the client's second ClientHello verifies
+    // the address, and the unverified ones are dropped.
+    let mut restarted = new();
+    first_hello(&mut server, &mut restarted, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
+    client_reads(&mut restarted, &socket);
+    first_hello(&mut server, &mut new(), &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 3));
+    drain();
+    send_all(&mut restarted, &socket);
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    // Unverified, a forged one cannot take the place back: nothing is
+    // kept, and nothing is sent.
+    socket.send(&forged_hello).unwrap();
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    while restarted.is_handshaking() {
+        client_reads(&mut restarted, &socket);
+    }
+    send_all(&mut restarted, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(5)));
+    match server.next_event().unwrap() {
+        ServerEvent::Failed(addr, err) => {
+            assert_eq!(addr, peer);
+            assert!(err.to_string().contains("replaced"), "{err}");
+        }
+        other => panic!("expected the old association to end, got {other:?}"),
+    }
+    assert!(matches!(server.next_event().unwrap(), ServerEvent::Connected(addr) if addr == peer));
+    let conn = server.connection(peer).unwrap();
+    assert_eq!(conn.ech_status(), EchStatus::Accepted);
+    assert_eq!(conn.server_name(), Some(ECH_INNER));
+    assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+/// An unprotected record holding one ClientHello fragment: `part` at
+/// `offset` of message `message_seq`, whose body is `length` bytes.
+fn hello_fragment(
+    record_seq: u64,
+    message_seq: u16,
+    length: usize,
+    offset: usize,
+    part: &[u8],
+) -> Vec<u8> {
+    let mut out = vec![22, 0xfe, 0xfd, 0, 0];
+    out.extend_from_slice(&record_seq.to_be_bytes()[2..]);
+    out.extend_from_slice(&(12 + part.len() as u16).to_be_bytes());
+    out.push(1);
+    out.extend_from_slice(&(length as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&message_seq.to_be_bytes());
+    out.extend_from_slice(&(offset as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(&(part.len() as u32).to_be_bytes()[1..]);
+    out.extend_from_slice(part);
+    out
+}
+
+#[test]
+fn a_restarts_later_hello_fragments_reach_only_its_own_handshake() {
+    let setup = EchSetup::new(30);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut first, &socket);
+    let drain = || {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0; 65535];
+        while socket.recv(&mut buf).is_ok() {}
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    };
+    drain();
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+    // A forged unverified restart, and the client's own.
+    let forged_hello = first_hello(&mut server, &mut new(), &socket);
+    drain();
+    let mut restarted = new();
+    first_hello(&mut server, &mut restarted, &socket);
+    client_reads(&mut restarted, &socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
+
+    // A forged later fragment of the second ClientHello, with a length of
+    // its own, starts no message anywhere.
+    socket
+        .send(&hello_fragment(70, 1, 5000, 60, &[0; 10]))
+        .unwrap();
+    serve_quietly(&mut server);
+    // The client's second ClientHello, with its Encrypted Client Hello,
+    // takes two fragments. Between them, the forged handshake reads its
+    // ClientHello again, which makes it the latest to read, and another
+    // forged fragment arrives.
+    let mut hellos = Vec::new();
+    let mut out = Vec::new();
+    while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {
+        hellos.push(core::mem::take(&mut out));
+    }
+    let [head, tail] = &hellos[..] else {
+        panic!("{} datagrams", hellos.len());
+    };
+    assert!(dtls::Acceptor::client_hello_random(tail).is_none());
+    socket.send(head).unwrap();
+    serve_quietly(&mut server);
+    socket.send(&forged_hello).unwrap();
+    serve_quietly(&mut server);
+    drain();
+    socket
+        .send(&hello_fragment(71, 1, 5000, 60, &[0; 10]))
+        .unwrap();
+    serve_quietly(&mut server);
+    socket.send(tail).unwrap();
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    while restarted.is_handshaking() {
+        client_reads(&mut restarted, &socket);
+    }
+    send_all(&mut restarted, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(5)));
+    assert!(matches!(
+        server.next_event().unwrap(),
+        ServerEvent::Failed(addr, _) if addr == peer
+    ));
+    assert!(matches!(server.next_event().unwrap(), ServerEvent::Connected(addr) if addr == peer));
+    assert_eq!(restarted.ech_status(), EchStatus::Accepted);
+}
+
+#[test]
+fn an_attackers_matching_partial_hello_does_not_take_a_restarts_fragments() {
+    let setup = EchSetup::new(31);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut first, &socket);
+    let drain = || {
+        socket
+            .set_read_timeout(Some(Duration::from_millis(100)))
+            .unwrap();
+        let mut buf = vec![0; 65535];
+        while socket.recv(&mut buf).is_ok() {}
+        socket
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+    };
+    drain();
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+    // An attacker's unverified restart, then the client's own.
+    let forged_hello = first_hello(&mut server, &mut new(), &socket);
+    let forged_random = dtls::Acceptor::client_hello_random(&forged_hello).unwrap();
+    drain();
+    let mut restarted = new();
+    first_hello(&mut server, &mut restarted, &socket);
+    client_reads(&mut restarted, &socket);
+    let mut hellos = Vec::new();
+    let mut out = Vec::new();
+    while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {
+        hellos.push(core::mem::take(&mut out));
+    }
+    let [head, tail] = &hellos[..] else {
+        panic!("{} datagrams", hellos.len());
+    };
+
+    // The attacker starts a second ClientHello in its own handshake, of
+    // the length the client's has (which is predictable), before the
+    // client's first fragment arrives.
+    let length = u32::from_be_bytes([0, head[14], head[15], head[16]]) as usize;
+    let mut start = vec![0xfe, 0xfd];
+    start.extend_from_slice(&forged_random);
+    start.extend_from_slice(&[0; 8]);
+    socket
+        .send(&hello_fragment(1, 1, length, 0, &start))
+        .unwrap();
+    serve_quietly(&mut server);
+    socket.send(head).unwrap();
+    serve_quietly(&mut server);
+    // The client's later fragment continues both: it reaches its own.
+    socket.send(tail).unwrap();
+    serve_quietly(&mut server);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+
+    while restarted.is_handshaking() {
+        client_reads(&mut restarted, &socket);
+    }
+    send_all(&mut restarted, &socket);
+    server.set_read_timeout(Some(Duration::from_secs(5)));
+    assert!(matches!(
+        server.next_event().unwrap(),
+        ServerEvent::Failed(addr, _) if addr == peer
+    ));
+    assert!(matches!(server.next_event().unwrap(), ServerEvent::Connected(addr) if addr == peer));
+}
+
+#[test]
+fn unverified_ech_restarts_are_bounded_and_evicted_like_other_retries() {
+    let setup = EchSetup::new(29);
+    let mut server = setup.server();
+    let (mut first, socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut first, &socket);
+    client_reads(&mut first, &socket);
+    send_all(&mut first, &socket);
+    serve_quietly(&mut server);
+    finish_connected(&mut server, &mut first, &socket);
+    let new = || {
+        let name = ServerName::try_from(ECH_INNER).unwrap();
+        dtls::ClientConnection::new(setup.enabled(&setup.keys), name).unwrap()
+    };
+
+    // A few unverified restarts per address: a fifth one takes the place
+    // of the oldest.
+    for n in 1..=5 {
+        first_hello(&mut server, &mut new(), &socket);
+        assert_eq!(server.ech_retries(), n.min(4), "restart {n}");
+    }
+
+    // They count as ECH retries, and the oldest make room for a new one
+    // from another address.
+    server.set_max_ech_retries(4);
+    let (mut other, other_socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut other, &other_socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 4));
+    server.set_max_ech_retries(1);
+    let (mut last, last_socket) = ech_peer(setup.enabled(&setup.keys), ECH_INNER, &server);
+    first_hello(&mut server, &mut last, &last_socket);
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 1));
+    client_reads(&mut last, &last_socket);
+    send_all(&mut last, &last_socket);
+    serve_quietly(&mut server);
+    let peer = finish_connected(&mut server, &mut last, &last_socket);
+    assert_eq!(peer, last_socket.local_addr().unwrap());
+    assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+#[test]
 fn an_unanswered_ech_retry_expires() {
     let setup = EchSetup::new(24);
     let mut server = setup.server();

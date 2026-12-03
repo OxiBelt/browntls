@@ -426,6 +426,12 @@ mod protected {
         assert_eq!(a.cid.spare_count(), 2);
         assert!(a.rotate_peer_cid().unwrap());
         assert_eq!(a.cid.outbound(), [1; 8]);
+        // A retired ID stays valid for an old path, and stands in for it.
+        assert!(a.cid.is_valid_peer_id(&first));
+        assert!(!a.cid.is_valid_peer_id(&[7; 8]));
+        assert_eq!(a.cid.swap_outbound(first.clone()), [1; 8]);
+        assert_eq!(a.cid.outbound(), first);
+        a.cid.swap_outbound(alloc::vec![1; 8]);
         let mut record = Vec::new();
         a.seal_record(&mut record, 3, ContentType::ApplicationData, b"x")
             .unwrap();
@@ -439,5 +445,33 @@ mod protected {
         assert!(a.rotate_peer_cid().is_err());
         assert_eq!(a.cid.outbound(), [2; 8]);
         assert_eq!(a.cid.spare_count(), 1);
+        // Every ID used so far stays valid for the path that used it.
+        for id in [&first[..], &[1; 8], &[2; 8], &[9; 255]] {
+            assert!(a.cid.is_valid_peer_id(id));
+        }
+        // An immediate update moves every path to the peer's choice.
+        a.cid.receive_new(&update(&[&[3; 8]], 0)).unwrap();
+        for id in [&first[..], &[1; 8], &[2; 8]] {
+            assert!(!a.cid.is_valid_peer_id(id));
+        }
+        assert!(a.cid.is_valid_peer_id(&[3; 8]));
+    }
+
+    #[test]
+    fn a_back_off_moves_up_to_a_size_the_peer_id_fits() {
+        let (mut a, _) = pair();
+        a.set_mtu(1400).unwrap();
+        a.out.backed_off_mtu = Some(256);
+        a.cid.receive_new(&update(&[&[9; 255]], 0)).unwrap();
+        assert!(!a.write_datagram(&mut Vec::new(), Duration::ZERO).unwrap());
+        // 256 bytes leave no room for the new ID: the next step up does.
+        assert_eq!(a.out.backed_off_mtu, Some(548));
+        assert_eq!(a.output_mtu(), 548);
+        // With no step between, the configured size applies again.
+        a.set_mtu(400).unwrap();
+        a.out.backed_off_mtu = Some(256);
+        assert!(!a.write_datagram(&mut Vec::new(), Duration::ZERO).unwrap());
+        assert_eq!(a.out.backed_off_mtu, None);
+        assert_eq!(a.output_mtu(), 400);
     }
 }

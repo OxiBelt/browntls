@@ -167,6 +167,29 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Ok(())
     }
 
+    /// Like [`Self::send_rrc`], under the peer ID `path_id` instead of the
+    /// one in use: the ID that a path left behind, such as a socket a
+    /// client replaced, used, so that a record sent there does not link it
+    /// to the IDs used since (RFC 9853 §9, RFC 9147 §11). Returns `false`,
+    /// appending nothing, when `path_id` is no longer valid (the peer
+    /// asked for an immediate change since) or differs in length from the
+    /// ID in use, which sized the reservation.
+    pub(crate) fn send_rrc_on_path(
+        &mut self,
+        message: &rrc::Message,
+        path_id: &[u8],
+        out: &mut Vec<u8>,
+    ) -> Result<bool, Error> {
+        let cid = &self.dtls().cid;
+        if !cid.is_valid_peer_id(path_id) || path_id.len() != cid.outbound().len() {
+            return Ok(false);
+        }
+        let current = self.dtls_mut().cid.swap_outbound(path_id.to_vec());
+        let result = self.send_rrc(message, out);
+        self.dtls_mut().cid.swap_outbound(current);
+        result.map(|()| true)
+    }
+
     /// Feed one record from this connection's latest decrypted datagram to
     /// caller-owned validation, exactly once. The caller supplies the actual
     /// source path and its preference; only application epochs grant credit.

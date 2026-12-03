@@ -194,6 +194,19 @@ impl Reassembler {
         }
     }
 
+    /// Whether message `seq` is partly buffered, from records of `epoch`,
+    /// as a message of type `typ` whose body is `length` bytes: a
+    /// fragment that matches it continues that message.
+    pub(crate) fn is_reassembling(&self, seq: u16, typ: u8, length: u32, epoch: u64) -> bool {
+        self.messages.iter().any(|message| {
+            message.seq == seq
+                && message.epoch == epoch
+                && !message.holes.is_empty()
+                && message.typ() == typ
+                && message.body_len() == length
+        })
+    }
+
     /// Whether anything is buffered (partial or future messages).
     #[cfg(test)]
     pub(crate) fn has_buffered(&self) -> bool {

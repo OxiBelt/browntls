@@ -1,9 +1,10 @@
 //! The burst limit (RFC 9147 §5.8.3), the back-off of the datagram size
 //! (RFC 9147 §4.4) and the round-trip time (RFC 9147 §5.8.2), on a bare
-//! engine with unprotected records.
+//! engine with fixed test keys or unprotected records.
 
 use super::*;
 use crate::dtls::state::Settings;
+use crate::dtls::wire;
 
 const T0: Duration = Duration::from_secs(10);
 
@@ -41,66 +42,114 @@ fn ack_all(dtls: &mut Dtls, now: Duration) {
 }
 
 #[test]
-fn a_transmission_carries_at_most_ten_records() {
+fn a_plaintext_flight_is_not_limited() {
+    // Only epoch 0 goes out: nothing the peer could acknowledge yet.
     let mut dtls = engine(256);
-    // About 4000 bytes: 18 records of at most 231 bytes of fragment.
     dtls.queue_handshake(&encoded(HandshakeType::Certificate, 4000));
     let (_, records) = drain(&mut dtls, T0);
-    assert_eq!(records, MAX_BURST);
-    assert!(dtls.out.has_pending());
-    // An ACK of the first part lets the next part go.
-    ack_all(&mut dtls, T0 + Duration::from_millis(50));
-    let (_, records) = drain(&mut dtls, T0 + Duration::from_millis(50));
-    assert_eq!(records, 18 - MAX_BURST);
+    assert_eq!(
+        records,
+        4000usize.div_ceil(256 - wire::PLAINTEXT_HEADER_LEN - wire::HANDSHAKE_HEADER_LEN)
+    );
     assert!(!dtls.out.has_pending());
 }
 
-#[test]
-fn a_timeout_sends_what_the_burst_held_back_first() {
-    let mut dtls = engine(256);
-    dtls.queue_handshake(&encoded(HandshakeType::Certificate, 4000));
-    drain(&mut dtls, T0);
-    let held_back: Vec<Range<u32>> = dtls.out.messages[0].pending.clone();
-    let deadline = dtls.next_timeout().unwrap();
-    dtls.handle_timeout(deadline).unwrap();
-    let first = dtls.out.sent.len();
-    let (_, records) = drain(&mut dtls, deadline);
-    assert_eq!(records, 18 - MAX_BURST);
-    // The new records carried exactly what was held back.
-    let carried: Vec<Range<u32>> = dtls
-        .out
-        .sent
-        .iter()
-        .skip(first)
-        .map(|s| s.range.clone())
-        .collect();
-    assert_eq!(carried.first().unwrap().start, held_back[0].start);
-    assert_eq!(carried.last().unwrap().end, held_back[0].end);
-    // The next timeout starts over with everything unacknowledged.
-    let deadline = dtls.next_timeout().unwrap();
-    dtls.handle_timeout(deadline).unwrap();
-    let (_, records) = drain(&mut dtls, deadline);
-    assert_eq!(records, MAX_BURST);
-}
+#[cfg(any(feature = "native", feature = "rustcrypto"))]
+mod keyed {
+    use super::*;
+    use crate::crypto::tls13::OkmBlock;
 
-#[test]
-fn queued_alerts_lift_the_burst_limit() {
-    let mut dtls = engine(256);
-    dtls.queue_handshake(&encoded(HandshakeType::Certificate, 4000));
-    dtls.alerts
-        .push_back((AlertLevel::Warning, AlertDescription::CloseNotify));
-    let (_, records) = drain(&mut dtls, T0);
-    assert_eq!(records, 18 + 1);
-}
+    /// An engine sending under the handshake epoch (2), and the number of
+    /// records a `len`-byte Certificate takes there.
+    fn keyed_engine(mtu: usize, len: usize) -> (Dtls, usize) {
+        #[cfg(feature = "native")]
+        let suite = crate::crypto::native::cipher_suite::TLS13_AES_128_GCM_SHA256;
+        #[cfg(all(not(feature = "native"), feature = "rustcrypto"))]
+        let suite = crate::crypto::rustcrypto::cipher_suite::TLS13_AES_128_GCM_SHA256;
+        let mut dtls = engine(mtu);
+        dtls.set_write_secret(suite.tls13().unwrap(), &OkmBlock::new(&[0x42; 32]));
+        let room = dtls.record_room(2, mtu).unwrap() - wire::HANDSHAKE_HEADER_LEN;
+        dtls.queue_handshake(&encoded(HandshakeType::Certificate, len));
+        let records = len.div_ceil(room);
+        assert!(records > MAX_BURST);
+        (dtls, records)
+    }
 
-#[cfg(feature = "tls12")]
-#[test]
-fn dtls12_flights_are_not_limited() {
-    let mut dtls = engine(256);
-    dtls.select_version(crate::enums::ProtocolVersion::TLSv1_2);
-    dtls.queue_handshake(&encoded(HandshakeType::Certificate, 4000));
-    let (_, records) = drain(&mut dtls, T0);
-    assert_eq!(records, 18);
+    #[test]
+    fn a_transmission_carries_at_most_ten_records() {
+        let (mut dtls, total) = keyed_engine(256, 4000);
+        let (_, records) = drain(&mut dtls, T0);
+        assert_eq!(records, MAX_BURST);
+        assert!(dtls.out.has_pending());
+        // An ACK of the first part lets the next part go.
+        ack_all(&mut dtls, T0 + Duration::from_millis(50));
+        let (_, records) = drain(&mut dtls, T0 + Duration::from_millis(50));
+        assert_eq!(records, total - MAX_BURST);
+        assert!(!dtls.out.has_pending());
+    }
+
+    #[test]
+    fn an_ack_restarts_the_timer() {
+        let (mut dtls, _) = keyed_engine(256, 4000);
+        drain(&mut dtls, T0);
+        assert_eq!(dtls.next_timeout(), Some(T0 + INITIAL_TIMEOUT));
+        let now = T0 + Duration::from_millis(400);
+        dtls.begin_input(now);
+        let first = dtls.out.sent[0].number;
+        dtls.on_ack(core::iter::once(first));
+        assert_eq!(dtls.next_timeout(), Some(now + INITIAL_TIMEOUT));
+    }
+
+    #[test]
+    fn a_timeout_sends_what_the_burst_held_back_first() {
+        let (mut dtls, total) = keyed_engine(256, 4000);
+        drain(&mut dtls, T0);
+        let held_back: Vec<Range<u32>> = dtls.out.messages[0].pending.clone();
+        let deadline = dtls.next_timeout().unwrap();
+        dtls.handle_timeout(deadline).unwrap();
+        // Releasing held-back records retransmits nothing: the timer
+        // neither doubles nor counts towards giving up or backing off.
+        assert_eq!(dtls.out.retransmissions, 0);
+        assert_eq!(dtls.out.timeout(), INITIAL_TIMEOUT);
+        let first = dtls.out.sent.len();
+        let (_, records) = drain(&mut dtls, deadline);
+        assert_eq!(records, total - MAX_BURST);
+        // The new records carried exactly what was held back.
+        let carried: Vec<Range<u32>> = dtls
+            .out
+            .sent
+            .iter()
+            .skip(first)
+            .map(|s| s.range.clone())
+            .collect();
+        assert_eq!(carried.first().unwrap().start, held_back[0].start);
+        assert_eq!(carried.last().unwrap().end, held_back[0].end);
+        // The next timeout retransmits everything unacknowledged.
+        let deadline = dtls.next_timeout().unwrap();
+        dtls.handle_timeout(deadline).unwrap();
+        assert_eq!(dtls.out.retransmissions, 1);
+        assert_eq!(dtls.out.timeout(), INITIAL_TIMEOUT * 2);
+        let (_, records) = drain(&mut dtls, deadline);
+        assert_eq!(records, MAX_BURST);
+    }
+
+    #[test]
+    fn queued_alerts_lift_the_burst_limit() {
+        let (mut dtls, total) = keyed_engine(256, 4000);
+        dtls.alerts
+            .push_back((AlertLevel::Warning, AlertDescription::CloseNotify));
+        let (_, records) = drain(&mut dtls, T0);
+        assert_eq!(records, total + 1);
+    }
+
+    #[cfg(feature = "tls12")]
+    #[test]
+    fn dtls12_flights_are_not_limited() {
+        let (mut dtls, total) = keyed_engine(256, 4000);
+        dtls.select_version(crate::enums::ProtocolVersion::TLSv1_2);
+        let (_, records) = drain(&mut dtls, T0);
+        assert_eq!(records, total);
+    }
 }
 
 #[test]
@@ -172,8 +221,8 @@ fn a_clean_exchange_sets_the_timer_from_the_round_trip_time() {
     assert_eq!(dtls.out.rtt, Some(Duration::from_millis(300)));
     assert_eq!(dtls.out.timeout(), Duration::from_millis(450));
 
-    // A retransmitted message gives no sample (Karn's rule), and the next
-    // timeout starts from the last one.
+    // A retransmitted message gives no sample (Karn's rule), and the
+    // doubled timeout is kept (RFC 9147 §5.8.2).
     dtls.queue_handshake(&encoded(HandshakeType::KeyUpdate, 1));
     let now = T0 + Duration::from_secs(1);
     drain(&mut dtls, now);
@@ -183,7 +232,7 @@ fn a_clean_exchange_sets_the_timer_from_the_round_trip_time() {
     drain(&mut dtls, deadline);
     ack_all(&mut dtls, deadline + Duration::from_millis(5));
     assert_eq!(dtls.out.rtt, Some(Duration::from_millis(300)));
-    assert_eq!(dtls.out.timeout(), Duration::from_millis(450));
+    assert_eq!(dtls.out.timeout(), Duration::from_millis(900));
 
     // A very short round trip keeps the timer at 100 ms.
     dtls.queue_handshake(&encoded(HandshakeType::KeyUpdate, 1));

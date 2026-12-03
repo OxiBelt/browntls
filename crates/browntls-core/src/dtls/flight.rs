@@ -407,6 +407,7 @@ impl Dtls {
         if self.broken {
             return Err(Error::EncryptError);
         }
+        self.fit_backed_off_mtu();
         self.check_cid_mtu(self.settings.mtu)?;
         if self.amplification_blocked() {
             // RFC 9147 §5.1: nothing more until the client sends more or
@@ -643,11 +644,21 @@ impl Dtls {
 
     /// Whether the burst limit applies (RFC 9147 §5.8.3): with DTLS 1.3
     /// ACKs, which let what is held back go on the next ACK. Without them
-    /// (DTLS 1.2), a flight would never get past its first records; a last
-    /// flight sent once, and one that a queued alert (close_notify) must
-    /// follow, go out whole.
+    /// (DTLS 1.2), a flight would never get past its first records, and a
+    /// flight all of whose messages are unprotected (a ClientHello, a
+    /// HelloRetryRequest) cannot be acknowledged by the protected ACK that
+    /// alone counts; a last flight sent once, and one that a queued alert
+    /// (close_notify) must follow, go out whole.
     fn burst_capped(&self) -> bool {
-        self.uses_acknowledgements() && !self.out.sending_last && self.alerts.is_empty()
+        self.uses_acknowledgements()
+            && !self.out.sending_last
+            && self.alerts.is_empty()
+            && self.out.messages.iter().any(|m| m.epoch != 0)
+    }
+
+    /// Whether the burst limit holds back part of what is to be sent.
+    fn held_back(&self) -> bool {
+        self.out.burst == 0 && self.out.has_pending() && self.burst_capped()
     }
 
     /// Whether handshake fragments can be written now.
@@ -751,15 +762,23 @@ impl Dtls {
 
     /// Acts on expired timers: an ACK that is due is left for the next
     /// datagram, and on a retransmission timeout everything unacknowledged
-    /// is sent again with the timeout doubled (RFC 9147 §5.8.2), after
-    /// what the burst limit held back, if anything was. From the third
-    /// retransmission on, each one backs off to smaller datagrams
-    /// (`super::pmtu`).
+    /// is sent again with the timeout doubled (RFC 9147 §5.8.2). An expiry
+    /// while the burst limit holds part of the flight back only releases
+    /// it. From the third retransmission on, each one backs off to smaller
+    /// datagrams (`super::pmtu`).
     pub(crate) fn handle_timeout(&mut self, now: Duration) -> Result<(), Error> {
         if self.out.deadline.is_none_or(|deadline| deadline > now) {
             return Ok(());
         }
         self.out.deadline = None;
+        if self.held_back() {
+            // The peer has not acknowledged the first part of the flight
+            // yet: the rest goes now, which retransmits nothing, so the
+            // timeout neither doubles nor counts towards giving up or
+            // backing off. The next expiry retransmits.
+            self.out.burst = MAX_BURST;
+            return Ok(());
+        }
         self.out.retransmissions += 1;
         if self.out.retransmissions > MAX_RETRANSMISSIONS
             && (self.out.closing || (self.is_v12() && self.holds_last_flight()))
@@ -777,14 +796,7 @@ impl Dtls {
             ));
         }
         self.out.timeout = (self.out.timeout * 2).min(MAX_TIMEOUT);
-        if self.out.has_pending() {
-            // The rest of a transmission the burst limit held back goes
-            // first, so that a peer that does not acknowledge part of a
-            // flight still gets all of it.
-            self.out.retransmitting();
-        } else {
-            self.out.retransmit_all();
-        }
+        self.out.retransmit_all();
         if self.out.retransmissions > super::pmtu::BACK_OFF_AFTER && !self.out.holds_client_hello()
         {
             self.back_off_mtu(usize::MAX);

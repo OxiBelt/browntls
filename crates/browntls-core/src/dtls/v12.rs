@@ -261,8 +261,10 @@ impl Dtls {
                 _ => Err(InvalidMessage::MessageTooShort.into()),
             },
             ContentType::ApplicationData if !handshaking => {
-                // Authenticated application data acknowledges the final flight.
-                self.out.flight_acknowledged_implicitly(true);
+                // Authenticated application data acknowledges the final
+                // flight, but whenever the peer's application sends: no
+                // round-trip time sample.
+                self.out.flight_acknowledged_implicitly(false);
                 Ok(Incoming::ApplicationData(start..start + len))
             }
             _ => Ok(Incoming::Handled),

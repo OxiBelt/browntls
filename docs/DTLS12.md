@@ -72,8 +72,10 @@ DTLS 1.2 uses the following protocol boundaries:
 - Retransmission follows the DTLS 1.3 rules for the datagram size and the
   timer: from the third unanswered retransmission on, flights back off to
   smaller datagrams (RFC 6347 §4.1.1.1), `datagram_too_big` fragments them
-  again at once, and a flight implicitly acknowledged by a protected message
-  (a Finished, or application data) gives a round-trip time sample. Without
+  again at once, and a flight implicitly acknowledged by the peer's
+  protected Finished gives a round-trip time sample. Application data that
+  acknowledges a last flight gives none: it comes whenever the peer's
+  application sends. Without
   ACKs, a flight is never limited to ten records per transmission: the peer
   could not ask for the rest.
 

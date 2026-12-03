@@ -78,20 +78,27 @@ fn poll_send_datagram(
 }
 
 /// Sends `out` like [`poll_send_datagram`]. A datagram the socket refuses
-/// as too big (`EMSGSIZE`) is dropped instead once `too_big`, the
-/// connection's `datagram_too_big`, has backed its handshake output off to
-/// a smaller size and scheduled it again (RFC 9147 §4.4).
+/// as too big (`EMSGSIZE`) is never sent and is dropped. When it is the
+/// connection's own output (`protocol`, from `write_datagram`) and
+/// `too_big`, the connection's `datagram_too_big`, backs that output off
+/// to a smaller size and writes it again (RFC 9147 §4.4), the send counts
+/// as done; otherwise (application data, or nothing smaller left) the
+/// error is returned.
 fn poll_send_output(
     out: &mut Vec<u8>,
+    protocol: bool,
     too_big: impl FnOnce(usize) -> bool,
     send: impl FnOnce(&[u8]) -> Poll<io::Result<usize>>,
 ) -> Poll<io::Result<()>> {
     match poll_send_datagram(out, send) {
-        Poll::Ready(Err(err))
-            if browntls_core::dtls::is_datagram_too_big(&err) && too_big(out.len()) =>
-        {
+        Poll::Ready(Err(err)) if browntls_core::dtls::is_datagram_too_big(&err) => {
+            let len = out.len();
             out.clear();
-            Poll::Ready(Ok(()))
+            if protocol && too_big(len) {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Ready(Err(err))
+            }
         }
         other => other,
     }
@@ -108,31 +115,47 @@ mod tests {
         let refused = || Poll::Ready(Err(io::Error::from_raw_os_error(EMSGSIZE)));
         let mut out = vec![0; 1200];
         let mut size = None;
-        let result = poll_send_output(
-            &mut out,
-            |len| {
-                size = Some(len);
-                true
-            },
-            |_| refused(),
-        );
+        let too_big = |len| {
+            size = Some(len);
+            true
+        };
+        let result = poll_send_output(&mut out, true, too_big, |_| refused());
         assert!(matches!(result, Poll::Ready(Ok(()))));
         assert_eq!(size, Some(1200));
         assert!(out.is_empty());
 
-        // Nothing smaller left: the error stands and the datagram stays.
+        // Nothing smaller left: the error stands, and the datagram, which
+        // can never go, is dropped.
         let mut out = vec![0; 256];
-        let result = poll_send_output(&mut out, |_| false, |_| refused());
+        let result = poll_send_output(&mut out, true, |_| false, |_| refused());
         assert!(matches!(result, Poll::Ready(Err(_))));
-        assert_eq!(out.len(), 256);
+        assert!(out.is_empty());
 
         // Other errors do not concern the datagram size.
         let mut out = vec![0; 256];
         let result = poll_send_output(
             &mut out,
+            true,
             |_| panic!("not too big"),
             |_| Poll::Ready(Err(io::ErrorKind::PermissionDenied.into())),
         );
         assert!(matches!(result, Poll::Ready(Err(_))));
+        assert_eq!(out.len(), 256);
+    }
+
+    #[test]
+    fn application_data_too_big_fails_without_touching_the_connection() {
+        let mut out = vec![0; 1200];
+        let result = poll_send_output(
+            &mut out,
+            false,
+            |_| panic!("application data is not handshake output"),
+            |_| Poll::Ready(Err(io::Error::from_raw_os_error(EMSGSIZE))),
+        );
+        match result {
+            Poll::Ready(Err(err)) => assert_eq!(err.raw_os_error(), Some(EMSGSIZE)),
+            other => panic!("{other:?}"),
+        }
+        assert!(out.is_empty());
     }
 }

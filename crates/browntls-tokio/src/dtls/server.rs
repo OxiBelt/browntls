@@ -22,6 +22,7 @@ use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
 use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram, poll_send_output};
+use admission::address_bytes;
 use event::Input;
 pub use event::ServerEvent;
 
@@ -137,6 +138,9 @@ struct Peer {
     // Never call write_datagram or send while this is nonempty. It is
     // already sealed and belongs to the association until sent or removed.
     out: Vec<u8>,
+    // `out` came from write_datagram, not from send: protocol output,
+    // which backs off when the socket refuses it as too big.
+    out_protocol: bool,
     active: SocketAddr,
     paths: Option<UdpPathValidation>,
     probe: Option<(SocketAddr, Vec<u8>)>,
@@ -313,6 +317,7 @@ impl UdpServer {
                 "application data does not fit one DTLS datagram",
             ));
         }
+        entry.out_protocol = false;
         if let Err(err) = entry.conn.send(data, &mut entry.out) {
             // An error may have appended an incomplete record. Only a
             // successful sealing operation produces transport output.
@@ -888,6 +893,7 @@ impl UdpServer {
                 }
             }
             if entry.out.is_empty() {
+                entry.out_protocol = true;
                 if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
                     entry.out.clear();
                     // A connection that failed while writing (its output
@@ -913,7 +919,7 @@ impl UdpServer {
             }
             if !entry.out.is_empty() {
                 let too_big = |len| entry.conn.datagram_too_big(len);
-                match poll_send_output(&mut entry.out, too_big, |out| {
+                match poll_send_output(&mut entry.out, entry.out_protocol, too_big, |out| {
                     self.socket.poll_send_to(cx, out, entry.active)
                 }) {
                     Poll::Ready(Ok(())) => {
@@ -944,23 +950,6 @@ impl UdpServer {
         }
         Ok(())
     }
-}
-
-fn address_bytes(peer: SocketAddr) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(23);
-    match peer {
-        SocketAddr::V4(peer) => {
-            bytes.push(4);
-            bytes.extend_from_slice(&peer.ip().octets());
-        }
-        SocketAddr::V6(peer) => {
-            bytes.push(6);
-            bytes.extend_from_slice(&peer.ip().octets());
-            bytes.extend_from_slice(&peer.scope_id().to_be_bytes());
-        }
-    }
-    bytes.extend_from_slice(&peer.port().to_be_bytes());
-    bytes
 }
 
 /// Why a handshake that reported early data ended before completing.

@@ -3612,20 +3612,31 @@ record and handshake details describe DTLS 1.3.
   gives up after nine retransmissions. Once a flight or post-handshake
   message is acknowledged without having been retransmitted (Karn's rule),
   the time from its last first transmission to the acknowledgement is a
-  round-trip time sample (`rtt_estimate`), and the timer of what follows
-  starts at 1.5 times it, within 100 ms and 60 seconds (§5.8.2). Only
-  protected acknowledgements give samples: an ACK record, or the peer's
-  next flight under record protection; an answer that may wait for the
-  application (to a post-handshake CertificateRequest or a
-  RequestConnectionId) gives none. A partial ACK restarts the timer
+  round-trip time sample (`rtt_estimate`, at most 60 seconds), and the
+  timer of what follows starts at 1.5 times it, within 100 ms and 60
+  seconds (§5.8.2); after an exchange that needed retransmissions the timer
+  keeps its doubled value until a clean one. Only protected
+  acknowledgements give samples: an ACK record, or the peer's next flight
+  of the main handshake under record protection. A sample includes the
+  peer's time to answer: a DTLS 1.3 server's sample from the client's final
+  flight includes the client's certificate processing. A client's
+  Certificate answering a post-handshake CertificateRequest gives none, as
+  it may wait for the application. A partial ACK restarts the timer
   (RFC 6298 §5.3). One transmission (a new message, a timer expiry, an ACK
   that acknowledges something) carries at most ten records of handshake
   fragments (§5.8.3); the rest waits for the next ACK, which a browntls
   peer sends for a partial flight after a quarter of its timer, or the
-  next expiry, which sends what was held back before everything
-  unacknowledged. DTLS 1.2, which has no ACK, a last flight sent once after
-  the peer's close_notify, and a flight that a queued close_notify must
-  follow are not limited. From the third retransmission of a flight on,
+  next expiry. An expiry that only releases what was held back
+  retransmits nothing: it neither doubles the timer nor counts towards
+  giving up or backing off; the following one retransmits everything
+  unacknowledged. DTLS 1.2, which has no ACK, a flight of unprotected
+  messages only (which no protected ACK can acknowledge), a last flight
+  sent once after the peer's close_notify, and a flight that a queued
+  close_notify must follow are not limited. Compatibility: a sans-I/O
+  caller must therefore read the peer's datagrams and call
+  `handle_timeout` on an advancing clock for a flight of more than ten
+  records to complete; looping over `write_datagram` alone at a fixed time
+  stops after the first ten. From the third retransmission of a flight on,
   each one backs off to a smaller datagram (RFC 9147 §4.4, RFC 6347
   §4.1.1.1): 1200 bytes, then 548 (the 576-byte IPv4 datagram less its
   headers), then 256, never below what a selected peer CID needs. A flight
@@ -3638,6 +3649,9 @@ record and handshake details describe DTLS 1.3.
   `write_datagram` produces for the rest of the connection, until `set_mtu`
   sets a size again; `mtu`, `max_application_data` and `send` keep the
   configured size, since a back-off on timeouts only guesses at the path.
+  A peer CID that no longer fits the smaller size ends the back-off. After
+  `datagram_too_big`, the first ACK of a renumbered record can schedule
+  the refused records once more, which costs one duplicate transmission.
   Each connection retains at most 64 outgoing handshake
   messages and 1 MiB of their bodies by default.
   `dtls::Settings::with_max_retained_handshake_bytes` accepts 128 KiB
@@ -3923,9 +3937,11 @@ clock origin.
   connection's output continues at the smaller size at once, in both
   blocking and Tokio adapters. When nothing smaller is left, the error
   fails the client's call, or the server's connection with that client.
-  Application data that the socket refuses fails `send` (or `send_to`) as
-  before. Other send errors are unchanged: the server treats the datagram
-  as lost, the client fails the call.
+  Application data never goes this way: refused as too big, it fails
+  `send` (or `send_to`), and the Tokio adapters drop that datagram instead
+  of retrying it. Other send errors are unchanged: the blocking server
+  treats the datagram as lost, the Tokio server fails that peer, the
+  clients fail the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after

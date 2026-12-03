@@ -104,6 +104,14 @@
 //! protocol failure is terminal: its alert is sent as far as the transport
 //! takes it, and every later operation reports the failure.
 //!
+//! A datagram the transport refuses as too big (`EMSGSIZE`, see
+//! [`DatagramTransport::poll_send`]) is not offered again. When it is the
+//! connection's own output (handshake messages, ACKs, alerts), that output
+//! backs off to a smaller size at once and is written again (RFC 9147
+//! §4.4), and the operation goes on. Application data is dropped instead:
+//! the operation that tried to send it, which for a cancelled send is the
+//! next one, fails with that error, and the connection stays usable.
+//!
 //! Each poll does a bounded amount of work and then yields. The clock of
 //! the connection is the Tokio time elapsed since one origin
 //! ([`DtlsDriver::clock_origin`]), which operation deadlines measure too.
@@ -161,6 +169,9 @@ pub struct DtlsDriver<T, C> {
     input: Vec<u8>,
     // Exactly one sealed datagram, never a stream or a queue of plaintext.
     out: Vec<u8>,
+    // `out` came from write_datagram, not from a send of data: protocol
+    // output, which backs off when the transport refuses it as too big.
+    out_protocol: bool,
     // A server's 0-RTT data, copied out of `input`.
     early: VecDeque<Vec<u8>>,
     // Bytes a client sealed as 0-RTT data.
@@ -212,6 +223,7 @@ where
             received: VecDeque::new(),
             input: vec![0; MAX_DATAGRAM],
             out: Vec::new(),
+            out_protocol: false,
             early: VecDeque::new(),
             early_sealed: 0,
             closing,
@@ -320,7 +332,11 @@ where
     ///
     /// Once sealed, the datagram belongs to the driver: cancellation or a
     /// transport error leaves it for the next operation to send, and the
-    /// data counts as sent.
+    /// data counts as sent. A transport that refuses it as too big
+    /// (`EMSGSIZE`) is the exception: the datagram is dropped and the
+    /// error fails the operation that tried to send it (this one, or the
+    /// next one after a cancellation), while the connection stays usable.
+    /// Send less, or lower the connection's MTU through [`Self::get_mut`].
     pub async fn send(&mut self, data: &[u8]) -> io::Result<()> {
         self.check_open()?;
         let mut wait = self.wait();
@@ -342,6 +358,7 @@ where
             self.out.clear();
             return Err(io_error(error));
         }
+        self.out_protocol = false;
         self.flush_until(&mut wait).await
     }
 
@@ -506,6 +523,7 @@ impl<T: DatagramTransport> DtlsDriver<T, ClientConnection> {
             self.out.clear();
             return Err(io_error(error));
         }
+        self.out_protocol = false;
         self.early_sealed += data.len();
         self.flush_until(&mut wait).await
     }

@@ -17,7 +17,7 @@ use super::net::{self, Faults};
 use super::{LIMIT, client_config, handshake, memory_pair, server_config};
 
 /// Polls `future` once, expecting `Pending`, then drops it.
-async fn cancel_pending(future: impl Future) {
+pub(super) async fn cancel_pending(future: impl Future) {
     let mut future = pin!(future);
     poll_fn(|cx| {
         assert!(future.as_mut().poll(cx).is_pending());

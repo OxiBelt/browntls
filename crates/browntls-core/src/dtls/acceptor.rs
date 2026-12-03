@@ -54,7 +54,9 @@ use crate::sync::Arc;
 /// A server that keeps an association with an address hands a ClientHello
 /// from that address to [`Self::accept_restart`] instead: a client
 /// restarted on the same address and port (RFC 9147 §5.11, RFC 6347
-/// §4.2.8), which always goes through the cookie exchange.
+/// §4.2.8), which goes through the cookie exchange also with early data;
+/// [`Self::client_hello_random`] tells the ClientHellos of two clients on
+/// one address apart.
 pub struct Acceptor {
     config: Arc<crate::ServerConfig>,
     settings: Settings,
@@ -153,15 +155,42 @@ impl Acceptor {
         first_client_hello(datagram).is_some()
     }
 
+    /// The `random` of the ClientHello whose first fragment starts
+    /// `datagram`, as [`Self::is_client_hello`] finds one. A client keeps
+    /// it for the ClientHello that answers a HelloRetryRequest or
+    /// HelloVerifyRequest (RFC 9846 §4.1.2, RFC 6347 §4.2.1) and for
+    /// retransmissions, so it tells another client's ClientHello from the
+    /// same address apart. Nothing is authenticated.
+    pub fn client_hello_random(datagram: &[u8]) -> Option<[u8; 32]> {
+        let (header, fragment, _) = first_client_hello(datagram)?;
+        if header.fragment_offset != 0 {
+            return None;
+        }
+        // legacy_version, then random.
+        fragment.get(2..34)?.try_into().ok()
+    }
+
     /// Like [`Self::accept`], for a ClientHello from the address of an
     /// association the server keeps, such as a client restarted on the same
-    /// address and port (RFC 9147 §5.11, RFC 6347 §4.2.8). The cookie
-    /// exchange is never skipped, also not for 0-RTT under
+    /// address and port (RFC 9147 §5.11, RFC 6347 §4.2.8). The cookie exchange
+    /// is never skipped, also not for 0-RTT under
     /// [`Settings::with_early_data_without_cookie`]: until a ClientHello
     /// returns a valid cookie, which proves that the client receives at that
-    /// address, nothing is kept. Keep the existing association until the new
+    /// address, nothing is kept, except for an accepted Encrypted Client Hello
+    /// offer ([`Accepted::EchRetry`]), whose connection is unverified state as
+    /// from [`Self::accept`]. Keep the existing association until the new
     /// connection completes its handshake, then abandon it: a ClientHello
-    /// forged with the address must not end it.
+    /// forged with the address must not end it. Keep unverified connections
+    /// under the same bound as other ECH retries, and let a verified one take
+    /// the place of an unverified one. The new connection ignores unprotected
+    /// (epoch 0) alerts, which anyone who knows the address could forge: it
+    /// ends only on a protected alert, an error, or a timeout. The cost: a real
+    /// client's unprotected failure alert (DTLS 1.3 before handshake keys, DTLS
+    /// 1.2 before ChangeCipherSpec) is ignored too, so its connection stays
+    /// until the handshake timeout, or the ECH retry timeout while unverified;
+    /// servers keep one verified connection per association, and the unverified
+    /// ones under their bounds. The setting stays with a connection that
+    /// carries on after the association ends, which is harmless.
     pub fn accept_restart(
         &self,
         datagram: &mut [u8],
@@ -169,7 +198,7 @@ impl Acceptor {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<Accepted, Error> {
-        self.accept_with(&self.restart, datagram, peer_address, out, now)
+        self.accept_with(true, datagram, peer_address, out, now)
     }
 
     fn valid_v12_cookie(&self, cookie: &[u8], address: &[u8]) -> bool {
@@ -287,12 +316,12 @@ impl Acceptor {
         out: &mut Vec<u8>,
         now: Duration,
     ) -> Result<Accepted, Error> {
-        self.accept_with(&self.settings, datagram, peer_address, out, now)
+        self.accept_with(false, datagram, peer_address, out, now)
     }
 
     fn accept_with(
         &self,
-        settings: &Settings,
+        restart: bool,
         datagram: &mut [u8],
         peer_address: &[u8],
         out: &mut Vec<u8>,
@@ -347,11 +376,22 @@ impl Acceptor {
                 None => return Ok(Accepted::Ignored),
             },
         };
+        let settings = if restart {
+            &self.restart
+        } else {
+            &self.settings
+        };
         let mut conn = ServerConnection::new_with_settings(
             self.config.clone(),
             peer_address,
             settings.clone(),
         )?;
+        if restart {
+            // An off-path attacker who knows the address could end the
+            // restart with one forged plaintext alert. The existing
+            // association keeps working, so the replacement only times out.
+            conn.inner.dtls_mut().ignore_unprotected_alerts = true;
+        }
         if retried {
             conn.continue_after_stateless_retry(header.message_seq);
         }
@@ -402,7 +442,7 @@ impl Acceptor {
 
 /// The ClientHello fragment that starts `datagram`, if it starts with an
 /// unprotected handshake record holding one.
-fn first_client_hello(datagram: &[u8]) -> Option<(HandshakeHeader, &[u8], u64)> {
+pub(super) fn first_client_hello(datagram: &[u8]) -> Option<(HandshakeHeader, &[u8], u64)> {
     let record = wire::parse_record(datagram, 0)?;
     if record.body.len() > crate::msgs::message::MAX_PLAINTEXT_LEN {
         return None;

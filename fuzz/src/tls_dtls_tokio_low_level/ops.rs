@@ -7,13 +7,20 @@
 //! length; 4 and 5 a client or server KeyUpdate; 6 an operation polled once
 //! and dropped; 7 an operation deadline; 8 a link's gate; 9 junk to one
 //! side; 10 and 11 a client or server close; 12 `into_parts` and a rebuilt
-//! driver; 13 an MTU through `get_mut`; 14 the accessors; 15 an oversized
-//! send.
+//! driver; 13 an MTU through `get_mut` and a size limit of both links,
+//! over which they refuse datagrams as too big; 14 the accessors; 15 an
+//! oversized send.
+//!
+//! A datagram refused as too big is dropped: application data with an
+//! error for the operation that flushed it, which is expected and leaves
+//! the model's checks as they were (its send was never confirmed), and
+//! the connection's own output after backing off to a smaller size.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, ErrorKind};
 use std::time::Duration;
 
+use browntls_core::dtls::is_datagram_too_big;
 use browntls_tokio::dtls::Recv;
 use browntls_tokio::dtls::low_level::{ClientDriver, DtlsDriver, ServerDriver};
 
@@ -25,6 +32,10 @@ const MAX_ACTIONS: usize = 32;
 const DRIVER: &str = "driver in place";
 /// How long a final receive waits for more (paused time).
 const DRAIN: Duration = Duration::from_millis(200);
+/// The links' size limits: none, then below and around the largest
+/// application datagram (a short field and its number, sealed), and above
+/// the smallest size handshake output backs off to (256 bytes).
+const LIMITS: [usize; 4] = [usize::MAX, 260, 280, 300];
 
 /// One direction's datagrams: what was sent, confirmed and received.
 #[derive(Default)]
@@ -92,9 +103,14 @@ pub(super) struct Session {
 }
 
 /// Whether `result` failed with an expected kind; a refusal of the
-/// connection (`InvalidData`) is recorded as a failure.
+/// connection (`InvalidData`) is recorded as a failure. A datagram the
+/// link refused as too big was dropped, the connection kept.
 fn expected(result: &io::Result<()>, failed: &mut bool) {
     if let Err(error) = result {
+        if is_datagram_too_big(error) {
+            reached("too big");
+            return;
+        }
         match error.kind() {
             ErrorKind::TimedOut
             | ErrorKind::InvalidInput
@@ -254,9 +270,16 @@ impl Session {
             }
             12 => self.rebuild(input.bool()),
             13 => {
-                let mtu = [256, 512, 1200][input.choose(3)];
-                let _ = self.client.as_mut().expect(DRIVER).get_mut().1.set_mtu(mtu);
-                let _ = self.server.as_mut().expect(DRIVER).get_mut().1.set_mtu(mtu);
+                // One byte: the MTU modulo 3, the limit above that.
+                let choice = input.choose(12);
+                let mtu = [256, 512, 1200][choice % 3];
+                let limit = LIMITS[choice / 3];
+                let (link, conn) = self.client.as_mut().expect(DRIVER).get_mut();
+                let _ = conn.set_mtu(mtu);
+                link.limit = limit;
+                let (link, conn) = self.server.as_mut().expect(DRIVER).get_mut();
+                let _ = conn.set_mtu(mtu);
+                link.limit = limit;
             }
             14 => self.accessors().await,
             _ => self.oversized(input.bool()).await,

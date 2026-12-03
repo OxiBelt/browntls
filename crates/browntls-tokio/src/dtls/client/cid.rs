@@ -64,12 +64,12 @@ impl UdpClient {
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
     }
 
-    /// Rotates to a spare CID for a new local socket, when there is one.
-    pub(super) fn rotate_for_new_path(&mut self) {
-        if self.conn.spare_outbound_connection_ids() > 0 {
-            // A spare that does not fit the MTU leaves the current CID.
-            let _ = self.conn.rotate_outbound_connection_id();
-        }
+    /// Rotates to a spare CID for a new local socket, when there is one;
+    /// returns whether it did.
+    pub(super) fn rotate_for_new_path(&mut self) -> bool {
+        // A spare that does not fit the MTU leaves the current CID.
+        self.conn.spare_outbound_connection_ids() > 0
+            && self.conn.rotate_outbound_connection_id().unwrap_or(false)
     }
 
     /// Completes the handshake and refuses calls after `close`.

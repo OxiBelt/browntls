@@ -63,6 +63,18 @@ pub trait DatagramTransport {
     /// association) and is returned to the caller, as with
     /// [`UdpClient`](crate::dtls::UdpClient): the next operation offers
     /// the datagram again.
+    ///
+    /// The exception is a datagram too big for the link. Report it as the
+    /// platform's `EMSGSIZE` (`io::Error::from_raw_os_error`, as a
+    /// [`UdpSocket`] does), which
+    /// [`is_datagram_too_big`](browntls_core::dtls::is_datagram_too_big)
+    /// recognises, so that the driver can back off: it drops the datagram
+    /// and, when it was the connection's own output, has the connection
+    /// write that output again in smaller datagrams (RFC 9147 §4.4). A
+    /// refused datagram of application data, which cannot shrink, fails
+    /// the operation that sent it with this error instead; the
+    /// association stays. Any other error for an oversized datagram
+    /// makes every operation fail on it.
     fn poll_send(&mut self, cx: &mut Context<'_>, datagram: &[u8]) -> Poll<io::Result<usize>>;
 }
 

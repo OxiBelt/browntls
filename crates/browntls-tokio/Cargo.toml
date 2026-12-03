@@ -32,7 +32,8 @@ coop = ["tokio/rt"]
 # Tokio's `time` feature, which adds no dependency.
 ocsp = ["tokio/time"]
 # Datagram transport and protocol timers; the runtime belongs to the caller
-# (`rt` only to check for one before registering a socket it duplicates).
+# (`rt` only to check for one before registering the duplicate of a replaced
+# socket). `rt` adds no dependency.
 dtls = ["tokio/net", "tokio/rt", "tokio/sync", "tokio/time"]
 # Feature pass-through to `browntls-core`; see its manifest for what each does.
 native = ["browntls-core/native"]

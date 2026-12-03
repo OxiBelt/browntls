@@ -1,12 +1,14 @@
 //! The in-memory datagram link of the low-level driver programs: two ends
 //! over unbounded channels, the sending end applying a fuzz-chosen fault
-//! pattern, with a gate that holds sends back and a side door for junk.
+//! pattern, with a gate that holds sends back, a size limit over which it
+//! refuses datagrams as too big (`EMSGSIZE`), and a side door for junk.
 
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, Waker};
 
+use browntls_core::dtls::is_datagram_too_big;
 use browntls_tokio::dtls::low_level::DatagramTransport;
 use tokio::io::ReadBuf;
 use tokio::sync::mpsc;
@@ -25,6 +27,15 @@ impl Gate {
             waker.wake();
         }
     }
+}
+
+/// The platform's `EMSGSIZE` number, as `is_datagram_too_big` recognises
+/// it; `None` where it recognises none (the limit then has no effect).
+fn emsgsize() -> Option<i32> {
+    static CODE: OnceLock<Option<i32>> = OnceLock::new();
+    *CODE.get_or_init(|| {
+        (1..=10_040).find(|&code| is_datagram_too_big(&io::Error::from_raw_os_error(code)))
+    })
 }
 
 /// Periods of the faults applied to sent datagrams (0: never).
@@ -61,6 +72,8 @@ pub(super) struct Link {
     count: u32,
     held: Option<Vec<u8>>,
     pub(super) gate: Arc<Gate>,
+    /// Longer datagrams are refused as too big (`EMSGSIZE`).
+    pub(super) limit: usize,
 }
 
 impl std::fmt::Debug for Link {
@@ -80,6 +93,7 @@ pub(super) fn pair(faults: Faults) -> (Link, Link) {
         count: 0,
         held: None,
         gate: Arc::default(),
+        limit: usize::MAX,
     };
     (link(a_rx, a_tx), link(b_rx, b_tx))
 }
@@ -131,6 +145,11 @@ impl DatagramTransport for Link {
                 cx.waker().wake_by_ref();
             }
             return Poll::Pending;
+        }
+        if datagram.len() > self.limit
+            && let Some(code) = emsgsize()
+        {
+            return Poll::Ready(Err(io::Error::from_raw_os_error(code)));
         }
         self.count = self.count.wrapping_add(1);
         if self.every(self.faults.drop) {

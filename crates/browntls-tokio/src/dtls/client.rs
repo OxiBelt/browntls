@@ -39,7 +39,10 @@ mod old_path;
 /// have accepted its application datagram: subsequent operations finish
 /// sending that same ciphertext before doing other I/O. Do not blindly
 /// retry the plaintext, since that would enqueue another application
-/// datagram. Dropping the client discards all of this state.
+/// datagram. If the socket then refuses that datagram as too big
+/// (`EMSGSIZE`), it is dropped and the error surfaces from the operation
+/// that tried to send it; the connection stays usable. Dropping the client
+/// discards all of this state.
 ///
 /// A client whose configuration offers post-handshake authentication
 /// (`ClientConfig::enable_post_handshake_auth` and client credentials)
@@ -67,11 +70,16 @@ pub struct UdpClient {
     input: Vec<u8>,
     // Exactly one sealed datagram, never a stream or a queue of plaintext.
     out: Vec<u8>,
+    // `out` came from write_datagram, not from a send of data: protocol
+    // output, which backs off when the socket refuses it as too big.
+    out_protocol: bool,
+    #[cfg(test)]
+    pub(super) send_hook: super::SendHook,
     paths: Option<UdpPathValidation>,
     probes: VecDeque<Vec<u8>>,
     // A duplicate of the socket that `replace_socket` replaced, read until
     // the deadline to answer challenges there with `path_drop`.
-    old: Option<(UdpSocket, Duration)>,
+    old: Option<old_path::OldPath>,
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
@@ -162,22 +170,30 @@ impl UdpClient {
     }
 
     /// Replaces the local socket of a live CID/RRC association. The new
-    /// socket must be connected to the same server. Pending ciphertext and
-    /// the connection clock are retained. Drive receive to answer probes;
-    /// application data sent before path validation can be discarded.
+    /// socket must be connected to the same server. The connection clock is
+    /// retained, and pending ciphertext too, unless the CID changes. Drive
+    /// receive to answer probes; application data sent before path
+    /// validation can be discarded.
     ///
     /// When the server gave spare CIDs, the next one is used from now on
     /// (see [`Self::rotate_outbound_connection_id`]), so that the new path
     /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
-    /// spares ahead of time with [`Self::request_connection_ids`].
+    /// spares ahead of time with [`Self::request_connection_ids`]. A
+    /// datagram that an interrupted operation sealed before then, under the
+    /// old CID, goes out on the old socket at once, or is lost. This covers
+    /// what the client sends only: the server's CID for the client does not
+    /// change, so the server's records still link the two paths.
     ///
-    /// Called within a Tokio runtime, for three seconds (the old-path stage
-    /// of the server's enhanced validation, and more) receive operations
-    /// also read a duplicate of the old socket and answer a challenge there
-    /// with `path_drop` (RFC 9853 §5.2): the server then validates the new
-    /// path at once instead of waiting for its old-path timeout. Application
-    /// data that arrives there meanwhile is still delivered. Do not read the
-    /// returned old socket meanwhile.
+    /// For three seconds (the old-path stage of the server's enhanced
+    /// validation, and more) operations also read a duplicate of the old
+    /// socket and answer a challenge there with `path_drop` (RFC 9853
+    /// §5.2), under the CID that the old path used (nothing is sent once it
+    /// is no longer valid): the server then validates the new path at once
+    /// instead of waiting for its old-path timeout. Application data
+    /// that arrives there meanwhile is still delivered. The duplicate joins
+    /// the runtime when an operation first polls it, and closes when its
+    /// time is up, at the latest when an operation runs after that. Do not
+    /// read the returned old socket meanwhile.
     pub fn replace_socket(&mut self, socket: UdpSocket) -> io::Result<UdpSocket> {
         if !self.conn.return_routability_checks_negotiated()
             || self.conn.peer_has_closed()
@@ -200,9 +216,26 @@ impl UdpClient {
                 "replacement socket has a different remote address",
             ));
         }
-        self.rotate_for_new_path();
+        // The ID the old path used, for what is still answered there.
+        let path_id = self
+            .conn
+            .outbound_connection_id()
+            .unwrap_or_default()
+            .to_vec();
+        let rotated = self.rotate_for_new_path();
         let old = std::mem::replace(&mut self.socket, socket);
-        self.old = old_path::duplicate(&old).map(|copy| (copy, self.now() + old_path::TIME));
+        self.old = old_path::OldPath::new(&old, self.now() + old_path::TIME, path_id);
+        if rotated {
+            // Ciphertext sealed before the rotation carries the retired
+            // ID: it leaves on the old path now or is lost, but never
+            // shows that ID on the new one (RFC 9853 §9).
+            let out = std::mem::take(&mut self.out);
+            for data in std::iter::once(out).chain(self.probes.drain(..)) {
+                if let Some(old) = self.old.as_ref().filter(|_| !data.is_empty()) {
+                    old.try_send(&data);
+                }
+            }
+        }
         Ok(old)
     }
 
@@ -219,6 +252,9 @@ impl UdpClient {
             received: VecDeque::new(),
             input: vec![0; MAX_DATAGRAM],
             out: Vec::new(),
+            out_protocol: false,
+            #[cfg(test)]
+            send_hook: super::SendHook::Off,
             paths: None,
             probes: VecDeque::new(),
             old: None,
@@ -279,6 +315,7 @@ impl UdpClient {
         // handshake_until drained `out`; sealing happens exactly once,
         // before the cancellable flush, into state owned by the client.
         self.conn.send(data, &mut self.out).map_err(io_error)?;
+        self.out_protocol = false;
         self.flush_until(&mut wait).await
     }
 
@@ -331,6 +368,7 @@ impl UdpClient {
         self.conn
             .send_early_data(data, &mut self.out)
             .map_err(io_error)?;
+        self.out_protocol = false;
         self.early_sealed += data.len();
         self.flush_until(&mut wait).await
     }
@@ -517,7 +555,7 @@ impl UdpClient {
             if self.out.is_empty() {
                 let now = self.now();
                 match self.conn.write_datagram(&mut self.out, now) {
-                    Ok(true) => {}
+                    Ok(true) => self.out_protocol = true,
                     Ok(false) => return Poll::Ready(Ok(())),
                     Err(error) => {
                         self.out.clear();
@@ -533,9 +571,14 @@ impl UdpClient {
                 }
             }
             let too_big = |len| self.conn.datagram_too_big(len);
-            match poll_send_output(&mut self.out, too_big, |data| {
+            let send = |data: &[u8]| {
+                #[cfg(test)]
+                if let Some(answer) = self.send_hook.answer() {
+                    return answer;
+                }
                 self.socket.poll_send(cx, data)
-            }) {
+            };
+            match poll_send_output(&mut self.out, self.out_protocol, too_big, send) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram
                     // still waits for the socket. The operation timer must
@@ -639,6 +682,8 @@ impl UdpClient {
                                     .as_ref()
                                     .and_then(UdpPathValidation::next_timeout),
                             )
+                            // Closes the old socket's duplicate on time.
+                            .chain(self.old.as_ref().map(|old| old.until))
                             .min(),
                     );
                     return Poll::Pending;
@@ -674,21 +719,29 @@ impl UdpClient {
             let Some(paths) = &mut self.paths else {
                 return Ok(received.app_data().to_vec());
             };
-            let (probes, old) = (&mut self.probes, &self.old);
-            paths.input_with_preference(
-                &mut self.conn,
-                &received,
-                datagram,
-                source,
-                preferred,
-                now,
-                &mut |data, _| match old {
-                    // Replies go out on the socket the challenge came in
-                    // on; one the old socket cannot take now is lost.
-                    Some((old, _)) if !preferred => drop(old.try_send(data)),
-                    _ => probes.push_back(data.to_vec()),
-                },
-            )
+            let probes = &mut self.probes;
+            match self.old.as_ref().filter(|_| !preferred) {
+                // Replies go out on the socket the challenge came in on,
+                // under the ID its path used; one the old socket cannot
+                // take now is lost.
+                Some(old) => paths.input_on_old_path(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    &old.id,
+                    now,
+                    &mut |data, _| old.try_send(data),
+                ),
+                None => paths.input(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    now,
+                    &mut |data, _| probes.push_back(data.to_vec()),
+                ),
+            }
         });
         match result {
             Ok(ranges) => self.received.extend(ranges),

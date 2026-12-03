@@ -330,6 +330,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// Appends the next datagram to send to `out`; returns whether there
     /// was one. Call it until it returns `false`.
     ///
+    /// One transmission carries at most ten records of handshake messages
+    /// (RFC 9147 §5.8.3): the rest of a larger DTLS 1.3 flight follows only
+    /// after the peer's ACK is read or a timer fires, so a caller must keep
+    /// reading datagrams and calling [`Self::handle_timeout`] once
+    /// [`Self::next_timeout`] has passed, on a clock that advances.
+    ///
     /// This works after the connection failed too, to send its alert.
     pub fn write_datagram(&mut self, out: &mut Vec<u8>, now: Duration) -> Result<bool, Error> {
         self.check_output_limit()?;
@@ -371,7 +377,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.core.common_state.has_received_close_notify
     }
 
-    /// Whether [`Self::write_datagram`] has something to send at `now`.
+    /// Whether [`Self::write_datagram`] has something to send at `now`: not
+    /// what the ten-record limit of a transmission holds back until the
+    /// next ACK or timer.
     pub fn wants_write(&self, now: Duration) -> bool {
         self.dtls().wants_write(now)
     }
@@ -463,7 +471,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// leave room at the MTU for a handshake fragment and an ACK.
     ///
     /// The peer keeps accepting every ID it issued, so records in flight
-    /// under the retired one still arrive.
+    /// under the retired one still arrive. Only the ID this side sends
+    /// with changes: the peer's records keep the ID it sends with, which
+    /// only this side's new IDs ([`Self::issue_connection_ids`]) and the
+    /// peer's own rotation change.
     pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
         self.check_cid_rotation_ready()?;
         self.dtls_mut().rotate_peer_cid()
@@ -801,6 +812,27 @@ impl ServerConnection {
     /// sent its ServerHello flight).
     pub fn answered_with_retry(&self) -> bool {
         self.inner.dtls().is_hrr_only()
+    }
+
+    /// Whether `datagram` starts with a later fragment of a ClientHello
+    /// of which this connection holds a partial message: an unprotected
+    /// ClientHello fragment, not at offset 0, with the `message_seq` and
+    /// length of the one being reassembled. Such a fragment carries no
+    /// `random` ([`crate::dtls::Acceptor::client_hello_random`]), so a
+    /// server that keeps several handshakes for one address routes it by
+    /// this instead. Nothing is authenticated: a forged fragment that
+    /// matches still passes, and another connection may hold a matching
+    /// partial message too.
+    pub fn continues_client_hello(&self, datagram: &[u8]) -> bool {
+        super::acceptor::first_client_hello(datagram).is_some_and(|(header, ..)| {
+            header.fragment_offset != 0
+                && self.inner.dtls().reassembler.is_reassembling(
+                    header.message_seq,
+                    header.typ,
+                    header.length,
+                    0,
+                )
+        })
     }
 
     /// Whether that HelloRetryRequest needs this connection for the second

@@ -3601,11 +3601,43 @@ record and handshake details describe DTLS 1.3.
   that leaves one sequence number is followed by a close_notify under
   it, and `send` refuses more. Connection IDs require explicit DTLS
   settings (below).
-- Handshake messages are fragmented to the datagram size (`set_mtu`: 256 to
-  65507 bytes, 1200 by default), reassembled out of order within bounded
-  windows, acknowledged per §7 and retransmitted on a timer that starts at
-  one second, doubles up to 60 seconds and gives up after nine
-  retransmissions. Each connection retains at most 64 outgoing handshake
+- Handshake messages are fragmented to the datagram size (256 to 65507
+  bytes, 1200 by default: `dtls::Settings::with_mtu` from the start, which
+  servers admitted by `dtls::Acceptor` also get, or `set_mtu` later),
+  reassembled out of order within bounded windows, acknowledged per §7 and
+  retransmitted on a timer that starts at one second
+  (`Settings::with_initial_retransmission_timeout`: 100 ms to 60 seconds;
+  §5.8.2 recommends 400 ms for DTLS-SRTP), doubles up to 60 seconds and
+  gives up after nine retransmissions. Once a flight or post-handshake
+  message is acknowledged without having been retransmitted (Karn's rule),
+  the time from its last first transmission to the acknowledgement is a
+  round-trip time sample (`rtt_estimate`), and the timer of what follows
+  starts at 1.5 times it, within 100 ms and 60 seconds (§5.8.2). Only
+  protected acknowledgements give samples: an ACK record, or the peer's
+  next flight under record protection; an answer that may wait for the
+  application (to a post-handshake CertificateRequest or a
+  RequestConnectionId) gives none. A partial ACK restarts the timer
+  (RFC 6298 §5.3). One transmission (a new message, a timer expiry, an ACK
+  that acknowledges something) carries at most ten records of handshake
+  fragments (§5.8.3); the rest waits for the next ACK, which a browntls
+  peer sends for a partial flight after a quarter of its timer, or the
+  next expiry, which sends what was held back before everything
+  unacknowledged. DTLS 1.2, which has no ACK, a last flight sent once after
+  the peer's close_notify, and a flight that a queued close_notify must
+  follow are not limited. From the third retransmission of a flight on,
+  each one backs off to a smaller datagram (RFC 9147 §4.4, RFC 6347
+  §4.1.1.1): 1200 bytes, then 548 (the 576-byte IPv4 datagram less its
+  headers), then 256, never below what a selected peer CID needs. A flight
+  that holds a ClientHello keeps its size, since a stateless server may not
+  reassemble a fragmented one. `datagram_too_big(len)` takes the
+  transport's "too big" indication for a datagram it produced and backs off
+  below it at once, writing everything unacknowledged again, fragmented to
+  the new size, under new record numbers and the same message sequence
+  numbers; it returns `false` at 256 bytes. A back-off applies to everything
+  `write_datagram` produces for the rest of the connection, until `set_mtu`
+  sets a size again; `mtu`, `max_application_data` and `send` keep the
+  configured size, since a back-off on timeouts only guesses at the path.
+  Each connection retains at most 64 outgoing handshake
   messages and 1 MiB of their bodies by default.
   `dtls::Settings::with_max_retained_handshake_bytes` accepts 128 KiB
   through 4 MiB. This limit includes DTLS 1.2 CCS and is independent of
@@ -3881,6 +3913,16 @@ clock origin.
   or removes them. The timers of all connections share one queue, rebuilt
   from the connections once it holds more than twice as many entries
   as there are connections, plus 64.
+- Datagrams too big: a datagram of the connection's own output that the
+  socket refuses with `EMSGSIZE` ("message too long",
+  `dtls::is_datagram_too_big`, which reads the raw OS error number, as Rust
+  maps it to no stable `io::ErrorKind`) goes to `datagram_too_big`, and the
+  connection's output continues at the smaller size at once, in both
+  blocking and Tokio adapters. When nothing smaller is left, the error
+  fails the client's call, or the server's connection with that client.
+  Application data that the socket refuses fails `send` (or `send_to`) as
+  before. Other send errors are unchanged: the server treats the datagram
+  as lost, the client fails the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after

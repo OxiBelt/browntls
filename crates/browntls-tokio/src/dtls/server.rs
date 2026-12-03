@@ -21,7 +21,7 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
-use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram};
+use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram, poll_send_output};
 use event::Input;
 pub use event::ServerEvent;
 
@@ -912,7 +912,8 @@ impl UdpServer {
                 entry.serviced_timeout = None;
             }
             if !entry.out.is_empty() {
-                match poll_send_datagram(&mut entry.out, |out| {
+                let too_big = |len| entry.conn.datagram_too_big(len);
+                match poll_send_output(&mut entry.out, too_big, |out| {
                     self.socket.poll_send_to(cx, out, entry.active)
                 }) {
                     Poll::Ready(Ok(())) => {

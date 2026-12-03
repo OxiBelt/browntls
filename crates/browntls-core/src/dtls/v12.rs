@@ -262,7 +262,7 @@ impl Dtls {
             },
             ContentType::ApplicationData if !handshaking => {
                 // Authenticated application data acknowledges the final flight.
-                self.out.flight_acknowledged_implicitly();
+                self.out.flight_acknowledged_implicitly(true);
                 Ok(Incoming::ApplicationData(start..start + len))
             }
             _ => Ok(Incoming::Handled),

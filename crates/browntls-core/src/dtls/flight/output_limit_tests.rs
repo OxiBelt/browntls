@@ -105,7 +105,7 @@ fn retransmission_and_implicit_release_keep_accounting_exact() {
     dtls.queue_handshake(&encoded(HandshakeType::Certificate, 2048));
     dtls.out.retransmit_flight();
     assert_eq!(dtls.out.retained_body_bytes, 2048);
-    dtls.out.flight_acknowledged_implicitly();
+    dtls.out.flight_acknowledged_implicitly(false);
     assert_eq!(dtls.out.retained_body_bytes, 0);
     dtls.queue_handshake(&encoded(HandshakeType::Finished, 32));
     assert_eq!(dtls.out.retained_body_bytes, 32);
@@ -120,7 +120,7 @@ fn dtls12_ccs_counts_toward_the_same_budget() {
     dtls.queue_v12_ccs();
     assert_eq!(dtls.out.retained_body_bytes, 1);
     assert_eq!(dtls.out.messages.len(), 1);
-    dtls.out.flight_acknowledged_implicitly();
+    dtls.out.flight_acknowledged_implicitly(false);
     assert_eq!(dtls.out.retained_body_bytes, 0);
 }
 

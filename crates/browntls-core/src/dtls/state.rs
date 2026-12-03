@@ -293,21 +293,6 @@ impl Dtls {
         }
     }
 
-    pub(crate) fn mtu(&self) -> usize {
-        self.settings.mtu
-    }
-
-    pub(crate) fn set_mtu(&mut self, mtu: usize) -> Result<(), Error> {
-        if !(MIN_MTU..=MAX_MTU).contains(&mtu) {
-            return Err(Error::General(alloc::format!(
-                "DTLS datagram size {mtu} is outside {MIN_MTU}..={MAX_MTU}"
-            )));
-        }
-        self.check_cid_mtu(mtu)?;
-        self.settings.mtu = mtu;
-        Ok(())
-    }
-
     /// Queues an alert, sent once under the current sending epoch. A
     /// fatal alert ends every retransmission.
     pub(crate) fn queue_alert(&mut self, level: AlertLevel, description: AlertDescription) {
@@ -415,12 +400,12 @@ impl Dtls {
         self.pending_write.is_some()
     }
 
-    /// Notes the start of the processing of a datagram.
-    pub(crate) fn begin_input(&mut self) {
+    /// Notes the start of the processing of a datagram, at `now`.
+    pub(crate) fn begin_input(&mut self, now: Duration) {
         self.saw_retransmission = false;
         self.saw_handshake = false;
         self.request_records.clear();
-        self.out.begin_input();
+        self.out.begin_input(now);
     }
 
     /// Reads the record at `*at` in `datagram` and moves `*at` past it.
@@ -810,7 +795,7 @@ impl Dtls {
             )
         );
         if epoch < APPLICATION_EPOCH && (!self.is_v12() || boundary) {
-            self.out.flight_acknowledged_implicitly();
+            self.out.flight_acknowledged_implicitly(epoch != 0);
             if !self.is_v12() {
                 self.prune_write_epochs();
             }
@@ -861,7 +846,7 @@ impl Dtls {
         }
     }
 
-    fn uses_acknowledgements(&self) -> bool {
+    pub(super) fn uses_acknowledgements(&self) -> bool {
         // A DTLS 1.2-only endpoint cannot emit a DTLS 1.3 ACK while
         // assembling a fragmented initial or retried ClientHello.
         !self.is_v12() && self.allows(ProtocolVersion::TLSv1_3)

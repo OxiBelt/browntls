@@ -13,7 +13,6 @@ use crate::svcb::PreparedAttempt;
 use browntls_pki::ServerName;
 
 use super::connection::{ClientConnection, ConnectionCommon};
-use crate::conn::SideData;
 use crate::enums::ProtocolVersion;
 use crate::error::Error;
 use crate::log::debug;
@@ -21,10 +20,13 @@ use crate::sync::Arc;
 
 mod demux;
 mod migration;
+mod output;
 mod server;
 
 pub use demux::CidDemux;
 pub use migration::UdpPathValidation;
+use output::flush;
+pub use output::is_datagram_too_big;
 pub use server::{ServerEvent, UdpServer};
 
 /// The largest UDP payload over IPv4 or IPv6 (without jumbograms).
@@ -663,34 +665,6 @@ impl fmt::Debug for UdpClient {
             .field("conn", &self.conn)
             .field("socket", &self.socket)
             .finish_non_exhaustive()
-    }
-}
-
-/// Hands each datagram `conn` has queued to `send`.
-fn flush<Data: SideData>(
-    conn: &mut ConnectionCommon<Data>,
-    out: &mut Vec<u8>,
-    now: Duration,
-    mut send: impl FnMut(&[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    loop {
-        out.clear();
-        match conn.write_datagram(out, now) {
-            Ok(true) => send(out)?,
-            Ok(false) => return Ok(()),
-            Err(err) => {
-                // The connection failed while writing (its output limit,
-                // say) and queued its fatal alert: send that, then report.
-                out.clear();
-                while let Ok(true) = conn.write_datagram(out, now) {
-                    if send(out).is_err() {
-                        break;
-                    }
-                    out.clear();
-                }
-                return Err(io_error(err));
-            }
-        }
     }
 }
 

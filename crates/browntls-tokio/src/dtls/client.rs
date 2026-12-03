@@ -20,7 +20,9 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use super::{IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram};
+use super::{
+    IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram, poll_send_output,
+};
 
 mod exported;
 
@@ -508,7 +510,10 @@ impl UdpClient {
                     }
                 }
             }
-            match poll_send_datagram(&mut self.out, |data| self.socket.poll_send(cx, data)) {
+            let too_big = |len| self.conn.datagram_too_big(len);
+            match poll_send_output(&mut self.out, too_big, |data| {
+                self.socket.poll_send(cx, data)
+            }) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram
                     // still waits for the socket. The operation timer must

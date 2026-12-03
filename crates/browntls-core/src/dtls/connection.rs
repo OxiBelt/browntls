@@ -103,7 +103,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
         self.dtls_mut().note_received_datagram(datagram.len());
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let mut at = 0;
         loop {
             let common = &mut self.core.common_state;
@@ -535,7 +535,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ) -> Result<(), Error> {
         self.core.resolve_peer_revocation(id, response)?;
         let state = self.core.take_state()?;
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let state = self.deliver_handshake(state)?;
         self.core.state = Ok(state);
         self.after_input(now)

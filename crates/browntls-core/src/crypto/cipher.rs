@@ -150,6 +150,16 @@ pub enum Tls12MacOrder {
 /// The explicit per-record IV is the implementation's responsibility: it
 /// must be unpredictable (RFC 5246 §6.2.3.2).
 pub trait Tls12BlockCipherAlgorithm: Send + Sync + 'static {
+    /// DTLS 1.2 CID capability as `(sending, receiving)`, for handshake
+    /// selection, with the RFC 9146 §5.2 Encrypt-then-MAC MAC input. The
+    /// Encrypt-then-MAC cipher instances must then also report support for
+    /// [`MessageEncrypter::encrypt_dtls12_cid`] and
+    /// [`MessageDecrypter::decrypt_dtls12_cid`]; MAC-then-encrypt instances
+    /// never do (DTLS uses no MAC-then-encrypt record protection).
+    fn dtls12_cid_support(&self) -> (bool, bool) {
+        (false, false)
+    }
+
     /// Creates a record encrypter from the write MAC key and write key.
     fn encrypter(
         &self,
@@ -239,15 +249,17 @@ pub trait MessageDecrypter: Send + Sync {
         false
     }
 
-    /// Authenticates a DTLS 1.2 type-25 record using RFC 9146 §5.3 AAD,
+    /// Authenticates a DTLS 1.2 type-25 record using RFC 9146 §5.3 AAD (an
+    /// AEAD) or the §5.2 MAC input (a block cipher with Encrypt-then-MAC),
     /// then removes inner padding and returns its authenticated content type.
     /// `seq` is the exact wire `epoch || uint48 sequence_number`, big-endian,
     /// packed into a `u64`; `cid` is the exact received CID (1..=255 bytes).
     /// The caller must check it against the negotiated CID and enforce epoch,
     /// replay, nonce/key usage and inner content/state policy separately.
     ///
-    /// `msg` holds only the encrypted body, including any explicit nonce and
-    /// the full tag. Its type must be `Tls12Cid`, its version `DTLSv1_2`.
+    /// `msg` holds only the encrypted body, including any explicit nonce or
+    /// IV and the full tag or MAC. Its type must be `Tls12Cid`, its version
+    /// `DTLSv1_2`.
     /// The encoded inner plaintext, including type and padding, is limited to
     /// 16384 bytes. Return that length with the decrypted content using
     /// [`InboundPlainMessage::with_record_plaintext_len`]. The supported
@@ -294,7 +306,10 @@ pub trait MessageEncrypter: Send + Sync {
     }
 
     /// Encrypts `content || msg.typ || zeros[padding_len]` with RFC 9146
-    /// §5.3 AAD. `msg.version` must be `DTLSv1_2`, `cid` must contain
+    /// §5.3 AAD (an AEAD) or, for a block cipher with Encrypt-then-MAC,
+    /// encrypts it and appends the §5.2 MAC (a fresh IV, then the
+    /// ciphertext and block cipher padding, then the MAC).
+    /// `msg.version` must be `DTLSv1_2`, `cid` must contain
     /// 1..=255 bytes, and `msg.typ` must be a DTLS 1.2 type (20 through 24)
     /// or RFC 9853 RRC.
     /// Only application data may be empty. The entire encoded inner

@@ -1216,7 +1216,10 @@ CBC suite is on offer, and the server acknowledges it only when it selects a
 CBC suite. By default neither side uses a CBC suite without it (RFC 9325 §4.2):
 a server with `allow_mac_then_encrypt` unset does not select a CBC suite for
 a client that did not offer the extension, and a client with it unset refuses
-a CBC suite the server selected without acknowledging it. The MAC-then-encrypt
+a CBC suite the server selected without acknowledging it. DTLS 1.2 uses the
+CBC suites with Encrypt-then-MAC only, whatever `allow_mac_then_encrypt`
+says, with the RFC 9146 §5.2 MAC for records with a connection ID (see
+[DTLS 1.2](DTLS12.md#cbc-suites-with-encrypt-then-mac)). The MAC-then-encrypt
 transform is implemented, for the opt-in, in time independent of the padding
 (`browntls_crypto::tls_cbc`): a fixed number of hash compressions per record
 length and a constant-time padding check, the Lucky Thirteen countermeasure.
@@ -3414,10 +3417,12 @@ does not decrypt its offer (§7.1.1) but takes it as rejected, which the
 cookie must confirm, rebuilds the transcript exactly and sends the retry
 configurations in its encrypted extensions. The cookie format changed with
 this (its label too), so servers sharing a cookie sealer should not mix
-versions across an upgrade: a cookie from the other version is refused and
-that client times out. A DTLS client that offers ECH sizes its first ClientHello
-by the outer one, dropping key shares (and shortening a GREASE payload to
-match) when it would not fit one datagram, and a rejecting DTLS client
+versions across an upgrade: a cookie from the other version is refused with
+`illegal_parameter`: a browntls client's handshake fails with that alert,
+and the application may start a new one. A DTLS client that offers
+ECH sizes its first ClientHello by the outer one, dropping key shares (and
+shortening a GREASE payload to match) when it would not fit one datagram,
+and a rejecting DTLS client
 sends `ech_required` under its handshake keys without its last flight,
 which a DTLS fatal alert would stop anyway. Tests:
 `crates/browntls-core/tests/cases/dtls_ech.rs` (native provider) and the
@@ -3439,14 +3444,16 @@ exchange has verified. A retry expires after 10 seconds
 three lost datagrams of a client retransmitting from a one-second timer while
 keeping unverified state short-lived. Datagrams from its address go to its
 connection, which answers a retransmitted first ClientHello with the same
-HelloRetryRequest. So an off-path attacker who spoofs an accepted ECH first
-ClientHello from a client's address and port makes that client's own handshake
-fail until the retry expires (inherent in keeping the RFC 9849 §7.1 state; a
-retry timeout bounds it). Once that connection has read the second ClientHello
-(`ServerConnection::answered_with_retry` turns false), the address is verified
-and the entry becomes an ordinary pending handshake under the handshake limit,
-its eviction rule and the full handshake timeout. `UdpSession::ech_status`
-reports the outcome to Tokio applications. Tests:
+HelloRetryRequest. The second ClientHello of an evicted or expired retry reaches
+the `dtls::Acceptor`, which cannot check its cookie and refuses it with
+`illegal_parameter` (RFC 9147 §5.1). So an off-path attacker who spoofs an
+accepted ECH first ClientHello from a client's address and port makes that
+client's own handshake fail until the retry expires (inherent in keeping the RFC
+9849 §7.1 state; a retry timeout bounds it). Once that connection has read the
+second ClientHello (`ServerConnection::answered_with_retry` turns false), the
+address is verified and the entry becomes an ordinary pending handshake under
+the handshake limit, its eviction rule and the full handshake timeout.
+`UdpSession::ech_status` reports the outcome to Tokio applications. Tests:
 `crates/browntls-core/tests/cases/dtls_udp_ech.rs`,
 `crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
 `tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
@@ -3585,14 +3592,56 @@ record and handshake details describe DTLS 1.3.
   message sequence, while no handshake read keys are installed, and
   otherwise only signal a retransmission, which they earn at most once per
   timeout.
-  When failed decryptions in an epoch exceed the suite's integrity limit
-  the connection fails (§4.5.3), and the confidentiality limit triggers a
-  KeyUpdate. Connection IDs require explicit DTLS settings (below).
-- Handshake messages are fragmented to the datagram size (`set_mtu`: 256 to
-  65507 bytes, 1200 by default), reassembled out of order within bounded
-  windows, acknowledged per §7 and retransmitted on a timer that starts at
-  one second, doubles up to 60 seconds and gives up after nine
-  retransmissions. Each connection retains at most 64 outgoing handshake
+  When failed decryptions under the current receiving keys reach half the
+  suite's integrity limit, a KeyUpdate of ours with `update_requested`
+  asks the peer for new keys (§4.5.3; once no earlier KeyUpdate of ours
+  awaits its ACK, and not past the KeyUpdate cap); when they exceed the
+  limit the connection fails. Keys the peer has already replaced are
+  retired at their limit instead, as §4.5.3 allows. The confidentiality
+  limit triggers a KeyUpdate with an eighth of it left; for every suite
+  it is at most the 2^48 record numbers of an epoch (§4.2.1), so that
+  ChaCha20-Poly1305, whose AEAD sets no limit, updates its keys before
+  the sequence number would wrap. DTLS 1.2 has no KeyUpdate: the record
+  that leaves one sequence number is followed by a close_notify under
+  it, and `send` refuses more. Connection IDs require explicit DTLS
+  settings (below).
+- Handshake messages are fragmented to the datagram size (256 to 65507
+  bytes, 1200 by default: `dtls::Settings::with_mtu` from the start, which
+  servers admitted by `dtls::Acceptor` also get, or `set_mtu` later),
+  reassembled out of order within bounded windows, acknowledged per §7 and
+  retransmitted on a timer that starts at one second
+  (`Settings::with_initial_retransmission_timeout`: 100 ms to 60 seconds;
+  §5.8.2 recommends 400 ms for DTLS-SRTP), doubles up to 60 seconds and
+  gives up after nine retransmissions. Once a flight or post-handshake
+  message is acknowledged without having been retransmitted (Karn's rule),
+  the time from its last first transmission to the acknowledgement is a
+  round-trip time sample (`rtt_estimate`), and the timer of what follows
+  starts at 1.5 times it, within 100 ms and 60 seconds (§5.8.2). Only
+  protected acknowledgements give samples: an ACK record, or the peer's
+  next flight under record protection; an answer that may wait for the
+  application (to a post-handshake CertificateRequest or a
+  RequestConnectionId) gives none. A partial ACK restarts the timer
+  (RFC 6298 §5.3). One transmission (a new message, a timer expiry, an ACK
+  that acknowledges something) carries at most ten records of handshake
+  fragments (§5.8.3); the rest waits for the next ACK, which a browntls
+  peer sends for a partial flight after a quarter of its timer, or the
+  next expiry, which sends what was held back before everything
+  unacknowledged. DTLS 1.2, which has no ACK, a last flight sent once after
+  the peer's close_notify, and a flight that a queued close_notify must
+  follow are not limited. From the third retransmission of a flight on,
+  each one backs off to a smaller datagram (RFC 9147 §4.4, RFC 6347
+  §4.1.1.1): 1200 bytes, then 548 (the 576-byte IPv4 datagram less its
+  headers), then 256, never below what a selected peer CID needs. A flight
+  that holds a ClientHello keeps its size, since a stateless server may not
+  reassemble a fragmented one. `datagram_too_big(len)` takes the
+  transport's "too big" indication for a datagram it produced and backs off
+  below it at once, writing everything unacknowledged again, fragmented to
+  the new size, under new record numbers and the same message sequence
+  numbers; it returns `false` at 256 bytes. A back-off applies to everything
+  `write_datagram` produces for the rest of the connection, until `set_mtu`
+  sets a size again; `mtu`, `max_application_data` and `send` keep the
+  configured size, since a back-off on timeouts only guesses at the path.
+  Each connection retains at most 64 outgoing handshake
   messages and 1 MiB of their bodies by default.
   `dtls::Settings::with_max_retained_handshake_bytes` accepts 128 KiB
   through 4 MiB. This limit includes DTLS 1.2 CCS and is independent of
@@ -3655,7 +3704,26 @@ record and handshake details describe DTLS 1.3.
   comes back with a valid cookie for its address. A second ClientHello
   that spans several datagrams must carry the cookie in its first
   fragment (browntls clients send it first), which is checked before
-  anything is kept.
+  anything is kept. A cookie that is not valid for the address (forged,
+  expired, sealed under a key the server no longer has, or issued to
+  another address) is answered, still without state, by one datagram no
+  larger than the ClientHello's (`Accepted::Rejected` and
+  `Accepted::Retry`): a DTLS 1.3 HelloRetryRequest cookie by an
+  unprotected fatal `illegal_parameter` alert (§5.1 MUST; a second
+  HelloRetryRequest would be no answer, RFC 9846 §4.1.4 makes the client
+  abort on one; the alert fails a browntls client's handshake with an
+  error, and a new handshake, if the application starts one, begins
+  without a cookie), a
+  DTLS 1.2 HelloVerifyRequest cookie by a fresh HelloVerifyRequest
+  (RFC 6347 §4.2.1 treats it as no cookie, which recovers from a cookie
+  key change). A ClientHello whose cookie verified the address but which
+  then fails gets the alert of that failure; one without a verified
+  address gets nothing. The blocking and Tokio UDP servers send what the
+  acceptor returns. A DTLS 1.2 client answers up to four
+  HelloVerifyRequests with the same ClientHello and the new cookie, none
+  of them in the transcript, and fails on a fifth; the acceptor checks
+  HelloVerifyRequest cookies up to the same `message_seq` and continues
+  the handshake under it.
 - Connection IDs: opt-in through `dtls::Settings::with_connection_ids` and
   the low-level client/server `new_with_settings` constructors.
   Servers on already verified paths can instead use
@@ -3692,9 +3760,16 @@ record and handshake details describe DTLS 1.3.
   storage is capped at 16 and duplicates are coalesced. Immediate updates
   select the first provided ID; spare updates retain the current one.
   When the local quota is exhausted, spare responses contain no IDs and
-  local immediate issuance fails. DTLS 1.2 uses the RFC 9146 type-25
-  header and AEAD authentication data, without connection ID rotation.
-  Both built-in providers support either CID direction for DTLS 1.2.
+  local immediate issuance fails. `spare_outbound_connection_ids` counts
+  the peer's spares and `rotate_outbound_connection_id` (DTLS 1.3, after
+  the handshake) retires the current peer ID for the next spare, in the
+  order the peer gave them (RFC 9147 §9); it returns `false` without a
+  spare and keeps the current ID when the spare leaves no room at the MTU.
+  The peer keeps accepting every ID it issued. DTLS 1.2 uses the RFC 9146
+  type-25 header and AEAD authentication data (§5.3), or the
+  Encrypt-then-MAC MAC input of §5.2 for the native provider's CBC suites,
+  without connection ID rotation. Both built-in providers support either
+  CID direction for DTLS 1.2.
 - Path validation: `Settings::with_return_routability_checks` opts into
   RFC 9853 with CID. A new address can become active after a fresh,
   authenticated record advances the receiving sequence and the peer
@@ -3703,7 +3778,15 @@ record and handshake details describe DTLS 1.3.
   three-times received-byte limit. Transport adapters keep ordinary output
   on the validated address and discard candidate application input while
   validation is pending. Blocking and Tokio clients can replace a
-  connected local UDP socket while retaining the association and clock.
+  connected local UDP socket while retaining the association and clock;
+  `replace_socket` sends with the server's next spare CID when it has one,
+  so the two paths are not linked by an ID (RFC 9147 §11, RFC 9853 §9),
+  and keeps reading the old socket for three seconds, answering a
+  challenge there with `path_drop` (RFC 9853 §5.2, through
+  `UdpPathValidation::input_with_preference`) so that a server validating
+  its old path first moves to the new one at once. A connected client
+  socket receives only from the server, so a client never has a peer
+  address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
   local socket independently of validation of the peer's address.
   A server handle stays bound to the originally admitted address and its
@@ -3826,9 +3909,36 @@ clock origin.
   except an exhausted retained-output budget, which fails the association
   and sends its fatal alert. The Tokio `UdpServer` has the same call, the
   Tokio `UdpClient` one like the blocking client's, and a `UdpSession`
-  sends its KeyUpdate through the command queue. A ClientHello from the
-  address of an existing connection, such as a client restarted on the same
-  port, is ignored until that connection is removed. Queued events precede
+  sends its KeyUpdate through the command queue. A `UdpSession` reaches
+  its connection the same way, each call charged as one datagram:
+  `parameters` (a `SessionParameters` snapshot of the version, suite,
+  ALPN, client certificates, handshake kind, server name, MTU and CIDs),
+  `export_keying_material` (output, and label with context, up to 65,535
+  bytes each, otherwise `InvalidInput`), `set_mtu`,
+  `issue_connection_ids`, `request_connection_ids` and
+  `rotate_outbound_connection_id`. The Tokio `UdpClient` has the last
+  four of its own; the CID calls complete the handshake and send what
+  they queue before they return.
+- Restarts: a ClientHello from the address of a connected client that is
+  still on it, such as a client restarted on the same port, goes to
+  `Acceptor::accept_restart`, which always asks for a cookie (also for
+  0-RTT), so a forged ClientHello costs one datagram no larger than its
+  own and keeps nothing (RFC 9147 §5.11, RFC 6347 §4.2.8). Once the
+  address is verified, the new handshake runs beside the association,
+  which keeps working: datagrams go to the association first and to the
+  handshake only when no record in them authenticates; ClientHellos, and
+  datagrams with a CID that no association owns, go to the handshake.
+  There is at most one such handshake per association, outside the
+  handshake limits, under the handshake timeout. When its Finished
+  arrives the old association is abandoned: `Failed` (unless its
+  `Closed` is queued), then `Connected` and the data that came with the
+  Finished, under the same handle; the old CIDs leave the lookup and the
+  new ones join it. If the association ends first, the handshake carries
+  on as an ordinary one. An association that migrated keeps its admitted
+  address reserved, as before. The Tokio event server and listener do
+  the same; a `UdpSession` of the replaced association ends with the
+  error and the listener accepts a new one.
+- Events: queued events precede
   further socket or timer work. If Finished, data and close_notify arrive
   together, the connection remains available through `Connected` and
   `Received`, and is removed when `Closed` is returned. Closing a retained
@@ -3851,6 +3961,16 @@ clock origin.
   or removes them. The timers of all connections share one queue, rebuilt
   from the connections once it holds more than twice as many entries
   as there are connections, plus 64.
+- Datagrams too big: a datagram of the connection's own output that the
+  socket refuses with `EMSGSIZE` ("message too long",
+  `dtls::is_datagram_too_big`, which reads the raw OS error number, as Rust
+  maps it to no stable `io::ErrorKind`) goes to `datagram_too_big`, and the
+  connection's output continues at the smaller size at once, in both
+  blocking and Tokio adapters. When nothing smaller is left, the error
+  fails the client's call, or the server's connection with that client.
+  Application data that the socket refuses fails `send` (or `send_to`) as
+  before. Other send errors are unchanged: the server treats the datagram
+  as lost, the client fails the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after
@@ -3882,6 +4002,12 @@ calls and junk datagrams. Targeted blocking regressions
 cover combined Finished/data/close events, explicit peer removal and a
 retained overdue retransmission after client rewrapping; the IPv6 test
 asserts the cookie contains the source address, scope ID and port.
+`dtls_udp_restart.rs` and `crates/browntls-tokio/tests/dtls_restart.rs`
+cover a client restarted on its address (DTLS 1.3 and 1.2, with and
+without CIDs), a foreign handshake from a connected address that leaves
+the association working, spare-CID rotation and `path_drop` on socket
+replacement, CID requests through the adapters, the session's connection
+calls, and DTLS 1.2 resumption over the adapters.
 Post-handshake authentication through both blocking adapters is tested on
 both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
 requests, one made through `connection_mut`, a declined request, requests
@@ -4124,7 +4250,11 @@ with Zknd when present and with the portable code on Zkne-only CPUs.
 
 `browntls_crypto::tls_cbc` implements the TLS 1.2 CBC record transform
 (RFC 5246 MAC-then-encrypt and RFC 7366 encrypt-then-MAC, with HMAC-SHA1,
-HMAC-SHA256 or HMAC-SHA384) over a `CbcBlockCipher` trait. For
+HMAC-SHA256 or HMAC-SHA384) over a `CbcBlockCipher` trait.
+`RecordKey::seal_prefixed` and `open_prefixed` run encrypt-then-MAC with a
+caller-built MAC input in place of `seq_num || type || version`, for DTLS
+1.2 records with a connection ID (RFC 9146 §5.2); they refuse
+MAC-then-encrypt keys. For
 MAC-then-encrypt, the padding check and the record MAC are constant time with
 respect to the padding (the Lucky Thirteen countermeasure): the number of hash
 compressions depends only on the record length.

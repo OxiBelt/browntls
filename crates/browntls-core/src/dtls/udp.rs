@@ -13,7 +13,6 @@ use crate::svcb::PreparedAttempt;
 use browntls_pki::ServerName;
 
 use super::connection::{ClientConnection, ConnectionCommon};
-use crate::conn::SideData;
 use crate::enums::ProtocolVersion;
 use crate::error::Error;
 use crate::log::debug;
@@ -21,11 +20,22 @@ use crate::sync::Arc;
 
 mod demux;
 mod migration;
+mod output;
 mod server;
 
 pub use demux::CidDemux;
 pub use migration::UdpPathValidation;
+use output::flush;
+pub use output::is_datagram_too_big;
 pub use server::{ServerEvent, UdpServer};
+
+/// How long a client still reads the socket it replaced: the old-path
+/// stage of a server's enhanced validation takes a second, and a server
+/// gives up a candidate path after three.
+const OLD_PATH_TIME: Duration = Duration::from_secs(3);
+
+/// How often a client blocked on its socket looks at the one it replaced.
+const OLD_PATH_POLL: Duration = Duration::from_millis(20);
 
 /// The largest UDP payload over IPv4 or IPv6 (without jumbograms).
 const MAX_DATAGRAM: usize = 65535;
@@ -93,6 +103,9 @@ pub struct UdpClient {
     buf: Vec<u8>,
     out: Vec<u8>,
     paths: Option<UdpPathValidation>,
+    /// The socket replaced by [`Self::replace_socket`], still read until
+    /// the deadline to answer challenges with `path_drop`.
+    old: Option<(UdpSocket, Duration)>,
     /// Bytes sent as 0-RTT data.
     early_sent: usize,
 }
@@ -225,6 +238,7 @@ impl UdpClient {
             buf: alloc::vec![0; MAX_DATAGRAM],
             out: Vec::new(),
             paths: None,
+            old: None,
             early_sent: 0,
         }
     }
@@ -468,11 +482,25 @@ impl UdpClient {
     /// The new socket must be connected to the same remote address. It is
     /// also necessary for the peer to have selected a nonempty receiving
     /// CID, so it can route records from the new local address. The socket is
-    /// put in blocking mode. The caller should stop reading the returned
-    /// old socket; enhanced validation then falls back to the new path
-    /// after the old-path timeout. Send fresh application data to trigger
-    /// the server's validation, then drive `recv` to answer its probes.
-    /// Data sent before validation may be discarded by the server.
+    /// put in blocking mode. Send fresh application data to trigger the
+    /// server's validation, then drive `recv` to answer its probes. Data
+    /// sent before validation may be discarded by the server.
+    ///
+    /// When the server gave spare CIDs, the next one is used from now on
+    /// ([`ConnectionCommon::rotate_outbound_connection_id`]), so that the
+    /// new path does not carry the old path's CID (RFC 9147 §9 and §11);
+    /// ask for spares ahead of time with
+    /// [`ConnectionCommon::request_connection_ids`] through
+    /// [`Self::connection_mut`]. Without one, the current CID stays.
+    ///
+    /// For three seconds (the old-path stage of the server's enhanced
+    /// validation, and more) the calls that read also read a duplicate of
+    /// the old socket, without blocking, and answer a challenge there with
+    /// `path_drop` (RFC 9853 §5.2): the server then validates the new path
+    /// at once instead of waiting for its old-path timeout. Application data
+    /// that arrives there meanwhile is still delivered. This puts the old
+    /// socket, which the duplicate shares, in non-blocking mode; the caller
+    /// should not read the returned old socket.
     pub fn replace_socket(&mut self, socket: UdpSocket) -> io::Result<UdpSocket> {
         if !self.conn.return_routability_checks_negotiated()
             || self.conn.peer_has_closed()
@@ -496,7 +524,18 @@ impl UdpClient {
             ));
         }
         socket.set_nonblocking(false)?;
-        Ok(core::mem::replace(&mut self.socket, socket))
+        if self.conn.spare_outbound_connection_ids() > 0
+            && let Err(err) = self.conn.rotate_outbound_connection_id()
+        {
+            debug!("DTLS: keeping the current peer CID: {err}");
+        }
+        let old = core::mem::replace(&mut self.socket, socket);
+        self.old = old
+            .try_clone()
+            .and_then(|copy| copy.set_nonblocking(true).map(|()| copy))
+            .ok()
+            .map(|copy| (copy, self.now().saturating_add(OLD_PATH_TIME)));
+        Ok(old)
     }
 
     /// The connection and the socket. Application data received but not
@@ -587,6 +626,7 @@ impl UdpClient {
             self.conn.handle_timeout(now).map_err(io_error)?;
             self.flush()?;
         }
+        self.read_old_socket()?;
         // Past the deadline this waits briefly: the caller's last look.
         let wait = wait_until(
             now,
@@ -596,6 +636,7 @@ impl UdpClient {
                     .as_ref()
                     .and_then(UdpPathValidation::next_timeout),
                 deadline,
+                self.old.as_ref().map(|_| now.saturating_add(OLD_PATH_POLL)),
             ],
         );
         self.socket.set_read_timeout(wait)?;
@@ -606,7 +647,40 @@ impl UdpClient {
             Err(err) if is_transient(&err) => return Ok(false),
             Err(err) => return Err(err),
         };
+        self.process(len, true)?;
+        Ok(true)
+    }
+
+    /// Reads what waits on the replaced socket, until its time is up.
+    fn read_old_socket(&mut self) -> io::Result<()> {
+        if self
+            .old
+            .as_ref()
+            .is_some_and(|(_, until)| *until <= self.now())
+        {
+            self.old = None;
+        }
+        for _ in 0..LAST_LOOKS {
+            let Some((old, _)) = &self.old else {
+                return Ok(());
+            };
+            match old.recv(&mut self.buf) {
+                Ok(len) => self.process(len, false)?,
+                Err(err) if is_transient(&err) => return Ok(()),
+                Err(err) => {
+                    debug!("DTLS: stopped reading the replaced socket: {err}");
+                    self.old = None;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Processes the datagram in `self.buf[..len]`, which arrived on the
+    /// current socket when `preferred`, otherwise on the replaced one.
+    fn process(&mut self, len: usize, preferred: bool) -> io::Result<()> {
         let now = self.now();
+        let remote = self.socket.peer_addr()?;
         let datagram = &mut self.buf[..len];
         let received = match self.conn.read_datagram(datagram, now) {
             Ok(received) => received,
@@ -622,26 +696,28 @@ impl UdpClient {
             && !self.conn.has_sent_close_notify()
         {
             self.paths = Some(
-                UdpPathValidation::new(
-                    &self.conn,
-                    self.socket.peer_addr()?,
-                    super::rrc::Selection::Basic,
-                )
-                .map_err(io_error)?,
+                UdpPathValidation::new(&self.conn, remote, super::rrc::Selection::Basic)
+                    .map_err(io_error)?,
             );
         }
+        // Replies go out on the socket the challenge came in on.
+        let socket = match (&self.old, preferred) {
+            (Some((old, _)), false) => old,
+            _ => &self.socket,
+        };
         // An empty datagram carries nothing, and `recv` returning 0 means
         // that the server closed.
         let ranges = if let Some(paths) = &mut self.paths {
             paths
-                .input(
+                .input_with_preference(
                     &mut self.conn,
                     &received,
                     datagram,
-                    self.socket.peer_addr()?,
+                    remote,
+                    preferred,
                     now,
                     &mut |datagram, _| {
-                        if let Err(err) = self.socket.send(datagram) {
+                        if let Err(err) = socket.send(datagram) {
                             debug!("DTLS: could not send an RRC reply: {err}");
                         }
                     },
@@ -653,7 +729,7 @@ impl UdpClient {
         for range in ranges.iter().filter(|r| !r.is_empty()) {
             self.received.push_back(datagram[range.clone()].to_vec());
         }
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -663,34 +739,6 @@ impl fmt::Debug for UdpClient {
             .field("conn", &self.conn)
             .field("socket", &self.socket)
             .finish_non_exhaustive()
-    }
-}
-
-/// Hands each datagram `conn` has queued to `send`.
-fn flush<Data: SideData>(
-    conn: &mut ConnectionCommon<Data>,
-    out: &mut Vec<u8>,
-    now: Duration,
-    mut send: impl FnMut(&[u8]) -> io::Result<()>,
-) -> io::Result<()> {
-    loop {
-        out.clear();
-        match conn.write_datagram(out, now) {
-            Ok(true) => send(out)?,
-            Ok(false) => return Ok(()),
-            Err(err) => {
-                // The connection failed while writing (its output limit,
-                // say) and queued its fatal alert: send that, then report.
-                out.clear();
-                while let Ok(true) = conn.write_datagram(out, now) {
-                    if send(out).is_err() {
-                        break;
-                    }
-                    out.clear();
-                }
-                return Err(io_error(err));
-            }
-        }
     }
 }
 

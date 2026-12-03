@@ -392,9 +392,10 @@ impl KeyProvider for Native {
 /// The TLS 1.2 list ends with its own non-preferred tier: the ECDHE AES-CBC
 /// suites of RFC 5246, RFC 5289 and RFC 8422 (`GenericBlockCipher`), which
 /// a browntls peer uses only with the `encrypt_then_mac` extension
-/// (RFC 7366) unless `allow_mac_then_encrypt` is set, and only when no AEAD
-/// suite is shared. Their keys cannot be exported for kernel TLS. Remove them
-/// from the provider's `cipher_suites` to rule them out.
+/// (RFC 7366) unless `allow_mac_then_encrypt` is set (never over DTLS 1.2),
+/// and only when no AEAD suite is shared. Their keys cannot be exported for
+/// kernel TLS. Remove them from the provider's `cipher_suites` to rule them
+/// out.
 pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 
 /// Every cipher suite this provider implements, in preference order.

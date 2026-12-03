@@ -77,9 +77,9 @@ fn dtls13_presents_the_verified_delegated_credential_with_record_limits() {
         settings(),
     )
     .unwrap();
-    let now = Duration::from_secs(1);
+    let mut now = Duration::from_secs(1);
     let mut datagram = Vec::new();
-    for _ in 0..20 {
+    for _ in 0..40 {
         while client.write_datagram(&mut datagram, now).unwrap() {
             server.read_datagram(&mut datagram, now).unwrap();
             datagram.clear();
@@ -90,6 +90,17 @@ fn dtls13_presents_the_verified_delegated_credential_with_record_limits() {
         }
         if !client.is_handshaking() && !server.is_handshaking() {
             break;
+        }
+        // The small records make a flight of more than ten: the rest
+        // follows the client's delayed ACK (RFC 9147 §5.8.3).
+        if let Some(next) = [client.next_timeout(), server.next_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
+        {
+            now = now.max(next);
+            client.handle_timeout(now).unwrap();
+            server.handle_timeout(now).unwrap();
         }
     }
     assert!(!client.is_handshaking() && !server.is_handshaking());

@@ -22,7 +22,7 @@ use browntls_core::dtls::ClientConnection;
 use browntls_core::ech::{
     EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey, EchStatus,
 };
-use browntls_core::{ClientConfig, Error, HandshakeKind, ServerConfig, version};
+use browntls_core::{AlertDescription, ClientConfig, Error, HandshakeKind, ServerConfig, version};
 use browntls_tokio::dtls::{
     Recv, ServerEvent, SessionDriver, SessionLimits, UdpClient, UdpListener, UdpServer,
 };
@@ -259,11 +259,17 @@ async fn ech_retries_are_bounded_apart_from_pending_handshakes() {
         );
         assert_eq!(counts(&server), (0, 3));
 
-        // An evicted retry's second ClientHello finds nothing.
+        // An evicted retry's second ClientHello finds nothing; the
+        // acceptor refuses its cookie (RFC 9147 §5.1), and the server
+        // sends that alert.
         let (evicted, socket) = &mut flood[0];
         send_all(evicted, socket).await;
         pump(&mut server).await;
         assert_eq!(counts(&server), (0, 3));
+        assert_eq!(
+            client_reads(evicted, socket).await,
+            Err(Error::AlertReceived(AlertDescription::IllegalParameter))
+        );
 
         // Kept retries become pending handshakes; at the handshake limit
         // the last replaces the oldest.

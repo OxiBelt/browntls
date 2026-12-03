@@ -150,7 +150,11 @@ fn partial_acks_recover_a_missing_handshake_datagram_before_timeout() {
     let (mut pair, ..) = Pair::default_pair();
     let mut sim = Sim::perfect();
     let now = sim.now;
-    pair.server.set_mtu(256).unwrap();
+    // Small enough to fragment the server flight into several protected
+    // datagrams, large enough for it to go out in one transmission of at
+    // most ten records (RFC 9147 §5.8.3): what follows the ACKs then is
+    // only what they report missing.
+    pair.server.set_mtu(450).unwrap();
     // Complete the cookie exchange and collect the fragmented server flight.
     flush_to(&mut pair.client, &mut pair.server, now);
     flush_to(&mut pair.server, &mut pair.client, now);
@@ -158,7 +162,7 @@ fn partial_acks_recover_a_missing_handshake_datagram_before_timeout() {
     let mut flight = Vec::new();
     let mut datagram = Vec::new();
     while pair.server.write_datagram(&mut datagram, now).unwrap() {
-        assert!(datagram.len() <= 256);
+        assert!(datagram.len() <= 450);
         flight.push(std::mem::take(&mut datagram));
     }
     // ServerHello itself may span several plaintext datagrams depending

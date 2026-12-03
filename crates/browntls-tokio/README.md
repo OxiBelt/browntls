@@ -267,7 +267,22 @@ drive `recv` to answer path checks. Applications can retry data discarded
 before validation. An event server keeps its original peer handle and reports
 a validated address change through `ServerEvent::PeerAddressChanged`. An
 existing `UdpSession` stays usable and exposes its latest validated address
-through `peer_addr` and `peer_addr_changed`.
+through `peer_addr` and `peer_addr_changed`. `replace_socket` sends with the
+server's next spare connection ID, if it has one (ask for spares with
+`request_connection_ids`), and answers path checks that still reach the old
+socket with `path_drop` for three seconds (RFC 9853 §5.2). The client and a
+`UdpSession` (through its command queue) can also `issue_connection_ids`,
+`request_connection_ids`, `rotate_outbound_connection_id` and `set_mtu`; a
+session's `parameters` and `export_keying_material` report what its
+connection negotiated.
+
+A client restarted on the address of an established peer, without closing
+(RFC 9147 §5.11), first answers a cookie; its handshake then runs beside the
+association, which keeps working until the new Finished arrives. The event
+server then reports `Failed` for the old association and `Connected` for the
+new one under the same address; the old `UdpSession` ends with that error
+and the listener accepts a new one. A forged ClientHello keeps no state and
+does not disturb the association.
 
 DTLS 1.3 post-handshake client authentication (RFC 9147 §5.8.4) needs a
 client that offers it (`ClientConfig::enable_post_handshake_auth` and client

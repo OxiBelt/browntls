@@ -64,6 +64,26 @@ impl UdpPathValidation {
         now: Duration,
         send: &mut impl FnMut(&[u8], SocketAddr),
     ) -> Result<Vec<Range<usize>>, Error> {
+        self.input_with_preference(conn, received, datagram, source, true, now, send)
+    }
+
+    /// Like [`Self::input`], for a datagram that arrived on a local socket
+    /// that is `preferred` or not: a challenge on one that is no longer
+    /// preferred, such as the socket a client replaced, is answered with
+    /// `path_drop` instead of `path_response` (RFC 9853 §5.2), on that
+    /// socket, so that a peer validating its old path moves on to the new
+    /// one at once.
+    #[allow(clippy::too_many_arguments)]
+    pub fn input_with_preference<D: SideData>(
+        &mut self,
+        conn: &mut ConnectionCommon<D>,
+        received: &Received,
+        datagram: &[u8],
+        source: SocketAddr,
+        preferred: bool,
+        now: Duration,
+        send: &mut impl FnMut(&[u8], SocketAddr),
+    ) -> Result<Vec<Range<usize>>, Error> {
         let mut app = Vec::new();
         let mut ranges = received.app_data().iter().peekable();
         for record in received.authenticated_records() {
@@ -75,14 +95,14 @@ impl UdpPathValidation {
                 continue;
             }
             if !conn.peer_has_closed() && !conn.has_sent_close_notify() {
-                // RFC 9853 §5.2 uses the responder's local preference.
-                // This socket remains preferred when the peer changes address.
+                // RFC 9853 §5.2 uses the responder's local preference. A
+                // socket remains preferred when the peer changes address.
                 let action = conn.handle_path_record(
                     &mut self.validation,
                     record,
                     datagram,
                     source,
-                    true,
+                    preferred,
                     now,
                 )?;
                 Self::execute(conn, action, send)?;

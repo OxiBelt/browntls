@@ -104,7 +104,8 @@ fn a_split_second_client_hello_is_kept_once_its_cookie_arrives() {
             .unwrap(),
         dtls::Accepted::Ignored
     ));
-    // Nor does the first one from another address.
+    // Nor does the first one from another address: its cookie is invalid
+    // there (RFC 9147 §5.1).
     assert!(matches!(
         acceptor
             .accept(
@@ -114,7 +115,7 @@ fn a_split_second_client_hello_is_kept_once_its_cookie_arrives() {
                 now
             )
             .unwrap(),
-        dtls::Accepted::Ignored
+        dtls::Accepted::Rejected
     ));
     let mut server = match acceptor
         .accept(&mut second[0], PEER, &mut Vec::new(), now)

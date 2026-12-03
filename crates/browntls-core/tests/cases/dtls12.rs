@@ -326,12 +326,16 @@ mod dtls12_cases {
         client.read_datagram(&mut reply, now).unwrap();
         let mut second = Vec::new();
         client.write_datagram(&mut second, now).unwrap();
+        // Elsewhere the cookie is invalid: a fresh challenge for that
+        // address (RFC 6347 §4.2.1), nothing kept.
+        let mut challenge = Vec::new();
         assert!(matches!(
             acceptor
-                .accept(&mut second.clone(), b"other address", &mut Vec::new(), now)
+                .accept(&mut second.clone(), b"other address", &mut challenge, now)
                 .unwrap(),
-            dtls::Accepted::Ignored
+            dtls::Accepted::Retry
         ));
+        assert!(!challenge.is_empty() && challenge.len() <= second.len());
         let dtls::Accepted::Connection(server) = acceptor
             .accept(&mut second, PEER, &mut Vec::new(), now)
             .unwrap()
@@ -385,9 +389,9 @@ mod dtls12_cases {
                     now
                 )
                 .unwrap(),
-            dtls::Accepted::Ignored
+            dtls::Accepted::Retry
         ));
-        assert!(wrong_scope_output.is_empty());
+        assert!(!wrong_scope_output.is_empty() && wrong_scope_output.len() <= second.len());
 
         let dtls::Accepted::Connection(server) = acceptor
             .accept(&mut second, &scope_two, &mut Vec::new(), now)
@@ -523,6 +527,65 @@ mod dtls12_cases {
         assert!(pair.handshake(&mut Sim::perfect()).is_err());
         assert_eq!(pair.client.protocol_version(), None);
     }
+    #[test]
+    fn a_dtls13_capable_client_refuses_the_downgrade_sentinel() {
+        let chain = server_chain(KeyType::EcdsaP256);
+        let client = Arc::new(client_config(&chain));
+        let server = Arc::new(dtls_server_config(&chain));
+        let now = Duration::ZERO;
+        // A server that could do DTLS 1.3 answers a DTLS 1.2-only client:
+        // its ServerHello random ends with the RFC 8446 §4.1.3 sentinel.
+        let mut legacy = dtls::ClientConnection::new_with_versions(
+            client.clone(),
+            server_name(),
+            dtls::Versions::V1_2,
+        )
+        .unwrap();
+        let mut server = dtls::ServerConnection::new_without_cookie_exchange_with_settings(
+            server,
+            PEER,
+            dtls::Settings::default().with_versions(dtls::Versions::V1_2And1_3),
+        )
+        .unwrap();
+        let mut hello = Vec::new();
+        assert!(legacy.write_datagram(&mut hello, now).unwrap());
+        server.read_datagram(&mut hello, now).unwrap();
+        let mut flight = Vec::new();
+        assert!(server.write_datagram(&mut flight, now).unwrap());
+        // Record header, handshake header, server_version, then the random.
+        assert_eq!(flight[0], 22);
+        assert_eq!(flight[13], 2);
+        assert_eq!(&flight[51..59], b"DOWNGRD\x01");
+
+        // A client that offered DTLS 1.3 as well refuses it, before it
+        // looks any further.
+        let mut capable = dtls::ClientConnection::new_with_versions(
+            client,
+            server_name(),
+            dtls::Versions::V1_2And1_3,
+        )
+        .unwrap();
+        assert!(capable.write_datagram(&mut Vec::new(), now).unwrap());
+        assert_eq!(
+            capable.read_datagram(&mut flight.clone(), now).unwrap_err(),
+            Error::PeerMisbehaved(
+                browntls_core::PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported
+            )
+        );
+        let mut alert = Vec::new();
+        assert!(capable.write_datagram(&mut alert, now).unwrap());
+        assert_eq!(alert[0], 21);
+        assert_eq!(
+            &alert[alert.len() - 2..],
+            [2, 47],
+            "fatal illegal_parameter"
+        );
+        // The DTLS 1.2-only client takes it.
+        legacy.read_datagram(&mut flight, now).unwrap();
+        assert_eq!(legacy.protocol_version(), Some(ProtocolVersion::DTLSv1_2));
+    }
+
     include!("dtls12_resumption.rs");
     include!("dtls12_combos.rs");
+    include!("dtls12_cbc.rs");
 }

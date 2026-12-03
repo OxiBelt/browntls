@@ -162,7 +162,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
             ContentType::ReturnRoutabilityCheck,
             &message.encode(),
         )? {
-            self.core.common_state.refresh_traffic_keys_pending = true;
+            self.core.common_state.dtls_keys_running_out();
         }
         Ok(())
     }

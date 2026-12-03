@@ -279,10 +279,19 @@ fn ech_retries_are_bounded_apart_from_handshakes() {
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 3));
 
     // An evicted retry's second ClientHello finds nothing: its cookie is
-    // one only the evicted connection could check.
+    // one only the evicted connection could check. The acceptor refuses
+    // it (RFC 9147 §5.1), and the server sends that alert.
     let (evicted, evicted_socket) = &mut flood[0];
     send_all(evicted, evicted_socket);
     serve_quietly(&mut server);
+    let mut alert = vec![0; 65535];
+    let len = evicted_socket.recv(&mut alert).unwrap();
+    assert_eq!(
+        evicted
+            .read_datagram(&mut alert[..len], Duration::ZERO)
+            .unwrap_err(),
+        Error::AlertReceived(browntls_core::AlertDescription::IllegalParameter)
+    );
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 3));
 
     // The kept ones become ordinary handshakes; at the handshake limit,

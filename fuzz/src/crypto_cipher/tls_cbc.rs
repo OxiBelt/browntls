@@ -54,12 +54,34 @@ struct Record<'a> {
 }
 
 impl Record<'_> {
-    fn header(&self, len: usize) -> Vec<u8> {
+    /// `seq_num || type || version`: the MAC input before the length.
+    fn prefix(&self) -> Vec<u8> {
         let mut h = self.seq.to_be_bytes().to_vec();
         h.push(self.content_type);
         h.extend_from_slice(&self.version);
+        h
+    }
+
+    fn header(&self, len: usize) -> Vec<u8> {
+        let mut h = self.prefix();
         h.extend_from_slice(&u16::try_from(len).expect("record length").to_be_bytes());
         h
+    }
+
+    /// An encrypt-then-MAC fragment whose MAC input starts with `prefix`
+    /// (RFC 9146 section 5.2 for DTLS 1.2 with a connection ID).
+    fn seal_prefixed(&self, prefix: &[u8], pt: &[u8], pad: usize) -> Vec<u8> {
+        let value = u8::try_from(pad - 1).expect("at most 256 bytes of padding");
+        let mut body = [pt, &vec![value; pad][..]].concat();
+        cbc_ref(self.aes_key, &self.iv, &mut body, true);
+        let mut out = self.iv.to_vec();
+        out.extend_from_slice(&body);
+        let len = u16::try_from(out.len())
+            .expect("record length")
+            .to_be_bytes();
+        let mac = tls_mac_ref(self.alg, self.mac_key, &[prefix, &len, &out]);
+        out.extend_from_slice(&mac);
+        out
     }
 
     /// The protected fragment built independently (RFC 5246 section
@@ -234,6 +256,8 @@ pub(super) fn op_tls_cbc(input: &mut Input<'_>) {
         }
     }
 
+    prefixed(&key, &r, &pt, minimal, tamper, fuzzed);
+
     // A flipped bit anywhere, or another sequence number, is rejected.
     let mut bad = want.clone();
     flip(&mut [&mut bad], tamper);
@@ -254,4 +278,61 @@ pub(super) fn op_tls_cbc(input: &mut Input<'_>) {
     };
     let forged = other.seal(&pt, minimal, None);
     assert_record_rejected(&key, &other, seq, forged, "MAC under another key");
+}
+
+/// `seal_prefixed` and `open_prefixed`: encrypt-then-MAC with a fuzzed MAC
+/// prefix, checked against the reference; the TLS prefix gives `seal`'s
+/// record; MAC-then-encrypt keys refuse both and leave the buffer alone.
+fn prefixed<C: browntls_crypto::tls_cbc::CbcBlockCipher>(
+    key: &RecordKey<C>,
+    r: &Record<'_>,
+    pt: &[u8],
+    minimal: usize,
+    tamper: u16,
+    prefix: &[u8],
+) {
+    let n = pt.len();
+    let sealed_len = key.sealed_len(n);
+    let mut buf = vec![0u8; sealed_len];
+    buf[IV_LEN..IV_LEN + n].copy_from_slice(pt);
+    if r.order == MacOrder::MacThenEncrypt {
+        let before = buf.clone();
+        assert_eq!(
+            key.seal_prefixed(prefix, &r.iv, &mut buf, n),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(key.open_prefixed(prefix, &mut buf), Err(Error::Unsupported));
+        assert_eq!(buf, before);
+        return;
+    }
+    assert_eq!(
+        key.seal_prefixed(prefix, &r.iv, &mut buf, n),
+        Ok(sealed_len)
+    );
+    assert_eq!(buf, r.seal_prefixed(prefix, pt, minimal), "prefixed record");
+    let mut tls = vec![0u8; sealed_len];
+    tls[IV_LEN..IV_LEN + n].copy_from_slice(pt);
+    key.seal_prefixed(&r.prefix(), &r.iv, &mut tls, n)
+        .expect("TLS prefix");
+    assert_eq!(
+        tls,
+        r.seal(pt, minimal, None),
+        "TLS prefix gives seal's record"
+    );
+
+    let mut rec = buf.clone();
+    assert_eq!(key.open_prefixed(prefix, &mut rec), Ok(IV_LEN..IV_LEN + n));
+    assert_eq!(&rec[IV_LEN..IV_LEN + n], pt);
+    let mut bad = buf.clone();
+    flip(&mut [&mut bad], tamper);
+    let mut other = prefix.to_vec();
+    other.push(tamper as u8);
+    for (frag, prefix) in [(bad, prefix), (buf, &other[..])] {
+        let mut frag = frag;
+        assert_eq!(
+            key.open_prefixed(prefix, &mut frag),
+            Err(Error::DecryptFailed)
+        );
+        assert!(frag.iter().all(|&b| b == 0), "prefixed failure not wiped");
+    }
 }

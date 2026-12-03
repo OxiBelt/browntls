@@ -30,6 +30,18 @@ impl CommonState {
         true
     }
 
+    /// After a record that left the sending keys near their limit: DTLS
+    /// 1.3 updates them (RFC 9147 §4.5.3, also before the 48-bit sequence
+    /// number would wrap, §4.2.1); DTLS 1.2 cannot, and closes with the
+    /// last sequence number, kept for its close_notify.
+    pub(crate) fn dtls_keys_running_out(&mut self) {
+        if self.dtls.as_ref().is_some_and(|dtls| dtls.is_v12()) {
+            self.send_close_notify();
+        } else {
+            self.refresh_traffic_keys_pending = true;
+        }
+    }
+
     /// As [`Self::send_to_dtls`], for a message to encrypt: only handshake
     /// messages (KeyUpdate) come this way.
     pub(crate) fn send_plain_to_dtls(&mut self, m: &PlainMessage) -> bool {
@@ -58,7 +70,9 @@ impl Dtls {
     /// sending epoch, appended to `out` as a datagram of its own.
     ///
     /// Returns whether the confidentiality limit of the keys is near, so
-    /// that the caller updates them (RFC 9147 §4.5.3).
+    /// that the caller updates them (RFC 9147 §4.5.3), or, on DTLS 1.2,
+    /// which cannot update them, closes the connection
+    /// ([`CommonState::dtls_keys_running_out`]).
     pub(crate) fn seal_application_data(
         &mut self,
         out: &mut Vec<u8>,
@@ -86,8 +100,15 @@ impl Dtls {
             {
                 return Err(Error::EncryptError);
             }
+            // The last sequence number the keys allow is kept for our
+            // close_notify (RFC 6347 §4.1: numbers never wrap, and there
+            // is no rekeying without renegotiation).
+            let next_seq = self.write.last().map_or(0, |w| w.next_seq);
+            if next_seq.saturating_add(1) >= self.v12.limit {
+                return Err(Error::EncryptError);
+            }
             self.seal_record(out, epoch, typ, data)?;
-            return Ok(false);
+            return Ok(next_seq.saturating_add(2) >= self.v12.limit);
         }
         let (limit, next_seq) = match self.write.last() {
             Some(WriteEpoch {

@@ -67,8 +67,10 @@ impl CompleteServerHelloHandling {
             ));
         }
         // RFC 9325 §4.2: a CBC suite should not be used without
-        // encrypt_then_mac.
-        if suite.record.is_block_cipher() && !self.using_etm && !self.config.allow_mac_then_encrypt
+        // encrypt_then_mac; over DTLS it never is.
+        if suite.record.is_block_cipher()
+            && !self.using_etm
+            && (!self.config.allow_mac_then_encrypt || cx.common.is_dtls())
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,

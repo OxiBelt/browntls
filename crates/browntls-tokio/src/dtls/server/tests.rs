@@ -70,6 +70,7 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
             active: owner,
             paths: None,
             probe: None,
+            replacement: None,
         },
     );
     // A socket error on one failed reply discards the rest of that

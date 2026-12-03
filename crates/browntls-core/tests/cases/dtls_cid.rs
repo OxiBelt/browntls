@@ -472,3 +472,111 @@ fn dtls12_cid_is_negotiated_only_for_supported_cipher_directions() {
         pair.exchange(&mut sim, "provider capabilities");
     }
 }
+
+#[test]
+fn resumed_dtls13_sessions_negotiate_connection_ids_afresh() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let client = Arc::new(client_config(&chain));
+    let server = Arc::new(dtls_server_config(&chain));
+    let mut seen = Vec::new();
+    for (expected, client_settings, server_len) in [
+        (HandshakeKind::Full, cid_settings(8, true), 16),
+        (HandshakeKind::Resumed, cid_settings(8, true), 16),
+        (HandshakeKind::Resumed, cid_settings(0, true), 32),
+        (HandshakeKind::Resumed, dtls::Settings::default(), 0),
+    ] {
+        let mut pair = Pair {
+            client: dtls::ClientConnection::new_with_settings(
+                client.clone(),
+                server_name(),
+                client_settings,
+            )
+            .unwrap(),
+            server: dtls::ServerConnection::new_with_settings(
+                server.clone(),
+                PEER,
+                cid_settings(server_len.max(8), true),
+            )
+            .unwrap(),
+        };
+        let mut sim = Sim::perfect();
+        pair.handshake(&mut sim).unwrap();
+        assert_dtls13(&pair);
+        // A first contact may need a HelloRetryRequest for the key share.
+        let kind = pair.server.handshake_kind();
+        assert_eq!(
+            kind == Some(HandshakeKind::Resumed),
+            expected == HandshakeKind::Resumed
+        );
+        let server_id = pair
+            .server
+            .local_connection_ids()
+            .next()
+            .map(<[u8]>::to_vec);
+        // A client without the extension negotiates no CID, whatever the
+        // resumed session had.
+        assert_eq!(
+            server_id.as_ref().map_or(0, Vec::len),
+            usize::from(server_len)
+        );
+        assert_eq!(pair.client.outbound_connection_id(), server_id.as_deref());
+        if let Some(id) = server_id {
+            assert!(!seen.contains(&id));
+            seen.push(id);
+        }
+        pair.exchange(&mut sim, "resumed with CIDs");
+        // Updates work on a resumed association too.
+        if expected == HandshakeKind::Resumed && server_len != 0 {
+            pair.client.request_connection_ids(1).unwrap();
+            pair.run(&mut sim, settled).unwrap();
+            assert_eq!(pair.client.spare_outbound_connection_ids(), 1);
+            assert!(pair.client.rotate_outbound_connection_id().unwrap());
+            assert_ne!(
+                pair.client.outbound_connection_id(),
+                Some(&seen[seen.len() - 1][..])
+            );
+            pair.exchange(&mut sim, "rotated after resumption");
+        }
+    }
+}
+
+#[test]
+fn rotation_needs_dtls13_a_complete_handshake_and_a_spare() {
+    let mut pair = cid_pair(cid_settings(8, true), cid_settings(8, true));
+    let mut sim = Sim::perfect();
+    assert_eq!(
+        pair.client.rotate_outbound_connection_id(),
+        Err(Error::HandshakeNotComplete)
+    );
+    pair.handshake(&mut sim).unwrap();
+    let first = pair.client.outbound_connection_id().unwrap().to_vec();
+    assert_eq!(pair.client.spare_outbound_connection_ids(), 0);
+    assert!(!pair.client.rotate_outbound_connection_id().unwrap());
+    pair.server
+        .issue_connection_ids(2, dtls::ConnectionIdUsage::Spare)
+        .unwrap();
+    pair.run(&mut sim, settled).unwrap();
+    let issued: Vec<Vec<u8>> = pair
+        .server
+        .local_connection_ids()
+        .skip(1)
+        .map(<[u8]>::to_vec)
+        .collect();
+    assert_eq!(pair.client.spare_outbound_connection_ids(), 2);
+    // In the order the server gave them (RFC 9147 §9).
+    for id in &issued {
+        assert!(pair.client.rotate_outbound_connection_id().unwrap());
+        assert_eq!(pair.client.outbound_connection_id(), Some(&id[..]));
+        let mut data = Vec::new();
+        pair.client.send(b"rotated", &mut data).unwrap();
+        assert_eq!(&data[1..9], &id[..]);
+        let received = pair.server.read_datagram(&mut data, sim.now).unwrap();
+        assert_eq!(
+            received.authenticated_records()[0].connection_id(),
+            Some(&id[..])
+        );
+    }
+    assert_ne!(issued[0], first);
+    assert!(!pair.client.rotate_outbound_connection_id().unwrap());
+    pair.exchange(&mut sim, "after rotation");
+}

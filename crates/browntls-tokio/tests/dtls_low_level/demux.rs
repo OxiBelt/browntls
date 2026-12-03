@@ -83,7 +83,7 @@ async fn demultiplex(
         let mut out = Vec::new();
         let now = origin.elapsed();
         match acceptor.accept(&mut buf[..len], &address_bytes(peer), &mut out, now) {
-            Ok(Accepted::Retry) => {
+            Ok(Accepted::Retry | Accepted::Rejected) => {
                 let _ = socket.send_to(&out, peer).await;
             }
             Ok(Accepted::Connection(conn)) => {
@@ -101,7 +101,7 @@ async fn demultiplex(
                 }
             }
             // The configuration has no ECH keys; nothing else is kept.
-            Ok(Accepted::EchRetry(_) | Accepted::Ignored) | Err(_) => {}
+            Ok(_) | Err(_) => {}
         }
     }
 }

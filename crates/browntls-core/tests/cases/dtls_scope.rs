@@ -41,9 +41,11 @@ fn stateless_cookie_binds_scoped_ipv6_peer_identity() {
                 now
             )
             .unwrap(),
-        dtls::Accepted::Ignored
+        dtls::Accepted::Rejected
     ));
-    assert!(wrong_scope_output.is_empty());
+    // Another scope's cookie is invalid here: a small alert, nothing kept.
+    assert_eq!(wrong_scope_output[0], 21);
+    assert!(wrong_scope_output.len() <= second.len());
 
     let dtls::Accepted::Connection(server) = acceptor
         .accept(&mut second, &scope_two, &mut Vec::new(), now)

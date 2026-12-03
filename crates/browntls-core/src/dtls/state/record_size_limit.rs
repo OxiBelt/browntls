@@ -84,7 +84,7 @@ impl Dtls {
         }
     }
 
-    pub(super) fn outbound_content_limit(&self, epoch: u64) -> usize {
+    pub(in crate::dtls) fn outbound_content_limit(&self, epoch: u64) -> usize {
         if epoch == 0 {
             return MAX_PLAINTEXT_LEN;
         }

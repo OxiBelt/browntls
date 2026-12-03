@@ -103,7 +103,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
         self.dtls_mut().note_received_datagram(datagram.len());
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let mut at = 0;
         loop {
             let common = &mut self.core.common_state;
@@ -288,6 +288,24 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
     }
 
+    /// Sends the KeyUpdate with `update_requested` that failed decryptions
+    /// asked for (RFC 9147 §4.5.3, `super::integrity`) once no KeyUpdate of
+    /// ours awaits its acknowledgement. Nothing is sent after our
+    /// close_notify or at the KeyUpdate cap: the integrity limit then
+    /// applies as it is.
+    fn request_peer_key_update(&mut self) -> Result<(), Error> {
+        if !self.dtls().peer_key_update_wanted || self.dtls().key_update_pending() {
+            return Ok(());
+        }
+        match self.core.refresh_traffic_keys() {
+            Err(Error::HandshakeNotComplete) => return Ok(()),
+            Ok(()) | Err(Error::EncryptError) => {}
+            Err(err) => return Err(self.fail(err)),
+        }
+        self.dtls_mut().peer_key_update_wanted = false;
+        self.check_output_limit()
+    }
+
     /// What follows every input: a KeyUpdate owed to the peer or due for
     /// the confidentiality limit, and the acknowledgement decisions.
     fn after_input(&mut self, now: Duration) -> Result<(), Error> {
@@ -300,6 +318,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
         if !self.dtls().key_update_pending() && self.core.common_state.pending_revocation.is_none()
         {
+            self.request_peer_key_update()?;
             self.core.maybe_send_key_update()?;
         }
         self.check_output_limit()?;
@@ -318,6 +337,14 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let result = self.dtls_mut().write_datagram(out, now);
         // An ACK may have released the keys of our KeyUpdate; a KeyUpdate
         // that waited for that can go now.
+        if result.is_ok()
+            && !self.dtls().key_update_pending()
+            && self.core.state.is_ok()
+            && let Err(err) = self.request_peer_key_update()
+        {
+            out.truncate(start);
+            return Err(err);
+        }
         if result.is_ok()
             && !self.dtls().key_update_pending()
             && self.core.state.is_ok()
@@ -371,7 +398,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let refresh = dtls.seal_application_data(out, data)?;
         dtls.note_sent_datagram(out.len() - start);
         if refresh {
-            common.refresh_traffic_keys_pending = true;
+            common.dtls_keys_running_out();
         }
         Ok(())
     }
@@ -418,6 +445,28 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.check_cid_rotation_ready()?;
         self.dtls_mut().request_cids(count)?;
         self.check_output_limit()
+    }
+
+    /// How many spare peer IDs (from the peer's NewConnectionId messages,
+    /// RFC 9147 §9) wait behind [`Self::outbound_connection_id`].
+    pub fn spare_outbound_connection_ids(&self) -> usize {
+        self.dtls().cid.spare_count()
+    }
+
+    /// Stops using the peer's current ID and sends with its next spare
+    /// one, in the order the peer provided them (RFC 9147 §9), for
+    /// example on a new local address or port, where reusing an ID would
+    /// link the two paths (RFC 9147 §11, RFC 9853 §9). Returns `false`,
+    /// changing nothing, when there is no spare: ask for some with
+    /// [`Self::request_connection_ids`]. DTLS 1.3 only, after the
+    /// handshake; fails, keeping the current ID, when the spare does not
+    /// leave room at the MTU for a handshake fragment and an ACK.
+    ///
+    /// The peer keeps accepting every ID it issued, so records in flight
+    /// under the retired one still arrive.
+    pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
+        self.check_cid_rotation_ready()?;
+        self.dtls_mut().rotate_peer_cid()
     }
 
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
@@ -513,7 +562,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ) -> Result<(), Error> {
         self.core.resolve_peer_revocation(id, response)?;
         let state = self.core.take_state()?;
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let state = self.deliver_handshake(state)?;
         self.core.state = Ok(state);
         self.after_input(now)
@@ -739,8 +788,8 @@ impl ServerConnection {
 
     /// Before anything is processed: the client's ClientHello answers a
     /// HelloRetryRequest that another (stateless) connection sent.
-    pub(crate) fn continue_after_stateless_retry(&mut self) {
-        dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry();
+    pub(crate) fn continue_after_stateless_retry(&mut self, message_seq: u16) {
+        dtls_of(&mut self.inner.core.common_state).continue_after_stateless_retry(message_seq);
     }
 
     /// Whether all this server has sent is a hello-retry flight (a DTLS 1.3

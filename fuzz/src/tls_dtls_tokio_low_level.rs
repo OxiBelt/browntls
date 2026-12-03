@@ -205,7 +205,7 @@ async fn server_driver(
                     link.send_raw(out);
                 }
                 Ok(Accepted::Connection(conn)) => break Some(*conn),
-                Ok(Accepted::EchRetry(_) | Accepted::Ignored) | Err(_) => {}
+                Ok(_) | Err(_) => {}
             }
         }
     };

@@ -241,13 +241,14 @@ fn dtls_ech_acceptor_keeps_the_connection_of_an_accepted_offer() {
 
     client.read_datagram(&mut retry, now).unwrap();
     // The second ClientHello goes to the kept connection; the acceptor
-    // cannot verify its cookie, which only that connection knows.
+    // cannot verify its cookie, which only that connection knows, and
+    // refuses it (RFC 9147 §5.1) without keeping anything.
     let second = client_datagrams(&mut client, now);
     assert!(matches!(
         acceptor
             .accept(&mut second[0].clone(), PEER, &mut Vec::new(), now)
             .unwrap(),
-        dtls::Accepted::Ignored
+        dtls::Accepted::Rejected
     ));
     for mut datagram in second {
         server.read_datagram(&mut datagram, now).unwrap();

@@ -314,20 +314,23 @@ dropped first). Up to 32 actions follow (`src/tls_dtls_tokio_low_level/ops.rs`):
 sends, lent and copied receives with fuzzed buffer lengths, KeyUpdates,
 operations polled once and dropped, deadlines, a gate that holds one
 side's sends back, junk datagrams, closes, `into_parts` with a rebuilt
-driver (its unsent datagram sent first), MTUs through `get_mut` with a size
-limit over which both links refuse datagrams as too big (`EMSGSIZE`), the
-accessors and oversized sends. Every application datagram is numbered,
-and a model of each direction requires every record received to be one
-sent, at most once; without faults or junk also in order, and, after both
-sides drain, every confirmed send. Application data refused as too big
-fails its operation and is never confirmed; the drivers go on. The 0-RTT
-program resumes with a ticket from a first handshake, sends up to three
-early datagrams, optionally hands
-the acceptor the ClientHello and the first of them together, and requires
-undisturbed early data to be accepted on both sides and taken whole through
-`recv_early_data`. The UDP program runs `connect` over an owned or borrowed
-connected socket against a server on an `Arc<UdpSocket>` in a boxed
-transport behind `&mut`, in real time with two-second bounds.
+driver (its unsent datagram sent first, within the link's size limit),
+MTUs through `get_mut` with a size limit over which both links refuse
+datagrams as too big (`EMSGSIZE`), the accessors and oversized sends.
+Every application datagram is numbered, and a model of each direction
+requires every record received to be one sent, at most once; without
+faults or junk also in order, and, after both sides drain, every confirmed
+send. Application data refused as too big fails its operation and is
+never confirmed; the drivers go on. The limits stay above the 256-byte
+bottom of the handshake output's back-off, so `EMSGSIZE` may fail only a
+send, or an operation of a driver that may still hold the datagram of a
+cancelled or timed-out send. The 0-RTT program resumes with a ticket from
+a first handshake, sends up to three early datagrams, optionally hands the
+acceptor the ClientHello and the first of them together, and requires
+undisturbed early data to be accepted on both sides and taken whole
+through `recv_early_data`. The UDP program runs `connect` over an owned
+or borrowed connected socket against a server on an `Arc<UdpSocket>` in a
+boxed transport behind `&mut`, in real time with two-second bounds.
 `tls_dtls_tokio_low_level::tests::seeds_reach_the_driver_api` asserts that
 the seeds reach each of these paths.
 

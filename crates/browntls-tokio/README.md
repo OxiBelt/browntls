@@ -510,7 +510,9 @@ reader, writer or I/O methods), and `into_parts` the connection with the
 stream's buffers. The unbuffered connector starts in handshake-first mode.
 Opt into early writes and, separately, into bounded automatic resend using
 the same settings as the buffered connector. Settle and flush before
-unwrapping a stream for manual kernel handoff.
+unwrapping a stream for manual kernel handoff. `refresh_traffic_keys` (on a
+stream, or a client's write half) sends a TLS 1.3 KeyUpdate and flushes it,
+in place of reaching the connection's `WriteTraffic` through `get_mut`.
 
 A server's accepted early data is collected during the handshake
 (`TlsStream::early_data`). The unbuffered `TlsAcceptor` and `StartHandshake`

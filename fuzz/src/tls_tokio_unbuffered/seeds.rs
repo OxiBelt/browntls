@@ -66,6 +66,9 @@ fn exchange(out: &mut Vec<u8>) {
     op(out, Op::KeyUpdate, SERVER);
     write(out, SERVER, false, UPDATED);
     op(out, Op::Pump, 3);
+    // The client's through its stream, sent at once.
+    op(out, Op::KeyUpdate, CLIENT | 2);
+    op(out, Op::Pump, 0);
     write_generated(out, CLIENT, false, 300);
     op(out, Op::Flush, CLIENT);
     read(out, SERVER, 1, 7);
@@ -267,6 +270,34 @@ fn early_shutdown() -> Vec<Vec<u8>> {
         op(&mut s, Op::Pump, 0);
         op(&mut s, Op::Shutdown, SERVER);
         op(&mut s, Op::Shutdown, CLIENT);
+        op(&mut s, Op::Pump, 0);
+        seeds.push(s);
+    }
+    seeds
+}
+
+/// A KeyUpdate through the stream of a server shut down in its early
+/// phase, after the client's lane broke (it ends, or its reads fail): the
+/// handshake's failure, not a write after shutdown.
+fn early_shutdown_key_update() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for kind in [0u8, 3] {
+        let mut s = header([0xc1, 0, 0, 0, 0], [0x18, 0x80], SMOOTH);
+        op(&mut s, Op::Pump, 0);
+        write(&mut s, SERVER, false, b"ticket");
+        op(&mut s, Op::Pump, 0);
+        op(&mut s, Op::Reconnect, 0);
+        s.extend([0x18, 0x80]);
+        op(&mut s, Op::Poll, CLIENT);
+        write(&mut s, CLIENT, false, b"early request");
+        op(&mut s, Op::Flush, CLIENT);
+        for _ in 0..4 {
+            op(&mut s, Op::Poll, SERVER);
+        }
+        op(&mut s, Op::Shutdown, SERVER);
+        op(&mut s, Op::Break, CLIENT);
+        s.push(kind);
+        op(&mut s, Op::KeyUpdate, SERVER | 2);
         op(&mut s, Op::Pump, 0);
         seeds.push(s);
     }
@@ -484,6 +515,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(early());
     seeds.extend(early_phase());
     seeds.extend(early_shutdown());
+    seeds.extend(early_shutdown_key_update());
     seeds.push(answers());
     seeds.extend(forged());
     seeds.extend(refusals());
@@ -507,8 +539,10 @@ mod tests {
     #[test]
     fn seeds_exchange_data() {
         let (mut waiting, mut fallible) = ([0; 2], [0; 2]);
+        let mut stream_key_updates = 0;
         for (i, seed) in exchanges().iter().enumerate() {
             let world = played(seed);
+            stream_key_updates += world.stats.stream_key_updates;
             for side in [CLIENT, SERVER] {
                 waiting[side] += world.stats.waiting[side];
                 fallible[side] += world.stats.fallible[side];
@@ -519,7 +553,7 @@ mod tests {
             assert_eq!(world.received[SERVER].len(), HELLO.len() + 300, "seed {i}");
             assert_eq!(world.stats.handshakes, 2, "seed {i}");
             // Every pump found everything delivered, and both streams ended.
-            assert_eq!(world.stats.delivered, 6, "seed {i}");
+            assert_eq!(world.stats.delivered, 7, "seed {i}");
             assert!(
                 world.notes[CLIENT].eof && world.notes[SERVER].eof,
                 "seed {i}"
@@ -528,6 +562,8 @@ mod tests {
         }
         // The accessors and `into_fallible` of both handshake futures ran.
         assert!(waiting.iter().chain(&fallible).all(|calls| *calls > 0));
+        // So did `refresh_traffic_keys` on unbuffered TLS 1.3 clients.
+        assert!(stream_key_updates > 0);
     }
 
     #[test]
@@ -609,6 +645,16 @@ mod tests {
                 world.notes[CLIENT].eof && world.notes[SERVER].eof,
                 "seed {i}"
             );
+        }
+    }
+
+    #[test]
+    fn seeds_update_keys_after_an_early_shutdown_and_a_break() {
+        for (i, seed) in early_shutdown_key_update().iter().enumerate() {
+            let world = played(seed);
+            assert_eq!(world.stats.early_returns, 1, "seed {i}");
+            assert_eq!(world.stats.stream_key_updates, 0, "seed {i}");
+            assert!(world.notes[SERVER].errored, "seed {i}");
         }
     }
 

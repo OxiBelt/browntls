@@ -729,3 +729,39 @@ async fn debug_output_omits_early_data() {
     assert!(!reveals(&format!("{parts:?}")));
     assert_eq!(parts.early_data, SECRET_REQUEST);
 }
+
+#[tokio::test]
+async fn a_key_update_completes_the_handshake_first() {
+    for half_rtt in [false, true] {
+        let setup = Setup::new();
+        setup.first_connection().await;
+
+        let (c, s) = duplex(64 * 1024);
+        let client_side = async {
+            let mut client = setup.connector.connect(localhost(), c).await.unwrap();
+            client.write_all(b"early request").await.unwrap();
+            let mut reply = [0; 5];
+            client.read_exact(&mut reply).await.unwrap();
+            assert_eq!(&reply, b"reply");
+            client.write_all(b"after").await.unwrap();
+            client.flush().await.unwrap();
+            client
+        };
+        let server_side = async {
+            let mut server = setup.unbuffered_acceptor(half_rtt).accept(s).await.unwrap();
+            assert!(server.get_ref().1.is_handshaking());
+            // A KeyUpdate needs the client's Finished, 0.5-RTT data or not.
+            server.refresh_traffic_keys().await.unwrap();
+            assert!(!server.get_ref().1.is_handshaking());
+            assert_eq!(server.take_early_data(), b"early request");
+            server.write_all(b"reply").await.unwrap();
+            server.flush().await.unwrap();
+            let mut after = [0; 5];
+            server.read_exact(&mut after).await.unwrap();
+            assert_eq!(&after, b"after");
+        };
+        timeout(LIMIT, async { tokio::join!(client_side, server_side) })
+            .await
+            .expect("timed out");
+    }
+}

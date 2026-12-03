@@ -220,12 +220,12 @@ impl<IO, C> TlsStream<IO, C> {
     /// (`process_tls_records` with input) or encoding the records it has
     /// queued (`EncodeTlsData::encode`): the stream holds bytes of both.
     ///
-    /// `process_tls_records(&mut [])`, with no input, decrypts nothing and
-    /// is the way to the connection's `WriteTraffic`, for
-    /// `refresh_traffic_keys`; when it returns another state, drop that:
-    /// the stream handles it. What a call queues on the connection (a
-    /// KeyUpdate, a server's `request_client_auth`) is sent by the next
-    /// write or flush.
+    /// What a call queues on the connection (a server's
+    /// `request_client_auth`, say) is sent by the next write or flush. For a
+    /// KeyUpdate use [`Self::refresh_traffic_keys`]. `process_tls_records(&mut
+    /// [])`, with no input, decrypts nothing and is the way to the
+    /// connection's `WriteTraffic`; when it returns another state, drop
+    /// that: the stream handles it.
     pub fn get_mut(&mut self) -> (&mut IO, &mut C) {
         (&mut self.io, &mut self.conn)
     }
@@ -281,6 +281,45 @@ impl<IO> TlsStream<IO, UnbufferedClientConnection> {
     }
 }
 
+impl<IO, C, D> TlsStream<IO, C>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut<Target = UnbufferedConnectionCommon<D>>,
+    D: SideData,
+{
+    /// Updates our TLS 1.3 traffic key and asks the peer to update its own
+    /// (a KeyUpdate with `update_requested`, RFC 9846 §4.7.3), then
+    /// flushes the stream.
+    ///
+    /// Data written before goes out under the old key, data written after
+    /// under the new one. The peer answers when it reads the request, and
+    /// this stream's reads take the answer in. While an earlier request is
+    /// not answered, the KeyUpdate updates our key only and asks nothing.
+    ///
+    /// The operation completes a handshake still in progress first, as a
+    /// flush does: the early phase of a client that wrote 0-RTT data, or of
+    /// a server stream returned before its handshake completed. A
+    /// certificate status query the connection waits on is answered first.
+    ///
+    /// Fails as a flush would: with the failure an early phase kept, with
+    /// [`EarlyDataNotResent`](crate::EarlyDataNotResent) while rejected
+    /// early data is not acknowledged, with the error of a write after
+    /// [shutdown], and with the transport's errors. Besides, it fails with
+    /// [`io::ErrorKind::Unsupported`] on a TLS 1.2 connection, which has no
+    /// KeyUpdate, and with [`io::ErrorKind::InvalidData`] when the
+    /// connection refuses (it sent as many KeyUpdates as it allows, or
+    /// failed).
+    ///
+    /// Dropping the future once the KeyUpdate is queued leaves it to the
+    /// next write or flush.
+    ///
+    /// [shutdown]: https://docs.rs/tokio/1/tokio/io/trait.AsyncWriteExt.html#method.shutdown
+    pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
+        std::future::poll_fn(|cx| self.poll_queue_key_update(cx)).await?;
+        std::future::poll_fn(|cx| self.poll_flush_all(cx)).await
+    }
+}
+
 impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO, UnbufferedClientConnection> {
     /// Completes the early phase and returns its outcome. A rejected
     /// outcome leaves the stream usable after acknowledgement.
@@ -313,6 +352,13 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> WriteHalf<ClientTlsStream<IO>> {
     /// Completes the shared stream's early phase and returns its outcome.
     pub async fn finish_early_data(&mut self) -> io::Result<EarlyDataOutcome> {
         self.drive(TlsStream::poll_early_data_outcome).await
+    }
+
+    /// Sends a KeyUpdate on the shared stream and flushes it; see
+    /// [`TlsStream::refresh_traffic_keys`].
+    pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
+        self.drive(TlsStream::poll_queue_key_update).await?;
+        self.drive(TlsStream::poll_flush_all).await
     }
 }
 

@@ -1,17 +1,18 @@
 //! What `tls_tokio_unbuffered` checks: the bookkeeping of each side, the
 //! properties of every result, and the state a connection comes to rest in.
 
+use std::future::Future;
 use std::io::{self, IoSlice};
 use std::ops::DerefMut;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
 
-use browntls_core::SideData;
 use browntls_core::unbuffered::{
     ConnectionState, EncodeError, InsufficientSizeError, UnbufferedConnectionCommon,
     UnbufferedStatus,
 };
+use browntls_core::{ProtocolVersion, SideData};
 use tokio::io::{AsyncBufRead, AsyncRead, ReadBuf};
 
 use super::world::{
@@ -75,6 +76,8 @@ pub(super) struct Stats {
     pub(super) early_reads: u32,
     /// Writes a server stream took before its handshake completed.
     pub(super) half_rtt_writes: u32,
+    /// KeyUpdates sent and flushed by `refresh_traffic_keys` on a stream.
+    pub(super) stream_key_updates: u32,
 }
 
 /// The kind of call an error came from.
@@ -551,8 +554,43 @@ impl World {
         self.check();
     }
 
-    /// `refresh_traffic_keys` on a side's connection.
-    pub(super) fn key_update(&mut self, side: usize) {
+    /// `refresh_traffic_keys` on a side's connection, or with
+    /// `through_stream` on an unbuffered stream, polled once.
+    pub(super) fn key_update(&mut self, side: usize, through_stream: bool) {
+        let Side::Ready(stream) = &mut self.sides[side] else {
+            return;
+        };
+        let mut cx = cx();
+        let polled = match stream {
+            Stream::Client(stream) if through_stream => {
+                let poll = std::pin::pin!(stream.refresh_traffic_keys()).poll(&mut cx);
+                Some((poll, stream.get_ref().1.protocol_version()))
+            }
+            Stream::Server(stream) if through_stream => {
+                let poll = std::pin::pin!(stream.refresh_traffic_keys()).poll(&mut cx);
+                Some((poll, stream.get_ref().1.protocol_version()))
+            }
+            _ => None,
+        };
+        if let Some((poll, version)) = polled {
+            // A poll that returns `Pending` may have queued it already.
+            let mut queued = true;
+            if let Poll::Ready(Err(err)) = &poll {
+                queued = false;
+                if err.kind() == io::ErrorKind::Unsupported {
+                    assert_ne!(version, Some(ProtocolVersion::TLSv1_3), "{err}");
+                } else if self.notes[side].shut {
+                    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe, "{err}");
+                } else {
+                    self.failed(side, Call::Flush, err);
+                }
+            }
+            self.stats.stream_key_updates += u32::from(matches!(poll, Poll::Ready(Ok(()))));
+            self.key_updates += u32::from(queued);
+            self.lenient |= self.key_updates > KEY_UPDATE_BUDGET;
+            self.audit(side);
+            return;
+        }
         let Side::Ready(stream) = &mut self.sides[side] else {
             return;
         };

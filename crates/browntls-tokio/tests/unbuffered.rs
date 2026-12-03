@@ -451,13 +451,8 @@ async fn key_updates_keep_the_stream_working() {
     let (mut client, mut server) = pair(&pki, &browntls_core::version::TLS13, c, s).await;
 
     for round in 0..5u8 {
-        // Our own update, with a request for the client's: queued on the
-        // connection, sent by the next write.
-        let status = server.get_mut().1.process_tls_records(&mut []);
-        match status.state.unwrap() {
-            ConnectionState::WriteTraffic(writer) => writer.refresh_traffic_keys().unwrap(),
-            state => panic!("{state:?}"),
-        }
+        // Our own update, with a request for the client's, sent at once.
+        server.refresh_traffic_keys().await.unwrap();
         server.write_all(&[round; 100]).await.unwrap();
         server.flush().await.unwrap();
         let mut buf = [0; 100];
@@ -479,6 +474,9 @@ async fn a_flush_sends_what_was_queued_on_the_connection() {
     let (c, s) = duplex(64 * 1024);
     let (mut client, mut server) = pair(&pki, &browntls_core::version::TLS13, c, s).await;
 
+    // What the connection queues through `get_mut` (here a KeyUpdate,
+    // which `refresh_traffic_keys` also sends) goes out with the next
+    // write or flush.
     let status = server.get_mut().1.process_tls_records(&mut []);
     match status.state.unwrap() {
         ConnectionState::WriteTraffic(writer) => writer.refresh_traffic_keys().unwrap(),

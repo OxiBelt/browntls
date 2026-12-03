@@ -33,6 +33,7 @@ use super::buffers::Outgoing;
 use crate::common::{joint_waker, write_after_shutdown};
 
 mod early;
+mod key_update;
 mod server_early;
 pub(super) use early::ClientEarly;
 pub(super) use server_early::ServerEarly;
@@ -218,7 +219,7 @@ where
     /// certificate status query.
     fn write_step<R>(
         &mut self,
-        write: impl FnOnce(&mut WriteTraffic<'_, D>, &mut Outgoing) -> io::Result<R>,
+        write: impl FnOnce(WriteTraffic<'_, D>, &mut Outgoing) -> io::Result<R>,
     ) -> io::Result<Queued> {
         loop {
             let status = self.conn.process_tls_records(&mut []);
@@ -228,8 +229,8 @@ where
                     self.control_bytes = self.control_bytes.saturating_add(n);
                 }
                 ConnectionState::TransmitTlsData(transmit) => transmit.done(),
-                ConnectionState::WriteTraffic(mut writer) => {
-                    write(&mut writer, &mut self.outgoing)?;
+                ConnectionState::WriteTraffic(writer) => {
+                    write(writer, &mut self.outgoing)?;
                     return Ok(Queued::Written);
                 }
                 ConnectionState::PeerClosed => self.peer_closed(),
@@ -255,7 +256,7 @@ where
         }
     }
 
-    /// Encodes whatever the connection has queued (a KeyUpdate or a
+    /// Encodes whatever the connection has queued (a KeyUpdate, or a
     /// CertificateRequest asked for through `get_mut`, say). What a
     /// connection that waits on a certificate status query has queued is
     /// encoded too; what it queues once answered is not there yet.
@@ -267,7 +268,7 @@ where
     /// with nothing encrypted, when the connection waits on a certificate
     /// status query.
     fn encrypt(&mut self, data: &[u8]) -> io::Result<bool> {
-        let written = self.write_step(|writer, outgoing| {
+        let written = self.write_step(|mut writer, outgoing| {
             encrypt_with(outgoing, |room| writer.encrypt(data, room))
         })?;
         match written {
@@ -287,7 +288,7 @@ where
     /// nothing queued, when the connection waits on a certificate status
     /// query.
     fn close_notify(&mut self) -> bool {
-        let queued = self.write_step(|writer, outgoing| {
+        let queued = self.write_step(|mut writer, outgoing| {
             encrypt_with(outgoing, |room| writer.queue_close_notify(room))
         });
         !matches!(queued, Ok(Queued::Revocation))

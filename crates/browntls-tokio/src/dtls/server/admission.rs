@@ -54,6 +54,8 @@ impl UdpServer {
                 early: false,
                 serviced_timeout: None,
                 out: Vec::new(),
+                out_protocol: false,
+                refused: None,
                 active: peer,
                 paths: None,
                 probe: None,
@@ -110,4 +112,23 @@ impl UdpServer {
         }
         false
     }
+}
+
+/// The bytes a cookie binds a client to: its address family, address,
+/// IPv6 scope identifier (when present), and port.
+pub(super) fn address_bytes(peer: SocketAddr) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(23);
+    match peer {
+        SocketAddr::V4(peer) => {
+            bytes.push(4);
+            bytes.extend_from_slice(&peer.ip().octets());
+        }
+        SocketAddr::V6(peer) => {
+            bytes.push(6);
+            bytes.extend_from_slice(&peer.ip().octets());
+            bytes.extend_from_slice(&peer.scope_id().to_be_bytes());
+        }
+    }
+    bytes.extend_from_slice(&peer.port().to_be_bytes());
+    bytes
 }

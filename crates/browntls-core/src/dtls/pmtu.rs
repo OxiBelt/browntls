@@ -11,7 +11,9 @@
 //! [`ConnectionCommon::write_datagram`] produces: handshake fragments,
 //! ACKs and alerts. It stays for the rest of the connection, as later
 //! flights would meet the same path, until [`ConnectionCommon::set_mtu`]
-//! sets a size again. Application data is not affected: [`Settings`] and
+//! sets a size again; a peer CID selected or changed since, which leaves
+//! the smaller size no room, moves it up the ladder or ends it.
+//! Application data is not affected: [`Settings`] and
 //! [`ConnectionCommon::set_mtu`] alone decide its size and
 //! [`ConnectionCommon::max_application_data`], as a back-off on timeouts
 //! only guesses that the path is smaller (the loss may have had another
@@ -96,6 +98,24 @@ impl Dtls {
         self.out
             .backed_off_mtu
             .map_or(self.settings.mtu, |mtu| mtu.min(self.settings.mtu))
+    }
+
+    /// Moves a back-off whose size leaves no room for a handshake fragment
+    /// or an ACK with the peer CID selected or changed since up to the
+    /// smallest larger size of the ladder that has room, or ends it: the
+    /// configured MTU, which the same check covers, applies again.
+    pub(super) fn fit_backed_off_mtu(&mut self) {
+        let Some(current) = self.out.backed_off_mtu else {
+            return;
+        };
+        if self.check_cid_mtu(self.output_mtu()).is_ok() {
+            return;
+        }
+        self.out.backed_off_mtu = BACK_OFF
+            .into_iter()
+            .rev()
+            .filter(|&size| size > current && size < self.settings.mtu)
+            .find(|&size| self.check_cid_mtu(size).is_ok());
     }
 
     /// Steps handshake output down to the next size of the ladder below

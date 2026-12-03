@@ -105,6 +105,7 @@ impl UdpServer {
                 }
             }
             if entry.out.is_empty() {
+                entry.out_protocol = true;
                 if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
                     entry.out.clear();
                     // A connection that failed while writing (its output
@@ -130,11 +131,24 @@ impl UdpServer {
             }
             if !entry.out.is_empty() {
                 let too_big = |len| entry.conn.datagram_too_big(len);
-                match poll_send_output(&mut entry.out, too_big, |out| {
+                match poll_send_output(&mut entry.out, entry.out_protocol, too_big, |out| {
+                    #[cfg(test)]
+                    if let Some(answer) = self.send_hook.answer() {
+                        return answer;
+                    }
                     self.socket.poll_send_to(cx, out, entry.active)
                 }) {
                     Poll::Ready(Ok(())) => {
                         entry.serviced_timeout = None;
+                        *budget -= 1;
+                    }
+                    Poll::Ready(Err(err))
+                        if !entry.out_protocol
+                            && browntls_core::dtls::is_datagram_too_big(&err) =>
+                    {
+                        // Application data too big for the path: dropped,
+                        // and the association stays (`send_to`).
+                        entry.refused = Some(err);
                         *budget -= 1;
                     }
                     Poll::Ready(Err(err)) => {

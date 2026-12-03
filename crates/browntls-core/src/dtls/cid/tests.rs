@@ -456,4 +456,22 @@ mod protected {
         }
         assert!(a.cid.is_valid_peer_id(&[3; 8]));
     }
+
+    #[test]
+    fn a_back_off_moves_up_to_a_size_the_peer_id_fits() {
+        let (mut a, _) = pair();
+        a.set_mtu(1400).unwrap();
+        a.out.backed_off_mtu = Some(256);
+        a.cid.receive_new(&update(&[&[9; 255]], 0)).unwrap();
+        assert!(!a.write_datagram(&mut Vec::new(), Duration::ZERO).unwrap());
+        // 256 bytes leave no room for the new ID: the next step up does.
+        assert_eq!(a.out.backed_off_mtu, Some(548));
+        assert_eq!(a.output_mtu(), 548);
+        // With no step between, the configured size applies again.
+        a.set_mtu(400).unwrap();
+        a.out.backed_off_mtu = Some(256);
+        assert!(!a.write_datagram(&mut Vec::new(), Duration::ZERO).unwrap());
+        assert_eq!(a.out.backed_off_mtu, None);
+        assert_eq!(a.output_mtu(), 400);
+    }
 }

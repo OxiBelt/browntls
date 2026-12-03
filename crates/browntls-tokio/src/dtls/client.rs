@@ -39,7 +39,10 @@ mod old_path;
 /// have accepted its application datagram: subsequent operations finish
 /// sending that same ciphertext before doing other I/O. Do not blindly
 /// retry the plaintext, since that would enqueue another application
-/// datagram. Dropping the client discards all of this state.
+/// datagram. If the socket then refuses that datagram as too big
+/// (`EMSGSIZE`), it is dropped and the error surfaces from the operation
+/// that tried to send it; the connection stays usable. Dropping the client
+/// discards all of this state.
 ///
 /// A client whose configuration offers post-handshake authentication
 /// (`ClientConfig::enable_post_handshake_auth` and client credentials)
@@ -67,6 +70,11 @@ pub struct UdpClient {
     input: Vec<u8>,
     // Exactly one sealed datagram, never a stream or a queue of plaintext.
     out: Vec<u8>,
+    // `out` came from write_datagram, not from a send of data: protocol
+    // output, which backs off when the socket refuses it as too big.
+    out_protocol: bool,
+    #[cfg(test)]
+    pub(super) send_hook: super::SendHook,
     paths: Option<UdpPathValidation>,
     probes: VecDeque<Vec<u8>>,
     // A duplicate of the socket that `replace_socket` replaced, read until
@@ -244,6 +252,9 @@ impl UdpClient {
             received: VecDeque::new(),
             input: vec![0; MAX_DATAGRAM],
             out: Vec::new(),
+            out_protocol: false,
+            #[cfg(test)]
+            send_hook: super::SendHook::Off,
             paths: None,
             probes: VecDeque::new(),
             old: None,
@@ -304,6 +315,7 @@ impl UdpClient {
         // handshake_until drained `out`; sealing happens exactly once,
         // before the cancellable flush, into state owned by the client.
         self.conn.send(data, &mut self.out).map_err(io_error)?;
+        self.out_protocol = false;
         self.flush_until(&mut wait).await
     }
 
@@ -356,6 +368,7 @@ impl UdpClient {
         self.conn
             .send_early_data(data, &mut self.out)
             .map_err(io_error)?;
+        self.out_protocol = false;
         self.early_sealed += data.len();
         self.flush_until(&mut wait).await
     }
@@ -542,7 +555,7 @@ impl UdpClient {
             if self.out.is_empty() {
                 let now = self.now();
                 match self.conn.write_datagram(&mut self.out, now) {
-                    Ok(true) => {}
+                    Ok(true) => self.out_protocol = true,
                     Ok(false) => return Poll::Ready(Ok(())),
                     Err(error) => {
                         self.out.clear();
@@ -558,9 +571,14 @@ impl UdpClient {
                 }
             }
             let too_big = |len| self.conn.datagram_too_big(len);
-            match poll_send_output(&mut self.out, too_big, |data| {
+            let send = |data: &[u8]| {
+                #[cfg(test)]
+                if let Some(answer) = self.send_hook.answer() {
+                    return answer;
+                }
                 self.socket.poll_send(cx, data)
-            }) {
+            };
+            match poll_send_output(&mut self.out, self.out_protocol, too_big, send) {
                 Poll::Pending => {
                     // Do not advance core timers while this exact datagram
                     // still waits for the socket. The operation timer must

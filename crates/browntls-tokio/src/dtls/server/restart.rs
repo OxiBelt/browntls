@@ -264,6 +264,9 @@ impl UdpServer {
                 early: false,
                 serviced_timeout: None,
                 out: replacement.out,
+                // A replacement's output is its handshake flight.
+                out_protocol: true,
+                refused: None,
                 active: peer,
                 paths: None,
                 probe: None,
@@ -406,7 +409,7 @@ impl UdpServer {
         }
         let replacement = &mut entry.replacements[index];
         let too_big = |len| replacement.conn.datagram_too_big(len);
-        match poll_send_output(&mut replacement.out, too_big, |out| {
+        match poll_send_output(&mut replacement.out, true, too_big, |out| {
             self.socket.poll_send_to(cx, out, peer)
         }) {
             Poll::Ready(Ok(())) => {
@@ -486,6 +489,9 @@ impl UdpServer {
                 early: false,
                 serviced_timeout: replacement.serviced_timeout,
                 out: replacement.out,
+                // A replacement's output is its handshake flight.
+                out_protocol: true,
+                refused: None,
                 active: peer,
                 paths: None,
                 probe: None,

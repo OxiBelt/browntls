@@ -812,6 +812,12 @@ impl Dtls {
         Some((epoch, message))
     }
 
+    /// Lets a test stand for a datagram repeating a handshake message.
+    #[cfg(test)]
+    pub(super) fn note_retransmission(&mut self) {
+        self.saw_retransmission = true;
+    }
+
     /// After a datagram was processed and the state machine has answered:
     /// decides when to acknowledge what came in (RFC 9147 §7.1) and
     /// whether to retransmit our flight (RFC 9147 §5.8.1).
@@ -822,6 +828,11 @@ impl Dtls {
             self.peer_triggered_retransmission = None;
         }
         if self.saw_retransmission {
+            if self.out.flight_started_this_input() {
+                // Our answer is a new flight, not sent yet: it goes out
+                // anyway, as a first transmission.
+                return;
+            }
             if self.out.has_flight() {
                 // The peer has not seen our answer to what it repeated.
                 // Repetitions, which anyone can forge, earn at most one

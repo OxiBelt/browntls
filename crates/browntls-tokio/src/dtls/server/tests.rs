@@ -67,6 +67,8 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
             early: false,
             serviced_timeout: None,
             out: Vec::new(),
+            out_protocol: false,
+            refused: None,
             active: owner,
             paths: None,
             probe: None,

@@ -20,7 +20,7 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep, sleep_until};
 
-use super::{IO_BURST, MAX_DATAGRAM, Recv, io_error, poll_send_datagram};
+use super::{IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram};
 
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.
 ///
@@ -347,6 +347,46 @@ impl UdpClient {
             return Ok(Recv::Data(len));
         }
         Ok(Recv::Closed)
+    }
+
+    /// Sends a DTLS 1.3 KeyUpdate (RFC 9147 §8), completing the handshake
+    /// first: rotates the key this side sends with and asks the server to
+    /// rotate its own. It returns once the KeyUpdate left the socket;
+    /// operations retransmit it until the server acknowledges it, so keep a
+    /// [`Self::recv`] running. A request made before then is sent after the
+    /// acknowledgement.
+    ///
+    /// Returns `Unsupported` on DTLS 1.2, which has no KeyUpdate,
+    /// `BrokenPipe` after [`Self::close`], and `InvalidData` when the
+    /// connection refuses (it sent as many KeyUpdates as it allows, or
+    /// failed); nothing is queued then. An exhausted retained-output budget
+    /// fails the client: its fatal alert is sent first, and later
+    /// operations report the failure. Cancellation after the KeyUpdate is
+    /// queued leaves it pending for the next operation, as for
+    /// [`Self::send`].
+    pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
+        if self.closing {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "DTLS client is closed",
+            ));
+        }
+        let mut wait = self.wait();
+        self.handshake_until(&mut wait).await?;
+        wait.check(self.now())?;
+        check_key_update(&self.conn)?;
+        // handshake_until drained `out`; the KeyUpdate is queued exactly
+        // once, before the cancellable flush.
+        if let Err(error) = self.conn.refresh_traffic_keys() {
+            if error == Error::DtlsHandshakeOutputLimitExceeded {
+                // The connection failed and queued its fatal alert: send
+                // it, and report the failure from every later operation.
+                self.failure = Some(error.clone());
+                let _ = self.flush_until(&mut wait).await;
+            }
+            return Err(io_error(error));
+        }
+        self.flush_until(&mut wait).await
     }
 
     /// Sends `close_notify` after pending ciphertext. Repeated calls are

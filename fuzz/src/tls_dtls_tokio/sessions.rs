@@ -442,8 +442,14 @@ impl World {
                 }
                 12 => self.peers[index].inspect(),
                 13 => {
-                    self.peers[index].send_to_server(b"").await;
+                    // A KeyUpdate first: the client's read acknowledges it,
+                    // and the session's read takes the ACK in.
+                    bounded(self.peers[index].session.refresh_traffic_keys())
+                        .await
+                        .expect("session key update");
+                    reached("session key update");
                     self.peers[index].send_to_client(b"").await;
+                    self.peers[index].send_to_server(b"").await;
                 }
                 14 => {
                     cancel_pending(self.peers[index].session.close()).await;

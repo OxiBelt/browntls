@@ -128,6 +128,7 @@ enum Request {
     Send(Vec<u8>),
     Close,
     ClientAuth,
+    KeyUpdate,
 }
 
 struct Command {
@@ -397,6 +398,22 @@ impl UdpSession {
     /// with the event server, which sends it while the driver runs.
     pub async fn request_client_auth(&self) -> io::Result<()> {
         self.submit(|| Request::ClientAuth).await
+    }
+
+    /// Sends a DTLS 1.3 KeyUpdate (RFC 9147 §8) through the command queue
+    /// like [`Self::send`]: rotates the server's sending key and asks the
+    /// client to rotate its own. It returns once the KeyUpdate is sent; the
+    /// event server retransmits it until the client acknowledges it.
+    ///
+    /// A DTLS 1.2 session returns `Unsupported`, and a refusal of the
+    /// connection (it sent as many KeyUpdates as it allows) `InvalidData`;
+    /// both leave the session open. An exhausted retained-output budget
+    /// instead fails the association, which ends the session.
+    /// Cancellation before execution submits
+    /// nothing; once started, the KeyUpdate stays with the event server,
+    /// which sends it while the driver runs.
+    pub async fn refresh_traffic_keys(&self) -> io::Result<()> {
+        self.submit(|| Request::KeyUpdate).await
     }
 
     /// The outcome of the latest completed post-handshake client
@@ -746,6 +763,13 @@ impl SessionDriver {
             Request::ClientAuth => {
                 interruptible(
                     self.server.request_client_auth(command.peer),
+                    self.wake.as_ref(),
+                )
+                .await
+            }
+            Request::KeyUpdate => {
+                interruptible(
+                    self.server.refresh_traffic_keys(command.peer),
                     self.wake.as_ref(),
                 )
                 .await

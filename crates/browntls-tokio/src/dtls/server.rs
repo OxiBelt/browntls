@@ -987,5 +987,6 @@ impl fmt::Debug for UdpServer {
 
 mod admission;
 mod event;
+mod key_update;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

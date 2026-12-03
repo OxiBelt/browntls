@@ -4,7 +4,7 @@
 //! server) does not terminate TLS for the names it hides. It decrypts the
 //! client's ClientHelloInner, forwards it to the back-end server that does
 //! terminate TLS (configured with
-//! [`ServerConfig::ech_backend`](crate::ServerConfig::ech_backend)), and
+//! [`ServerConfig::ech_backend`]), and
 //! relays everything else between the two unmodified, so it never sees the
 //! connection's plaintext.
 //!
@@ -25,10 +25,14 @@
 //!    not decrypt: GREASE or a stale configuration), the client-facing
 //!    server completes the handshake itself with the outer ClientHello,
 //!    authenticating as the public name and sending the retry
-//!    configurations (§7.1): feed [`ClientFacing::into_received`] to a
-//!    server connection whose [`ServerConfig::ech`](crate::ServerConfig::ech)
-//!    holds the same [`EchServerConfig`], or use
-//!    [`ClientFacing::into_server_connection`].
+//!    configurations (§7.1), with a server connection whose
+//!    [`ServerConfig::ech`] holds the same
+//!    [`EchServerConfig`]: [`ClientFacing::into_server_connection`] makes
+//!    a buffered one that has read every byte received so far, and
+//!    [`ClientFacing::into_unbuffered_server_connection`] an unbuffered
+//!    one, with those bytes as the start of its incoming buffer (also
+//!    without `std`). [`ClientFacing::into_received`] gives the bytes
+//!    alone.
 //!
 //! After a HelloRetryRequest from the back-end server, the second
 //! ClientHelloOuter is decrypted with the HPKE context of the first
@@ -62,6 +66,7 @@ use crate::msgs::handshake::{
     HELLO_RETRY_REQUEST_RANDOM, HandshakeMessagePayload, MAX_HANDSHAKE_SIZE,
 };
 use crate::msgs::message::{Message, MessagePayload};
+use crate::server::{ServerConfig, UnbufferedServerConnection};
 
 const ALERT: u8 = 21;
 const HANDSHAKE: u8 = 22;
@@ -178,7 +183,7 @@ impl ClientFacing {
     /// for diagnosing test traffic only, never in production.
     ///
     /// Without this call nothing is logged; no environment variable and no
-    /// [`ServerConfig`](crate::ServerConfig) turns it on. It has an effect
+    /// [`ServerConfig`] turns it on. It has an effect
     /// only with the `key-log` feature, with HPKE suites of the built-in
     /// provider, and for a sink that takes the labels.
     ///
@@ -298,7 +303,7 @@ impl ClientFacing {
     /// a [`ServerConnection`](crate::ServerConnection) with `config` that
     /// has read and processed every byte received from the client so far,
     /// so its answer may already be waiting to be written. Its
-    /// [`ServerConfig::ech`](crate::ServerConfig::ech) should hold the same
+    /// [`ServerConfig::ech`] should hold the same
     /// keys, so that it sends the retry configurations (RFC 9849 §7.1); it
     /// decrypts again, and reaches the same result.
     ///
@@ -314,15 +319,31 @@ impl ClientFacing {
     #[cfg(feature = "std")]
     pub fn into_server_connection(
         self,
-        config: Arc<crate::ServerConfig>,
+        config: Arc<ServerConfig>,
     ) -> Result<crate::ServerConnection, Error> {
-        if self.decision != Some(ClientFacingDecision::Local) {
-            return Err(Error::General(String::from(
-                "ECH client-facing server: the connection is not local",
-            )));
-        }
+        self.into_server_connection_with(config, |_| ())
+    }
+
+    /// Like [`into_server_connection`](Self::into_server_connection),
+    /// letting `f` adjust the connection (its resumption data, say) before
+    /// it reads the client's bytes.
+    ///
+    /// # Errors
+    ///
+    /// As [`into_server_connection`](Self::into_server_connection).
+    #[cfg(feature = "std")]
+    pub fn into_server_connection_with<F>(
+        self,
+        config: Arc<ServerConfig>,
+        f: F,
+    ) -> Result<crate::ServerConnection, Error>
+    where
+        F: FnOnce(&mut crate::ServerConnection),
+    {
+        let received = self.into_local_received()?;
         let mut conn = crate::ServerConnection::new(config)?;
-        let mut rest = &self.received[..];
+        f(&mut conn);
+        let mut rest = &received[..];
         let mut stalled = false;
         while !rest.is_empty() {
             if matches!(conn.read_tls(&mut rest), Ok(n) if n > 0) {
@@ -347,6 +368,44 @@ impl ClientFacing {
         // An error is kept by the connection, as above.
         let _ = conn.process_new_packets();
         Ok(conn)
+    }
+
+    /// Completes the handshake locally after [`ClientFacingDecision::Local`]
+    /// with the unbuffered API (also without `std`): a new
+    /// [`UnbufferedServerConnection`] with `config`, and every byte received
+    /// from the client so far, which the connection has not processed yet.
+    ///
+    /// Those bytes are the start of the caller's incoming buffer: pass them
+    /// to the connection's
+    /// [`process_tls_records`](crate::unbuffered::UnbufferedConnectionCommon::process_tls_records),
+    /// discard what it says, and append what the client sends next behind
+    /// what is left. As with the buffered `into_server_connection`,
+    /// `config`'s [`ServerConfig::ech`] should hold the same keys, and an
+    /// error in what the client sent is reported by the connection, with its
+    /// alert, as it processes those bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::General`] unless the decision is
+    /// [`ClientFacingDecision::Local`]; any error from creating the
+    /// connection.
+    pub fn into_unbuffered_server_connection(
+        self,
+        config: Arc<ServerConfig>,
+    ) -> Result<(UnbufferedServerConnection, Vec<u8>), Error> {
+        let received = self.into_local_received()?;
+        Ok((UnbufferedServerConnection::new(config)?, received))
+    }
+
+    /// [`Self::into_received`], once the decision is
+    /// [`ClientFacingDecision::Local`].
+    fn into_local_received(self) -> Result<Vec<u8>, Error> {
+        if self.decision != Some(ClientFacingDecision::Local) {
+            return Err(Error::General(String::from(
+                "ECH client-facing server: the connection is not local",
+            )));
+        }
+        Ok(self.received)
     }
 
     fn check_failed(&self) -> Result<(), Error> {

@@ -303,15 +303,18 @@ pub fn seeds() -> Vec<Vec<u8>> {
     }
     seeds.push(handshake_seed(0, false, 7, false, true));
     // split mode: accepted (whole, then byte by byte after a
-    // HelloRetryRequest), stale (both local hand-offs), GREASE, random
-    // identifiers with trial decryption, and an edited flight
+    // HelloRetryRequest), stale and GREASE (each local hand-off, chosen by
+    // the piece size modulo 4: 1 + chunk byte), random identifiers with
+    // trial decryption, and an edited flight
     for (hrr, id, variant, chunk) in [
         (false, 7u8, 0u8, 255u8),
         (true, 7, 0, 0),
         (false, 7, 1, 3),
         (true, 8, 1, 2),
+        (false, 7, 1, 4),
         (false, 7, 2, 9),
         (true, 7, 2, 40),
+        (false, 7, 2, 10),
     ] {
         let mut seed = handshake_seed(4, hrr, id, false, false);
         seed.extend_from_slice(&[variant, chunk]);

@@ -32,6 +32,7 @@ Each CI job pairs one architecture with one peer suite.
 | `openssl-3.0` | OpenSSL 3.0 from Ubuntu 24.04 LTS ([`peer/ubuntu.Dockerfile`](peer/ubuntu.Dockerfile)), without post-quantum groups |
 | `openssl-ubuntu-26.04` | OpenSSL 3.5 from Ubuntu 26.04 LTS ([`peer/ubuntu-26.04.Dockerfile`](peer/ubuntu-26.04.Dockerfile)), with the three RFC 10024 hybrids; not on `riscv64`, whose runner lacks the RVA23 profile Ubuntu 26.04's riscv64 image requires |
 | `gnutls` | GnuTLS 3.8 from Alpine 3.24 |
+| `gnutls-heartbeat` | GnuTLS 3.8.12 built from the upstream release with `--enable-heartbeat-support` ([`peer/gnutls-heartbeat.Dockerfile`](peer/gnutls-heartbeat.Dockerfile), tarball checked against its SHA-256): the heartbeat scenarios only, on `amd64` and `arm64` |
 | `browntls` | browntls client and server in separate containers |
 | `go` | Go 1.27 `crypto/tls` ([`peer/go.Dockerfile`](peer/go.Dockerfile), the program in [`peer/go/`](peer/go/main.go)): Encrypted Client Hello and QUIC-TLS scenarios only |
 
@@ -126,7 +127,8 @@ allows it, with browntls as server against the peer's client:
   one) the scenarios show only that the exchange still works after the
   call;
 - RFC 6520 heartbeats over TLS 1.2 and 1.3 (`tls12-heartbeat`,
-  `tls13-heartbeat`; suites `gnutls` and `browntls`, both roles): both sides
+  `tls13-heartbeat`; suites `gnutls`, `gnutls-heartbeat` and `browntls`,
+  both roles): both sides
   run with `--heartbeat` (`browntls-e2e --heartbeat` advertises
   `peer_allowed_to_send` and, when the peer allows requests, sends one after
   the handshake and waits for its response). The request line is
@@ -134,11 +136,14 @@ allows it, with browntls as server against the peer's client:
   own, waits for the answer and replies `Successfully executed command`.
   Between two browntls peers each side must report
   `"heartbeat_peer_mode":"peer_allowed_to_send"` and
-  `"heartbeat_answered":true`. The Alpine GnuTLS is built without
-  `--enable-heartbeat-support` (GnuTLS disables heartbeats unless configured
-  with it), so its `--heartbeat` neither offers nor accepts the extension:
-  against it browntls must report `"none"` and an unanswered heartbeat, and
-  the exchange must still work. OpenSSL 1.1.0 removed heartbeat support, so
+  `"heartbeat_answered":true`, and so must browntls against
+  `gnutls-heartbeat` (GnuTLS answers browntls's request, and in the client
+  role browntls answers the one `gnutls-serv` sends). The Alpine GnuTLS is
+  built without `--enable-heartbeat-support` (GnuTLS disables heartbeats
+  unless configured with it), so its `--heartbeat` neither offers nor
+  accepts the extension: against it browntls must report `"none"` and an
+  unanswered heartbeat, and the exchange must still work. OpenSSL 1.1.0
+  removed heartbeat support, so
   the OpenSSL suites do not run these scenarios;
 - TLS 1.3 authentication with ML-DSA certificates (`draft-ietf-tls-mldsa-06`,
   an Internet-Draft; suites `openssl`, `openssl-ubuntu-26.04` and

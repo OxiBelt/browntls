@@ -173,7 +173,9 @@ class Suite:
     # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
     # 6520); "heartbeat": its library also negotiates the extension (the
     # Alpine GnuTLS is built without `--enable-heartbeat-support`, so its
-    # `--heartbeat` sends and accepts nothing).
+    # `--heartbeat` sends and accepts nothing; the gnutls-heartbeat image
+    # builds GnuTLS with it); "heartbeat-only": nothing but the heartbeat
+    # scenarios.
     features: frozenset[str]
     # Architectures (`Arch.name`) whose runner cannot run the peer image.
     skip_arches: frozenset[str] = frozenset()
@@ -215,6 +217,18 @@ SUITES: dict[str, Suite] = {
             "gnutls",
             "alpine",
             frozenset({"etm-toggle", "rsl-gnutls", "heartbeat-option"}),
+        ),
+        # GnuTLS built from the upstream release with heartbeat support, for
+        # the heartbeat scenarios only. The source build is left to the
+        # native x86-64 and Arm runners: RFC 6520 handling has no
+        # architecture-specific code in either implementation.
+        Suite(
+            "gnutls-heartbeat",
+            "GnuTLS 3.8.12 with RFC 6520 heartbeats (source build)",
+            "gnutls",
+            "gnutls-heartbeat",
+            frozenset({"heartbeat-option", "heartbeat", "heartbeat-only"}),
+            skip_arches=frozenset({"riscv64", "riscv64-zvk"}),
         ),
         Suite(
             "browntls",
@@ -469,6 +483,8 @@ class Scenario:
         return ("EncryptThenMacExtensionRequired", "NoCipherSuitesInCommon")
 
     def applies_to(self, suite: Suite) -> bool:
+        if "heartbeat-only" in suite.features and not self.heartbeat:
+            return False
         if self.quic is not None:
             if "quic" not in suite.features:
                 return False

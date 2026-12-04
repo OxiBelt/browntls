@@ -492,7 +492,8 @@ class CheckTest(unittest.TestCase):
             self.assertIn("--heartbeat", e2e.peer_server_command(sc, "gnutls"))
             self.assertIn("--heartbeat", e2e.peer_client_command(sc, "gnutls")[2])
             suites = {n for n, suite in e2e.SUITES.items() if sc.applies_to(suite)}
-            self.assertEqual(suites, {"gnutls", "browntls"}, name)
+            self.assertEqual(suites, {"gnutls", "gnutls-heartbeat", "browntls"}, name)
+            self.assertEqual(sc.roles_for(e2e.SUITES["gnutls-heartbeat"]), ("client", "server"))
             # gnutls-serv pings the client before it replies.
             self.assertEqual(e2e.expected_reply("gnutls", sc), e2e.GNUTLS_COMMAND_DONE)
             self.assertEqual(e2e.expected_reply("browntls", sc), e2e.HEARTBEAT_COMMAND[::-1])
@@ -500,10 +501,35 @@ class CheckTest(unittest.TestCase):
         plain = self.scenario("tls13-aes128gcm-x25519")
         self.assertNotIn("--heartbeat", e2e.browntls_args(plain, "client"))
         self.assertNotIn("--heartbeat", e2e.peer_server_command(plain, "gnutls"))
-        # Only the browntls suite negotiates the extension: the Alpine
-        # GnuTLS is built without heartbeat support.
+        # The Alpine GnuTLS is built without heartbeat support; the
+        # gnutls-heartbeat image builds it with, and runs nothing else.
         self.assertIn("heartbeat", e2e.SUITES["browntls"].features)
         self.assertNotIn("heartbeat", e2e.SUITES["gnutls"].features)
+        heartbeat = e2e.SUITES["gnutls-heartbeat"]
+        self.assertIn("heartbeat", heartbeat.features)
+        self.assertEqual(heartbeat.implementation, "gnutls")
+        self.assertEqual(
+            {sc.name for sc in e2e.scenarios_for(heartbeat)}, names
+        )
+        pairs = {(m["arch"], m["suite"]) for m in e2e.matrix("e2e")["include"]}
+        for arch in ("amd64", "arm64"):
+            self.assertIn((arch, "gnutls-heartbeat"), pairs)
+
+    def test_the_heartbeat_gnutls_image_is_a_pinned_checked_source_build(self):
+        dockerfile = (e2e.E2E_DIR / "peer" / "gnutls-heartbeat.Dockerfile").read_text()
+        self.assertIn("FROM alpine:3.24@sha256:", dockerfile)
+        self.assertRegex(
+            dockerfile,
+            r"https://www\.gnupg\.org/ftp/gcrypt/gnutls/v3\.8/gnutls-3\.8\.\d+\.tar\.xz",
+        )
+        self.assertRegex(dockerfile, r"echo '[0-9a-f]{64}  gnutls-3\.8\.\d+\.tar\.xz' \| sha256sum -c -")
+        self.assertIn("--enable-heartbeat-support", dockerfile)
+        self.assertIn("#define ENABLE_HEARTBEAT 1", dockerfile)
+        for disabled in ("--disable-doc", "--disable-tests", "--disable-guile"):
+            self.assertIn(disabled, dockerfile)
+        # gen-pki.sh runs in the peer image.
+        self.assertIn("gen-pki.sh", dockerfile)
+        self.assertIn("openssl", dockerfile)
 
     def test_heartbeat_outcome_must_match_the_peer(self):
         sc = self.scenario("tls13-heartbeat")

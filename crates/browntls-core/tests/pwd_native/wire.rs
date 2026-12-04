@@ -7,7 +7,7 @@ use browntls_core::{AlertDescription, Error, PeerMisbehaved};
 use super::*;
 use crate::common::hello_wire::{
     add_hello_extension, client_hello_cipher_suites, fatal_alert, give, hello_extensions,
-    take_flight,
+    remove_hello_extension, take_flight,
 };
 
 /// The handshake messages of the plaintext handshake records at the start
@@ -434,4 +434,20 @@ fn server_without_a_shared_curve_does_not_select_pwd() {
         client_res,
         Err(Error::AlertReceived(AlertDescription::UnrecognisedName))
     );
+}
+
+#[test]
+fn server_selects_pwd_past_tls13_only_signature_schemes() {
+    // A TLS 1.2 handshake drops the TLS 1.3-only schemes (here ML-DSA-65)
+    // and a TLS-PWD suite signs nothing, so an empty remainder does not
+    // refuse it.
+    let (mut c, mut s) = pair(pwd_config());
+    let mut hello = take_flight(&mut c);
+    assert!(remove_hello_extension(&mut hello, true, 0x000d));
+    add_hello_extension(&mut hello, true, 0x000d, &[0x00, 0x02, 0x09, 0x05]);
+    give(&mut s, &hello);
+    s.process_new_packets().unwrap();
+    let (messages, _) = split(&take_flight(&mut s));
+    let types: Vec<u8> = messages.iter().map(|m| m[0]).collect();
+    assert_eq!(types, [2, 12, 14]);
 }

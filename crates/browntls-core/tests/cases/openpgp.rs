@@ -487,7 +487,7 @@ fn tls13_ignores_openpgp() {
     assert!(!hello_extension_types(&hello, true).contains(&EXT_CERT_TYPE));
 
     // A dual-version client offers it; a server negotiating TLS 1.3 uses
-    // X.509 (RFC 9846 §4.2.2: OpenPGP must not be used with TLS 1.3).
+    // X.509 (RFC 9846 §4.4.2: OpenPGP must not be used with TLS 1.3).
     let (mut client, mut server) = connect(
         setup.client(&BOTH, Some(setup.client_openpgp())),
         setup.server(&BOTH, None, Some(setup.server_openpgp())),

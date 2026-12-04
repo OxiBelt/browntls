@@ -2560,6 +2560,139 @@ browntls's requests, and browntls answers the request `gnutls-serv` sends
 for its `**HEARTBEAT**` command. OpenSSL removed heartbeat support in
 1.1.0, so no OpenSSL peer applies.
 
+### OpenPGP certificates (RFC 6091)
+
+`browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP
+transferable public key (RFC 9580) instead of an X.509 chain. Both sides
+are off by default: with `ClientConfig::openpgp` and
+`ServerConfig::openpgp` both `None` (the default), the wire and the
+behaviour are those of an X.509-only peer.
+
+Negotiation (RFC 6091 §3.1, §3.2):
+
+- The certificate type travels in the `cert_type` extension (9), not in
+  the RFC 7250 `client_certificate_type` and `server_certificate_type`
+  extensions. One type applies to both directions.
+- A client with an `OpenPgpClientConfig` offers `cert_type` with OpenPGP
+  first and, when `offer_x509` (the default), X.509 second, in every
+  ClientHello that offers TLS 1.2 over TCP (TLS-only and dual-version
+  hellos; not over QUIC, not with an ECH offer, not over DTLS, and not
+  when RFC 7250 raw public keys are configured in either direction).
+- A server with an `OpenPgpServerConfig` takes the first type of the
+  client's list that it can serve: OpenPGP with its credential, X.509 when
+  its certificate resolver found a chain. OpenPGP is not selected when the
+  X.509 client verifier asks for client authentication and no OpenPGP
+  `client_verifier` is configured, so that selecting it never skips client
+  authentication. With no type it can serve, `unsupported_certificate`.
+  It answers `cert_type` (OpenPGP or X.509) whenever it considered the
+  question; not on a resumption, which sends no certificate, and not when
+  the ClientHello also carries an RFC 7250 extension (the two answers
+  could contradict each other, so `cert_type` is then ignored as an
+  X.509-only server may).
+- The client refuses an answer it did not ask for
+  (`unsupported_extension`), a type it did not offer or OpenPGP on a
+  resumption (`illegal_parameter`), and X.509, or no answer, when it did
+  not offer X.509 (`unsupported_certificate`). An RFC 7924 `cached_info`
+  answer beside OpenPGP is `illegal_parameter`: the server side never
+  offers cached information under OpenPGP.
+- TLS 1.3 never uses the type (RFC 9846 §4.4.2 reserves it): a TLS 1.3
+  server ignores `cert_type`, and in a TLS 1.3 server message it is
+  `illegal_parameter`. DTLS 1.2 could carry it on the wire but is not
+  supported: the DTLS 1.2 handshake reader has no hook for the opaque
+  OpenPGP Certificate message, so neither side offers or selects it there.
+
+Certificate messages (RFC 6091 §3.3): the TLS 1.2 Certificate message is
+read as OpenPGP only once OpenPGP was selected (`openpgp::state`), so the
+X.509 path never sees it. Its body is a 24-bit length and one descriptor:
+`empty_cert` (1), `subkey_cert` (2: a key ID of 8 bytes and the
+transferable public key) or `subkey_cert_fingerprint` (3: a key ID and a
+20- or 32-byte primary key fingerprint). A peer sends `subkey_cert`, or
+`subkey_cert_fingerprint` when the `send_fingerprint` setting says the
+other side holds the certificate already. A received fingerprint goes to
+the `ResolvesOpenPgpFingerprint` of the settings; without one, or when it
+finds nothing, `certificate_unobtainable`. Other descriptors and malformed
+bodies are `decode_error`; a key ID the certificate does not hold, or a key
+of an unsupported algorithm or without the authentication flag, is
+`unsupported_certificate`; a failed signature is `bad_certificate`; a
+revoked or expired key is `certificate_revoked` or `certificate_expired`.
+
+Validation (`OpenPgpCertificate::validate`, in house, no OpenPGP
+dependency):
+
+- Packets: new and legacy headers, no partial or indeterminate lengths,
+  canonical MPIs, at most 65280 bytes (`MAX_CERTIFICATE_LEN`) and 512
+  packets. Secret key, encrypted and compressed packets are refused;
+  marker, trust and padding packets and unknown non-critical packets are
+  skipped. Version 4 and version 6 keys are read (fingerprints of
+  RFC 9580 §5.5.4, key IDs from them); version 3 and 5 are not.
+- Algorithms: RSA of 2048 to 8192 bits, ECDSA on P-256, P-384 and P-521,
+  and Ed25519 (EdDSALegacy, 22, on version 4 keys, and Ed25519, 27). Each
+  usable key becomes a DER `SubjectPublicKeyInfo`, and the provider's
+  signature verification algorithms verify the OpenPGP signatures over it.
+- Self-signatures: the primary key needs a valid direct key signature
+  (version 6) or a direct key or user ID self-signature (version 4); a
+  subkey needs a valid subkey binding signature (0x18) with an embedded
+  primary key binding signature (0x19) made by the subkey. The governing
+  signature is the newest valid one. Hashes are SHA-256, SHA-384 or
+  SHA-512 only; an ECDSA signature needs a hash at least as long as its
+  curve. Critical unknown subpackets invalidate a signature.
+- Any key revocation (0x20) on the primary key, or subkey revocation (0x28)
+  on the selected subkey, refuses it, verified or not: an unverifiable
+  revocation is not ignored.
+- The governing signature's key expiration and signature expiration are
+  checked against the connection's clock.
+- The selected key must carry the authentication key flag (0x20). RFC 6091
+  §3.3 only recommends it; this library requires it.
+- At most 64 signature verifications per validation
+  (`MAX_SIGNATURE_VERIFICATIONS`). User IDs are reported only when validly
+  self-certified and not revoked, within that budget.
+
+Trust and signatures: the library validates the certificate, then the
+application's `OpenPgpVerifier` decides (`PinnedOpenPgpVerifier` pins
+primary key fingerprints; web of trust and user ID matching are the
+application's). Whatever it decides, the peer is authenticated only once
+its handshake signature (ServerKeyExchange or CertificateVerify) verified
+with the selected key: an offered, suite-compatible TLS 1.2 scheme, never a
+TLS 1.3-only one, as for X.509 (RFC 9155 rules). The suite follows the key
+as with X.509: an RSA key uses the ECDHE_RSA suites, an ECDSA or Ed25519
+key the ECDHE_ECDSA suites. The client offers its X.509 verifier's schemes;
+the server asks OpenPGP clients for the schemes the provider verifies.
+
+Client authentication (RFC 6091 §3.4, §3.5): a server with an OpenPGP
+`client_verifier` sends a CertificateRequest with an empty
+certificate_authorities list (a client refuses a non-empty one with
+`illegal_parameter`). The client answers with its `credential` when its
+key signs with one of the requested schemes and types, `empty_cert`
+otherwise; an `empty_cert` is `handshake_failure` when
+`client_auth_mandatory`.
+
+API: `OpenPgpCertificate` (`parse`, `fingerprint`, `key_ids`, `validate`),
+`OpenPgpPeer` (certificate, fingerprints, key ID, algorithm, user IDs,
+`subject_public_key_info`), `OpenPgpCredential::new` (checks the
+certificate and that the signing key is the selected key),
+`OpenPgpCertificateBuilder` (version 4 certificates for signing keys an
+application holds, for tests and provisioning), `OpenPgpClientConfig`,
+`OpenPgpServerConfig`, `OpenPgpHashes` (the hash functions, from the
+provider: `crypto::native::OPENPGP_HASHES` and
+`crypto::rustcrypto::OPENPGP_HASHES`) and `Fingerprint` and `KeyId`. After
+the handshake `CommonState::peer_openpgp()` names the authenticated peer on
+every connection type (buffered, unbuffered, `browntls-tokio`, the facade);
+`peer_certificates()` stays `None` for it. Sessions authenticated with
+OpenPGP are not resumed: the server issues no session ID or ticket that
+would resume them, and the client stores none.
+
+Testing limits: no maintained TLS implementation supports RFC 6091 any
+more (GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never
+had it), so the end-to-end matrix has no peer for it and there is no
+third-party interoperability evidence. The evidence is self-interoperation
+on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
+`tests/cases/openpgp.rs`, buffered and unbuffered), the Tokio streams
+(`crates/browntls-tokio/tests/openpgp.rs`), the facade
+(`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
+(version 4 and version 6 keys and signatures) in the unit tests, and the
+`tls_openpgp` fuzz target. The Certificate descriptor layout follows the
+RFC text; that it matches what GnuTLS sent could not be checked.
+
 ### Connection APIs
 
 Both APIs drive the same handshake state machines through

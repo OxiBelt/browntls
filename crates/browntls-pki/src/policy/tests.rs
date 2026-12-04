@@ -430,38 +430,109 @@ fn mapping_every_policy_to_every_other_stays_linear() {
     assert_eq!(run(&path, &PolicyOptions::new()), Ok(expected));
 }
 
-/// PKITS 4.8.6 (Overlapping Policies Test6) ends with a CA certificate as
-/// its end entity, which path building refuses before policies count; its
-/// policies are checked here directly.
+/// RFC 9618 §5.4 (b) (2): a mapped policy without a node of its own, under
+/// an `anyPolicy` node, hangs from the `anyPolicy` node above, so it is
+/// reported in the anchor's domain.
 #[test]
-fn pkits_overlapping_policies() {
+fn a_mapping_under_any_policy_hangs_from_the_any_policy_node() {
+    let (p1, p2, p3) = (p(1), p(2), p(3));
+    let path = [
+        TestCert::with(&[&p1, ANY_POLICY]),
+        TestCert::with(&[ANY_POLICY]).mapping(&[(&p2, &p3)]),
+        TestCert::with(&[&p3]),
+    ];
+    assert_eq!(run(&path, &PolicyOptions::new()), Ok(vec![p2.clone()]));
+}
+
+/// Every case of `tests/data/pkits/policy_cases.txt` run directly through
+/// the processing, without path building: the outcome, the
+/// user-constrained set of a valid path and the error of an invalid one.
+/// Path validation refuses the cases whose end entity is a CA (`ca-ee`)
+/// before policies count, and reports a higher-ranked signature error
+/// when a key-rollover sibling makes another candidate path, so only this
+/// test pins their policies.
+#[test]
+fn pkits_policy_cases_run_directly() {
+    extern crate std;
+    use std::string::String;
+    use std::{format, fs};
+
     use crate::cert::Cert;
 
-    let ders: [&[u8]; 4] = [
-        include_bytes!("../../tests/data/pkits/PoliciesP1234CACert.crt"),
-        include_bytes!("../../tests/data/pkits/PoliciesP1234subCAP123Cert.crt"),
-        include_bytes!("../../tests/data/pkits/PoliciesP1234subsubCAP123P12Cert.crt"),
-        include_bytes!("../../tests/data/pkits/OverlappingPoliciesTest6EE.crt"),
-    ];
-    let certs: Vec<Cert<'_>> = ders
-        .iter()
-        .map(|der| Cert::from_der(der).unwrap())
-        .collect();
-    let infos: Vec<PolicyInfo<'_>> = certs.iter().map(PolicyInfo::from).collect();
-    let nist = |n: u8| vec![0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x02, 0x01, 0x30, n];
-    let (p1, p2) = (nist(1), nist(2));
-    let set = |policies: &[&[u8]]| -> Result<Vec<Vec<u8>>, Error> {
-        let options = PolicyOptions::new().with_acceptable_policies(policies);
-        process(&infos, &options).map(|s| s.iter().map(<[u8]>::to_vec).collect())
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/pkits");
+    let cases = include_str!("../../tests/data/pkits/policy_cases.txt");
+    let nist = |n: &str| -> Vec<u8> {
+        match n {
+            "any" => ANY_POLICY.to_vec(),
+            n => vec![
+                0x60,
+                0x86,
+                0x48,
+                0x01,
+                0x65,
+                0x03,
+                0x02,
+                0x01,
+                0x30,
+                n.parse().unwrap(),
+            ],
+        }
     };
-    assert_eq!(
-        process(&infos, &PolicyOptions::new())
-            .unwrap()
+    let set = |text: &str| -> Vec<Vec<u8>> {
+        let mut set: Vec<Vec<u8>> = match text {
+            "-" => Vec::new(),
+            text => text.split(',').map(nist).collect(),
+        };
+        set.sort();
+        set
+    };
+    let mut failures: Vec<String> = Vec::new();
+    let mut count = 0;
+    for line in cases.lines() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        count += 1;
+        let (head, certs) = line.split_once(" : ").unwrap();
+        let mut words = head.split(' ');
+        let id = words.next().unwrap();
+        let valid = words.next() == Some("valid");
+        let (mut user, mut initial) = (Vec::new(), None);
+        let mut options = PolicyOptions::new();
+        for word in words {
+            match word.split_once('=') {
+                Some(("user", text)) => user = set(text),
+                Some(("initial", text)) => initial = Some(set(text)),
+                _ if word == "explicit" => options = options.require_explicit_policy(true),
+                _ if word == "inhibit-mapping" => options = options.inhibit_policy_mapping(true),
+                _ if word == "inhibit-any" => options = options.inhibit_any_policy(true),
+                _ if word == "ca-ee" => {}
+                _ => panic!("{id}: {word}"),
+            }
+        }
+        let initial: Option<Vec<&[u8]>> = initial
+            .as_ref()
+            .map(|set| set.iter().map(Vec::as_slice).collect());
+        if let Some(initial) = &initial {
+            options = options.with_acceptable_policies(initial);
+        }
+        let ders: Vec<Vec<u8>> = certs
+            .split(' ')
+            .map(|name| fs::read(format!("{dir}/{name}.crt")).unwrap())
+            .collect();
+        let parsed: Vec<Cert<'_>> = ders
             .iter()
-            .collect::<Vec<_>>(),
-        [p1.as_slice()]
-    );
-    assert_eq!(set(&[&p1]), Ok(vec![p1.clone()]));
-    // The first CA requires an explicit policy.
-    assert_eq!(set(&[&p2]), Err(Error::RequiredPolicyNotFound));
+            .map(|der| Cert::from_der(der).unwrap())
+            .collect();
+        let infos: Vec<PolicyInfo<'_>> = parsed.iter().map(PolicyInfo::from).collect();
+        let got =
+            process(&infos, &options).map(|s| s.iter().map(<[u8]>::to_vec).collect::<Vec<_>>());
+        match (valid, got) {
+            (true, Ok(got)) if got == user => {}
+            (false, Err(Error::RequiredPolicyNotFound | Error::InvalidPolicyMapping)) => {}
+            (_, got) => failures.push(format!("{id}: {got:02x?}")),
+        }
+    }
+    assert_eq!(count, 88);
+    assert!(failures.is_empty(), "{failures:#?}");
 }

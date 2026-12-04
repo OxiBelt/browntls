@@ -87,5 +87,6 @@ published by NIST's PKI Testing project
 results of those sections as BoringSSL's generated
 `pki/testdata/nist-pkits/pkits_testcases-inl.h` (same commit) gives them,
 including its subparts and its expected user-constrained policy sets. The
-file header describes the format and the one case this crate expects to
-fail for another reason (4.8.6, whose end entity is a CA certificate).
+file header describes the format and the cases whose end entity is a CA
+certificate (4.8.6, 4.8.7, 4.8.8 and 4.12.10), which path validation
+refuses for that reason.

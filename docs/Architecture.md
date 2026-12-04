@@ -370,7 +370,10 @@ valid policy tree (`browntls_pki::policy`):
 - Failures: `Error::RequiredPolicyNotFound` (§6.1.3 (f), §6.1.5) and
   `Error::InvalidPolicyMapping` (§6.1.4 (a)) reject the candidate path only,
   so path building goes on to other issuers. They rank below name
-  constraint violations and above path length violations.
+  constraint violations and above path length violations. When another
+  candidate path fails a signature check, as the wrong key of a key
+  rollover does, that higher-ranked error is the one reported (PKITS 4.9.7
+  and 4.11.8 are examples).
 - Cost: each level of the graph has at most one node per policy, so the
   graph is linear in the path's policies and mappings, where the tree could
   grow exponentially (CVE-2023-0464). Processing runs only after every
@@ -378,10 +381,11 @@ valid policy tree (`browntls_pki::policy`):
   signature budget also bounds how often it runs.
 - Tests: NIST PKITS sections 4.8 to 4.12, all 88 cases as BoringSSL states
   them, with each case's expected user-constrained policy set
-  (`crates/browntls-pki/tests/pkits_policies.rs`). PKITS 4.8.6 ends with a
-  CA certificate as its end entity, which path validation refuses
-  (`CaUsedAsEndEntity`); its policies are checked by a unit test that runs
-  the processing directly. Generated chains cover the defaults, trust
+  (`crates/browntls-pki/tests/pkits_policies.rs`). PKITS 4.8.6, 4.8.7,
+  4.8.8 and 4.12.10 end with a CA certificate as their end entity, which
+  path validation refuses (`CaUsedAsEndEntity`), so a unit test also runs
+  the processing directly on every case and checks the exact error of the
+  invalid ones. Generated chains cover the defaults, trust
   anchors, rejected encodings and path building past a policy failure
   (`tests/policies.rs`), and a unit test maps 100 policies to each other at
   every level of a seven-certificate path.

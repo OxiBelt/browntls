@@ -11,7 +11,8 @@ mod common;
 
 use browntls_pki::policy::ANY_POLICY;
 use browntls_pki::{
-    CertificateDer, EndEntityCert, KeyUsage, PolicyOptions, UnixTime, anchor_from_trusted_cert,
+    CertificateDer, EndEntityCert, Error, KeyUsage, PolicyOptions, UnixTime,
+    anchor_from_trusted_cert,
 };
 
 const CASES: &str = include_str!("data/pkits/policy_cases.txt");
@@ -132,7 +133,7 @@ fn run(case: &Case<'_>) -> Result<(), String> {
     );
     if case.ca_end_entity {
         return match result {
-            Err(browntls_pki::Error::CaUsedAsEndEntity) => Ok(()),
+            Err(Error::CaUsedAsEndEntity) => Ok(()),
             other => Err(format!("{other:?}, expected CaUsedAsEndEntity")),
         };
     }
@@ -145,7 +146,17 @@ fn run(case: &Case<'_>) -> Result<(), String> {
                 Err(format!("policies {:?}, expected {:?}", got, case.user))
             }
         }
-        (false, Err(_)) => Ok(()),
+        // A key-rollover sibling makes a wrong-key candidate path whose
+        // signature error outranks the policy error of the real path.
+        (
+            false,
+            Err(
+                Error::RequiredPolicyNotFound
+                | Error::InvalidPolicyMapping
+                | Error::InvalidSignatureForPublicKey,
+            ),
+        ) => Ok(()),
+        (false, Err(e)) => Err(format!("rejected with {e:?}, not for its policies")),
         (true, Err(e)) => Err(format!("rejected: {e:?}")),
         (false, Ok(path)) => Err(format!("accepted with {:?}", path.policies())),
     }
@@ -185,7 +196,7 @@ fn a_required_explicit_policy_names_its_error() {
             &PolicyOptions::new().require_explicit_policy(true),
         )
         .unwrap_err();
-    assert_eq!(err, browntls_pki::Error::RequiredPolicyNotFound);
+    assert_eq!(err, Error::RequiredPolicyNotFound);
     // Without the requirement the same path is valid for no policy.
     let path = cert
         .verify_for_usage(

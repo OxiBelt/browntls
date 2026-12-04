@@ -10,9 +10,11 @@
 # "-" for the empty set. user= is the expected user-constrained policy
 # set of a valid path. Options: initial=<set> (user-initial-policy-set,
 # default any), explicit, inhibit-mapping, inhibit-any, and ca-ee: the
-# end entity is a CA certificate, which this crate refuses as an end
-# entity (Error::CaUsedAsEndEntity) whatever its policies, so the case
-# expects that error. Certificates are file names without ".crt", from
+# end entity is a CA certificate (4.8.6, 4.8.7, 4.8.8, 4.12.10), which
+# path validation refuses as an end entity (Error::CaUsedAsEndEntity)
+# whatever its policies, so through path validation the case expects
+# that error. A unit test (src/policy/tests.rs) runs every case's
+# policies directly, ca-ee ones included. Certificates are file names without ".crt", from
 # the one TrustAnchorRootCertificate issued down to the end entity.
 
 # 4.8.1 All Certificates Same Policy Test1, subpart 1
@@ -44,9 +46,9 @@
 # 4.8.6 Overlapping Policies Test6, subpart 3
 4.8.6.3 invalid user=- initial=2 ca-ee : PoliciesP1234CACert PoliciesP1234subCAP123Cert PoliciesP1234subsubCAP123P12Cert OverlappingPoliciesTest6EE
 # 4.8.7 Different Policies Test7
-4.8.7.1 invalid user=- : PoliciesP123CACert PoliciesP123subCAP12Cert PoliciesP123subsubCAP12P1Cert DifferentPoliciesTest7EE
+4.8.7.1 invalid user=- ca-ee : PoliciesP123CACert PoliciesP123subCAP12Cert PoliciesP123subsubCAP12P1Cert DifferentPoliciesTest7EE
 # 4.8.8 Different Policies Test8
-4.8.8.1 invalid user=- : PoliciesP12CACert PoliciesP12subCAP1Cert PoliciesP12subsubCAP1P2Cert DifferentPoliciesTest8EE
+4.8.8.1 invalid user=- ca-ee : PoliciesP12CACert PoliciesP12subCAP1Cert PoliciesP12subsubCAP1P2Cert DifferentPoliciesTest8EE
 # 4.8.9 Different Policies Test9
 4.8.9.1 invalid user=- : PoliciesP123CACert PoliciesP123subCAP12Cert PoliciesP123subsubCAP12P2Cert PoliciesP123subsubsubCAP12P2P1Cert DifferentPoliciesTest9EE
 # 4.8.10 All Certificates Same Policies Test10, subpart 1
@@ -190,4 +192,4 @@
 # 4.12.9 Valid Self-Issued inhibitAnyPolicy Test9
 4.12.9.1 valid user=1 : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert inhibitAnyPolicy1SelfIssuedsubCA2Cert ValidSelfIssuedinhibitAnyPolicyTest9EE
 # 4.12.10 Invalid Self-Issued inhibitAnyPolicy Test10
-4.12.10.1 invalid user=- : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert InvalidSelfIssuedinhibitAnyPolicyTest10EE
+4.12.10.1 invalid user=- ca-ee : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert InvalidSelfIssuedinhibitAnyPolicyTest10EE

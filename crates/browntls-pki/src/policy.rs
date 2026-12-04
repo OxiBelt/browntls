@@ -80,6 +80,13 @@ impl<'a> PolicyOptions<'a> {
     /// A set that contains [`ANY_POLICY`] means any policy, as the
     /// default does. An empty set accepts no policy: with
     /// [`Self::require_explicit_policy`] no path is valid.
+    ///
+    /// This alone does not refuse a path: without
+    /// [`Self::require_explicit_policy`] (or a requirement in the path's
+    /// certificates), a path valid for none of these policies is accepted
+    /// with an empty [`PathPolicies`] (RFC 5280 §6.1.5). Require an
+    /// explicit policy, or check [`PathPolicies::is_empty`], to insist on
+    /// one of them.
     #[must_use]
     pub const fn with_acceptable_policies(mut self, policies: &'a [&'a [u8]]) -> Self {
         self.acceptable = Some(policies);
@@ -122,9 +129,9 @@ impl<'a> PolicyOptions<'a> {
 /// `OBJECT IDENTIFIER` contents in ascending order of their encodings.
 ///
 /// It contains [`ANY_POLICY`] only when any policy was acceptable and
-/// every certificate of the path asserted `anyPolicy` (or a mapping chain
-/// of them did). It is empty when no policy is valid for the path, which
-/// path validation accepts unless an explicit policy is required.
+/// every certificate of the path asserted `anyPolicy`. It is empty when no
+/// policy is valid for the path, which path validation accepts unless an
+/// explicit policy is required.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct PathPolicies {
     oids: Vec<Vec<u8>>,

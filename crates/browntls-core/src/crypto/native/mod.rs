@@ -285,6 +285,10 @@ mod sign_mldsa;
 pub(crate) mod tls12;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12_cbc;
+#[cfg(feature = "tls12")]
+mod tls12_ccm;
+#[cfg(feature = "tls12")]
+mod tls12_psk;
 pub(crate) mod tls13;
 mod verify_mldsa;
 
@@ -398,7 +402,9 @@ impl KeyProvider for Native {
 /// out.
 pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 
-/// Every cipher suite this provider implements, in preference order.
+/// Every certificate-authenticated cipher suite this provider implements,
+/// in preference order. The TLS 1.2 PSK suites are opt-in and listed
+/// apart, in [`TLS12_PSK_CIPHER_SUITES`].
 ///
 /// The TLS 1.3 suites of RFC 9846's optional, non-preferred tier,
 /// `TLS13_AES_128_CCM_SHA256` and `TLS13_AES_128_CCM_8_SHA256`, follow every
@@ -442,6 +448,38 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls12_cbc::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
 ];
 
+/// The TLS 1.2 cipher suites authenticated by a pre-shared key instead of a
+/// certificate, in preference order; in no default list.
+///
+/// To use them, add them to the provider's `cipher_suites` and configure
+/// keys: [`ClientConfig::tls12_psks`](crate::ClientConfig::tls12_psks),
+/// [`ServerConfig::tls12_psks`](crate::ServerConfig::tls12_psks). See
+/// [`crate::psk::tls12`].
+///
+/// The `ECDHE_PSK` suites (RFC 5489, RFC 8442) come first: AES-GCM, then
+/// the non-preferred AES-CCM and AES-CBC tier. The `PSK` suites (RFC 5487)
+/// follow; they lack forward secrecy, and a browntls server picks them only
+/// when nothing else is shared ([`CipherSuite::lacks_forward_secrecy`]).
+/// `TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256` has a 64-bit tag, and the
+/// AES-CCM-8 and AES-CBC suites' keys cannot be exported for kernel TLS.
+///
+/// [`CipherSuite::lacks_forward_secrecy`]: crate::CipherSuite::lacks_forward_secrecy
+#[cfg(feature = "tls12")]
+pub static TLS12_PSK_CIPHER_SUITES: &[SupportedCipherSuite] = &[
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA,
+    tls12_psk::TLS_PSK_WITH_AES_256_GCM_SHA384,
+    tls12_psk::TLS_PSK_WITH_AES_128_GCM_SHA256,
+    tls12_psk::TLS_PSK_WITH_AES_256_CBC_SHA384,
+    tls12_psk::TLS_PSK_WITH_AES_128_CBC_SHA256,
+];
+
 /// The individual cipher suites.
 pub mod cipher_suite {
     #[cfg(feature = "tls12")]
@@ -456,6 +494,15 @@ pub mod cipher_suite {
         TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,
         TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
         TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
+    };
+    #[cfg(feature = "tls12")]
+    pub use super::tls12_psk::{
+        TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA, TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256,
+        TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256, TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256,
+        TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256, TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA,
+        TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384, TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
+        TLS_PSK_WITH_AES_128_CBC_SHA256, TLS_PSK_WITH_AES_128_GCM_SHA256,
+        TLS_PSK_WITH_AES_256_CBC_SHA384, TLS_PSK_WITH_AES_256_GCM_SHA384,
     };
     pub use super::tls13::{
         TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_SHA256, TLS13_AES_128_GCM_SHA256,

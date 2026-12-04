@@ -244,6 +244,12 @@ pub enum PeerIncompatible {
     /// The peer completed (or would complete) the handshake without the
     /// external PSK our configuration requires (`require_external_psk`).
     ExternalPskRequired,
+    /// The client named a TLS 1.2 PSK identity we have no usable key for
+    /// (RFC 4279 §2).
+    UnknownPskIdentity,
+    /// The TLS 1.2 PSK is shorter than an AES-256 suite needs (RFC 8442
+    /// §5, `Tls12Psk::MIN_AES_256_KEY_LEN`).
+    PskTooShortForCipherSuite,
     /// The default DTLS endpoint policy requires DTLS 1.3.
     Tls13RequiredForDtls,
     /// The peer selected a version disabled by explicit DTLS endpoint policy.

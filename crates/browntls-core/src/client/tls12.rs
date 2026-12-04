@@ -3,6 +3,7 @@
 
 mod certificate_url;
 mod client_flight;
+mod psk;
 mod server_hello;
 pub(super) use server_hello::CompleteServerHelloHandling;
 
@@ -592,8 +593,12 @@ struct ExpectFinished {
 
 impl ExpectFinished {
     fn save_session(&mut self, cx: &mut ClientContext<'_>) {
-        // RFC 8844 §5: nothing of a bound connection is used in another.
-        if self.config.revocation_enabled() || self.config.external_binding.is_some() {
+        // RFC 8844 §5: nothing of a bound connection is used in another; a
+        // PSK session is not resumed (see `crate::psk::tls12`).
+        if self.config.revocation_enabled()
+            || self.config.external_binding.is_some()
+            || self.secrets.suite().psk.is_some()
+        {
             return;
         }
         // Without a replacement, keep the original ticket and its expiry.
@@ -666,6 +671,8 @@ impl State<ClientConnectionData> for ExpectFinished {
                 .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
         }
         st.transcript.add_message(&m);
+        // The server has proved it holds the TLS 1.2 PSK we named.
+        cx.common.external_psk_confirmed = cx.common.tls12_psk.is_some();
 
         if st.resuming {
             // Abbreviated handshake: the server finished first; now we do.

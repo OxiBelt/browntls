@@ -31,7 +31,8 @@ pub use hello::{ClientHelloPayload, HandshakeMessagePayload};
 pub(crate) use kx::ServerKeyExchangePayload;
 #[cfg(feature = "tls12")]
 pub(crate) use kx::{
-    ClientEcdhParams, ServerEcdhParams, ServerKeyExchange, ServerKeyExchangeParams,
+    ClientEcdhParams, PskClientKeyExchange, PskServerKeyExchange, ServerEcdhParams,
+    ServerKeyExchange, ServerKeyExchangeParams,
 };
 pub(crate) use tickets::{NewSessionTicketPayload, NewSessionTicketPayloadTls13};
 pub use trusted_ca::TrustedAuthority;

@@ -432,6 +432,7 @@ impl State<ClientConnectionData> for ExpectServerHello {
         // usable there (RFC 9147 §4.5.3), which we offered.
         if (cx.common.is_quic() && !suite.usable_for_quic())
             || (cx.common.is_dtls() && !suite.usable_for_dtls())
+            || !may_offer_suite(config, &self.input.server_name, &suite)
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
@@ -453,8 +454,11 @@ impl State<ClientConnectionData> for ExpectServerHello {
             ));
         }
 
-        // External PSKs exist only in TLS 1.3.
-        if config.require_external_psk && version != ProtocolVersion::TLSv1_3 {
+        // External PSKs exist only in TLS 1.3, TLS 1.2 PSK suites in 1.2.
+        if config.require_external_psk
+            && version != ProtocolVersion::TLSv1_3
+            && !suite.is_tls12_psk()
+        {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
                 PeerIncompatible::ExternalPskRequired,
@@ -850,6 +854,27 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
             )),
         }
     }
+}
+
+/// Whether a ClientHello to `server_name` may offer `suite`: a TLS 1.2 PSK
+/// suite only with a key usable there and strong enough for the suite
+/// (see [`crate::psk::tls12`]); another TLS 1.2 suite only without
+/// `require_external_psk`, which it could not meet; every TLS 1.3 suite.
+pub(super) fn may_offer_suite(
+    config: &ClientConfig,
+    server_name: &ServerName<'_>,
+    suite: &SupportedCipherSuite,
+) -> bool {
+    #[cfg(feature = "tls12")]
+    if let SupportedCipherSuite::Tls12(inner) = suite {
+        return match inner.psk {
+            Some(_) => crate::psk::tls12::client_key(&config.tls12_psks, server_name)
+                .is_some_and(|psk| psk.strong_enough_for(inner)),
+            None => !config.require_external_psk,
+        };
+    }
+    let _ = (config, server_name, suite);
+    true
 }
 
 /// The encoding of a handshake message, header included.

@@ -557,6 +557,7 @@ pub(super) fn emit_client_hello_for_retry(
         // RFC 9147 §4.2.3, §4.5.3: only suites that encrypt DTLS record
         // numbers, and no CCM_8.
         .filter(|cs| !dtls || cs.usable_for_dtls())
+        .filter(|cs| super::may_offer_suite(config, &input.server_name, cs))
         .map(|cs| cs.suite())
         .collect();
     if retryreq.is_some() {

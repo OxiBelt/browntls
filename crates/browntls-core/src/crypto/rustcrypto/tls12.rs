@@ -41,6 +41,7 @@ pub static TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
         sign: TLS12_ECDSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA256),
         record: Tls12RecordProtection::Aead(&CHACHA20_POLY1305),
+        psk: None,
     });
 
 /// `TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256`.
@@ -55,6 +56,7 @@ pub static TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256: SupportedCipherSuite =
         sign: TLS12_RSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA256),
         record: Tls12RecordProtection::Aead(&CHACHA20_POLY1305),
+        psk: None,
     });
 
 /// `TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256`.
@@ -69,6 +71,7 @@ pub static TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256: SupportedCipherSuite =
         sign: TLS12_RSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA256),
         record: Tls12RecordProtection::Aead(&AES_128_GCM),
+        psk: None,
     });
 
 /// `TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384`.
@@ -83,6 +86,7 @@ pub static TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384: SupportedCipherSuite =
         sign: TLS12_RSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA384),
         record: Tls12RecordProtection::Aead(&AES_256_GCM),
+        psk: None,
     });
 
 /// `TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256`.
@@ -97,6 +101,7 @@ pub static TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256: SupportedCipherSuite =
         sign: TLS12_ECDSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA256),
         record: Tls12RecordProtection::Aead(&AES_128_GCM),
+        psk: None,
     });
 
 /// `TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384`.
@@ -111,6 +116,7 @@ pub static TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384: SupportedCipherSuite =
         sign: TLS12_ECDSA_SCHEMES,
         prf_provider: &PrfUsingHmac(&hmac::HMAC_SHA384),
         record: Tls12RecordProtection::Aead(&AES_256_GCM),
+        psk: None,
     });
 
 /// AES-GCM in TLS 1.2: a 4-byte fixed IV plus an 8-byte explicit per-record

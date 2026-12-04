@@ -106,7 +106,7 @@ fn full_handshake_every_suite_group_and_key_type() {
                 let mut provider = prov::default_provider();
                 provider.kx_groups = vec![*group];
                 let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-                    .with_safe_default_protocol_versions()
+                    .with_protocol_versions(browntls_core::ALL_VERSIONS)
                     .unwrap()
                     .with_no_client_auth()
                     .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -180,7 +180,7 @@ fn hybrid_groups_are_not_offered_for_tls12() {
     let mut provider = prov::default_provider();
     provider.kx_groups = prov::ALL_KX_GROUPS.to_vec();
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -390,7 +390,7 @@ fn client_auth_every_signing_key_type() {
             .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
             .unwrap();
         let server_config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -425,7 +425,7 @@ fn client_auth_is_remembered_across_resumption() {
     );
     let server_config = Arc::new(
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -452,7 +452,7 @@ fn client_auth_mandatory_but_client_has_no_cert() {
     let client_chain = client_chain(KeyType::Ed25519);
     let client_config = tls12_only_client(&server_chain, None, None);
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -474,7 +474,7 @@ fn client_auth_optional_without_cert_succeeds() {
     let client_chain = client_chain(KeyType::Ed25519);
     let client_config = tls12_only_client(&server_chain, None, None);
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, false))
         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

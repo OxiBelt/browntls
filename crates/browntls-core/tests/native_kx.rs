@@ -474,13 +474,12 @@ fn mlkem_ciphertext_handling_matches() {
 
 #[test]
 fn default_and_all_groups() {
+    // X25519MLKEM768 alone, whatever the features.
     let names: Vec<_> = native::DEFAULT_KX_GROUPS.iter().map(|g| g.name()).collect();
+    assert_eq!(names, [NamedGroup::X25519MLKEM768]);
+    let names: Vec<_> = native::COMPAT_KX_GROUPS.iter().map(|g| g.name()).collect();
     let pos = |n: NamedGroup| names.iter().position(|x| *x == n).unwrap();
-    #[cfg(feature = "prefer-post-quantum")]
     assert_eq!(names[0], NamedGroup::X25519MLKEM768);
-    // Without the feature the hybrid follows the classical groups.
-    #[cfg(not(feature = "prefer-post-quantum"))]
-    assert!(pos(NamedGroup::X25519MLKEM768) > pos(NamedGroup::secp384r1));
     // The optional RFC 9846 groups (X448, then FFDHE) come after every other
     // group.
     assert!(pos(NamedGroup::X25519MLKEM768) < pos(NamedGroup::X448));

@@ -86,7 +86,7 @@ fn default_version_client(
     creds: Option<(&str, &str)>,
 ) -> ClientConfig {
     let mut config = ClientConfig::builder_with_provider(provider_with(suites))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(chain))
@@ -103,7 +103,7 @@ fn an_srp_only_server_serves_tls13_clients_over_tls12() {
     let mut suites = tls13_suites();
     suites.extend(plain_suites());
     let config = ServerConfig::builder_with_provider(provider_with(&suites))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_srp_only(srp_config(Group::Srp2048));
@@ -143,7 +143,7 @@ fn a_tls13_client_meets_a_certificate_server_with_tls13() {
     suites.extend(ecdhe_suites());
     let server_config = || {
         let mut config = ServerConfig::builder_with_provider(provider_with(&suites))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain.cert_chain(), chain.private_key())

@@ -186,7 +186,7 @@ fn certificate_authentication_with_an_external_psk_and_client_auth() {
     client_config.external_psks = vec![Arc::new(psk(b"k", HashAlgorithm::SHA256))];
     client_config.cert_with_extern_psk = true;
     let mut server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
         .with_single_cert(chain.cert_chain(), chain.private_key())

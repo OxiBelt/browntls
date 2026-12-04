@@ -5,7 +5,8 @@ use browntls_core::revocation::{RevocationDigests, RevocationPolicy, RevocationS
 
 use super::{
     Arc, ClientConfig, ClientConnection, KeyType, STEP, ServerName, SupportedProtocolVersion,
-    TcpStream, TempDir, finish, native, openssl_or_skip, pki, run, start_s_server, version,
+    TcpStream, TempDir, compat_provider, finish, openssl_or_skip, pki, run, start_s_server,
+    version,
 };
 
 fn stapled(version: &'static SupportedProtocolVersion, tls_arg: &str, matching: bool) {
@@ -79,7 +80,7 @@ fn stapled(version: &'static SupportedProtocolVersion, tls_arg: &str, matching: 
     )
     .unwrap();
 
-    let provider = Arc::new(native::default_provider());
+    let provider = Arc::new(compat_provider());
     let verifier = WebPkiServerVerifier::builder_with_provider(issuer.roots(), provider.clone())
         .with_revocation_policy(RevocationPolicy::new(RevocationDigests::native()))
         .build()

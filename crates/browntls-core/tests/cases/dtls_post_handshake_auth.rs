@@ -12,7 +12,7 @@ use browntls_core::server::PostHandshakeAuthStatus;
 /// `client`'s credentials.
 fn pha_dtls_client(server: &Chain, client: &Chain) -> Arc<ClientConfig> {
     let mut config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(server))
@@ -26,7 +26,7 @@ fn pha_dtls_client(server: &Chain, client: &Chain) -> Arc<ClientConfig> {
 /// authentication to after the handshake.
 fn pha_dtls_server(server: &Chain, expected: &Chain) -> Arc<ServerConfig> {
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(expected, true))
         .with_single_cert(server.cert_chain(), server.private_key())

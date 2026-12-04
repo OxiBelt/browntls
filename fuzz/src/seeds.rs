@@ -165,7 +165,8 @@ fn field(out: &mut Vec<u8>, bytes: &[u8]) {
 /// The first flight of a real client: one ClientHello record.
 fn client_hello_record() -> Vec<u8> {
     crate::init();
-    let config = ClientConfig::builder()
+    // Both versions: the hello carries what TLS 1.2 servers read too.
+    let config = ClientConfig::builder_with_protocol_versions(browntls_core::ALL_VERSIONS)
         .with_root_certificates(Arc::new(RootCertStore::empty()))
         .with_no_client_auth();
     let name = ServerName::try_from("localhost").expect("name");
@@ -219,7 +220,8 @@ fn cached_info_hello() -> Vec<u8> {
     };
 
     crate::init();
-    let mut config = ClientConfig::builder()
+    // `cached_info` is a TLS 1.2 extension: the hello must offer TLS 1.2.
+    let mut config = ClientConfig::builder_with_protocol_versions(browntls_core::ALL_VERSIONS)
         .with_root_certificates(Arc::new(RootCertStore::empty()))
         .with_no_client_auth();
     let store = ClientCachedInfoMemoryCache::new(1, 1);

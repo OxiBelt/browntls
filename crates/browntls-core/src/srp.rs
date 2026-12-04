@@ -18,6 +18,13 @@
 //! - a client needs [`ClientConfig::srp`](crate::ClientConfig::srp), a
 //!   server [`ServerConfig::srp`](crate::ServerConfig::srp).
 //!
+//! Being TLS 1.2, the suites also need the configuration to enable TLS 1.2
+//! (the default versions are TLS 1.3 alone) and, on a client, a key
+//! exchange group TLS 1.2 can use in the provider's `kx_groups`, such as
+//! [`COMPAT_KX_GROUPS`](crate::crypto::native::COMPAT_KX_GROUPS): with the
+//! default X25519MLKEM768 alone, a client with TLS 1.2 alone cannot build
+//! its ClientHello.
+//!
 //! A client without credentials offers no SRP suite and no `srp`
 //! extension, and refuses a server that selects an SRP suite; a server
 //! without an SRP configuration never selects one.

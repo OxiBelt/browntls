@@ -57,7 +57,7 @@ impl EchCerts {
         .build()
         .unwrap();
         let builder = ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_webpki_verifier(verifier);
         let mut config = match identity {
@@ -95,7 +95,7 @@ impl EchCerts {
                 .unwrap();
         }
         let builder = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap();
         let builder = match verifier {
             Some(verifier) => builder.with_client_cert_verifier(verifier),

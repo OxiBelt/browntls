@@ -26,7 +26,7 @@ fn split_backend(setup: &EchSetup) -> UdpServer {
         )
         .unwrap();
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(resolver));
@@ -510,7 +510,7 @@ fn ech_split_ends_a_forward_to_a_backend_without_cookies() {
     let backend_socket = loopback();
     let backend_addr = backend_socket.local_addr().unwrap();
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(setup.secret.cert_chain(), setup.secret.private_key())

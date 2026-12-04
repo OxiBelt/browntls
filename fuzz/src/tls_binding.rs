@@ -130,8 +130,8 @@ fn construct_session_id(bytes: &[u8]) {
 }
 
 fn hash_assertion(assertion: &[u8]) {
-    let native = browntls_core::crypto::native::default_provider();
-    let rustcrypto = browntls_core::crypto::rustcrypto::default_provider();
+    let native = crate::native_provider();
+    let rustcrypto = crate::rustcrypto_provider();
     let a = ExternalIdHash::for_assertion(&native, assertion).expect("native SHA-256");
     let b = ExternalIdHash::for_assertion(&rustcrypto, assertion).expect("RustCrypto SHA-256");
     assert_eq!(a, b);

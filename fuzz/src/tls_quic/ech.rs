@@ -174,7 +174,7 @@ pub(super) fn ech(input: &mut Input) -> Option<(EchStatus, bool)> {
         )),
     };
 
-    let provider = browntls_core::crypto::native::default_provider();
+    let provider = crate::native_provider();
     let client_config = client_config(provider.clone(), mode);
     let delivery = Delivery {
         input: Input::new(input.field()),
@@ -313,7 +313,7 @@ pub(super) fn ech(input: &mut Input) -> Option<(EchStatus, bool)> {
 /// The group byte that makes the server's only group SECP256R1, which is
 /// not the client's first key share: a HelloRetryRequest.
 fn hrr_group() -> u8 {
-    let groups = browntls_core::crypto::native::default_provider().kx_groups;
+    let groups = crate::native_provider().kx_groups;
     let p256 = browntls_core::crypto::native::kx_group::SECP256R1.name();
     assert_ne!(groups[0].name(), p256, "P-256 is the first key share");
     (128..=255u8)

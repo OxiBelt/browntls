@@ -36,14 +36,15 @@ pub static ALL_VERSIONS: &[&SupportedProtocolVersion] = &[
     &TLS12,
 ];
 
-/// The versions enabled by default: every version of the build, so that
-/// TLS 1.3 is preferred and TLS 1.2 stays available for peers without it.
+/// The versions enabled by default: TLS 1.3 alone, for TLS, DTLS (DTLS
+/// 1.3) and QUIC, with or without client certificates.
 ///
-/// The `tls12` feature decides whether TLS 1.2 is here, and Cargo turns a
-/// feature on for the whole application when any of its crates asks for
-/// it. An application whose protocol requires TLS 1.3 (RFC 9852 §4) passes
-/// `&[&TLS13]` to the builders and does not use this list.
-pub static DEFAULT_VERSIONS: &[&SupportedProtocolVersion] = ALL_VERSIONS;
+/// The `tls12` feature only decides whether TLS 1.2 can be enabled. An
+/// application that must reach peers without TLS 1.3 passes
+/// [`ALL_VERSIONS`] (or `&[&TLS13, &TLS12]`) to the builders, and gives its
+/// provider TLS 1.2 cipher suites and a key exchange group TLS 1.2 can use
+/// (the default provider has neither).
+pub static DEFAULT_VERSIONS: &[&SupportedProtocolVersion] = &[&TLS13];
 
 /// The versions a configuration enables.
 #[derive(Clone, Copy)]

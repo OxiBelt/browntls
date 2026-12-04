@@ -100,7 +100,7 @@ fn client_rejects_a_server_signing_outside_its_key_algorithm() {
                 .with_webpki_verifier(verifier)
                 .with_no_client_auth();
             let server_config = ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_cert_resolver(misbehaving(&chain, scheme));
@@ -135,7 +135,7 @@ fn server_rejects_a_client_signing_outside_its_key_algorithm() {
                 .with_custom_certificate_verifier(pinned_server_verifier(&server_chain))
                 .with_client_cert_resolver(misbehaving(&client_chain, scheme));
             let server_config = ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_client_cert_verifier(client_verifier)
                 .with_single_cert(server_chain.chain.clone(), server_chain.private_key())

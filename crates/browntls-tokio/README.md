@@ -7,6 +7,11 @@ Asynchronous TLS streams for [Tokio](https://tokio.rs), built on
 transport that implements Tokio's `AsyncRead` and `AsyncWrite` (a `TcpStream`,
 a `UnixStream`, an in-memory `DuplexStream`) and return a stream that
 implements `AsyncRead`, `AsyncBufRead` and `AsyncWrite` over the plaintext.
+They take the configurations of `browntls-core` and its defaults: TLS 1.3
+alone, the three TLS 1.3 AEAD suites and the X25519MLKEM768 group alone, for
+TLS, DTLS 1.3 and client authentication. TLS 1.2, other suites and
+classical groups (`COMPAT_KX_GROUPS`) are opt-in on the configuration and
+its provider.
 
 > **Status.** browntls and this crate are in initial development, have not
 > been independently reviewed or audited, and have no published releases.
@@ -270,9 +275,10 @@ driver.close().await?;
 ```
 
 The client, event server, and session listener default to DTLS 1.3.
-Use `new_with_versions` with `browntls::dtls::Versions` to enable DTLS 1.2.
-The certificates and suites in the shared TLS configuration determine the
-handshake.
+Use `new_with_versions` with `browntls::dtls::Versions` to enable DTLS 1.2,
+with a TLS configuration that also enables TLS 1.2 and has TLS 1.2 suites
+and groups. The certificates, suites and groups in the shared TLS
+configuration determine the handshake.
 
 Use the settings-based constructors with
 `Settings::with_return_routability_checks` for RFC 9853 path validation.
@@ -746,8 +752,9 @@ the transport through `get_ref` and `get_mut`.
 ## Features
 
 `native` (default), `rustcrypto`, `tls12` (default), `logging` (default),
-`prefer-post-quantum` (default), `zlib`, `brotli` and `zstd` are passed through
-to `browntls-core`.
+`prefer-post-quantum` (default; no effect since X25519MLKEM768 is the only
+default group), `zlib`, `brotli` and `zstd` are passed through to
+`browntls-core`.
 
 `coop` (default) makes the streams take part in Tokio's cooperative
 scheduling (see above). It enables Tokio's `rt` feature, which is where Tokio

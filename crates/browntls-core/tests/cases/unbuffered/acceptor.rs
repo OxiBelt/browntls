@@ -846,7 +846,7 @@ mod acceptor {
                 .unwrap(),
             );
             let mut server = ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_cert_resolver(Arc::new(resolver));
@@ -856,7 +856,7 @@ mod acceptor {
                 .build()
                 .unwrap();
             let mut client = ClientConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_webpki_verifier(verifier)
                 .with_no_client_auth();

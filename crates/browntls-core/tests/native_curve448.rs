@@ -336,7 +336,7 @@ fn x448_handshakes_in_tls13_and_tls12() {
             )
             .with_no_client_auth();
             let server = ServerConfig::builder_with_provider(provider_with_groups(&[x448()]))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -364,9 +364,9 @@ fn x448_handshakes_in_tls13_and_tls12() {
 fn x448_is_offered_last_and_reached_through_hello_retry() {
     init_logging();
     let chain = server_chain(KeyType::EcdsaP256);
-    // In the default list X448 opens the optional tier: it follows every
-    // other group except the finite-field groups.
-    let names: Vec<_> = prov::DEFAULT_KX_GROUPS.iter().map(|g| g.name()).collect();
+    // In the compatibility list X448 opens the optional tier: it follows
+    // every other group except the finite-field groups.
+    let names: Vec<_> = prov::COMPAT_KX_GROUPS.iter().map(|g| g.name()).collect();
     let x448_pos = names.iter().position(|n| *n == NamedGroup::X448).unwrap();
     assert!(
         names[x448_pos + 1..]
@@ -383,7 +383,7 @@ fn x448_is_offered_last_and_reached_through_hello_retry() {
     )
     .with_no_client_auth();
     let server = ServerConfig::builder_with_provider(provider_with_groups(&[x448()]))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -432,7 +432,7 @@ fn x448_is_negotiated_in_tls12_when_it_is_the_only_common_group() {
         prov::kx_group::SECP521R1,
         x448(),
     ]))
-    .with_safe_default_protocol_versions()
+    .with_protocol_versions(browntls_core::ALL_VERSIONS)
     .unwrap()
     .with_no_client_auth()
     .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -560,7 +560,7 @@ fn malformed_x448_shares_are_rejected() {
             )
             .with_no_client_auth();
             let server = ServerConfig::builder_with_provider(provider_with_groups(&[x448()]))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -583,7 +583,7 @@ fn malformed_x448_shares_are_rejected() {
             )
             .with_no_client_auth();
             let server = ServerConfig::builder_with_provider(provider_with_groups(&[malformed]))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -633,7 +633,7 @@ fn ed448_chains_authenticate_server_and_client() {
             .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
             .unwrap();
         let server = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(client_verifier.clone())
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -671,7 +671,7 @@ fn ed448_and_x448_together() {
             .with_webpki_verifier(webpki_server_verifier(&chain))
             .with_no_client_auth();
         let server = ServerConfig::builder_with_provider(provider_with_groups(&[x448()]))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -749,7 +749,7 @@ fn tampered_ed448_handshake_signatures_are_rejected() {
         let client =
             client_for(v, provider(), webpki_server_verifier(&server_chain)).with_no_client_auth();
         let server = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(SingleCertAndKey::from(
@@ -765,7 +765,7 @@ fn tampered_ed448_handshake_signatures_are_rejected() {
                 client_chain.certified_key(|k| Arc::new(Tampering(k))),
             )));
         let server = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(webpki_client_verifier(&client_chain))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -788,7 +788,7 @@ fn tampered_ed448_certificate_signature_is_rejected() {
         let client =
             client_for(v, provider(), webpki_server_verifier(&chain)).with_no_client_auth();
         let server = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(tampered.clone(), chain.private_key())
@@ -822,7 +822,7 @@ fn ed448_requires_the_peer_to_offer_it() {
         let (mut client, mut server) = connect(
             client,
             ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_no_client_auth()
                 .with_single_cert(chain.cert_chain(), chain.private_key())

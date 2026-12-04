@@ -32,7 +32,7 @@ fn webpki_server_verifier_accepts_chain_from_trusted_root() {
     for &key_type in KeyType::SIGNING {
         let chain = server_chain(key_type);
         let client_config = ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_root_certificates(roots_for(&chain))
             .with_no_client_auth();
@@ -51,7 +51,7 @@ fn webpki_server_verifier_rejects_unknown_root_and_wrong_name() {
 
     // unknown issuer
     let client_config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_root_certificates(roots_for(&other))
         .with_no_client_auth();
@@ -68,7 +68,7 @@ fn webpki_server_verifier_rejects_unknown_root_and_wrong_name() {
         .build()
         .unwrap();
     let client_config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_webpki_verifier(verifier)
         .with_no_client_auth();
@@ -96,7 +96,7 @@ fn webpki_client_verifier_accepts_and_requires_client_certificates() {
             .unwrap();
     let server_config = Arc::new(
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -104,7 +104,7 @@ fn webpki_client_verifier_accepts_and_requires_client_certificates() {
     );
 
     let client_config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_root_certificates(roots_for(&server_chain))
         .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
@@ -119,7 +119,7 @@ fn webpki_client_verifier_accepts_and_requires_client_certificates() {
 
     // a client without a certificate is refused
     let client_config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_root_certificates(roots_for(&server_chain))
         .with_no_client_auth();
@@ -167,7 +167,7 @@ fn sni_resolver_serves_the_matching_certificate() {
     );
     let server_config = Arc::new(
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(resolver)),

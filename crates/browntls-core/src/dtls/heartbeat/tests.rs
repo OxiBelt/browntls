@@ -76,14 +76,14 @@ fn unconnected(
     client_mode: Option<HeartbeatMode>,
     server_mode: Option<HeartbeatMode>,
 ) -> (ClientConnection, ServerConnection) {
-    let provider = Arc::new(crate::crypto::native::default_provider());
+    let provider = Arc::new(crate::crypto::native::compat_provider());
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()
         .self_signed(&key)
         .unwrap();
     let mut server = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
@@ -93,7 +93,7 @@ fn unconnected(
         .unwrap();
     server.heartbeat = server_mode;
     let mut client = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnything))

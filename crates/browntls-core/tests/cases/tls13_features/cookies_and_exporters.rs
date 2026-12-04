@@ -31,7 +31,7 @@ fn retrying_server(
     provider.kx_groups = vec![prov::kx_group::SECP256R1];
     let mut config =
         ServerConfig::builder_with_details(Arc::new(provider), Arc::new(OffsetClock(clock_offset)))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain.cert_chain(), chain.private_key())

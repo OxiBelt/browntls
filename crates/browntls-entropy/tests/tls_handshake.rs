@@ -118,7 +118,13 @@ struct Setup {
 }
 
 fn setup(server_versions: &[&'static SupportedProtocolVersion]) -> Setup {
-    let provider = Arc::new(browntls_core::crypto::native::default_provider());
+    // The lists of the earlier defaults (opt-in now), so that TLS 1.2 is
+    // negotiable and the key shares are those the checks expect.
+    let provider = Arc::new(browntls_core::crypto::CryptoProvider {
+        cipher_suites: browntls_core::crypto::native::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: browntls_core::crypto::native::COMPAT_KX_GROUPS.to_vec(),
+        ..browntls_core::crypto::native::default_provider()
+    });
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()
@@ -138,7 +144,7 @@ fn setup(server_versions: &[&'static SupportedProtocolVersion]) -> Setup {
 
     let secrets = Arc::new(Secrets::default());
     let mut client = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAny))

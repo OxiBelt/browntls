@@ -75,12 +75,8 @@ fn pki(key_type: usize) -> &'static Pki {
 /// One of the two providers, built once per process.
 pub(crate) fn provider(rustcrypto: bool) -> &'static CryptoProvider {
     static PROVIDERS: OnceLock<[CryptoProvider; 2]> = OnceLock::new();
-    &PROVIDERS.get_or_init(|| {
-        [
-            browntls_core::crypto::native::default_provider(),
-            browntls_core::crypto::rustcrypto::default_provider(),
-        ]
-    })[usize::from(rustcrypto)]
+    &PROVIDERS.get_or_init(|| [crate::native_provider(), crate::rustcrypto_provider()])
+        [usize::from(rustcrypto)]
 }
 
 /// The HelloRetryRequest cookie sealer and the ticketer: two keys, made
@@ -112,13 +108,13 @@ pub(crate) fn early_configs(
         .retain(|group| group.name() == browntls_core::NamedGroup::X25519);
     let provider = Arc::new(provider);
     let mut client = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_root_certificates(pki.roots.clone())
         .with_no_client_auth();
     client.enable_early_data = true;
     let mut server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_no_client_auth()
         .with_single_cert(pki.server_chain.clone(), pki.server_key())
@@ -314,7 +310,7 @@ pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, 
     let pki = crate::tls_conn::setup::Pki::get();
     let provider = Arc::new(provider(rustcrypto).clone());
     let mut client = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_root_certificates(pki.roots.clone())
         .with_client_auth_cert(pki.client_chain.clone(), pki.client_key())
@@ -324,7 +320,7 @@ pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, 
         .build()
         .expect("client verifier");
     let mut server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_client_cert_verifier(verifier)
         .with_single_cert(pki.server_chain.clone(), pki.server_key())
@@ -376,7 +372,7 @@ pub(crate) fn ech_configs(
     let pki = crate::tls_conn::setup::Pki::get();
     let provider = Arc::new(provider(rustcrypto).clone());
     let mut client = ClientConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_root_certificates(pki.roots.clone())
         .with_no_client_auth();
@@ -393,7 +389,7 @@ pub(crate) fn ech_configs(
         )),
     };
     let mut server = ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_no_client_auth()
         .with_single_cert(pki.server_chain.clone(), pki.server_key())
@@ -415,7 +411,7 @@ pub(crate) fn ech_server_keys() -> (Arc<EchServerConfig>, Arc<EchServerConfig>) 
 pub(crate) fn ech_backend_config(rustcrypto: bool) -> Arc<ServerConfig> {
     let pki = crate::tls_conn::setup::Pki::get();
     let mut server = ServerConfig::builder_with_provider(Arc::new(provider(rustcrypto).clone()))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
         .with_no_client_auth()
         .with_single_cert(pki.server_chain.clone(), pki.server_key())

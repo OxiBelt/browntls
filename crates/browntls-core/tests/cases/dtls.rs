@@ -359,7 +359,7 @@ fn handshake_every_dtls_suite() {
         provider.cipher_suites = vec![suite];
         let client = Arc::new(
             ClientConfig::builder_with_provider(Arc::new(provider))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .dangerous()
                 .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
@@ -390,7 +390,7 @@ fn handshake_without_cookie_exchange() {
     provider.kx_groups = vec![prov::kx_group::X25519];
     let client = Arc::new(
         ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))

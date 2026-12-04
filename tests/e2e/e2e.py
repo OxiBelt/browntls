@@ -363,6 +363,11 @@ GROUP_NAMES: dict[str, tuple[str, str | None]] = {
 
 ROLES = ("client", "server")
 
+# The order of the opt-in `native::COMPAT_KX_GROUPS` without the RFC 9846
+# optional groups, which the peers are not asked about: for a browntls side
+# that must also reach peers without post-quantum groups.
+COMPAT_GROUPS = ("X25519MLKEM768", "X25519", "secp256r1", "secp384r1")
+
 
 @dataclasses.dataclass(frozen=True)
 class Ech:
@@ -455,6 +460,9 @@ class Scenario:
     server_only_groups: bool = False
     # An explicit client list can offer a different first share to force HRR.
     client_groups: tuple[str, ...] = ()
+    # Groups for the browntls side alone, in both roles, while the peer
+    # stays on its defaults (overridden by `groups` and `client_groups`).
+    browntls_groups: tuple[str, ...] = ()
     client_auth: bool = False
     connections: int = 1
     # "default", "peer-disabled" (refused) or "peer-disabled-allowed"
@@ -504,6 +512,9 @@ class Scenario:
     # HEARTBEAT_COMMAND). Against a peer that does not negotiate it, the
     # extension must stay unnegotiated and the exchange unaffected.
     heartbeat: bool = False
+    # Error fragments of a handshake that must fail for a reason other than
+    # Encrypt-then-MAC (see `refusal`); empty when it must succeed.
+    refused_for: tuple[str, ...] = ()
     # Focused qualification inputs for asymmetric RFC 8449 exchanges.
     message: str | None = None
     browntls_record_size_limit: int | None = None
@@ -514,7 +525,7 @@ class Scenario:
 
     @property
     def refused(self) -> bool:
-        return self.etm == "peer-disabled"
+        return self.etm == "peer-disabled" or bool(self.refused_for)
 
     @property
     def refusal(self) -> tuple[str, ...]:
@@ -523,6 +534,8 @@ class Scenario:
         A browntls client reports the missing extension; a browntls server
         cannot select a CBC suite without it.
         """
+        if self.refused_for:
+            return self.refused_for
         return ("EncryptThenMacExtensionRequired", "NoCipherSuitesInCommon")
 
     def applies_to(self, suite: Suite) -> bool:
@@ -634,7 +647,8 @@ def _quic(name: str, quic: Quic, suite: str = QUIC_SUITE, **kw) -> Scenario:
 
 
 SCENARIOS: tuple[Scenario, ...] = (
-    # Both sides on their defaults, as most deployments are.
+    # Both sides on their defaults, as most deployments are. browntls
+    # enables TLS 1.3, its three AEAD suites and X25519MLKEM768 alone.
     Scenario(
         "defaults-pq",
         "ecdsa-p256",
@@ -642,14 +656,33 @@ SCENARIOS: tuple[Scenario, ...] = (
         expect_version="TLSv1_3",
         expect_group="X25519MLKEM768",
     ),
-    # The browntls client also sends an X25519 key share: no
-    # HelloRetryRequest for a peer without post-quantum groups.
+    # A peer without post-quantum groups shares no group with the browntls
+    # defaults: a browntls server finds none in common, a browntls client
+    # receives the peer's alert.
     Scenario(
-        "defaults-classical",
+        "defaults-classical-refused",
         "ecdsa-p256",
+        excludes=frozenset({"mlkem"}),
+        refused_for=("NoKxGroupsInCommon", "HandshakeFailure", "InsufficientSecurity"),
+    ),
+    # With the opt-in COMPAT_KX_GROUPS order the browntls client also sends
+    # an X25519 key share: no HelloRetryRequest for a peer without
+    # post-quantum groups.
+    Scenario(
+        "compat-groups-classical",
+        "ecdsa-p256",
+        browntls_groups=COMPAT_GROUPS,
         excludes=frozenset({"mlkem"}),
         expect_version="TLSv1_3",
         expect_group="X25519",
+    ),
+    Scenario(
+        "compat-groups-pq",
+        "ecdsa-p256",
+        browntls_groups=COMPAT_GROUPS,
+        requires=frozenset({"mlkem"}),
+        expect_version="TLSv1_3",
+        expect_group="X25519MLKEM768",
     ),
     _tls13("tls13-aes128gcm-x25519", "TLS13_AES_128_GCM_SHA256", "X25519", "ecdsa-p256"),
     _tls13("tls13-aes256gcm-p384-rsa", "TLS13_AES_256_GCM_SHA384", "secp384r1", "rsa-2048"),
@@ -699,12 +732,14 @@ SCENARIOS: tuple[Scenario, ...] = (
             "secp384r1MLKEM1024",
         )
     ),
-    # The browntls client's default key shares do not include P-256.
+    # The browntls client's key shares (COMPAT_KX_GROUPS order) do not
+    # include P-256.
     Scenario(
         "tls13-hello-retry-request",
         "ecdsa-p256",
         tls="1.3",
         groups=("secp256r1",),
+        client_groups=COMPAT_GROUPS,
         server_only_groups=True,
         roles=("client",),
         expect_version="TLSv1_3",
@@ -764,6 +799,8 @@ SCENARIOS: tuple[Scenario, ...] = (
                 if tls == "1.3"
                 else "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
             ),
+            # The Alpine GnuTLS has no post-quantum groups.
+            browntls_groups=COMPAT_GROUPS,
             requires=frozenset({"rsl-gnutls"}),
             expect_version="TLSv1_3" if tls == "1.3" else "TLSv1_2",
             expect_suite=(
@@ -1091,9 +1128,11 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args += ["--tls", sc.tls]
     if sc.suite:
         args += ["--suite", sc.suite]
-    groups = sc.groups
+    groups = sc.groups or sc.browntls_groups
     if role == "client":
-        groups = sc.client_groups or (() if sc.server_only_groups else sc.groups)
+        groups = sc.client_groups or (
+            sc.browntls_groups if sc.server_only_groups else groups
+        )
     for group in groups:
         args += ["--group", group]
     if sc.etm == "peer-disabled-allowed":
@@ -1833,6 +1872,9 @@ def ech_browntls_client_args(sc: Scenario) -> list[str]:
         args.append("--ech-retry")
     if ech.random_config_id:
         args.append("--ech-random-config-id")
+    if ech.hrr:
+        # A P-256 server answers the X25519MLKEM768 share with a retry.
+        args += ["--group", "X25519MLKEM768", "--group", "secp256r1"]
     return args
 
 
@@ -2105,6 +2147,9 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
         cmd += ["--server-name", SERVER_ALIAS, "--ca", pki(sc.key, "ca.pem")]
         cmd += ["--alpn", alpn, "--tls", "1.3", "--suite", sc.suite or QUIC_SUITE]
         cmd += ["--connections", str(q.connections), "--wait", str(CONNECT_WAIT)]
+        if q.hrr:
+            # A P-256 server answers the X25519MLKEM768 share with a retry.
+            cmd += ["--group", "X25519MLKEM768", "--group", "secp256r1"]
         if q.ech == "grease":
             cmd.append("--ech-grease")
         elif q.ech:

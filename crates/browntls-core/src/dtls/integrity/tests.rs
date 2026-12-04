@@ -64,7 +64,7 @@ fn connected(
     suite: SupportedCipherSuite,
     versions: Versions,
 ) -> (ClientConnection, ServerConnection) {
-    let mut provider = crate::crypto::native::default_provider();
+    let mut provider = crate::crypto::native::compat_provider();
     provider.cipher_suites = vec![suite];
     let provider = Arc::new(provider);
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
@@ -73,7 +73,7 @@ fn connected(
         .self_signed(&key)
         .unwrap();
     let server = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
@@ -82,7 +82,7 @@ fn connected(
         )
         .unwrap();
     let client = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnything))

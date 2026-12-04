@@ -464,7 +464,7 @@ fn ocsp_response_is_stapled_in_both_versions() {
             .with_custom_certificate_verifier(verifier.clone())
             .with_no_client_auth();
         let server_config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert_with_ocsp(chain.cert_chain(), chain.private_key(), ocsp.clone())
@@ -571,7 +571,7 @@ fn certificates_are_compressed_when_both_sides_agree() {
     client_config.cert_decompressors = vec![&REVERSER];
     client_config.cert_compressors = vec![&REVERSER];
     let mut server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
         .with_single_cert(chain.cert_chain(), chain.private_key())

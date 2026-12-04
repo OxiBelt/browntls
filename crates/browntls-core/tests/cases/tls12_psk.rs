@@ -65,7 +65,7 @@ fn psk_only_server(psks: Arc<dyn ResolvesServerTls12Psk>) -> ServerConfig {
 /// A server with `chain`'s certificate that also accepts `psks`.
 fn cert_and_psk_server(chain: &Chain, psks: Vec<Arc<Tls12Psk>>, psk_first: bool) -> ServerConfig {
     let mut config = ServerConfig::builder_with_provider(psk_provider(None, psk_first))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -198,7 +198,7 @@ fn the_server_ranks_suites_by_forward_secrecy() {
 fn tls13_is_preferred() {
     let chain = server_chain(KeyType::EcdsaP256);
     let mut config = ClientConfig::builder_with_provider(psk_provider(None, true))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))

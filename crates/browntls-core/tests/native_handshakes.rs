@@ -74,9 +74,10 @@ fn rsa_schemes(v: ProtocolVersion) -> Vec<SignatureScheme> {
     }
 }
 
-/// The suites a default RSA-keyed server can negotiate in `v`.
+/// The suites an RSA-keyed server with every suite enabled can negotiate in
+/// `v`.
 fn rsa_suites(v: ProtocolVersion) -> Vec<SupportedCipherSuite> {
-    prov::DEFAULT_CIPHER_SUITES
+    prov::ALL_CIPHER_SUITES
         .iter()
         .filter(|s| match v {
             ProtocolVersion::TLSv1_2 => {
@@ -117,7 +118,7 @@ fn client_with(
 
 fn server_with(chain: &Chain, provider: Arc<CryptoProvider>) -> ServerConfig {
     ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -312,7 +313,7 @@ fn rsa_client_auth_with_every_scheme() {
                 .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
                 .unwrap();
             let server_config = ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_client_cert_verifier(verifier.clone())
                 .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -354,7 +355,7 @@ fn tls13_rsa_client_without_a_usable_scheme_sends_no_certificate() {
         .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
         .unwrap();
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(verifier.clone())
         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -391,7 +392,7 @@ fn natively_signed_chains_validate_with_the_webpki_verifiers() {
                 .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
                 .unwrap();
             let server_config = ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_client_cert_verifier(client_verifier)
                 .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -421,7 +422,7 @@ fn webpki_verifier_rejects_a_natively_signed_chain_from_another_root() {
         .build()
         .unwrap();
     let client_config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_webpki_verifier(verifier)
         .with_no_client_auth();

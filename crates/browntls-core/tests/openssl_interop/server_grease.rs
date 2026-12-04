@@ -73,7 +73,7 @@ fn reply_seen(child: Child, stdin: std::process::ChildStdin, result: Result<(), 
 /// A TLS 1.3 server configuration with GREASE on that verifies client
 /// certificates against the PKI's CA.
 fn grease_server(pki: &Pki) -> Result<ServerConfig, String> {
-    let provider = Arc::new(native::default_provider());
+    let provider = Arc::new(compat_provider());
     let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots(), provider.clone())
         .build()
         .map_err(|e| e.to_string())?;

@@ -38,6 +38,11 @@
 //!         --ech-retry
 //! ```
 //!
+//! Without `--tls`, `--suite` and `--group` a peer runs on the library
+//! defaults: TLS 1.3 (DTLS 1.3) alone, the three TLS 1.3 AEAD suites and
+//! X25519MLKEM768 alone. `--tls 1.2` opts into every certificate suite and
+//! `COMPAT_KX_GROUPS` too, unless `--suite` or `--group` names a list.
+//!
 //! `quic-client` and `quic-server` run QUIC-TLS (RFC 9001) handshakes over a
 //! test transport on TCP (see `quic_peer.rs`); they take `--alpn PROTO`
 //! (repeatable), the ECH options and `--early-data` for 0-RTT.

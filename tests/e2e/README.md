@@ -68,13 +68,16 @@ group, data and clean shutdown.
 runs with browntls as client against the peer's server and, where the scenario
 allows it, with browntls as server against the peer's client:
 
-- both sides on their defaults (X25519MLKEM768 with a post-quantum peer,
-  X25519 otherwise);
+- both sides on their defaults: X25519MLKEM768 with a post-quantum peer;
+  a peer without post-quantum groups must refuse the browntls defaults
+  (X25519MLKEM768 alone), and the browntls side must fail for that reason;
+- browntls on the opt-in `COMPAT_KX_GROUPS` order and the peer on its
+  defaults: X25519MLKEM768 with a post-quantum peer, X25519 otherwise;
 - TLS 1.3 with AES-128-GCM, AES-256-GCM and ChaCha20-Poly1305 over X25519,
   P-256, P-384 and the RFC 10024 hybrids, with ECDSA P-256, RSA 2048 and Ed25519
   certificates (and ML-DSA, below);
-- a HelloRetryRequest (the server accepts only P-256, which the browntls
-  client does not send a key share for by default);
+- a HelloRetryRequest (the server accepts only P-256; the browntls client
+  offers the `COMPAT_KX_GROUPS` order and sends no key share for P-256);
 - client authentication in TLS 1.3 and TLS 1.2;
 - session resumption in TLS 1.3 and TLS 1.2 (browntls client, second
   connection must be resumed);

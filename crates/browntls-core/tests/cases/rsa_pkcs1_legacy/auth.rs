@@ -185,7 +185,7 @@ fn browntls_client_does_not_sign_with_an_unoffered_legacy_scheme() {
 fn client_hello_is_unchanged_by_the_opt_in() {
     let hello_schemes = |provider: CryptoProvider| {
         let config = ClientConfig::builder_with_provider(Arc::new(provider.clone()))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(server_verifier(provider, server()))

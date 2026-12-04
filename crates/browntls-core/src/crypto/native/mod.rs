@@ -320,6 +320,18 @@ pub fn default_provider() -> CryptoProvider {
     }
 }
 
+/// [`default_provider`] with every certificate suite
+/// ([`ALL_CIPHER_SUITES`]) and [`COMPAT_KX_GROUPS`]: the lists the unit tests
+/// of TLS 1.2 and of the classical groups need.
+#[cfg(test)]
+pub(crate) fn compat_provider() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: COMPAT_KX_GROUPS.to_vec(),
+        ..default_provider()
+    }
+}
+
 /// SHA-1 of `data` (FIPS 180-4), in one call.
 ///
 /// For the identifiers that older specifications define with SHA-1 and
@@ -401,25 +413,34 @@ impl KeyProvider for Native {
 }
 
 /// The cipher suites enabled by [`default_provider`], in preference order:
-/// every suite this provider implements ([`ALL_CIPHER_SUITES`]).
+/// the three TLS 1.3 AEAD suites `TLS13_AES_256_GCM_SHA384`,
+/// `TLS13_CHACHA20_POLY1305_SHA256` and `TLS13_AES_128_GCM_SHA256`, which
+/// also open [`ALL_CIPHER_SUITES`] in that order.
 ///
-/// The RFC 9846 optional suites form the non-preferred tier after every
-/// AES-GCM and ChaCha20-Poly1305 suite: `TLS13_AES_128_CCM_SHA256`, then
-/// `TLS13_AES_128_CCM_8_SHA256`. A browntls server picks them only when the
-/// client shares nothing preferred, whatever the client's order.
-/// `TLS13_AES_128_CCM_8_SHA256` has a 64-bit tag: a key accepts at most 2^7
-/// failed authentications (RFC 9147 Appendix B.3), and its keys cannot be
-/// exported for kernel TLS. Remove it from the provider's `cipher_suites` to
-/// rule it out.
+/// Every other suite is opt-in: add it to the provider's `cipher_suites`
+/// from [`ALL_CIPHER_SUITES`] or [`cipher_suite`].
 ///
-/// The TLS 1.2 list ends with its own non-preferred tier: the ECDHE AES-CBC
-/// suites of RFC 5246, RFC 5289 and RFC 8422 (`GenericBlockCipher`), which
-/// a browntls peer uses only with the `encrypt_then_mac` extension
-/// (RFC 7366) unless `allow_mac_then_encrypt` is set (never over DTLS 1.2),
-/// and only when no AEAD suite is shared. Their keys cannot be exported for
-/// kernel TLS. Remove them from the provider's `cipher_suites` to rule them
-/// out.
-pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
+/// The RFC 9846 optional suites form the non-preferred tier of
+/// [`ALL_CIPHER_SUITES`] after every AES-GCM and ChaCha20-Poly1305 suite:
+/// `TLS13_AES_128_CCM_SHA256`, then `TLS13_AES_128_CCM_8_SHA256`. A browntls
+/// server picks them only when the client shares nothing preferred, whatever
+/// the client's order. `TLS13_AES_128_CCM_8_SHA256` has a 64-bit tag: a key
+/// accepts at most 2^7 failed authentications (RFC 9147 Appendix B.3), and
+/// its keys cannot be exported for kernel TLS.
+///
+/// The TLS 1.2 suites need TLS 1.2 in the configuration's versions and a
+/// key exchange group TLS 1.2 can use ([`COMPAT_KX_GROUPS`]). The TLS 1.2
+/// part of [`ALL_CIPHER_SUITES`] ends with its own non-preferred tier: the
+/// ECDHE AES-CBC suites of RFC 5246, RFC 5289 and RFC 8422
+/// (`GenericBlockCipher`), which a browntls
+/// peer uses only with the `encrypt_then_mac` extension (RFC 7366) unless
+/// `allow_mac_then_encrypt` is set (never over DTLS 1.2), and only when no
+/// AEAD suite is shared. Their keys cannot be exported for kernel TLS.
+pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
+    tls13::TLS13_AES_256_GCM_SHA384,
+    tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
+];
 
 /// Every certificate-authenticated cipher suite this provider implements,
 /// in preference order. The TLS 1.2 PSK suites are opt-in and listed
@@ -440,8 +461,8 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 /// [`cipher_suite::ALL_PWD_CIPHER_SUITES`]).
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_AES_128_CCM_SHA256,
     tls13::TLS13_AES_128_CCM_8_SHA256,
     #[cfg(feature = "tls12")]
@@ -559,9 +580,21 @@ pub mod kx_group {
     };
 }
 
-/// The key exchange groups enabled by [`default_provider`], in preference
-/// order. With the `prefer-post-quantum` feature X25519MLKEM768 comes first;
-/// otherwise it comes after the elliptic curves.
+/// The key exchange groups enabled by [`default_provider`]: X25519MLKEM768
+/// (RFC 10024) alone.
+///
+/// The hybrid is a TLS 1.3 (and DTLS 1.3) group. A peer without it gets a
+/// `handshake_failure`, and TLS 1.2 cannot use it. An application that
+/// must reach such peers, or enables TLS 1.2, sets the provider's
+/// `kx_groups` to [`COMPAT_KX_GROUPS`], to a list from [`kx_group`], or to
+/// [`ALL_KX_GROUPS`].
+///
+/// The `prefer-post-quantum` feature no longer changes this list.
+pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[kx::X25519MLKEM768];
+
+/// The key exchange groups of earlier browntls defaults, in preference
+/// order: X25519MLKEM768, then the classical groups for peers without it
+/// and for TLS 1.2. Opt-in.
 ///
 /// The RFC 9846 optional groups follow as a non-preferred tier, behind every
 /// other group: X448 (RFC 7748), then the RFC 7919 finite-field groups,
@@ -570,18 +603,15 @@ pub mod kx_group {
 /// earlier group (a key share for an optional group is answered with a
 /// HelloRetryRequest for a preferred group the client supports).
 ///
-/// FFDHE6144 and FFDHE8192 are left out of the defaults (they remain in
-/// [`ALL_KX_GROUPS`]): a server spends about 10 and 20 ms per handshake on
-/// them, more than 100 times X25519, which a client offering only those
-/// groups could exploit. FFDHE2048 to FFDHE4096 cost about 1 to 5 ms.
-pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    #[cfg(feature = "prefer-post-quantum")]
+/// FFDHE6144 and FFDHE8192 are left out (they remain in [`ALL_KX_GROUPS`]):
+/// a server spends about 10 and 20 ms per handshake on them, more than 100
+/// times X25519, which a client offering only those groups could exploit.
+/// FFDHE2048 to FFDHE4096 cost about 1 to 5 ms.
+pub static COMPAT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::X25519MLKEM768,
     kx::X25519,
     kx::SECP256R1,
     kx::SECP384R1,
-    #[cfg(not(feature = "prefer-post-quantum"))]
-    kx::X25519MLKEM768,
     kx::X448,
     kx::FFDHE2048,
     kx::FFDHE3072,
@@ -590,7 +620,7 @@ pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 /// Every key exchange group this provider implements, in preference order.
 ///
-/// As in [`DEFAULT_KX_GROUPS`], the RFC 9846 optional groups come last as a
+/// As in [`COMPAT_KX_GROUPS`], the RFC 9846 optional groups come last as a
 /// non-preferred tier: X448, then FFDHE2048 to FFDHE8192 (TLS 1.3 only).
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::X25519MLKEM768,
@@ -741,7 +771,7 @@ pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgori
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::NamedGroup;
+    use crate::{CipherSuite, NamedGroup};
 
     /// FIPS 180-4 example: SHA-1("abc").
     #[test]
@@ -758,17 +788,24 @@ mod tests {
     #[test]
     fn provider_is_consistent() {
         let p = default_provider();
-        // Every suite, CCM_8 included, in the same order.
-        assert_eq!(p.cipher_suites, ALL_CIPHER_SUITES);
-        assert!(!p.kx_groups.is_empty());
+        // The three TLS 1.3 AEAD suites, and X25519MLKEM768 alone, whatever
+        // the features.
+        let suites: alloc::vec::Vec<_> = p.cipher_suites.iter().map(|s| s.suite()).collect();
+        assert_eq!(
+            suites,
+            [
+                CipherSuite::TLS13_AES_256_GCM_SHA384,
+                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
+            ]
+        );
+        assert!(ALL_CIPHER_SUITES.starts_with(&p.cipher_suites));
+        let groups: alloc::vec::Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
         assert!(!p.fips());
         let mut buf = [0u8; 32];
         p.secure_random.fill(&mut buf).unwrap();
         assert_ne!(buf, [0u8; 32]);
-        #[cfg(feature = "prefer-post-quantum")]
-        assert_eq!(p.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
-        #[cfg(not(feature = "prefer-post-quantum"))]
-        assert_eq!(p.kx_groups[0].name(), NamedGroup::X25519);
         // The default verification table, not the ML-DSA opt-in.
         let algs = p.signature_verification_algorithms;
         assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS.len());
@@ -861,23 +898,31 @@ mod tests {
     fn optional_algorithms_are_non_preferred() {
         // The lists end with exactly the entries the server ranks last
         // (`is_non_preferred`), so list order and selection agree.
-        for list in [DEFAULT_KX_GROUPS, ALL_KX_GROUPS] {
+        for list in [COMPAT_KX_GROUPS, ALL_KX_GROUPS] {
             let flags: alloc::vec::Vec<bool> =
                 list.iter().map(|g| g.name().is_non_preferred()).collect();
             let first = flags.iter().position(|f| *f).unwrap();
             assert!(flags[first..].iter().all(|f| *f), "{flags:?}");
         }
-        for list in [DEFAULT_CIPHER_SUITES, ALL_CIPHER_SUITES] {
-            let tls13: alloc::vec::Vec<bool> = list
+        assert!(
+            DEFAULT_CIPHER_SUITES
                 .iter()
-                .filter(|s| s.tls13().is_some())
-                .map(|s| s.suite().is_non_preferred())
-                .collect();
-            let first = tls13.iter().position(|f| *f).unwrap();
-            assert!(tls13[first..].iter().all(|f| *f), "{tls13:?}");
-        }
+                .all(|s| !s.suite().is_non_preferred())
+        );
+        assert!(
+            DEFAULT_KX_GROUPS
+                .iter()
+                .all(|g| !g.name().is_non_preferred())
+        );
+        let tls13: alloc::vec::Vec<bool> = ALL_CIPHER_SUITES
+            .iter()
+            .filter(|s| s.tls13().is_some())
+            .map(|s| s.suite().is_non_preferred())
+            .collect();
+        let first = tls13.iter().position(|f| *f).unwrap();
+        assert!(tls13[first..].iter().all(|f| *f), "{tls13:?}");
         // X448, then FFDHE, follow every mandatory and recommended group.
-        for list in [DEFAULT_KX_GROUPS, ALL_KX_GROUPS] {
+        for list in [COMPAT_KX_GROUPS, ALL_KX_GROUPS] {
             let pos = |n: NamedGroup| list.iter().position(|g| g.name() == n).unwrap();
             let x448 = pos(NamedGroup::X448);
             assert!(x448 < pos(NamedGroup::FFDHE2048));

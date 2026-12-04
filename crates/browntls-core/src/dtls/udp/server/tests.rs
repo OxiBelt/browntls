@@ -60,7 +60,7 @@ impl ServerCertVerifier for AcceptAnything {
 /// A client offering 0-RTT with an X25519 key share, and a server that
 /// accepts it on single-use tickets.
 fn configs() -> (Arc<ClientConfig>, Arc<ServerConfig>) {
-    let mut provider = crate::crypto::native::default_provider();
+    let mut provider = crate::crypto::native::compat_provider();
     provider
         .kx_groups
         .retain(|group| group.name() == NamedGroup::X25519);
@@ -71,7 +71,7 @@ fn configs() -> (Arc<ClientConfig>, Arc<ServerConfig>) {
         .self_signed(&key)
         .unwrap();
     let mut server = ServerConfig::builder_with_provider(provider.clone())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(
@@ -84,7 +84,7 @@ fn configs() -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     ));
     server.max_early_data_size = 1024;
     let mut client = ClientConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(crate::versions::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnything))

@@ -68,11 +68,11 @@ fn connect(client: &CryptoProvider, server: &CryptoProvider, key_type: KeyType, 
     assert_eq!(got, response, "{what}");
 }
 
-/// Handshakes between native peers for every default suite, every routed
-/// group and every key type.
+/// Handshakes between native peers for every suite, every routed group and
+/// every key type.
 fn native_handshakes(what: &str) {
     let base = native::default_provider();
-    for &suite in native::DEFAULT_CIPHER_SUITES {
+    for &suite in native::ALL_CIPHER_SUITES {
         // The suite fixes the key type in TLS 1.2; any key does in TLS 1.3.
         let name = format!("{:?}", suite.suite());
         let key_types: &[KeyType] = if name.contains("_RSA_") {
@@ -109,9 +109,13 @@ fn native_handshakes(what: &str) {
 #[cfg(feature = "rustcrypto")]
 fn cross_provider_handshakes(what: &str) {
     use browntls_core::crypto::rustcrypto;
-    let other = rustcrypto::default_provider();
+    let other = CryptoProvider {
+        cipher_suites: rustcrypto::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: rustcrypto::COMPAT_KX_GROUPS.to_vec(),
+        ..rustcrypto::default_provider()
+    };
     for &suite in &other.cipher_suites {
-        let Some(&native_suite) = native::DEFAULT_CIPHER_SUITES
+        let Some(&native_suite) = native::ALL_CIPHER_SUITES
             .iter()
             .find(|s| s.suite() == suite.suite())
         else {

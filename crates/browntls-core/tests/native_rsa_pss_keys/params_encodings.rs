@@ -367,7 +367,7 @@ fn key_file_and_certificate_must_impose_the_same_restrictions() {
         );
         let chain = direct_chain(&root, cert_key, Role::Server, PssParams::canonical(Sha256));
         let result = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain.chain.clone(), file_key.private_key())

@@ -274,7 +274,7 @@ impl Setup {
 
     fn server(&self, verifier: Arc<dyn ClientCertVerifier>) -> ServerConfig {
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(
@@ -719,7 +719,7 @@ fn external_psk_only_sessions_are_unaffected() {
         let client_config = Arc::new(client_config);
         let server_config = Arc::new(
             ServerConfig::builder_with_provider(provider())
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_client_cert_verifier(verifier)
                 .with_external_psks_only(Arc::new(vec![psk])),
@@ -771,7 +771,7 @@ fn raw_public_key_sessions_are_unaffected() {
             );
             let server_config = Arc::new(
                 ServerConfig::builder_with_provider(provider())
-                    .with_safe_default_protocol_versions()
+                    .with_protocol_versions(browntls_core::ALL_VERSIONS)
                     .unwrap()
                     .with_client_cert_verifier(verifier)
                     .with_cert_resolver(RawKeyResolver::new(&setup.server_chain)),
@@ -948,7 +948,7 @@ fn tls12_server_hello_carries_the_sct_list_only_when_offered() {
     key.set_sct_list(Some(SCTS.to_vec())).unwrap();
     let server_config = Arc::new(
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(SingleCertAndKey::from(key))),

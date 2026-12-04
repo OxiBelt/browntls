@@ -766,7 +766,7 @@ impl ClientCertVerifier for SchemeRecordingClientVerifier {
 /// suites.
 pub fn client_config(chain: &Chain) -> ClientConfig {
     ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(chain))
@@ -776,7 +776,7 @@ pub fn client_config(chain: &Chain) -> ClientConfig {
 /// A server configuration serving `chain`, no client auth.
 pub fn server_config(chain: &Chain) -> ServerConfig {
     ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

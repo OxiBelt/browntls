@@ -22,12 +22,12 @@
 use std::io::{Read, Write};
 use std::sync::{Arc, OnceLock};
 
+use browntls_core::crypto::CryptoProvider;
 use browntls_core::crypto::cipher::{
     AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter, MessageEncrypter,
     OutboundOpaqueMessage, OutboundPlainMessage, PrefixedPayload, Tls13AeadAlgorithm,
     UnsupportedOperationError,
 };
-use browntls_core::crypto::{CryptoProvider, native};
 use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use browntls_core::server::WebPkiClientVerifier;
 use browntls_core::{
@@ -103,7 +103,7 @@ impl MessageDecrypter for Plain {
 /// every TLS 1.3 AEAD. Key exchange, key schedule, signatures and the TLS
 /// 1.2 suites stay real.
 pub(crate) fn provider(plain: bool) -> Arc<CryptoProvider> {
-    let mut provider = native::default_provider();
+    let mut provider = crate::native_provider();
     if plain {
         for suite in &mut provider.cipher_suites {
             if let SupportedCipherSuite::Tls13(real) = *suite {

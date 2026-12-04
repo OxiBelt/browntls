@@ -16,7 +16,7 @@ fn full_handshake_every_suite_group_and_key_type() {
                 provider.cipher_suites = prov::ALL_CIPHER_SUITES.to_vec();
                 provider.kx_groups = prov::ALL_KX_GROUPS.to_vec();
                 let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-                    .with_safe_default_protocol_versions()
+                    .with_protocol_versions(browntls_core::ALL_VERSIONS)
                     .unwrap()
                     .with_no_client_auth()
                     .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -75,7 +75,7 @@ fn hello_retry_request_when_server_prefers_another_group() {
     let mut provider = prov::default_provider();
     provider.kx_groups = vec![prov::kx_group::SECP256R1];
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -112,7 +112,7 @@ fn server_may_answer_hybrid_share_with_its_classical_half() {
     let mut provider = prov::default_provider();
     provider.kx_groups = vec![prov::kx_group::X25519];
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -201,7 +201,7 @@ fn client_auth_every_signing_key_type() {
             .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
             .unwrap();
         let server_config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -226,7 +226,7 @@ fn client_auth_mandatory_but_client_has_no_cert() {
     let client_chain = client_chain(KeyType::Ed25519);
     let client_config = tls13_only_client(&server_chain, None, None);
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -247,7 +247,7 @@ fn client_auth_optional_without_cert_succeeds() {
     let client_chain = client_chain(KeyType::Ed25519);
     let client_config = tls13_only_client(&server_chain, None, None);
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, false))
         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -386,7 +386,7 @@ fn no_common_cipher_suite() {
     let mut provider = prov::default_provider();
     provider.cipher_suites = vec![prov::cipher_suite::TLS13_AES_128_GCM_SHA256];
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -411,7 +411,7 @@ fn no_common_key_exchange_group() {
     let mut provider = prov::default_provider();
     provider.kx_groups = vec![prov::kx_group::SECP384R1];
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

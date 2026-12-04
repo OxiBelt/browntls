@@ -106,7 +106,7 @@ fn ml_dsa_provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
         signature_verification_algorithms: native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13,
         key_provider: native::KEY_PROVIDER_WITH_ML_DSA,
-        ..native::default_provider()
+        ..compat_provider()
     })
 }
 
@@ -165,12 +165,11 @@ struct Side<'a> {
 }
 
 impl Side<'_> {
-    /// The opt-in provider with every protocol version browntls enables by
-    /// default.
+    /// The opt-in provider with every protocol version of the build.
     fn opt_in(client_auth: bool) -> Self {
         Self {
             provider: ml_dsa_provider(),
-            versions: browntls_core::DEFAULT_VERSIONS,
+            versions: browntls_core::ALL_VERSIONS,
             client_auth,
         }
     }
@@ -578,7 +577,7 @@ fn ml_dsa_needs_the_opt_in() {
     };
     let pki = pki(openssl, KeyType::MlDsa65);
     let side = Side {
-        provider: Arc::new(native::default_provider()),
+        provider: Arc::new(compat_provider()),
         ..Side::opt_in(false)
     };
     let (result, _, tls_error) = browntls_client(openssl, &pki, &[], &side);

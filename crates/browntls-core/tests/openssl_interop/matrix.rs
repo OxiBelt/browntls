@@ -126,7 +126,7 @@ impl Case {
                 .into_iter()
                 .chain(self.extra_groups.iter().copied())
                 .collect(),
-            ..native::default_provider()
+            ..compat_provider()
         })
     }
 

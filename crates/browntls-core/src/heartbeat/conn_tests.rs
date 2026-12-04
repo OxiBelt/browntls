@@ -75,7 +75,7 @@ fn unconnected(
     client_mode: Option<HeartbeatMode>,
     server_mode: Option<HeartbeatMode>,
 ) -> (ClientConnection, ServerConnection) {
-    let provider = Arc::new(crate::crypto::native::default_provider());
+    let provider = Arc::new(crate::crypto::native::compat_provider());
     let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     let cert = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()

@@ -407,7 +407,8 @@ pub struct ClientConfig {
 }
 
 impl ClientConfig {
-    /// Starts a builder with the process-default provider and all versions.
+    /// Starts a builder with the process-default provider and the default
+    /// versions ([`DEFAULT_VERSIONS`](crate::DEFAULT_VERSIONS): TLS 1.3).
     #[cfg(feature = "std")]
     pub fn builder() -> ConfigBuilder<Self, crate::WantsVerifier> {
         Self::builder_with_protocol_versions(crate::versions::DEFAULT_VERSIONS)

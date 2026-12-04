@@ -7,6 +7,24 @@
 
 pub use browntls_core::crypto::rustcrypto::*;
 
+/// The provider's own `default_provider`, which [`default_provider`] below
+/// shadows: the library defaults that `tests/cases/default_policy.rs`
+/// checks.
+pub use browntls_core::crypto::rustcrypto::default_provider as library_default_provider;
+
+/// The provider the shared cases run on: [`ALL_CIPHER_SUITES`] and
+/// [`COMPAT_KX_GROUPS`], the lists of the defaults before they became TLS
+/// 1.3 suites and X25519MLKEM768 alone, so that the cases keep exercising
+/// TLS 1.2 and the classical groups. It shadows the provider's own
+/// `default_provider`, [`library_default_provider`].
+pub fn default_provider() -> browntls_core::crypto::CryptoProvider {
+    browntls_core::crypto::CryptoProvider {
+        cipher_suites: ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: COMPAT_KX_GROUPS.to_vec(),
+        ..browntls_core::crypto::rustcrypto::default_provider()
+    }
+}
+
 /// The provider's name, for messages.
 pub const NAME: &str = "rustcrypto";
 

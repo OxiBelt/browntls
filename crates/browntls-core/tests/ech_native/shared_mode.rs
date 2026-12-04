@@ -168,7 +168,7 @@ fn rejection_is_authenticated_with_the_public_name() {
     let unknown = EchServerConfig::new(vec![server_key(1)]).unwrap();
     // A server that answers every name with the hidden name's certificate.
     let server = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(certs.secret.cert_chain(), certs.secret.private_key())
@@ -208,7 +208,7 @@ fn rejection_under_a_transparency_policy_needs_the_evidence() {
         .build()
         .unwrap();
     let mut client = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_webpki_verifier(verifier)
         .with_no_client_auth();
@@ -243,7 +243,7 @@ fn rejected_client_sends_no_certificate() {
         .unwrap();
     client.ech_mode = enable(unknown.ech_config_list());
     let server = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, false))
         .with_cert_resolver(certs.resolver());

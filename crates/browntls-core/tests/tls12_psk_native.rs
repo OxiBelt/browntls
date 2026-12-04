@@ -28,6 +28,7 @@ fn psk_suites_across_providers() {
             .find(|s| s.suite() == suite.suite())
             .unwrap();
         let mut rustcrypto_provider = rustcrypto::default_provider();
+        rustcrypto_provider.kx_groups = rustcrypto::COMPAT_KX_GROUPS.to_vec();
         rustcrypto_provider.cipher_suites = vec![*suite];
         let mut native_provider = prov::default_provider();
         native_provider.cipher_suites = vec![native_suite];

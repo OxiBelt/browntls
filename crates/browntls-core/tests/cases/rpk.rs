@@ -247,7 +247,7 @@ fn client_hello_view_reports_offered_certificate_types() {
         std::sync::Mutex::new(None),
     ));
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(resolver.clone());

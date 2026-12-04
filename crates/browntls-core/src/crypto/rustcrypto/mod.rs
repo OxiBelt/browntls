@@ -189,7 +189,8 @@ pub use verify_mldsa::{
     ALL_VERIFICATION_ALGS_WITH_ML_DSA, ML_DSA_VERIFICATION_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA,
 };
 
-/// The provider with every supported suite and group enabled.
+/// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`] and
+/// [`SUPPORTED_SIG_ALGS`].
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
@@ -197,6 +198,18 @@ pub fn default_provider() -> CryptoProvider {
         signature_verification_algorithms: SUPPORTED_SIG_ALGS,
         secure_random: &RustCrypto,
         key_provider: &RustCrypto,
+    }
+}
+
+/// [`default_provider`] with every certificate suite
+/// ([`ALL_CIPHER_SUITES`]) and [`COMPAT_KX_GROUPS`]: the lists the unit tests
+/// of TLS 1.2 and of the classical groups need.
+#[cfg(test)]
+pub(crate) fn compat_provider() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: COMPAT_KX_GROUPS.to_vec(),
+        ..default_provider()
     }
 }
 
@@ -239,16 +252,25 @@ impl KeyProvider for RustCrypto {
     }
 }
 
-/// The cipher suites enabled by [`default_provider`], in preference order.
-pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
+/// The cipher suites enabled by [`default_provider`], in preference order:
+/// the three TLS 1.3 AEAD suites `TLS13_AES_256_GCM_SHA384`,
+/// `TLS13_CHACHA20_POLY1305_SHA256` and `TLS13_AES_128_GCM_SHA256`. Every
+/// other suite is opt-in, from [`ALL_CIPHER_SUITES`] or [`cipher_suite`];
+/// the TLS 1.2 suites also need TLS 1.2 in the configuration's versions
+/// and a key exchange group TLS 1.2 can use ([`COMPAT_KX_GROUPS`]).
+pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
+    tls13::TLS13_AES_256_GCM_SHA384,
+    tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
+];
 
 /// Every certificate-authenticated cipher suite this provider implements,
 /// in preference order. The TLS 1.2 PSK suites are opt-in and listed
 /// apart, in [`TLS12_PSK_CIPHER_SUITES`].
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
     #[cfg(feature = "tls12")]
     tls12::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     #[cfg(feature = "tls12")]
@@ -302,17 +324,17 @@ pub mod kx_group {
     };
 }
 
-/// The key exchange groups enabled by [`default_provider`], in preference
-/// order.
-pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
-    #[cfg(feature = "prefer-post-quantum")]
-    kx::X25519MLKEM768,
-    kx::X25519,
-    kx::SECP256R1,
-    kx::SECP384R1,
-    #[cfg(not(feature = "prefer-post-quantum"))]
-    kx::X25519MLKEM768,
-];
+/// The key exchange groups enabled by [`default_provider`]: X25519MLKEM768
+/// (RFC 10024) alone, a TLS 1.3 group. For peers without it and for TLS
+/// 1.2, set the provider's `kx_groups` to [`COMPAT_KX_GROUPS`] or another
+/// list. The `prefer-post-quantum` feature no longer changes this list.
+pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[kx::X25519MLKEM768];
+
+/// The key exchange groups of earlier browntls defaults, in preference
+/// order: X25519MLKEM768, then the classical groups for peers without it
+/// and for TLS 1.2. Opt-in.
+pub static COMPAT_KX_GROUPS: &[&dyn SupportedKxGroup] =
+    &[kx::X25519MLKEM768, kx::X25519, kx::SECP256R1, kx::SECP384R1];
 
 /// Every key exchange group this provider implements.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
@@ -401,7 +423,16 @@ mod tests {
         let mut buf = [0u8; 16];
         p.secure_random.fill(&mut buf).unwrap();
         assert_ne!(buf, [0u8; 16]);
-        #[cfg(feature = "prefer-post-quantum")]
-        assert_eq!(p.kx_groups[0].name(), crate::NamedGroup::X25519MLKEM768);
+        let suites: alloc::vec::Vec<_> = p.cipher_suites.iter().map(|s| s.suite()).collect();
+        assert_eq!(
+            suites,
+            [
+                crate::CipherSuite::TLS13_AES_256_GCM_SHA384,
+                crate::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                crate::CipherSuite::TLS13_AES_128_GCM_SHA256,
+            ]
+        );
+        let groups: alloc::vec::Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups, [crate::NamedGroup::X25519MLKEM768]);
     }
 }

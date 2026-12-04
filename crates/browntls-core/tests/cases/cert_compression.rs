@@ -163,14 +163,14 @@ fn new_configurations_start_with_the_built_ins() {
     // client authentication so both directions are exercised
     let client_chain = client_chain(KeyType::EcdsaP256);
     let client = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
         .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
         .unwrap();
     let server = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
         .with_single_cert(chain.cert_chain(), chain.private_key())

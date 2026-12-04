@@ -269,7 +269,7 @@ mod resumption_cases {
         let verifier = PinnedServerVerifier::new(&chain);
         let store = Arc::new(ClientSessionMemoryCache::new(32));
         let mut client = ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(verifier.clone())

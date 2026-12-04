@@ -31,7 +31,7 @@ fn browntls_client(
     };
     let (child, rx, port) = start_s_server(openssl, &args, &[]).unwrap();
 
-    let config = ClientConfig::builder_with_provider(Arc::new(native::default_provider()))
+    let config = ClientConfig::builder_with_provider(Arc::new(compat_provider()))
         .with_protocol_versions(versions)
         .unwrap()
         .with_root_certificates(pki.roots())
@@ -106,7 +106,7 @@ fn browntls_server(
     sock.set_write_timeout(Some(STEP)).unwrap();
 
     let (chain, key) = pki.chain("server");
-    let config = ServerConfig::builder_with_provider(Arc::new(native::default_provider()))
+    let config = ServerConfig::builder_with_provider(Arc::new(compat_provider()))
         .with_protocol_versions(versions)
         .unwrap()
         .with_no_client_auth()
@@ -180,15 +180,15 @@ fn a_tls13_only_browntls_server_and_openssl_clients() {
     assert!(!printed.contains(&format!("browntls:{PING}")), "{printed}");
 }
 
-/// The default version list keeps serving a TLS 1.2 peer, and takes
-/// TLS 1.3 with a peer that has it.
+/// The opt-in to both versions (`ALL_VERSIONS`) keeps serving a TLS 1.2
+/// peer, and takes TLS 1.3 with a peer that has it.
 #[cfg(feature = "tls12")]
 #[test]
-fn the_default_browntls_versions_and_openssl_peers() {
+fn the_opt_in_browntls_versions_and_openssl_peers() {
     let Some(openssl) = openssl_or_skip() else {
         return;
     };
-    let versions = browntls_core::DEFAULT_VERSIONS;
+    let versions = browntls_core::ALL_VERSIONS;
     for (openssl_args, expected) in [
         (&["-tls1_2"][..], ProtocolVersion::TLSv1_2),
         (&[][..], ProtocolVersion::TLSv1_3),
@@ -204,4 +204,19 @@ fn the_default_browntls_versions_and_openssl_peers() {
             Ok(Some(expected))
         );
     }
+}
+
+/// The default version list is TLS 1.3 alone: an OpenSSL peer held to
+/// TLS 1.2 is refused in both roles, as by the explicit TLS 1.3-only list.
+#[cfg(feature = "tls12")]
+#[test]
+fn the_default_browntls_versions_refuse_an_openssl_tls12_peer() {
+    let Some(openssl) = openssl_or_skip() else {
+        return;
+    };
+    let versions = browntls_core::DEFAULT_VERSIONS;
+    let (result, printed) = browntls_client(openssl, &["-tls1_2"], versions);
+    assert!(result.is_err(), "{printed}");
+    let (result, printed) = browntls_server(openssl, &["-tls1_2"], versions);
+    assert!(result.is_err(), "{printed}");
 }

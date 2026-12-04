@@ -40,14 +40,8 @@ fn the_preset_is_the_tls13_only_list() {
     // The same answer to a peer of the same policy and of the default one.
     for (client, server) in [
         (preset_client(&chain), preset_server(&chain)),
-        (
-            preset_client(&chain),
-            policy_server(&chain, Policy::Default),
-        ),
-        (
-            policy_client(&chain, Policy::Default),
-            preset_server(&chain),
-        ),
+        (preset_client(&chain), policy_server(&chain, Policy::Both)),
+        (policy_client(&chain, Policy::Both), preset_server(&chain)),
     ] {
         let (mut client, mut server) = (client_conn(client), server_conn(server));
         do_handshake(&mut client, &mut server).unwrap();
@@ -115,7 +109,7 @@ fn a_configuration_reports_the_versions_of_its_list() {
     let (tls13, tls12) = (ProtocolVersion::TLSv1_3, ProtocolVersion::TLSv1_2);
     let cases = [
         (Policy::Tls13Only, true, false),
-        (Policy::Default, true, cfg!(feature = "tls12")),
+        (Policy::Both, true, cfg!(feature = "tls12")),
         #[cfg(feature = "tls12")]
         (Policy::Tls12Only, false, true),
     ];
@@ -146,7 +140,7 @@ fn a_configuration_reports_the_versions_of_its_list() {
 }
 
 /// The accessor reports the list, not what the provider can negotiate:
-/// the default list keeps TLS 1.2 for a provider without a TLS 1.2 suite.
+/// a list with TLS 1.2 keeps it for a provider without a TLS 1.2 suite.
 #[cfg(feature = "tls12")]
 #[test]
 fn the_accessor_reports_a_listed_version_without_suites() {
@@ -156,7 +150,7 @@ fn the_accessor_reports_a_listed_version_without_suites() {
         .cipher_suites
         .retain(|suite| suite.version() == &version::TLS13);
     let config = ClientConfig::builder_with_provider(Arc::new(tls13_suites))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))

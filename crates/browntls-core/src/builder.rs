@@ -45,14 +45,16 @@ impl<Side: ConfigSide, State: fmt::Debug> fmt::Debug for ConfigBuilder<Side, Sta
 pub struct WantsVersions {}
 
 impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
-    /// Enables every protocol version this build supports (TLS 1.3, and
-    /// TLS 1.2 with the `tls12` feature), even one the provider has no
-    /// suites for; fails only when no enabled version has a suite.
+    /// Enables the default versions, [`DEFAULT_VERSIONS`]: TLS 1.3 alone,
+    /// whatever the `tls12` feature of the build. Fails if the provider has
+    /// no TLS 1.3 suite or no key exchange groups.
     ///
-    /// Two peers that both have TLS 1.3 negotiate it. Whether TLS 1.2 is
-    /// in this list depends on the `tls12` feature, which any crate of the
-    /// application can turn on: an application that must not negotiate
-    /// TLS 1.2 uses [`Self::with_protocol_versions`].
+    /// TLS 1.2 is opt-in: [`Self::with_protocol_versions`] with
+    /// [`ALL_VERSIONS`] (or `&[&version::TLS12]`), together with a key
+    /// exchange group TLS 1.2 can use.
+    ///
+    /// [`DEFAULT_VERSIONS`]: crate::DEFAULT_VERSIONS
+    /// [`ALL_VERSIONS`]: crate::ALL_VERSIONS
     pub fn with_safe_default_protocol_versions(
         self,
     ) -> Result<ConfigBuilder<S, WantsVerifier>, Error> {
@@ -85,7 +87,11 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
     /// Fails if the provider has no suite for any enabled version, no key
     /// exchange groups, or a suite of an enabled version whose key exchange
     /// no group can serve. Suites of versions that are not enabled are not
-    /// checked: they are never offered or selected.
+    /// checked: they are never offered or selected. A hybrid group such as
+    /// X25519MLKEM768 counts as serving the ECDHE suites, but TLS 1.2
+    /// cannot use it: with TLS 1.2 enabled and no group TLS 1.2 can use, a
+    /// TLS 1.2 handshake fails, and a client with TLS 1.2 alone fails to
+    /// build its ClientHello.
     pub fn with_protocol_versions(
         self,
         versions: &[&'static versions::SupportedProtocolVersion],

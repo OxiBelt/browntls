@@ -49,14 +49,16 @@ pub(crate) fn server() -> &'static Chain {
 /// The native provider with the opt-in table as
 /// `signature_verification_algorithms`.
 pub(crate) fn opt_in() -> Arc<CryptoProvider> {
-    let mut provider = native::default_provider();
+    // The test shim's provider: every suite and the compatibility groups,
+    // so that the DTLS 1.2 cases stay reachable.
+    let mut provider = crate::prov::default_provider();
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY;
     Arc::new(provider)
 }
 
-/// The native provider as it comes: no legacy scheme.
+/// The test shim's native provider: no legacy scheme.
 pub(crate) fn default_provider() -> Arc<CryptoProvider> {
-    Arc::new(native::default_provider())
+    Arc::new(crate::prov::default_provider())
 }
 
 /// [`rsa_client`]'s key, loaded so that it signs with RSASSA-PKCS1-v1_5

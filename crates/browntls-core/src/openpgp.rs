@@ -17,6 +17,12 @@
 //! [`OpenPgpCredential`]. With neither, the wire and the behaviour are
 //! those of an X.509-only peer.
 //!
+//! Being TLS 1.2, OpenPGP also needs TLS 1.2 in the configuration's
+//! versions (the default versions are TLS 1.3 alone), TLS 1.2 suites in the
+//! provider's `cipher_suites` and a key exchange group TLS 1.2 can use, such
+//! as one of the providers' `COMPAT_KX_GROUPS` (the default X25519MLKEM768
+//! is TLS 1.3-only).
+//!
 //! # What the library checks
 //!
 //! [`OpenPgpCertificate::parse`] decodes a transferable public key (RFC 9580

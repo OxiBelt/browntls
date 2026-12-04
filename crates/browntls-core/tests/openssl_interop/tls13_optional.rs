@@ -86,7 +86,7 @@ fn openssl_client_answers_post_handshake_auth() {
     );
 
     let result = (|| -> Result<(), String> {
-        let provider = Arc::new(native::default_provider());
+        let provider = Arc::new(compat_provider());
         let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots(), provider.clone())
             .build()
             .map_err(|e| e.to_string())?;
@@ -148,7 +148,7 @@ fn openssl_client_follows_stateless_hello_retry_request() {
         spawn_tls13_client(openssl, &pki, &listener, &["-groups", "X25519:P-256"]);
 
     let result = (|| -> Result<(), String> {
-        let mut provider = native::default_provider();
+        let mut provider = compat_provider();
         provider.kx_groups = vec![native::kx_group::SECP256R1];
         let (chain, server_key) = pki.chain("server");
         let mut config = ServerConfig::builder_with_provider(Arc::new(provider))

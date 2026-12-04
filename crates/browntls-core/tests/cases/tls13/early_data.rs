@@ -350,7 +350,7 @@ fn early_data_is_rejected_after_hello_retry_request() {
     let mut provider = prov::default_provider();
     provider.kx_groups = vec![prov::kx_group::SECP384R1];
     let mut retry_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -444,7 +444,7 @@ fn skip_forged_early_records(
         provider.kx_groups = vec![prov::kx_group::SECP384R1];
     }
     let mut target = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

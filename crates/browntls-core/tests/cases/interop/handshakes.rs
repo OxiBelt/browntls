@@ -113,17 +113,19 @@ fn rustls_client_to_browntls_server_every_suite_group_and_key() {
 // --------------------------------------------------------- version choice
 
 #[test]
-fn default_configs_pick_tls13_and_post_quantum_free_group() {
+fn compat_configs_pick_tls13_and_post_quantum_free_group() {
     init_logging();
     let chain = server_chain(KeyType::EcdsaP256);
 
+    // `b_provider` opts into the compatibility groups.
     let mut client = b_connect_client(b_client(&chain, 0, None, None));
     let mut server =
         rustls::ServerConnection::new(Arc::new(r_server(&chain, 0, None, None))).unwrap();
     handshake_ok(&mut client, &mut server);
     assert_eq!(client.version(), Some(0x0304));
     // browntls offered X25519MLKEM768 first; ring does not know it, so the
-    // handshake continues on the X25519 share also sent (no HelloRetryRequest).
+    // handshake continues on the X25519 share also sent (no
+    // HelloRetryRequest).
     assert_eq!(
         client.handshake_kind(),
         Some(browntls_core::HandshakeKind::Full)
@@ -142,6 +144,39 @@ fn default_configs_pick_tls13_and_post_quantum_free_group() {
         server.handshake_kind(),
         Some(browntls_core::HandshakeKind::Full)
     );
+}
+
+/// The library defaults offer X25519MLKEM768 alone, which ring lacks: the
+/// handshake fails on both sides instead of falling back to a classical
+/// group.
+#[test]
+fn library_defaults_share_no_group_with_a_classical_peer() {
+    init_logging();
+    let chain = server_chain(KeyType::EcdsaP256);
+    let provider = Arc::new(prov::library_default_provider());
+
+    let client = browntls_core::ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
+        .with_no_client_auth();
+    let mut client = b_connect_client(client);
+    let mut server =
+        rustls::ServerConnection::new(Arc::new(r_server(&chain, 0, None, None))).unwrap();
+    let (c, s) = handshake(&mut client, &mut server);
+    assert!(c.is_err() && s.is_err(), "{c:?} {s:?}");
+
+    let server = browntls_core::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain.cert_chain(), chain.private_key())
+        .unwrap();
+    let mut client = r_connect_client(r_client(&chain, 0, None, None));
+    let mut server = browntls_core::ServerConnection::new(Arc::new(server)).unwrap();
+    let (c, s) = handshake(&mut client, &mut server);
+    assert!(c.is_err() && s.is_err(), "{c:?} {s:?}");
 }
 
 #[cfg(feature = "tls12")]

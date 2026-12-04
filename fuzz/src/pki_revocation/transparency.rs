@@ -8,7 +8,6 @@
 
 use std::sync::OnceLock;
 
-use browntls_core::crypto::native;
 use browntls_core::revocation::RevocationDigests;
 use browntls_pki::Cert;
 use browntls_pki::transparency::{
@@ -249,7 +248,7 @@ fn proof(m: usize, d: &[Vec<u8>]) -> Vec<[u8; 32]> {
 
 fn with_policy<R>(fixture: &Fixture, f: impl FnOnce(&CtV2Policy<'_>, &Cert<'_>) -> R) -> R {
     let logs = fixture.logs();
-    let provider = native::default_provider();
+    let provider = crate::native_provider();
     let policy = CtV2Policy {
         logs: &logs,
         trusted_tree_heads: &[],
@@ -312,7 +311,7 @@ fn canned(fixture: &Fixture) {
 
     // An auditor's view of the same artifacts.
     let logs = fixture.logs();
-    let algs = native::default_provider()
+    let algs = crate::native_provider()
         .signature_verification_algorithms
         .all;
     let log = &logs[0];
@@ -420,7 +419,7 @@ fn item(fixture: &Fixture, bytes: &[u8]) {
     };
     assert_eq!(item.encode().unwrap(), bytes);
     let logs = fixture.logs();
-    let algs = native::default_provider()
+    let algs = crate::native_provider()
         .signature_verification_algorithms
         .all;
     let head = TreeHead {

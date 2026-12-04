@@ -136,7 +136,7 @@ fn certified_key(chain: &Chain) -> CertifiedKey {
 
 fn server_with(certified_key: CertifiedKey) -> ServerConfig {
     ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_certified_key(certified_key)

@@ -121,7 +121,13 @@ class ScenarioTest(unittest.TestCase):
         self.assertIn("defaults-pq", names("openssl"))
         self.assertIn("tls13-x25519mlkem768", names("openssl-ubuntu-26.04"))
         self.assertNotIn("tls13-x25519mlkem768", names("openssl-3.0"))
-        self.assertIn("defaults-classical", names("openssl-3.0"))
+        # The browntls defaults (X25519MLKEM768 alone) must be refused by a
+        # peer without post-quantum groups; COMPAT_KX_GROUPS reaches it.
+        self.assertIn("defaults-classical-refused", names("openssl-3.0"))
+        self.assertIn("compat-groups-classical", names("openssl-3.0"))
+        self.assertIn("compat-groups-classical", names("gnutls"))
+        self.assertNotIn("defaults-classical-refused", names("openssl"))
+        self.assertNotIn("compat-groups-pq", names("openssl-3.0"))
         self.assertNotIn("tls13-x25519mlkem768", names("gnutls"))
         self.assertNotIn("tls12-cbc-without-etm-refused", names("browntls"))
 
@@ -182,10 +188,30 @@ class CommandTest(unittest.TestCase):
 
     def test_hello_retry_request_restricts_only_the_server(self):
         sc = self.scenario("tls13-hello-retry-request")
-        self.assertNotIn("--group", e2e.browntls_args(sc, "client"))
+        # The client offers the COMPAT_KX_GROUPS order, whose key shares
+        # do not include P-256.
+        client = e2e.browntls_args(sc, "client")
+        groups = [client[i + 1] for i, a in enumerate(client) if a == "--group"]
+        self.assertEqual(tuple(groups), e2e.COMPAT_GROUPS)
+        self.assertNotIn("secp256r1", groups[:2])
         server = e2e.browntls_args(sc, "server")
         self.assertEqual(server[server.index("--group") + 1], "secp256r1")
         self.assertIn("-groups", e2e.peer_server_command(sc, "openssl"))
+
+    def test_defaults_refusal_and_compat_groups(self):
+        refused = self.scenario("defaults-classical-refused")
+        self.assertTrue(refused.refused)
+        self.assertIn("NoKxGroupsInCommon", refused.refusal)
+        for role in e2e.ROLES:
+            self.assertNotIn("--group", e2e.browntls_args(refused, role))
+        compat = self.scenario("compat-groups-classical")
+        self.assertFalse(compat.refused)
+        for role in e2e.ROLES:
+            args = e2e.browntls_args(compat, role)
+            groups = [args[i + 1] for i, a in enumerate(args) if a == "--group"]
+            self.assertEqual(tuple(groups), e2e.COMPAT_GROUPS)
+        # The peer stays on its own defaults.
+        self.assertNotIn("-groups", e2e.peer_server_command(compat, "openssl"))
 
     def test_hybrid_groups_direct_and_forced_retry_commands(self):
         for group, openssl_name in (

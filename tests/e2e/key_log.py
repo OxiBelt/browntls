@@ -86,6 +86,9 @@ def commands(version: str, role: str) -> tuple[list[str], list[str]]:
     client_cert = "/pki/ecdsa-p256/client.pem"
     client_key = "/pki/ecdsa-p256/client.key"
     address = f"{NAME}:{e2e.PORT}"
+    # The OpenSSL 3.0 peer has no X25519MLKEM768, the only default group of
+    # browntls: opt into the classical groups too.
+    groups = [arg for group in e2e.COMPAT_GROUPS for arg in ("--group", group)]
     if role == "client":
         server = [
             "openssl", "s_server", "-accept", f"0.0.0.0:{e2e.PORT}", "-naccept", "1",
@@ -96,12 +99,13 @@ def commands(version: str, role: str) -> tuple[list[str], list[str]]:
             "client", "--connect", address, "--server-name", NAME, "--tls", version,
             "--ca", ca, "--cert", client_cert, "--key", client_key, "--key-log",
             "--wait", str(e2e.CONNECT_WAIT), "--message", MESSAGE, "--expect-reply", REPLY,
+            *groups,
         ]
     else:
         server = [
             "server", "--listen", f"0.0.0.0:{e2e.PORT}", "--accept", "1",
             "--tls", version, "--cert", server_cert, "--key", server_key,
-            "--client-ca", ca, "--key-log",
+            "--client-ca", ca, "--key-log", *groups,
         ]
         openssl_client = [
             "openssl", "s_client", "-connect", address, "-servername", NAME, tlsflag,

@@ -195,7 +195,7 @@ fn leaf(
 fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
-        let provider = Arc::new(browntls_core::crypto::native::default_provider());
+        let provider = Arc::new(crate::native_provider());
         let load = |pkcs8: &[u8]| {
             provider
                 .key_provider

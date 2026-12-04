@@ -96,9 +96,16 @@ impl browntls::compress::CertDecompressor for ZstdReception {
 }
 
 /// The native provider, named explicitly: a build with both the `native` and
-/// the `rustcrypto` feature has no process default to fall back on.
+/// the `rustcrypto` feature has no process default to fall back on. It has
+/// every certificate suite and `COMPAT_KX_GROUPS` (the opt-in lists of the
+/// earlier defaults), so that the cases cover TLS 1.2.
 pub fn provider() -> Arc<CryptoProvider> {
-    Arc::new(browntls::crypto::native::default_provider())
+    use browntls::crypto::native;
+    Arc::new(CryptoProvider {
+        cipher_suites: native::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: native::COMPAT_KX_GROUPS.to_vec(),
+        ..native::default_provider()
+    })
 }
 
 /// One explicit provider policy for each RFC 10024 group it must implement.
@@ -224,7 +231,7 @@ impl Pki {
     pub fn server_config_with_provider(&self, provider: Arc<CryptoProvider>) -> ServerConfig {
         let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key.clone()));
         ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(self.server_chain.clone(), key)
@@ -293,7 +300,7 @@ impl Pki {
                 .build()
                 .unwrap();
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(verifier)
             .with_single_cert(self.server_chain.clone(), key)
@@ -307,7 +314,7 @@ impl Pki {
 
     pub fn client_config_with_provider(&self, provider: Arc<CryptoProvider>) -> ClientConfig {
         ClientConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls::ALL_VERSIONS)
             .unwrap()
             .with_root_certificates(self.roots())
             .with_no_client_auth()
@@ -316,7 +323,7 @@ impl Pki {
     /// Like [`Self::client_config`], presenting the client certificate.
     pub fn client_config_with_cert(&self) -> ClientConfig {
         ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls::ALL_VERSIONS)
             .unwrap()
             .with_root_certificates(self.roots())
             .with_client_auth_cert(self.client_chain.clone(), self.client_key())

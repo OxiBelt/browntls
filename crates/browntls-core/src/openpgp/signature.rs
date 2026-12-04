@@ -181,10 +181,8 @@ impl<'a> Signature<'a> {
                         self.issuer_fingerprint = Some(fpr);
                     }
                 }
-                (subpacket::EMBEDDED_SIGNATURE, _) => {
-                    if hashed || self.embedded.is_none() {
-                        self.embedded = Some(data);
-                    }
+                (subpacket::EMBEDDED_SIGNATURE, _) if hashed || self.embedded.is_none() => {
+                    self.embedded = Some(data);
                 }
                 _ => {}
             }

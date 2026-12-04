@@ -48,7 +48,7 @@ impl State<ServerConnectionData> for ExpectCertificate {
             return super::certificate_url::pause(self, cx, &m, urls);
         }
         if cx.common.openpgp.is_some() {
-            return super::openpgp::accept_client_certificate(self, cx, &m);
+            return super::openpgp::accept_client_certificate(*self, cx, &m);
         }
         let cert_chain =
             require_handshake_msg!(m, HandshakeType::Certificate, HandshakePayload::Certificate)?;

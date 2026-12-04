@@ -182,7 +182,7 @@ pub(super) fn requested_schemes(
 /// §3.5); a certificate must validate and satisfy the client verifier,
 /// and is proven by CertificateVerify.
 pub(super) fn accept_client_certificate(
-    mut st: Box<ExpectCertificate>,
+    mut st: ExpectCertificate,
     cx: &mut ServerContext<'_>,
     m: &Message<'_>,
 ) -> NextStateOrError {
@@ -226,7 +226,6 @@ pub(super) fn accept_client_certificate(
             })
         }
     };
-    let st = *st;
     Ok(Box::new(ExpectClientKx {
         config: st.config,
         transcript: st.transcript,

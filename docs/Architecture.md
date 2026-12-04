@@ -4557,19 +4557,21 @@ no way to offer it. Without it nothing on the wire changes.
   server echo it. Known profiles are the four of RFC 5764 §4.1.2 and the two
   AES-GCM ones of RFC 7714 §14.2. The NULL profiles are never chosen unless
   listed.
-- Client: offers its profiles and MKI in the ClientHello. It accepts an
+- Client: offers its profiles and MKI in the ClientHello, in the clear;
+  with Encrypted Client Hello they are in the outer ClientHello too, which
+  copies the inner one, so an observer sees them. It accepts an
   answer only with exactly one profile it offered, else `illegal_parameter`
   (`PeerMisbehaved::SelectedUnofferedSrtpProfile`, §4.1.1), and only with an
   empty MKI or its own, else `illegal_parameter` (`SrtpMkiMismatch`,
   §4.1.3). A malformed body is `decode_error`. No answer means no SRTP.
-- Server: selects the client's first offered profile that it supports
-  (client preference, as GnuTLS and wolfSSL do; OpenSSL prefers its own
-  order, which §4.1.1 also allows). Without a shared profile it does not
-  answer and the handshake continues without SRTP (§4.1.1). It echoes the
-  MKI only when configured to, and otherwise answers an empty one
-  (§4.1.3). The answer goes in the ServerHello in DTLS 1.2 and in
-  EncryptedExtensions in DTLS 1.3 (RFC 9846 §4.2). A malformed offer is
-  `decode_error`.
+- Server: selects the client's first offered profile that it supports (client
+  preference, as GnuTLS and wolfSSL do; OpenSSL prefers its own order, which
+  §4.1.1 also allows). A server that rejects an ECH offer answers the outer
+  ClientHello's `use_srtp`. Without a shared profile it does not answer and
+  the handshake continues without SRTP (§4.1.1). It echoes the MKI only when
+  configured to, and otherwise answers an empty one (§4.1.3). The answer goes
+  in the ServerHello in DTLS 1.2 and in EncryptedExtensions in DTLS 1.3 (RFC
+  9846 §4.2). A malformed offer is `decode_error`.
 - Every handshake selects afresh, resumed or not: a resumption inherits
   nothing from the earlier connection.
 - Keys: `ConnectionCommon::srtp_keying_material` returns an
@@ -4586,45 +4588,50 @@ no way to offer it. Without it nothing on the wire changes.
 Trust boundary: the peer's `use_srtp` body is untrusted input. An endpoint
 that did not enable DTLS-SRTP never parses it: a server ignores it, even
 malformed, and a client treats it as unsolicited (`unsupported_extension`
-in a DTLS 1.2 ServerHello, refused like any unrequested extension in DTLS
-1.3), exactly as before. An enabled endpoint parses it with the bounds of
-§4.1.1 and keeps only a profile it listed and an MKI of at most 255 bytes.
-The keys are only as trustworthy as the handshake: they come from the
-exporter after both Finished messages, and a forged answer fails the
-transcript. The MKI is not secret.
+in a DTLS 1.2 ServerHello or DTLS 1.3 EncryptedExtensions), exactly as
+before. In a DTLS 1.3 ServerHello it is `illegal_parameter` whether
+offered or not (RFC 9846 §4.2). An enabled endpoint parses it with the
+bounds of §4.1.1 and keeps only a profile it listed and an MKI of at most
+255 bytes. The keys are only as trustworthy as the handshake: they come
+from the exporter after both Finished messages, and a forged answer fails
+the transcript. The offer and the MKI are not secret, also not under ECH.
 
 Limits:
 
 - browntls does no SRTP itself: packet protection, the demultiplexing of
   SRTP, DTLS and STUN on one port (§5.1.2, RFC 7983) and the SRTP key
-  lifetimes (§4.4) are the application's. browntls does not stop an
-  application from sending DTLS application data once SRTP is negotiated,
-  which §3 rules out.
+  lifetimes (§4.4) are the application's. So is §3's rule that once
+  SRTP is negotiated, RTP and RTCP go only in SRTP and never in DTLS
+  application data: browntls does not refuse such data.
 - There is no renegotiation, so rekeying (§5.2) needs a new DTLS
   connection; a DTLS 1.3 KeyUpdate does not change the exporter or the
   SRTP keys.
 - A server cannot require SRTP: without a shared profile the handshake
-  completes without it, and the application checks
-  `srtp_protection_profile`.
+  completes without it (§4.1.1), and an application that needs SRTP checks
+  `srtp_protection_profile` and closes the connection itself.
 - The NULL profiles use 16-byte master keys and 14-byte master salts, as
-  GnuTLS does: RFC 5764 §4.1.2 gives them cipher key and salt lengths of 0,
-  but SRTP still derives their authentication keys from a master key (RFC
-  3711 §4.3). wolfSSL exports 0-byte keys and 14-byte salts for them, so
-  implementations disagree on the key material of these profiles.
+  libsrtp (`srtp_profile_get_master_key_length`), the usual consumer of
+  these keys, and GnuTLS do: RFC 5764 §4.1.2 gives them cipher key and
+  salt lengths of 0, but SRTP still derives their authentication keys
+  from a master key (RFC 3711 §4.3). wolfSSL exports 0-byte keys and
+  14-byte salts for them, so implementations disagree on the key material
+  of these profiles.
 
 Evidence: `crates/browntls-core/src/dtls/srtp/tests.rs` (codec vectors,
 selection and validation rules),
 `crates/browntls-core/tests/cases/dtls_srtp.rs` (every profile and the
-negotiation matrix over DTLS 1.2 and 1.3 on both providers, keys equal on
-both sides and to a direct exporter call, the MKI rules, loss, resumption,
-forged answers and malformed offers), `cases/srtp_stream.rs` (stream TLS
-never offers and is unchanged), `cases/dtls_udp_srtp.rs` (blocking
-adapters), `crates/browntls-tokio/tests/dtls_srtp.rs` and the facade's
+negotiation matrix over DTLS 1.2 and 1.3 on both providers, keys equal on both
+sides and to a direct exporter call, the MKI rules, loss, resumption, forged
+answers, `use_srtp` in a DTLS 1.3 ServerHello and malformed offers),
+`cases/dtls_ech_srtp.rs` (accepted, GREASE and rejected ECH offers, the offer
+visible in the outer ClientHello), `cases/srtp_stream.rs` (stream TLS never
+offers and is unchanged), `cases/dtls_udp_srtp.rs` (blocking adapters),
+`crates/browntls-tokio/tests/dtls_srtp.rs` and the facade's
 `crates/browntls/tests/dtls_srtp.rs`. The `tls_dtls` fuzz target runs
 DTLS-SRTP programs ([`fuzz/`](../fuzz/README.md)). The end-to-end matrix
-compares the profile and the exported keys with OpenSSL over DTLS 1.2 and
-with wolfSSL over DTLS 1.3, in both roles
-([`tests/e2e`](../tests/e2e/README.md)).
+compares the profile, the exported keys and their four parts with OpenSSL over
+DTLS 1.2 (`SRTP_AEAD_AES_128_GCM` and `SRTP_AES128_CM_HMAC_SHA1_80`) and with
+wolfSSL over DTLS 1.3, in both roles ([`tests/e2e`](../tests/e2e/README.md)).
 
 ### Cargo features (`browntls-core`)
 

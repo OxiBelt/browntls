@@ -397,6 +397,93 @@ mod srtp_cases {
         }
     }
 
+    /// Appends `extension` to the extensions of a DTLS 1.3 ServerHello in
+    /// the first (plaintext) record of `datagram`, fixing every length;
+    /// whether there was one (not a HelloRetryRequest).
+    fn add_to_server_hello(datagram: &mut Vec<u8>, extension: &[u8]) -> bool {
+        const HRR_RANDOM: [u8; 4] = [0xcf, 0x21, 0xad, 0x74];
+        // Record header (13 bytes), then the handshake header (12).
+        if datagram.len() < 13 + 12 + 35 || datagram[0] != 22 || datagram[13] != 2 {
+            return false;
+        }
+        let body = 13 + 12;
+        if datagram[body + 2..body + 6] == HRR_RANDOM {
+            return false;
+        }
+        let session_id = usize::from(datagram[body + 34]);
+        let ext_len_at = body + 35 + session_id + 3;
+        let ext_len = u16::from_be_bytes([datagram[ext_len_at], datagram[ext_len_at + 1]]);
+        let end = ext_len_at + 2 + usize::from(ext_len);
+        datagram.splice(end..end, extension.iter().copied());
+        let grow = |bytes: &mut [u8]| {
+            let mut value = 0u32;
+            for byte in bytes.iter() {
+                value = value << 8 | u32::from(*byte);
+            }
+            value += extension.len() as u32;
+            let len = bytes.len();
+            bytes.copy_from_slice(&value.to_be_bytes()[4 - len..]);
+        };
+        grow(&mut datagram[ext_len_at..ext_len_at + 2]);
+        // The record length, the message length and the fragment length.
+        grow(&mut datagram[11..13]);
+        grow(&mut datagram[14..17]);
+        grow(&mut datagram[22..25]);
+        true
+    }
+
+    /// RFC 9846 §4.2 (Table 1): `use_srtp` belongs in DTLS 1.3
+    /// EncryptedExtensions, never in the ServerHello, even when offered.
+    #[test]
+    fn a_dtls13_client_refuses_use_srtp_in_the_server_hello() {
+        use browntls_core::PeerMisbehaved;
+
+        let (client, server) = configs();
+        let v13 = dtls::Versions::V1_3;
+        let offer = srtp(&[P::SRTP_AES128_CM_HMAC_SHA1_80]);
+        let mut pair = Pair {
+            client: dtls::ClientConnection::new_with_settings(
+                client,
+                server_name(),
+                settings(v13, Some(offer.clone())),
+            )
+            .unwrap(),
+            server: dtls::ServerConnection::new_without_cookie_exchange_with_settings(
+                server,
+                PEER,
+                settings(v13, Some(offer)),
+            )
+            .unwrap(),
+        };
+        let mut added = false;
+        let result = run_tampered(
+            &mut pair,
+            |_| {},
+            |datagram| {
+                if !added {
+                    added = add_to_server_hello(datagram, &[0, 0x0e, 0, 5, 0, 2, 0, 1, 0]);
+                }
+            },
+        );
+        assert!(added);
+        match result {
+            Err(Failure::Client(err)) => assert_eq!(
+                err,
+                Error::PeerMisbehaved(PeerMisbehaved::UnexpectedCleartextExtension)
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(pair.client.srtp_protection_profile().is_none());
+        // The server hears illegal_parameter.
+        let mut out = Vec::new();
+        let now = Duration::from_secs(1000);
+        assert!(pair.client.write_datagram(&mut out, now).unwrap());
+        assert_eq!(
+            pair.server.read_datagram(&mut out, now).unwrap_err(),
+            Error::AlertReceived(browntls_core::AlertDescription::IllegalParameter)
+        );
+    }
+
     #[test]
     fn a_server_refuses_a_malformed_offer_with_decode_error() {
         let (client, server) = configs();

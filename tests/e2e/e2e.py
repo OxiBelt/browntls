@@ -501,8 +501,9 @@ class Scenario:
     # update it received, and as a server its own answer.
     key_update: bool = False
     # ML-DSA authentication (`key` is mldsa44, mldsa65 or mldsa87): browntls
-    # opts in (`--ml-dsa`) and an OpenSSL peer is restricted to the key's
-    # signature scheme (`-sigalgs`), so the scheme is the one under test.
+    # runs with its defaults, which include ML-DSA, and an OpenSSL peer is
+    # restricted to the key's signature scheme (`-sigalgs`), so the scheme
+    # is the one under test.
     ml_dsa: bool = False
     # RFC 6520 heartbeats (`--heartbeat` on both sides): browntls offers
     # `peer_allowed_to_send`, and against a peer that negotiates the
@@ -1153,8 +1154,6 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args.append("--key-update")
     if sc.heartbeat:
         args.append("--heartbeat")
-    if sc.ml_dsa:
-        args.append("--ml-dsa")
     if sc.tls12_psk:
         args += ["--tls12-psk-file", TLS12_PSK_FILE, "--tls12-psk-identity", TLS12_PSK_IDENTITY]
     return args

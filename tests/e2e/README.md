@@ -165,9 +165,9 @@ allows it, with browntls as server against the peer's client:
   `browntls`): `tls13-mldsa44`, `tls13-mldsa65` and `tls13-mldsa87` (CA and
   end entities of one parameter set; ML-DSA-65 in both browntls roles, the
   others with browntls as client) and `tls13-mldsa65-client-auth` (mutual
-  authentication, both roles). browntls opts in with `browntls-e2e --ml-dsa`
-  (the native provider's `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` and
-  `KEY_PROVIDER_WITH_ML_DSA`), and the OpenSSL peer is restricted to the
+  authentication, both roles). browntls runs with the native provider's
+  defaults, which include ML-DSA (`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`
+  and `KEY_PROVIDER_WITH_ML_DSA`), and the OpenSSL peer is restricted to the
   certificate's scheme with `-sigalgs mldsa44|mldsa65|mldsa87`, so a passing
   run used that scheme in every `CertificateVerify` OpenSSL sent or accepted.
   `browntls-e2e` does not report the negotiated signature scheme. GnuTLS and

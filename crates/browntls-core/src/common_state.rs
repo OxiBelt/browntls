@@ -255,6 +255,10 @@ pub struct CommonState {
     /// RFC 6520 state, once the handshake negotiated heartbeats
     /// ([`crate::heartbeat`]).
     pub(crate) heartbeat: Option<alloc::boxed::Box<crate::heartbeat::Heartbeat>>,
+
+    /// RFC 6091 state, once OpenPGP certificates are negotiated
+    /// ([`crate::openpgp`]).
+    pub(crate) openpgp: Option<alloc::boxed::Box<crate::openpgp::state::OpenPgpState>>,
 }
 
 impl CommonState {
@@ -309,6 +313,7 @@ impl CommonState {
             peer_external_binding: None,
             cached_info: Default::default(),
             heartbeat: None,
+            openpgp: None,
         }
     }
 
@@ -337,6 +342,15 @@ impl CommonState {
     /// The peer's certificate chain, end entity first, once received.
     pub fn peer_certificates(&self) -> Option<&[CertificateDer<'static>]> {
         self.peer_certificates.as_ref().map(|c| c.0.as_slice())
+    }
+
+    /// The peer's OpenPGP certificate (RFC 6091), once the peer has
+    /// authenticated with it: its certificate validated, the
+    /// [`OpenPgpVerifier`](crate::openpgp::OpenPgpVerifier) accepted it and
+    /// its handshake signature verified. `peer_certificates` is then
+    /// `None`.
+    pub fn peer_openpgp(&self) -> Option<&crate::openpgp::OpenPgpPeer> {
+        self.openpgp.as_ref()?.peer.as_ref()
     }
 
     /// The negotiated ALPN protocol, if any.

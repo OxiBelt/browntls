@@ -457,6 +457,11 @@ pub struct ServerConfig {
     /// sends directly after its ServerHello, before any authentication
     /// (RFC 5878 §6). Such a session is not resumable.
     pub authz: crate::supplemental::AuthzConfig,
+
+    /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
+    /// (the default) ignores the extension, as an X.509-only server may
+    /// (§3.2). See [`crate::openpgp`].
+    pub openpgp: Option<Arc<crate::openpgp::OpenPgpServerConfig>>,
 }
 
 impl ServerConfig {

@@ -227,6 +227,18 @@ sources = [
   "crates/browntls-tokio/src/common/certificate_url.rs",
 ]
 
+[targets.tls_openpgp]
+topic = "tls-extensions"
+sources = [
+  "crates/browntls-core/src/openpgp.rs",
+  "crates/browntls-core/src/openpgp/**",
+  "crates/browntls-core/src/client/tls12.rs",
+  "crates/browntls-core/src/client/tls12/**",
+  "crates/browntls-core/src/server/tls12.rs",
+  "crates/browntls-core/src/server/tls12/**",
+  "crates/browntls-core/src/crypto/native/mod.rs",
+]
+
 [targets.pki_cert]
 harness = ["fuzz/src/pki.rs"]
 topic = "pki"

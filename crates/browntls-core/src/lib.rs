@@ -99,6 +99,7 @@ mod key_log;
 mod key_log_file;
 #[cfg(feature = "std")]
 mod limited_cache;
+pub mod openpgp;
 pub mod psk;
 #[cfg(all(feature = "tls12", feature = "native"))]
 pub mod pwd;

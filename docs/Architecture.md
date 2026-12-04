@@ -1680,14 +1680,16 @@ account a certificate belongs to. Its one data type, `upn_domain_hint`
 (64), carries a user principal name (`user@domain`), a domain name, or
 both. The client offers it only when `ClientConfig::user_mapping_hint` is
 set and it holds a client certificate; a server answers it only when
-`ServerConfig::accept_user_mapping` is set and it will ask for a client
-certificate (RFC 4681 §1 and §3 tie the hint to mapping the client
-certificate to an account).
+`ServerConfig::accept_user_mapping` is set and it will ask for an X.509
+client certificate, so not when OpenPGP (RFC 6091) was selected (RFC 4681
+§1 and §3 tie the hint to mapping the client certificate to an account).
 The client then sends its hint in a SupplementalData message only when
 it sends a non-empty Certificate, after it has verified the server's
 certificate; with an empty Certificate it sends none, since there is no
-certificate to map. The server expects the message but does not require
-it: RFC 4681 §4 lets the client decide not to send it.
+certificate to map, nor with an OpenPGP certificate (RFC 6091): the hint
+names the account of an X.509 certificate. The server expects the
+message but does not require it: RFC 4681 §4 lets the client decide not
+to send it.
 
 `UpnDomainHint::new` refuses a hint without either name, a user
 principal name that is not a non-empty UTF-8 user part, `@` and a domain
@@ -1704,8 +1706,8 @@ plain SRP or TLS-PWD suite, which have no client Certificate here, with
 `unsupported_extension`; a server never sends user mapping data, and a
 client receiving any is `unexpected_message`. The hint is reported by
 `ServerConnection::user_mapping_hint` (and the unbuffered equivalent)
-only once the handshake is complete and the client authenticated with a
-certificate; a client sees whether it sent one through
+only once the handshake is complete and the client authenticated with an
+X.509 certificate; a client sees whether it sent one through
 `user_mapping_hint_sent`. The hint is not authenticated: RFC 4681 §5
 requires the server to check that the account it names holds the
 certificate, which is the application's job. The hint may itself be
@@ -2885,6 +2887,189 @@ and 1.3 in both roles: the extension must be negotiated, GnuTLS must answer
 browntls's requests, and browntls answers the request `gnutls-serv` sends
 for its `**HEARTBEAT**` command. OpenSSL removed heartbeat support in
 1.1.0, so no OpenSSL peer applies.
+
+### OpenPGP certificates (RFC 6091)
+
+`browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP
+transferable public key (RFC 9580) instead of an X.509 chain. Both sides
+are off by default: with `ClientConfig::openpgp` and
+`ServerConfig::openpgp` both `None` (the default), the wire and the
+behaviour are those of an X.509-only peer.
+
+Negotiation (RFC 6091 §3.1, §3.2):
+
+- The certificate type travels in the `cert_type` extension (9), not in
+  the RFC 7250 `client_certificate_type` and `server_certificate_type`
+  extensions. One type applies to both directions.
+- A client with an `OpenPgpClientConfig` offers `cert_type` with OpenPGP
+  first and, when `offer_x509` (the default), X.509 second, in every
+  ClientHello that offers TLS 1.2 over TCP (TLS-only and dual-version
+  hellos; not over QUIC, not with an ECH offer, not over DTLS, and not
+  when RFC 7250 raw public keys are configured in either direction).
+- A server with an `OpenPgpServerConfig` takes the first type of the
+  client's list that it can serve: OpenPGP with its credential, X.509 when
+  its certificate resolver found a chain. OpenPGP is not selected when the
+  X.509 client verifier asks for client authentication and no OpenPGP
+  `client_verifier` is configured, so that selecting it never skips client
+  authentication. With no type it can serve, `unsupported_certificate`.
+  It answers `cert_type` (OpenPGP or X.509) whenever it considered the
+  question; not on a resumption or with a suite that sends no
+  certificate, and not when the ClientHello also carries an RFC 7250
+  extension (the two answers could contradict each other, so `cert_type`
+  is then ignored as an X.509-only server may).
+- §3.2 asks for a type only with a suite that sends a certificate. When
+  the client offers none of the server's (only TLS 1.2 PSK suites, RFC
+  4279, plain SRP suites, RFC 5054 §2.7, or TLS-PWD suites, RFC 8492, or
+  `require_external_psk` is on), the server ignores `cert_type`: no
+  selection, no answer. SRP_RSA suites do send a certificate, so they
+  keep the question open.
+- OpenPGP is never combined with a PSK, SRP or TLS-PWD suite. The server
+  selects OpenPGP only when the client offers one of its suites that is
+  none of these and that signs with the OpenPGP key's algorithm, and then
+  leaves PSK, SRP and TLS-PWD suites out of the suite choice; otherwise
+  it passes OpenPGP over in the client's list as a type it cannot serve
+  (an RSA OpenPGP key with only ECDSA suites falls back to X.509). The
+  client refuses OpenPGP selected with a PSK, SRP or TLS-PWD suite
+  (`illegal_parameter`).
+- Both suite checks (`certificate_suite_offered`) run before the suite
+  choice and look only at the suites offered and their signature
+  algorithm, not at the filters the choice applies afterwards (a common
+  key exchange group, encrypt_then_mac for block ciphers, and so on). In
+  the rare case that every suite they counted is then filtered out,
+  OpenPGP is already selected and the handshake ends in
+  `handshake_failure` where a PSK suite would have worked. This fails
+  closed: OpenPGP is still never combined with a PSK, SRP or TLS-PWD
+  suite.
+- With a suite that sends a certificate offered, the question stays open
+  even when a PSK suite is offered too: a client listing only OpenPGP,
+  with only SRP_RSA and PSK suites to choose from, gets
+  `unsupported_certificate` (OpenPGP goes with neither, and X.509 is not
+  listed).
+- The client refuses an answer it did not ask for
+  (`unsupported_extension`), a type it did not offer or OpenPGP on a
+  resumption (`illegal_parameter`), and X.509, or no answer, when it did
+  not offer X.509 (`unsupported_certificate`); no answer with a PSK,
+  plain SRP or TLS-PWD suite is accepted either way. An RFC 7924 `cached_info`
+  answer beside OpenPGP is `illegal_parameter`: the server side never
+  offers cached information under OpenPGP.
+- TLS 1.3 never uses the type (RFC 9846 §4.4.2 reserves it): a TLS 1.3
+  server ignores `cert_type`, and in a TLS 1.3 server message it is
+  `illegal_parameter`. DTLS 1.2 could carry it on the wire but is not
+  supported: the DTLS 1.2 handshake reader has no hook for the opaque
+  OpenPGP Certificate message, so neither side offers or selects it there.
+
+Certificate messages (RFC 6091 §3.3): the TLS 1.2 Certificate message is
+read as OpenPGP only once OpenPGP was selected (`openpgp::state`), so the
+X.509 path never sees it. Its body is a 24-bit length and one descriptor:
+`empty_cert` (1), `subkey_cert` (2: a key ID of 8 bytes and the
+transferable public key) or `subkey_cert_fingerprint` (3: a key ID and a
+20- or 32-byte primary key fingerprint). A peer sends `subkey_cert`, or
+`subkey_cert_fingerprint` when the `send_fingerprint` setting says the
+other side holds the certificate already. A server that sends its
+fingerprint fails, with `certificate_unobtainable`, with every client that
+has no resolver holding its certificate, so the server setting suits only
+deployments that provision every client. A received fingerprint goes to
+the `ResolvesOpenPgpFingerprint` of the settings; without one, or when it
+finds nothing, `certificate_unobtainable`. Other descriptors and malformed
+bodies are `decode_error`; a key ID the certificate does not hold, or a key
+of an unsupported algorithm or without the authentication flag, is
+`unsupported_certificate`; a failed signature is `bad_certificate`; a
+revoked or expired key is `certificate_revoked` or `certificate_expired`.
+
+Validation (`OpenPgpCertificate::validate`, in house, no OpenPGP
+dependency):
+
+- Packets: new and legacy headers, no partial or indeterminate lengths,
+  canonical MPIs, at most 65280 bytes (`MAX_CERTIFICATE_LEN`) and 512
+  packets. Secret key, encrypted and compressed packets are refused;
+  marker, trust and padding packets and unknown non-critical packets are
+  skipped. Version 4 and version 6 keys are read (fingerprints of
+  RFC 9580 §5.5.4, key IDs from them); version 3 and 5 are not.
+- Algorithms: RSA of 2048 to 8192 bits, ECDSA on P-256, P-384 and P-521,
+  and Ed25519 (EdDSALegacy, 22, on version 4 keys, and Ed25519, 27). Each
+  usable key becomes a DER `SubjectPublicKeyInfo`, and the provider's
+  signature verification algorithms verify the OpenPGP signatures over it.
+- Self-signatures: the primary key needs a valid direct key signature
+  (version 6) or a direct key or user ID self-signature (version 4, from
+  a user ID without a valid certification revocation); a subkey needs a
+  valid subkey binding signature (0x18). When that binding lets the
+  subkey sign or certify, or gives no key flags, it must embed a valid
+  primary key binding signature (0x19) made by the subkey (RFC 9580
+  §5.2.1); an authentication-only subkey, as GnuPG and Sequoia make them,
+  needs none, but one it carries must verify. The embedded signature is
+  taken from either subpacket area: it is the subkey's own signature over
+  both keys, so it needs no cover from the binding's hash. The governing
+  signature is the newest valid one. Hashes are SHA-256, SHA-384 or
+  SHA-512 only; an ECDSA signature needs a hash at least as long as its
+  curve. A signature older than its issuer key, or more than five minutes
+  ahead of the clock, is invalid. Critical unknown subpackets invalidate a
+  signature in its hashed area; in the unhashed area, which anyone can
+  change, they are ignored.
+- Any key revocation (0x20) on the primary key, or subkey revocation (0x28)
+  on the selected subkey, refuses it, verified or not: an unverifiable
+  revocation is not ignored.
+- The governing signature's key expiration and signature expiration are
+  checked against the connection's clock.
+- The selected key must carry the authentication key flag (0x20). RFC 6091
+  §3.3 only recommends it; this library requires it.
+- At most 64 signature verifications per validation
+  (`MAX_SIGNATURE_VERIFICATIONS`); once they are spent, no further
+  candidate is examined. The data a signature covers is built once per key
+  or user ID, never copied per signature. User IDs are reported only when
+  validly self-certified and not revoked, within that budget.
+
+Trust and signatures: the library validates the certificate, then the
+application's `OpenPgpVerifier` decides (`PinnedOpenPgpVerifier` pins
+primary key fingerprints; web of trust and user ID matching are the
+application's). Whatever it decides, the peer is authenticated only once
+its handshake signature (ServerKeyExchange or CertificateVerify) verified
+with the selected key: an offered, suite-compatible TLS 1.2 scheme, never a
+TLS 1.3-only one, as for X.509 (RFC 9155 rules). The suite follows the key
+as with X.509: an RSA key uses the ECDHE_RSA suites, an ECDSA or Ed25519
+key the ECDHE_ECDSA suites. The client offers its X.509 verifier's schemes
+(`ServerCertVerifier::supported_verify_schemes`) whether or not OpenPGP is
+selected, so that verifier must list a scheme the server's OpenPGP key
+signs with: the built-in verifiers list every scheme of the provider, a
+custom one may not. The server asks OpenPGP clients for the schemes the
+provider verifies.
+
+Client authentication (RFC 6091 §3.4, §3.5): a server with an OpenPGP
+`client_verifier` sends a CertificateRequest with an empty
+certificate_authorities list (a client refuses a non-empty one with
+`illegal_parameter`). The client answers with its `credential` when its
+key signs with one of the requested schemes and types, `empty_cert`
+otherwise; an `empty_cert` is `handshake_failure` when
+`client_auth_mandatory`.
+
+API: `OpenPgpCertificate` (`parse`, `fingerprint`, `key_ids`, `validate`),
+`OpenPgpPeer` (certificate, fingerprints, key ID, algorithm, user IDs,
+`subject_public_key_info`), `OpenPgpCredential::new` (checks the
+certificate and that the signing key is the selected key),
+`OpenPgpCertificateBuilder` (version 4 certificates for signing keys an
+application holds, for tests and provisioning), `OpenPgpClientConfig`,
+`OpenPgpServerConfig`, `OpenPgpHashes` (the hash functions, from the
+provider: `crypto::native::OPENPGP_HASHES` and
+`crypto::rustcrypto::OPENPGP_HASHES`) and `Fingerprint` and `KeyId`. After
+the handshake `CommonState::peer_openpgp()` names the authenticated peer on
+every connection type (buffered, unbuffered, `browntls-tokio`, the facade);
+`peer_certificates()` stays `None` for it. Sessions authenticated with
+OpenPGP are not resumed: the server issues no session ID or ticket that
+would resume them, and the client stores none.
+
+Testing limits: no maintained TLS implementation supports RFC 6091 any
+more (GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never
+had it), so the end-to-end matrix has no peer for it and there is no
+third-party interoperability evidence. The evidence is self-interoperation
+on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
+`tests/cases/openpgp.rs`, buffered and unbuffered, beside the PSK suites
+and, native only, the SRP suites), the Tokio streams
+(`crates/browntls-tokio/tests/openpgp.rs`), the facade
+(`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
+(version 4 and version 6 keys and signatures) in the unit tests, and the
+`tls_openpgp` fuzz target. The Certificate message layout, with its outer
+24-bit length that the RFC's structure does not show, was checked against
+the GnuTLS 3.5 source (`lib/auth/cert.c`, `gen_openpgp_certificate` and
+`_gnutls_proc_openpgp_server_crt`), not against GnuTLS itself.
 
 ### Connection APIs
 

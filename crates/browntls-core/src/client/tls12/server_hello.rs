@@ -131,6 +131,18 @@ impl CompleteServerHelloHandling {
             self.config.provider.secure_random,
             &server_hello.extensions,
         )?;
+        // RFC 6091 §3.2: the certificate type answer.
+        let resuming = self.resuming_session.as_ref().is_some_and(|s| {
+            !server_hello.session_id.is_empty() && s.session_id == server_hello.session_id
+        });
+        openpgp::process_server_hello(
+            cx.common,
+            &self.config,
+            &self.hello,
+            server_hello,
+            suite,
+            resuming,
+        )?;
         // RFC 7924 §4: which messages the server replaces by fingerprints.
         cached_info::process_server_hello(
             cx.common,

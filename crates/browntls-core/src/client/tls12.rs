@@ -3,6 +3,7 @@
 
 mod certificate_url;
 mod client_flight;
+pub(super) mod openpgp;
 mod psk;
 #[cfg(feature = "native")]
 mod pwd;
@@ -89,8 +90,14 @@ impl State<ClientConnectionData> for ExpectCertificate {
         }
         // RFC 7924 §4.1: the chain may be restored from the cached_info
         // store; the transcript has the message as sent.
-        let server_cert_chain =
-            cached_info::take_certificate(cx.common, self.hello.cached_info.as_mut(), &m)?;
+        // RFC 6091 §3.3: an OpenPGP certificate in place of the chain.
+        let server_cert_chain = match cx.common.openpgp.is_some() {
+            true => {
+                openpgp::take_server_certificate(cx, &self.config, &self.server_name, &m)?;
+                CertificateChain::default()
+            }
+            false => cached_info::take_certificate(cx.common, self.hello.cached_info.as_mut(), &m)?,
+        };
         self.transcript.add_message(&m);
 
         let server_cert = ServerCertDetails {
@@ -425,14 +432,20 @@ impl ExpectServerDoneOrCertReq {
             .copied()
             .filter(|scheme| !scheme.is_tls13_only())
             .collect();
-        let client_auth = ClientAuthDetails::resolve(
-            &*self.config.client_auth_cert_resolver,
-            Some(&certreq.canames),
-            Some(&certreq.certtypes),
-            &sigschemes,
-            None,
-            None,
-        );
+        let client_auth = match cx.common.openpgp.is_some() {
+            true => {
+                openpgp::check_certificate_request(cx.common, certreq)?;
+                openpgp::client_auth(&self.config, &certreq.certtypes, &sigschemes)
+            }
+            false => ClientAuthDetails::resolve(
+                &*self.config.client_auth_cert_resolver,
+                Some(&certreq.canames),
+                Some(&certreq.certtypes),
+                &sigschemes,
+                None,
+                None,
+            ),
+        };
         Ok(Box::new(ExpectServerDone {
             config: self.config,
             session_id: self.session_id,
@@ -700,9 +713,11 @@ impl ExpectFinished {
             return;
         }
         // RFC 5878 §2: an abbreviated handshake cannot carry supplemental
-        // data, so a session that had some is not resumed. RFC 8492:
+        // data, so a session that had some is not resumed; an OpenPGP
+        // session would resume without its peer's certificate. RFC 8492:
         // TLS-PWD sessions are not resumed either (see crate::pwd).
         if !cx.data.supplemental.allows_resumption()
+            || cx.common.openpgp.is_some()
             || self.secrets.suite().kx == KeyExchangeAlgorithm::ECCPWD
         {
             return;

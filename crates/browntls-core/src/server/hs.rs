@@ -118,7 +118,11 @@ pub(super) struct RetryChoice {
 impl ExpectClientHello {
     pub(super) fn new(config: Arc<ServerConfig>) -> Self {
         let mut transcript_buffer = HandshakeHashBuffer::new();
-        if config.verifier.offer_client_auth() {
+        let openpgp_client_auth = config
+            .openpgp
+            .as_ref()
+            .is_some_and(|o| o.client_verifier.is_some());
+        if config.verifier.offer_client_auth() || openpgp_client_auth {
             transcript_buffer.set_client_auth_enabled();
         }
         Self {
@@ -386,6 +390,19 @@ impl ExpectClientHello {
                     .with_trusted_ca_keys_ack(&trusted_ca_keys_ack),
             )
         };
+        // RFC 6091 §3.2: the OpenPGP credential may take the place of the
+        // X.509 chain (TLS 1.2 only, with signature schemes and a suite
+        // to sign with). Once selected, no PSK, SRP or TLS-PWD suite is
+        // chosen below: the OpenPGP key is what authenticates the server.
+        #[cfg(feature = "tls12")]
+        let certkey = super::tls12::openpgp::select(
+            &self.config,
+            client_hello,
+            version,
+            !sig_schemes.is_empty(),
+            cx.common,
+            certkey,
+        )?;
         if sig_schemes.is_empty() && !psk_may_authenticate && !tls12_psk && !password_possible {
             return Err(cx.common.send_fatal_alert(
                 match version {
@@ -599,6 +616,11 @@ impl ExpectClientHello {
                 }
             })
             .filter(|suite| block_ciphers_usable || !suite.is_tls12_block_cipher())
+            // RFC 6091: an OpenPGP certificate needs a suite that sends it.
+            .filter(|suite| {
+                cx.common.openpgp.is_none()
+                    || !(suite.is_tls12_psk() || srp::is_srp(suite) || pwd::is_pwd(suite))
+            })
             // RFC 9001 §5.3: QUIC needs a header protection scheme.
             .filter(|suite| !cx.common.is_quic() || suite.usable_for_quic())
             // RFC 9147 §4.2.3, §4.5.3: DTLS needs record number encryption,

@@ -14,7 +14,7 @@ use crate::server::ServerConfig;
 
 /// What we agree to for a TLS 1.2 full handshake over a stream, from the
 /// client's offer. `requests_certificate` says whether we send a
-/// CertificateRequest.
+/// CertificateRequest for an X.509 certificate.
 pub(crate) fn negotiate(
     common: &mut CommonState,
     config: &ServerConfig,

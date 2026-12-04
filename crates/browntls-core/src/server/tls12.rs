@@ -241,13 +241,17 @@ impl CompleteClientHelloHandling {
         // stream only, and never with a plain SRP suite, whose flight has
         // no Certificate (RFC 5054 §2.7) and so no place for the client's
         // check. A session that carried some is not resumable: an
-        // abbreviated handshake carries none (RFC 5878 §2).
+        // abbreviated handshake carries none (RFC 5878 §2). A user mapping
+        // hint maps an X.509 client certificate (RFC 4681 §1), so it is
+        // not agreed on when OpenPGP was selected.
         if !cx.common.is_dtls() && server_key.is_some() {
+            let x509_request =
+                self.config.verifier.offer_client_auth() && cx.common.openpgp.is_none();
             cx.data.supplemental = crate::supplemental::server::negotiate(
                 cx.common,
                 &self.config,
                 &client_hello.extensions,
-                self.config.verifier.offer_client_auth(),
+                x509_request,
             )?;
         }
         let resumable = resumable && cx.data.supplemental.allows_resumption();

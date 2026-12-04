@@ -1,7 +1,8 @@
 // OpenPGP certificates (RFC 6091) beside supplemental data (RFC 4680):
 // authorization data (RFC 5878) travels in both directions around the
 // OpenPGP Certificate messages, and no user mapping hint (RFC 4681), which
-// names the account of an X.509 certificate, goes with an OpenPGP one.
+// names the account of an X.509 certificate, goes with an OpenPGP one: the
+// server does not agree on it then, and the client sends none.
 
 #[test]
 fn openpgp_with_supplemental_data() {
@@ -49,8 +50,16 @@ fn openpgp_with_supplemental_data() {
     server.process_new_packets().unwrap();
     let flight = take_flight(&mut server);
     let answered = hello_extension_types(&flight, false);
-    assert!([6, 7, 8, 9].iter().all(|t| answered.contains(t)));
+    assert!([7, 8, 9].iter().all(|t| answered.contains(t)));
+    assert!(!answered.contains(&6));
+    // ServerHello, SupplementalData, then the OpenPGP Certificate.
+    assert_eq!(handshake_types(&flight)[..3], [2, 23, 11]);
     give(&mut client, &flight);
+    client.process_new_packets().unwrap();
+    // The client's SupplementalData precedes its OpenPGP Certificate.
+    let flight = take_flight(&mut client);
+    assert_eq!(handshake_types(&flight)[..2], [23, 11]);
+    give(&mut server, &flight);
     do_handshake(&mut client, &mut server).unwrap();
 
     assert_eq!(
@@ -63,4 +72,25 @@ fn openpgp_with_supplemental_data() {
     assert!(!client.user_mapping_hint_sent());
     assert!(server.user_mapping_hint().is_none());
     assert_eq!(send_and_receive(&mut client, &mut server, b"ping"), b"ping");
+}
+
+/// The types of the handshake messages in the plaintext handshake records
+/// at the start of `flight`.
+fn handshake_types(flight: &[u8]) -> Vec<u8> {
+    let mut payload = Vec::new();
+    let mut at = 0;
+    while at + 5 <= flight.len() && flight[at] == 22 {
+        let len = usize::from(u16::from_be_bytes([flight[at + 3], flight[at + 4]]));
+        payload.extend_from_slice(&flight[at + 5..at + 5 + len]);
+        at += 5 + len;
+    }
+    let mut types = Vec::new();
+    let mut m = 0;
+    while m + 4 <= payload.len() {
+        types.push(payload[m]);
+        let len = (usize::from(payload[m + 1]) << 16)
+            | usize::from(u16::from_be_bytes([payload[m + 2], payload[m + 3]]));
+        m += 4 + len;
+    }
+    types
 }

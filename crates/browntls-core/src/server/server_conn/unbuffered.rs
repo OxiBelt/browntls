@@ -141,7 +141,7 @@ impl UnbufferedServerConnection {
     /// [`ServerConfig::accept_user_mapping`](crate::ServerConfig::accept_user_mapping)
     /// let a TLS 1.2 full handshake agree on one and the client sent it.
     /// `None` until the handshake is complete, and when the client did not
-    /// authenticate with a certificate. The hint is the client's claim,
+    /// authenticate with an X.509 certificate. The hint is the client's claim,
     /// not an identity (RFC 4681 §5): check that the account it names
     /// holds the client's certificate.
     pub fn user_mapping_hint(&self) -> Option<&crate::supplemental::UpnDomainHint> {

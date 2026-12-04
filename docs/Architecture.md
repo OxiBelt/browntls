@@ -1679,9 +1679,9 @@ account a certificate belongs to. Its one data type, `upn_domain_hint`
 (64), carries a user principal name (`user@domain`), a domain name, or
 both. The client offers it only when `ClientConfig::user_mapping_hint` is
 set and it holds a client certificate; a server answers it only when
-`ServerConfig::accept_user_mapping` is set and it will ask for a client
-certificate (RFC 4681 §1 and §3 tie the hint to mapping the client
-certificate to an account).
+`ServerConfig::accept_user_mapping` is set and it will ask for an X.509
+client certificate, so not when OpenPGP (RFC 6091) was selected (RFC 4681
+§1 and §3 tie the hint to mapping the client certificate to an account).
 The client then sends its hint in a SupplementalData message only when
 it sends a non-empty Certificate, after it has verified the server's
 certificate; with an empty Certificate it sends none, since there is no
@@ -1705,8 +1705,8 @@ plain SRP suite, which have no client Certificate here, with
 `unsupported_extension`; a server never sends user mapping data, and a
 client receiving any is `unexpected_message`. The hint is reported by
 `ServerConnection::user_mapping_hint` (and the unbuffered equivalent)
-only once the handshake is complete and the client authenticated with a
-certificate; a client sees whether it sent one through
+only once the handshake is complete and the client authenticated with an
+X.509 certificate; a client sees whether it sent one through
 `user_mapping_hint_sent`. The hint is not authenticated: RFC 4681 §5
 requires the server to check that the account it names holds the
 certificate, which is the application's job. The hint may itself be

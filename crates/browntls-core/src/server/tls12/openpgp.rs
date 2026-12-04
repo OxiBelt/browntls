@@ -9,7 +9,7 @@ use alloc::vec::Vec;
 use super::client_auth::{ExpectCertificate, ExpectCertificateVerify};
 use super::{ExpectClientKx, client_auth_schemes};
 use crate::common_state::CommonState;
-use crate::enums::{AlertDescription, CertificateType, ProtocolVersion};
+use crate::enums::{AlertDescription, CertificateType, ProtocolVersion, SignatureScheme};
 use crate::error::{Error, PeerIncompatible};
 use crate::log::debug;
 use crate::msgs::base::Payload;
@@ -113,13 +113,11 @@ pub(super) fn server_hello_answer(
 
 /// The server's Certificate message (RFC 6091 §3.3, `subkey_cert`).
 pub(super) fn certificate_message(config: &ServerConfig) -> HandshakeMessagePayload<'static> {
-    let payload = match &config.openpgp {
-        Some(ours) => OpenPgpCertificatePayload::SubkeyCert {
-            key_id: ours.credential.key_id().0.to_vec(),
-            cert: ours.credential.certificate().to_vec(),
-        },
-        None => OpenPgpCertificatePayload::Empty,
-    };
+    let ours = config.openpgp.as_deref();
+    let payload = wire::certificate_payload(
+        ours.map(|o| &*o.credential),
+        ours.is_some_and(|o| o.send_fingerprint),
+    );
     HandshakeMessagePayload(HandshakePayload::Unknown((
         crate::enums::HandshakeType::Certificate,
         Payload::new(payload.get_encoding()),
@@ -139,10 +137,10 @@ pub(super) fn certificate_request(
     {
         return Ok(None);
     }
-    let sigschemes = client_auth_schemes(config);
+    let sigschemes = openpgp_schemes(config);
     if sigschemes.is_empty() {
         return Err(Error::general(
-            "client certificate verifier supports no signature schemes for TLS 1.2",
+            "the provider verifies no signature schemes for TLS 1.2",
         ));
     }
     Ok(Some(CertificateRequestPayload {
@@ -153,6 +151,30 @@ pub(super) fn certificate_request(
         sigschemes,
         canames: Vec::new(),
     }))
+}
+
+/// The schemes asked of OpenPGP clients: those the provider verifies,
+/// without TLS 1.3-only ones (the X.509 client verifier is not involved).
+fn openpgp_schemes(config: &ServerConfig) -> Vec<SignatureScheme> {
+    config
+        .provider
+        .signature_verification_algorithms
+        .supported_schemes()
+        .into_iter()
+        .filter(|scheme| !scheme.is_tls13_only())
+        .collect()
+}
+
+/// The schemes the CertificateRequest listed: [`openpgp_schemes`] under
+/// OpenPGP, those of the X.509 client verifier otherwise.
+pub(super) fn requested_schemes(
+    config: &ServerConfig,
+    common: &CommonState,
+) -> Vec<SignatureScheme> {
+    match common.openpgp {
+        Some(_) => openpgp_schemes(config),
+        None => client_auth_schemes(config),
+    }
 }
 
 /// Takes the client's Certificate message: `empty_cert` goes on without

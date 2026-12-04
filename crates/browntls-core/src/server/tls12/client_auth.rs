@@ -123,7 +123,7 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
         )?;
 
         // Only a scheme the CertificateRequest listed.
-        if !super::client_auth_schemes(&self.config).contains(&sig.scheme) {
+        if !super::openpgp::requested_schemes(&self.config, cx.common).contains(&sig.scheme) {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,

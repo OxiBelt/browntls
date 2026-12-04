@@ -142,14 +142,9 @@ pub(crate) fn emit_certificate(
     transcript: &mut HandshakeHash,
     common: &mut CommonState,
     credential: Option<&OpenPgpCredential>,
+    send_fingerprint: bool,
 ) {
-    let payload = match credential {
-        Some(c) => OpenPgpCertificatePayload::SubkeyCert {
-            key_id: c.key_id().0.to_vec(),
-            cert: c.certificate().to_vec(),
-        },
-        None => OpenPgpCertificatePayload::Empty,
-    };
+    let payload = certificate_payload(credential, send_fingerprint);
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
@@ -159,6 +154,26 @@ pub(crate) fn emit_certificate(
     };
     common.hash_tls12(transcript, &m);
     common.send_msg(m, false);
+}
+
+/// What a Certificate message carries for `credential`: `subkey_cert`, or
+/// `subkey_cert_fingerprint` when `send_fingerprint`; `empty_cert` without
+/// a credential.
+pub(crate) fn certificate_payload(
+    credential: Option<&OpenPgpCredential>,
+    send_fingerprint: bool,
+) -> OpenPgpCertificatePayload {
+    match credential {
+        Some(c) if send_fingerprint => OpenPgpCertificatePayload::SubkeyCertFingerprint {
+            key_id: c.key_id().0.to_vec(),
+            fingerprint: c.fingerprint.as_ref().to_vec(),
+        },
+        Some(c) => OpenPgpCertificatePayload::SubkeyCert {
+            key_id: c.key_id().0.to_vec(),
+            cert: c.certificate().to_vec(),
+        },
+        None => OpenPgpCertificatePayload::Empty,
+    }
 }
 
 /// Reads the peer's Certificate message (kept opaque by

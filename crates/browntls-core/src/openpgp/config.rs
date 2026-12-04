@@ -73,6 +73,9 @@ pub trait ResolvesOpenPgpFingerprint: Debug + Send + Sync {
 #[derive(Debug)]
 pub struct OpenPgpCredential {
     certificate: Vec<u8>,
+    /// The primary key fingerprint, sent in place of the certificate by
+    /// `send_fingerprint`.
+    pub(super) fingerprint: Fingerprint,
     key_id: KeyId,
     /// The signing key, with no X.509 chain, as the handshake code takes
     /// keys.
@@ -104,6 +107,7 @@ impl OpenPgpCredential {
         }
         Ok(Self {
             certificate,
+            fingerprint: peer.fingerprint(),
             key_id,
             key: Arc::new(CertifiedKey::new(Vec::new(), key)),
         })
@@ -144,6 +148,10 @@ pub struct OpenPgpClientConfig {
     /// Whether X.509 stays acceptable (offered after OpenPGP). Without it,
     /// a server that does not select OpenPGP is refused.
     pub offer_x509: bool,
+    /// Whether the credential is sent as its fingerprint only
+    /// (`subkey_cert_fingerprint`, RFC 6091 §3.3), for a server known to
+    /// hold the certificate.
+    pub send_fingerprint: bool,
 }
 
 impl OpenPgpClientConfig {
@@ -156,6 +164,7 @@ impl OpenPgpClientConfig {
             fingerprint_resolver: None,
             hashes,
             offer_x509: true,
+            send_fingerprint: false,
         }
     }
 }
@@ -184,6 +193,10 @@ pub struct OpenPgpServerConfig {
     pub fingerprint_resolver: Option<Arc<dyn ResolvesOpenPgpFingerprint>>,
     /// Hashes for fingerprints and signatures.
     pub hashes: OpenPgpHashes,
+    /// Whether the credential is sent as its fingerprint only
+    /// (`subkey_cert_fingerprint`, RFC 6091 §3.3), for clients known to
+    /// hold the certificate.
+    pub send_fingerprint: bool,
 }
 
 impl OpenPgpServerConfig {
@@ -196,6 +209,7 @@ impl OpenPgpServerConfig {
             client_auth_mandatory: false,
             fingerprint_resolver: None,
             hashes,
+            send_fingerprint: false,
         }
     }
 }

@@ -242,6 +242,7 @@ pub(super) fn emit_client_certificate(
             .and_then(|o| o.credential.as_deref()),
         ClientAuthDetails::Empty { .. } => None,
     };
-    wire::emit_certificate(transcript, common, credential);
+    let send_fingerprint = config.openpgp.as_ref().is_some_and(|o| o.send_fingerprint);
+    wire::emit_certificate(transcript, common, credential, send_fingerprint);
     client_auth
 }

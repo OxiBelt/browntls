@@ -133,3 +133,24 @@ fn openpgp_answer_with_pwd_is_refused() {
         Some(ALERT_ILLEGAL_PARAMETER)
     );
 }
+
+#[test]
+fn no_answer_with_a_pwd_suite() {
+    init_logging();
+    let setup = Setup::new(KeyType::EcdsaP256);
+    let (mut client, mut server) = connect(
+        pwd_client(&setup, pwd_first(), true),
+        pwd_server(&setup, pwd_first()),
+    );
+    // The list [X.509]: the server selects X.509, then the TLS-PWD suite
+    // it prefers, which sends no certificate, so `cert_type` is not
+    // answered.
+    let mut hello = take_flight(&mut client);
+    assert!(remove_hello_extension(&mut hello, true, EXT_CERT_TYPE));
+    add_hello_extension(&mut hello, true, EXT_CERT_TYPE, &[1, 0]);
+    give(&mut server, &hello);
+    server.process_new_packets().unwrap();
+    assert!(is_pwd_suite(&server));
+    let flight = take_flight(&mut server);
+    assert!(!hello_extension_types(&flight, false).contains(&EXT_CERT_TYPE));
+}

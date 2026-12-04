@@ -40,8 +40,8 @@ use crate::verify::DigitallySignedStruct;
 /// RFC 7250 extension beside it (the two answers could contradict each
 /// other; with them, `cert_type` is ignored as an X.509-only server may),
 /// and a suite that sends a certificate to choose (RFC 6091 §3.2 applies
-/// only to those; a handshake that can only use a PSK or plain SRP suite
-/// ignores the extension).
+/// only to those; a handshake that can only use a PSK, plain SRP or
+/// TLS-PWD suite ignores the extension).
 fn considered(
     config: &ServerConfig,
     client_hello: &ClientHelloPayload,
@@ -101,10 +101,11 @@ fn certificate_suite_offered(
 /// a credential, and only if client authentication is not lost by it: when
 /// the X.509 client verifier offers client authentication, an OpenPGP
 /// client verifier must be configured; and only when the handshake has a
-/// signature scheme to sign with (`signs`) and a suite, neither PSK nor
-/// SRP, that signs with the OpenPGP key. X.509 can be served when the
-/// resolver found a chain. With neither, unsupported_certificate. Once
-/// OpenPGP is selected, the suite choice leaves out PSK and SRP suites.
+/// signature scheme to sign with (`signs`) and a suite, neither PSK, SRP
+/// nor TLS-PWD, that signs with the OpenPGP key. X.509 can be served when
+/// the resolver found a chain. With neither, unsupported_certificate.
+/// Once OpenPGP is selected, the suite choice leaves out PSK, SRP and
+/// TLS-PWD suites.
 ///
 /// Returns the key to sign with: the OpenPGP credential's when OpenPGP is
 /// selected (and recorded in `common`), `certkey` otherwise.

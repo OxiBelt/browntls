@@ -392,8 +392,8 @@ impl ExpectClientHello {
         };
         // RFC 6091 §3.2: the OpenPGP credential may take the place of the
         // X.509 chain (TLS 1.2 only, with signature schemes and a suite
-        // to sign with). Once selected, no PSK or SRP suite is chosen
-        // below: the OpenPGP key is what authenticates the server.
+        // to sign with). Once selected, no PSK, SRP or TLS-PWD suite is
+        // chosen below: the OpenPGP key is what authenticates the server.
         #[cfg(feature = "tls12")]
         let certkey = super::tls12::openpgp::select(
             &self.config,

@@ -48,6 +48,9 @@
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine
 //! never changes a transport address or sends a validation action itself.
+//! DTLS-SRTP (RFC 5764) is opt-in through [`Settings::with_srtp`]; after
+//! the handshake, [`ConnectionCommon::srtp_keying_material`] exports the
+//! SRTP master keys.
 //!
 //! Internally: records and their headers are in `wire`, record protection
 //! in `keys`, replay windows in `replay`, handshake reassembly in
@@ -70,6 +73,7 @@ mod replay;
 pub mod rrc;
 pub(crate) mod rrc_engine;
 mod send;
+pub(crate) mod srtp;
 mod state;
 #[cfg(feature = "std")]
 mod udp;
@@ -85,6 +89,7 @@ pub use acceptor::{Accepted, Acceptor};
 pub use cid::{AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdUsage, MAX_CONNECTION_IDS};
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
 pub(crate) use flight::MAX_TICKETS;
+pub use srtp::{SrtpKeyingMaterial, SrtpProtectionProfile, SrtpSettings};
 pub use state::Settings;
 pub(crate) use state::{DEFAULT_MTU, Dtls, MAX_MTU, MIN_MTU};
 #[cfg(feature = "std")]

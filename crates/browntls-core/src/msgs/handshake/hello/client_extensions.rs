@@ -28,6 +28,9 @@ pub(crate) struct ClientExtensions {
     pub(crate) connection_id: Option<PayloadU8>,
     /// RFC 9853: empty RRC indication, DTLS hello messages only.
     pub(crate) return_routability_check: Option<()>,
+    /// RFC 5764 `UseSRTPData`, kept as received: only a DTLS server that
+    /// enabled DTLS-SRTP parses it (`dtls::srtp`); others ignore it.
+    pub(crate) use_srtp: Option<Payload<'static>>,
     pub(crate) server_name: Option<ServerNamePayload<'static>>,
     pub(crate) named_groups: Option<Vec<NamedGroup>>,
     pub(crate) ec_point_formats: Option<Vec<ECPointFormat>>,
@@ -115,6 +118,7 @@ impl ClientExtensions {
             self.return_routability_check.is_some(),
             ExtensionType::ReturnRoutabilityCheck,
         );
+        add(self.use_srtp.is_some(), ExtensionType::UseSRTP);
         add(self.server_name.is_some(), ExtensionType::ServerName);
         add(self.named_groups.is_some(), ExtensionType::EllipticCurves);
         add(
@@ -248,6 +252,9 @@ impl ClientExtensions {
         }
         if dtls && let Some(cid) = &self.connection_id {
             encode_extension(ExtensionType::ConnectionId, out, |b| cid.encode(b));
+        }
+        if let Some(srtp) = &self.use_srtp {
+            encode_extension(ExtensionType::UseSRTP, out, |b| srtp.encode(b));
         }
         if let Some(grease) = self.grease_first {
             encode_extension(ExtensionType::Unknown(grease), out, |_| {});
@@ -434,6 +441,7 @@ impl Codec<'_> for ClientExtensions {
                 ExtensionType::ConnectionId => {
                     out.connection_id = Some(PayloadU8::read(body)?);
                 }
+                ExtensionType::UseSRTP => out.use_srtp = Some(Payload::read(body).into_owned()),
                 ExtensionType::ServerName => {
                     out.server_name = Some(ServerNamePayload::read_client(body)?.into_owned());
                 }

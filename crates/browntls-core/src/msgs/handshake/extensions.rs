@@ -328,6 +328,10 @@ pub(crate) struct ServerExtensions {
     pub(crate) connection_id: Option<PayloadU8>,
     /// RFC 9853: empty RRC indication, DTLS hello messages only.
     pub(crate) return_routability_check: Option<()>,
+    /// RFC 5764 `UseSRTPData` (DTLS 1.2 ServerHello, DTLS 1.3
+    /// EncryptedExtensions), kept as received: only a client that offered
+    /// it parses it (`dtls::srtp`); to others it is unsolicited.
+    pub(crate) use_srtp: Option<Payload<'static>>,
     pub(crate) server_name_ack: Option<()>,
     pub(crate) alpn: Option<ProtocolName>,
     pub(crate) ec_point_formats: Option<Vec<ECPointFormat>>,
@@ -399,6 +403,7 @@ impl ServerExtensions {
             self.return_routability_check.is_some(),
             ExtensionType::ReturnRoutabilityCheck,
         );
+        add(self.use_srtp.is_some(), ExtensionType::UseSRTP);
         add(self.server_name_ack.is_some(), ExtensionType::ServerName);
         add(self.alpn.is_some(), ExtensionType::ALProtocolNegotiation);
         add(
@@ -498,6 +503,9 @@ impl Codec<'_> for ServerExtensions {
         }
         if let Some(cid) = &self.connection_id {
             encode_extension(ExtensionType::ConnectionId, out, |b| cid.encode(b));
+        }
+        if let Some(srtp) = &self.use_srtp {
+            encode_extension(ExtensionType::UseSRTP, out, |b| srtp.encode(b));
         }
         if self.server_name_ack.is_some() {
             encode_extension(ExtensionType::ServerName, out, |_| {});
@@ -603,6 +611,7 @@ impl Codec<'_> for ServerExtensions {
                 ExtensionType::ConnectionId => {
                     out.connection_id = Some(PayloadU8::read(body)?);
                 }
+                ExtensionType::UseSRTP => out.use_srtp = Some(Payload::read(body).into_owned()),
                 ExtensionType::ServerName => out.server_name_ack = Some(()),
                 ExtensionType::ALProtocolNegotiation => {
                     let mut names: Vec<ProtocolName> =

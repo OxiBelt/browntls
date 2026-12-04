@@ -99,6 +99,7 @@ pub struct Settings {
     pub(crate) connection_ids: Option<ConnectionIdPolicy>,
     pub(super) return_routability_check: bool,
     pub(super) early_data_without_cookie: bool,
+    pub(super) srtp: Option<super::srtp::SrtpSettings>,
 }
 
 impl Default for Settings {
@@ -114,6 +115,7 @@ impl Default for Settings {
             connection_ids: None,
             return_routability_check: false,
             early_data_without_cookie: false,
+            srtp: None,
         }
     }
 }
@@ -142,6 +144,8 @@ pub(crate) enum Incoming {
 pub(crate) struct Dtls {
     pub(crate) cid: Cids,
     pub(crate) rrc_negotiated: bool,
+    /// What the handshake negotiated of RFC 5764 (`srtp`).
+    pub(crate) srtp: Option<super::srtp::Negotiated>,
     pub(super) authenticated_record: Option<AuthenticatedRecord>,
     pub(super) side: Side,
     pub(super) version: Option<ProtocolVersion>,
@@ -211,6 +215,7 @@ impl Dtls {
         Self {
             cid: Cids::default(),
             rrc_negotiated: false,
+            srtp: None,
             authenticated_record: None,
             side,
             version: None,

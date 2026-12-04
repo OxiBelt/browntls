@@ -56,6 +56,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     }
     seeds.extend(pha_seeds());
     seeds.extend(ech_seeds());
+    seeds.extend(ech_split_seeds());
     seeds.extend(early_seeds());
     seeds
 }
@@ -136,6 +137,47 @@ pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
         seed
     })
     .collect()
+}
+
+/// ECH split mode (see `ech_split.rs`): split limits, queue limits, then
+/// operations. Forwards relayed to the back-end server and cancelled,
+/// local clients through `into_driver` and `into_parts`, first
+/// ClientHellos of every offer, kept forwards that time out, a forward
+/// replaced at the limit, and junk, on both providers. Then, with the
+/// smallest limits, ten forwards and ten local clients: each completes at
+/// once, as one queued transmission burst keeps every flight whole.
+pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
+    let seeds: [(u8, &[u8]); 2] = [
+        (
+            0xa2,
+            &[
+                3, 3, 3, 1, 7, 3, 3, 3, 1, 0, 0, 2, 0, 1, 2, 1, 2, 0, 0, 1, 0, 1, 0, 0, 2, 2, 0, 3,
+                3, 3, 4, 1, 5, 0x16,
+            ],
+        ),
+        (
+            0xa3,
+            &[
+                0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 1, 0, 1, 1, 3, 0, 1, 1, 4, 0, 0, 0, 5, 0x16,
+            ],
+        ),
+    ];
+    let smallest = |flags: u8, op: u8| {
+        let mut seed = vec![0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        for _ in 0..10 {
+            seed.extend_from_slice(&[op, 0, 0]);
+        }
+        seed
+    };
+    seeds
+        .into_iter()
+        .map(|(flags, ops)| {
+            let mut seed = vec![0, flags, 0];
+            seed.extend_from_slice(ops);
+            seed
+        })
+        .chain([smallest(0xa2, 1), smallest(0xa3, 2)])
+        .collect()
 }
 
 /// 0-RTT (see `early.rs`): the mode (the setting and the ticket's address,

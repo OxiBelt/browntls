@@ -21,7 +21,7 @@ use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
 use super::{IO_BURST, MAX_DATAGRAM, io_error};
-use admission::address_bytes;
+pub(crate) use admission::address_bytes;
 use event::Input;
 pub use event::ServerEvent;
 

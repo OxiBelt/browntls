@@ -40,66 +40,6 @@ const DEFAULT_MAX_ECH_RETRIES: usize = 16;
 /// default handshake time.
 const ECH_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// What [`UdpServer::next_event`] reports.
-/// Addresses are stable handles: the source admitted by the cookie exchange,
-/// even after the physical destination changes through validated migration.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum ServerEvent {
-    /// A client completed its handshake; its connection is available.
-    Connected(SocketAddr),
-    /// A datagram of application data from a connected client, possibly
-    /// empty (only `UdpClient::recv` skips empty datagrams).
-    Received(SocketAddr, Vec<u8>),
-    /// A connected client sent `close_notify`; its connection is gone.
-    Closed(SocketAddr),
-    /// The connection of a connected client failed, and is gone; also
-    /// when a client restarted on its address completed a new handshake,
-    /// reported next as [`Self::Connected`] (see [`UdpServer`]). Also
-    /// reported for a client whose [`Self::EarlyData`] was reported when
-    /// its handshake fails, times out or is dropped before
-    /// [`Self::Connected`].
-    Failed(SocketAddr, Error),
-    /// A connected client completed its answer to a post-handshake
-    /// CertificateRequest ([`UdpServer::request_client_auth`]), reported
-    /// once per request: [`PostHandshakeAuthStatus::Authenticated`] (its
-    /// certificate is now the connection's `peer_certificates`) or
-    /// [`PostHandshakeAuthStatus::Declined`]. An answer that fails the
-    /// checks ends the connection with [`Self::Failed`] instead.
-    ClientAuthCompleted(SocketAddr, PostHandshakeAuthStatus),
-    /// A record of 0-RTT ("early") data, possibly empty, that the
-    /// connection with this client accepted (RFC 9147 §5.6, §6.1),
-    /// reported as it arrives, before [`Self::Connected`] and apart from
-    /// [`Self::Received`]. Only a server whose settings carry
-    /// [`Settings::with_early_data_without_cookie`] accepts early data:
-    /// see [`UdpServer`] for when.
-    ///
-    /// The handshake has not completed yet: [`UdpServer::connection`]
-    /// shows its parameters (server name, ALPN, resumption data), and
-    /// [`Self::Connected`] follows once the client's Finished arrives. If
-    /// the handshake fails, times out or is dropped instead,
-    /// [`Self::Failed`] reports it.
-    ///
-    /// # Replay
-    ///
-    /// Early data is **replayable**. Until [`Self::Connected`], nothing
-    /// shows that the client takes part in this connection now, rather
-    /// than an attacker sending again a ClientHello and early data it
-    /// recorded, from the client's address. The single-use ticket (taken
-    /// out of the session storage) makes each ticket good for one
-    /// connection on servers that share that storage, but an attacker who
-    /// keeps the client's datagrams from the server can deliver them
-    /// itself, and the client, seeing its handshake fail or its early
-    /// data rejected, sends the request again. Act on early data only for
-    /// requests that are safe to repeat (RFC 9846 §2.3 and §8; for HTTP,
-    /// RFC 8470); wait for [`Self::Connected`] before acting on others.
-    /// Early data also lacks forward secrecy with respect to the
-    /// resumption secret.
-    ///
-    /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
-    EarlyData(SocketAddr, Vec<u8>),
-}
-
 /// A DTLS 1.3 server for many clients over one UDP socket.
 ///
 /// Client handles are the addresses originally admitted by the cookie
@@ -249,6 +189,8 @@ pub struct UdpServer {
     ech_retry_timeout: Duration,
     handshake_timeout: Duration,
     path_selection: crate::dtls::rrc::Selection,
+    /// Encrypted Client Hello split mode, once set.
+    split: Option<alloc::boxed::Box<split::Split>>,
     read_timeout: Option<Duration>,
     start: Instant,
     buf: Vec<u8>,
@@ -360,6 +302,7 @@ impl UdpServer {
             ech_retry_timeout: ECH_RETRY_TIMEOUT,
             handshake_timeout: DEFAULT_HANDSHAKE_TIMEOUT,
             path_selection: crate::dtls::rrc::Selection::Enhanced,
+            split: None,
             read_timeout: None,
             start: Instant::now(),
             buf: alloc::vec![0; MAX_DATAGRAM],
@@ -420,6 +363,7 @@ impl UdpServer {
             .map(|timeout| self.now().saturating_add(timeout));
         let mut late = 0;
         loop {
+            self.split_reports();
             if let Some(event) = self.pop_event() {
                 return Ok(event);
             }
@@ -434,8 +378,9 @@ impl UdpServer {
             // Once the deadline passed, one last look at the socket.
             let expired = deadline.is_some_and(|deadline| deadline <= now);
             let timer = self.timers.peek().map(|Reverse((due, _))| *due);
+            let reports = self.split_poll().map(|poll| now.saturating_add(poll));
             self.socket
-                .set_read_timeout(wait_until(now, [timer, deadline]))?;
+                .set_read_timeout(wait_until(now, [timer, deadline, reports]))?;
             match self.socket.recv_from(&mut self.buf) {
                 Ok((len, peer)) => {
                     self.handle_datagram(peer, len);
@@ -525,6 +470,9 @@ impl UdpServer {
             | ServerEvent::Failed(addr, _)
             | ServerEvent::ClientAuthCompleted(addr, _)
             | ServerEvent::EarlyData(addr, _) => *addr != peer,
+            ServerEvent::Forwarded(..)
+            | ServerEvent::ForwardValidated(_)
+            | ServerEvent::ForwardEnded(..) => true,
         });
         self.touched.retain(|addr| *addr != peer);
         let mut entry = self.peers.remove(&peer)?;
@@ -626,10 +574,15 @@ impl UdpServer {
         } else {
             self.physical.get(&source).copied()
         };
+        // A record with one of the server's connection IDs is a local
+        // client's, even from an address a forward holds (a client that
+        // migrated there): its association authenticates it.
+        if !(has_cid && peer.is_some()) && self.split_input(source, len) {
+            return;
+        }
         if self.restart_input(source, peer, has_cid, len, now) {
             return;
         }
-        let datagram = &mut self.buf[..len];
         if let Some(peer) = peer {
             if (source != peer && self.peers.contains_key(&source))
                 || self
@@ -709,10 +662,23 @@ impl UdpServer {
             return;
         }
         let peer = source;
+        if self.split_accept(peer, len) {
+            return;
+        }
         self.out.clear();
-        let accepted = self
-            .acceptor
-            .accept(datagram, &address_bytes(&peer), &mut self.out, now);
+        let accepted = self.acceptor.accept(
+            &mut self.buf[..len],
+            &address_bytes(&peer),
+            &mut self.out,
+            now,
+        );
+        if accepted
+            .as_ref()
+            .is_ok_and(|accepted| self.split_refuses_local(accepted))
+        {
+            debug!("DTLS: ECH split mode completes no handshake with ECH accepted");
+            return;
+        }
         match accepted {
             // A cookie challenge, or the alert refusing a bad cookie
             // (RFC 9147 §5.1): one datagram, no larger than the received one.
@@ -967,12 +933,18 @@ impl fmt::Debug for UdpServer {
             .field("peers", &self.peers.len())
             .field("handshakes", &self.handshakes)
             .field("ech_retries", &self.ech_retries)
+            .field("forwards", &self.forwards())
             .finish_non_exhaustive()
     }
 }
 
 mod admission;
+mod event;
 mod key_update;
 mod restart;
+mod split;
+
+pub use event::ServerEvent;
+pub use split::SplitRoute;
 #[cfg(all(test, feature = "native"))]
 mod tests;

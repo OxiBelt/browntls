@@ -74,15 +74,19 @@
 //! as anyone can forge them: such a ClientHello never completes, and the
 //! forward ends when the caller drops it.
 //!
-//! The caller bounds how many forwards it keeps, how many of them have not
-//! validated their address, and how long they live: each first datagram
-//! with an offer that decrypts costs an HPKE decryption and a forward
-//! before its address is checked, and the back-end server keeps a
+//! The I/O adapters, `dtls::UdpServer::set_ech_split` (with `std`) and
+//! `browntls_tokio::ech_split::dtls`, keep one socket toward the back-end
+//! server per forward and bound the forwards with [`SplitLimits`]. A
+//! caller of its own bounds how many forwards it keeps, how many of them
+//! have not validated their address, and how long they live: each first
+//! datagram with an offer that decrypts costs an HPKE decryption and a
+//! forward before its address is checked, and the back-end server keeps a
 //! connection for it ([`dtls::Accepted::EchRetry`]). Forwards are found by
 //! client address only: a datagram from a new address, a connection ID
 //! (RFC 9146) or a migration notwithstanding, is not part of any forward.
 //!
 //! [`ServerConfig::ech`]: crate::ServerConfig::ech
+//! [`SplitLimits`]: super::SplitLimits
 //! [`dtls::Acceptor`]: crate::dtls::Acceptor
 //! [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
 //! [`dtls::Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie

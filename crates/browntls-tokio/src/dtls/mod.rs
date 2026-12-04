@@ -30,6 +30,7 @@ mod session;
 mod wait;
 
 pub use client::UdpClient;
+pub(crate) use server::address_bytes;
 pub use server::{ServerEvent, UdpServer};
 pub use session::{SessionDriver, SessionLimits, SessionParameters, UdpListener, UdpSession};
 

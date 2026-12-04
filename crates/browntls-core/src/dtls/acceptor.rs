@@ -148,6 +148,11 @@ impl Acceptor {
         })
     }
 
+    /// The configuration of the connections this acceptor makes.
+    pub(crate) fn config(&self) -> &Arc<crate::ServerConfig> {
+        &self.config
+    }
+
     /// Whether `datagram` starts with an unprotected epoch-0 record that
     /// holds a ClientHello fragment, as the datagram of a client starting
     /// a handshake does. Nothing is authenticated: it may be forged.

@@ -27,7 +27,7 @@ pub use demux::CidDemux;
 pub use migration::UdpPathValidation;
 use output::flush;
 pub use output::is_datagram_too_big;
-pub use server::{ServerEvent, UdpServer};
+pub use server::{ServerEvent, SplitRoute, UdpServer};
 
 /// How long a client still reads the socket it replaced: the old-path
 /// stage of a server's enhanced validation takes a second, and a server

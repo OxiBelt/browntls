@@ -1,0 +1,225 @@
+//! The bounds the I/O adapters of ECH split mode over DTLS put on their
+//! forwards.
+
+use core::net::IpAddr;
+use core::time::Duration;
+
+use alloc::string::String;
+
+use crate::error::Error;
+
+/// The most forwards [`SplitLimits::validate`] allows: each one holds a
+/// socket of its own toward the back-end server (and, in the blocking
+/// adapter, a thread).
+const MAX_FORWARDS: usize = 4096;
+
+/// The longest timeout [`SplitLimits::validate`] allows: a day.
+const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How many forwards an I/O adapter of ECH split mode over DTLS 1.3
+/// keeps, and for how long; see the [`dtls`](super::dtls) module.
+///
+/// Each first ClientHello whose ECH offer decrypts costs an HPKE
+/// decryption, a forward, a socket toward the back-end server and a
+/// connection there ([`dtls::Accepted::EchRetry`]) before anything checked
+/// the client's address. A forward is *unvalidated* until
+/// [`DtlsClientFacing::is_address_validated`]: the back-end server's
+/// cookie came back from the client's address. The defaults:
+///
+/// | Field | Default |
+/// |---|---|
+/// | [`max_forwards`](Self::max_forwards) | 256 |
+/// | [`max_unvalidated`](Self::max_unvalidated) | 64 |
+/// | [`max_unvalidated_per_source`](Self::max_unvalidated_per_source) | 4 |
+/// | [`unvalidated_timeout`](Self::unvalidated_timeout) | 10 s |
+/// | [`handshake_timeout`](Self::handshake_timeout) | 30 s |
+/// | [`idle_timeout`](Self::idle_timeout) | 120 s |
+///
+/// Eviction is oldest first, and nothing limits the rate of ClientHellos:
+/// an attacker that sends about `max_unvalidated` spoofed first
+/// ClientHellos, from enough sources, per round trip of honest clients can
+/// evict their unvalidated forwards before the back-end server's cookie
+/// comes back. When the forwards are nearly all validated, the free
+/// unvalidated slots (at most `max_forwards` minus the validated
+/// forwards) per round trip are enough. Validated forwards are never
+/// evicted. A rate limiter in front of the server is the operator's, by
+/// design. An eviction sends the back-end server nothing: its own state
+/// for the forward (an ECH retry, say) lasts until its own timeout.
+///
+/// The fields are public, without `#[non_exhaustive]`, like the
+/// `SessionLimits` of the Tokio DTLS server: a configuration builds on
+/// [`SplitLimits::default`] with struct update syntax, which keeps working
+/// when a field with a default is added (before a first release).
+///
+/// [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
+/// [`DtlsClientFacing::is_address_validated`]: super::DtlsClientFacing::is_address_validated
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitLimits {
+    /// The most forwards kept at once, validated or not. A first
+    /// ClientHello that would need one more replaces the oldest
+    /// unvalidated forward, which ends; with every forward validated, it
+    /// is dropped. A forward that ended stops counting at once, even
+    /// while its socket (or its thread, or the application's task) has
+    /// not finished yet.
+    pub max_forwards: usize,
+    /// The most unvalidated forwards kept at once. A new one replaces the
+    /// oldest unvalidated forward, which ends.
+    pub max_unvalidated: usize,
+    /// The most unvalidated forwards of one source: an IPv4 address, or
+    /// an IPv6 /64 prefix (IPv4-mapped IPv6 addresses count as IPv4). A
+    /// first ClientHello that would need one more is dropped: one host
+    /// cannot replace everyone else's forwards.
+    pub max_unvalidated_per_source: usize,
+    /// How long a forward may stay unvalidated after it was created.
+    pub unvalidated_timeout: Duration,
+    /// How long a forward may take, from its creation, until it only
+    /// relays ([`DtlsClientFacing::is_relaying`]).
+    ///
+    /// [`DtlsClientFacing::is_relaying`]: super::DtlsClientFacing::is_relaying
+    pub handshake_timeout: Duration,
+    /// How long a forward that only relays may go without a datagram from
+    /// either side. The client-facing server cannot read the protected
+    /// `close_notify`, so this is how a finished connection's forward
+    /// ends.
+    pub idle_timeout: Duration,
+}
+
+impl Default for SplitLimits {
+    fn default() -> Self {
+        Self {
+            max_forwards: 256,
+            max_unvalidated: 64,
+            max_unvalidated_per_source: 4,
+            unvalidated_timeout: Duration::from_secs(10),
+            handshake_timeout: Duration::from_secs(30),
+            idle_timeout: Duration::from_secs(120),
+        }
+    }
+}
+
+impl SplitLimits {
+    /// Checks the limits and returns them.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::General`] unless `1 <= max_unvalidated_per_source <=
+    /// max_unvalidated <= max_forwards <= 4096`, every timeout is nonzero
+    /// and at most a day, and `unvalidated_timeout <= handshake_timeout`.
+    pub fn validate(self) -> Result<Self, Error> {
+        let counts = 1 <= self.max_unvalidated_per_source
+            && self.max_unvalidated_per_source <= self.max_unvalidated
+            && self.max_unvalidated <= self.max_forwards
+            && self.max_forwards <= MAX_FORWARDS;
+        let times = !self.unvalidated_timeout.is_zero()
+            && !self.idle_timeout.is_zero()
+            && self.unvalidated_timeout <= self.handshake_timeout
+            && self.handshake_timeout <= MAX_TIMEOUT
+            && self.idle_timeout <= MAX_TIMEOUT;
+        match counts && times {
+            true => Ok(self),
+            false => Err(Error::General(String::from(
+                "ECH split limits out of range",
+            ))),
+        }
+    }
+
+    /// Whether `a` and `b` are the same source for
+    /// [`max_unvalidated_per_source`](Self::max_unvalidated_per_source):
+    /// the same IPv4 address, or the same IPv6 /64 prefix.
+    pub fn same_source(a: IpAddr, b: IpAddr) -> bool {
+        source(a) == source(b)
+    }
+}
+
+/// The source group of `ip`: an IPv4 address, or an IPv6 /64 prefix.
+fn source(ip: IpAddr) -> [u8; 9] {
+    let mut group = [0; 9];
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => group[1..5].copy_from_slice(&v4.octets()),
+        IpAddr::V6(v6) => {
+            group[0] = 6;
+            group[1..].copy_from_slice(&v6.octets()[..8]);
+        }
+    }
+    group
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn limits_are_validated() {
+        let limits = SplitLimits::default();
+        assert_eq!(limits.validate(), Ok(limits));
+        let bad = [
+            SplitLimits {
+                max_unvalidated_per_source: 0,
+                ..limits
+            },
+            SplitLimits {
+                max_unvalidated_per_source: 65,
+                ..limits
+            },
+            SplitLimits {
+                max_unvalidated: 257,
+                ..limits
+            },
+            SplitLimits {
+                max_forwards: 4097,
+                max_unvalidated: 4097,
+                ..limits
+            },
+            SplitLimits {
+                unvalidated_timeout: Duration::ZERO,
+                ..limits
+            },
+            SplitLimits {
+                idle_timeout: Duration::ZERO,
+                ..limits
+            },
+            SplitLimits {
+                unvalidated_timeout: Duration::from_secs(31),
+                ..limits
+            },
+            SplitLimits {
+                idle_timeout: Duration::from_secs(86_401),
+                ..limits
+            },
+            SplitLimits {
+                handshake_timeout: Duration::MAX,
+                ..limits
+            },
+        ];
+        for limits in bad {
+            assert!(limits.validate().is_err(), "{limits:?}");
+        }
+        let tight = SplitLimits {
+            max_forwards: 1,
+            max_unvalidated: 1,
+            max_unvalidated_per_source: 1,
+            ..limits
+        };
+        assert_eq!(tight.validate(), Ok(tight));
+    }
+
+    #[test]
+    fn sources_group_ipv6_by_64_bits() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        assert!(SplitLimits::same_source(ip("192.0.2.1"), ip("192.0.2.1")));
+        assert!(!SplitLimits::same_source(ip("192.0.2.1"), ip("192.0.2.2")));
+        assert!(SplitLimits::same_source(
+            ip("2001:db8:1:2::1"),
+            ip("2001:db8:1:2:ffff::9")
+        ));
+        assert!(!SplitLimits::same_source(
+            ip("2001:db8:1:2::1"),
+            ip("2001:db8:1:3::1")
+        ));
+        assert!(SplitLimits::same_source(
+            ip("::ffff:192.0.2.1"),
+            ip("192.0.2.1")
+        ));
+        assert!(!SplitLimits::same_source(ip("::"), ip("0.0.0.0")));
+    }
+}

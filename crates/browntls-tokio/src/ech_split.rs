@@ -95,6 +95,8 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use crate::common::coop;
 use crate::unbuffered;
 
+#[cfg(feature = "dtls")]
+pub mod dtls;
 mod relay;
 pub use relay::Relay;
 

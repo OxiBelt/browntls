@@ -3458,8 +3458,8 @@ the handshake limit, its eviction rule and the full handshake timeout.
 `crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
 `tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
 
-Split mode over DTLS 1.3 has the same two roles; the core is sans-I/O and
-the blocking and Tokio adapters that drive it are not written yet.
+Split mode over DTLS 1.3 has the same two roles; the core is sans-I/O,
+and a blocking and a Tokio adapter drive it over UDP (below).
 
 - Back-end server: a `dtls::ServerConnection` or `dtls::Acceptor` with
   `ServerConfig::ech_backend`, which confirms acceptance with the `dtls13`
@@ -3538,14 +3538,128 @@ the blocking and Tokio adapters that drive it are not written yet.
 - Resources: each first datagram whose offer decrypts costs an HPKE
   decryption and a forward before its address is checked. A forward keeps
   at most one inner ClientHello's datagrams, one second ClientHello, one
-  back-end hello of 16 KiB and 128 KiB queued per direction. How many
-  forwards exist, how many are unvalidated, per source and for how long, is
-  for the adapters to bound.
+  back-end hello of 16 KiB and 128 KiB queued per direction. The adapters
+  bound the rest with `ech::split::SplitLimits` (checked by `validate`):
+  at most `max_forwards` forwards (256 by default, at most 4096), of which
+  `max_unvalidated` (64) have not validated their address, a new one over
+  either bound replacing the oldest unvalidated forward;
+  `max_unvalidated_per_source` (4) of them per source, an IPv4 address or
+  an IPv6 /64 (`same_source`), so that one host cannot replace everyone's;
+  and three timeouts: 10 seconds to validate, 30 seconds from creation to
+  relaying, and 120 seconds without a datagram once relaying (the
+  client-facing server cannot see the protected `close_notify`, so the
+  idle timeout is how a finished forward ends). A first ClientHello over
+  the per-source bound, or over `max_forwards` with every forward
+  validated, is dropped, and the client retransmits it. An evicted or
+  expired forward stops counting at once. Eviction is oldest first and
+  nothing limits the rate of ClientHellos, by design: an attacker sending
+  about `max_unvalidated` spoofed first ClientHellos (from enough
+  sources) per honest round trip can evict honest unvalidated forwards
+  before their cookie returns, though never a validated one. When the
+  forwards are nearly all validated, the free unvalidated slots (at most
+  `max_forwards` minus the validated forwards) per round trip are
+  enough. A rate limiter in front of the server is the operator's. A
+  first ClientHello from an address that has a forward belongs to that
+  forward (which answers it as a retransmission), never to a new one.
+  Every end of a forward (an error or alert of either side, a timeout, an
+  eviction, a socket error, cancellation) releases its state and its
+  back-end socket. An eviction sends the back-end server nothing, so its
+  own state for that forward (an ECH retry, say) lasts until its own
+  timeout.
 - Connection IDs and migration: forwards are found by client address. A
   connection ID passes through untouched, but a datagram from a new address
   belongs to no forward (it goes to the local acceptor, which drops it), so
   migration through a client-facing server is not supported: routing by
-  connection ID there could not authenticate records.
+  connection ID there could not authenticate records. A client that moves
+  loses its forward, which then ends on its idle timeout.
+- Blocking adapter: `dtls::UdpServer::set_ech_split` (with
+  `set_split_limits`, `forwards` and the events `Forwarded`,
+  `ForwardValidated` and `ForwardEnded`) turns the server into a
+  client-facing server on its one public socket. Its own configuration's
+  `ServerConfig::ech` must hold the same keys (it checks the configuration
+  lists), and its acceptor, cookie exchange, limits, timers and events
+  serve the local clients unchanged. Datagrams from an address with a
+  forward go to the forward before anything else; the first datagram of an
+  unknown address (without a connection ID) goes to the
+  `DtlsClientFacingAcceptor` first. A route callback maps the inner server
+  name to the back-end server's address (`None` drops the ClientHello).
+  Each forward gets its own socket, bound to an ephemeral port and
+  connected to that address, and one relay thread that blocks on it: the
+  thread reads the back-end server's datagrams into the forward (behind a
+  mutex), sends what it queues to the client through a clone of the public
+  socket, enforces the forward's timeouts and reports validation and the
+  end over a channel, which `next_event` drains at least every 50
+  milliseconds while forwards exist. The server's thread feeds the
+  client's datagrams to the forward. Threads were chosen over polling the
+  back-end sockets from `next_event`: `std` offers no readiness wait over
+  several sockets without `unsafe`, and polling them would delay every
+  back-end datagram by the polling period and cost a system call per
+  forward per period, while a blocked thread costs nothing until a
+  datagram arrives. A forward the server's thread ends (an eviction, or
+  an error in a client's datagram; the timeouts end in the relay thread)
+  stops counting against `max_forwards` at once; its
+  thread is woken by an empty datagram the back-end socket, connected to
+  itself, sends to itself (nothing more reaches the back-end server), and
+  looks at its stop flag every 100 milliseconds should that fail. At most
+  `max_unvalidated` such forwards may wait for their thread, beyond which
+  new ClientHellos are dropped, so there are at most `max_forwards +
+  max_unvalidated` relay threads, each with a 1 MiB stack (of which only
+  the pages used are committed); dropping the server wakes, stops and
+  joins them. A new forward's thread starts before
+  anything else, so that a failed start evicts no one. A forward's ended
+  ephemeral port may serve a later forward to the same back-end server,
+  whose late datagram of the old handshake then reaches the new client,
+  which cannot authenticate it. A datagram with one of the server's own
+  connection IDs goes to its local association even from an address a
+  forward holds (a local client that migrated there).
+  As a defence in depth, the server completes no local handshake with ECH
+  accepted (a ClientHello that only a back-end server may serve is
+  dropped), and a ClientHello whose offer decrypts from the address of a
+  connected local client is ignored rather than restarting its
+  association.
+- Tokio adapter: `browntls_tokio::ech_split::dtls`.
+  `ClientFacingListener::new` wraps the public socket and returns a
+  `ClientFacingDriver`, its sole reader, which the caller polls
+  (`run`); no task is spawned, as in the other DTLS adapters. The driver
+  routes datagrams by source address into bounded per-client queues
+  (`QueueLimits`: 64 datagrams each, and no fewer than one transmission
+  burst of 10, since the driver reads a whole burst before the client's
+  forward or pipe runs and a smaller queue would drop part of every
+  flight, retransmissions included; a byte budget of 16 MiB for all,
+  charged per datagram, and at most 1 MiB per client or 64 KiB per
+  unvalidated forward; a full queue drops; the accept queue holds at most
+  69,632 decisions), classifies new addresses,
+  answers the local cookie exchange of a shared-mode `dtls::Acceptor`
+  itself (with `try_send_to`, never waiting), and hands out
+  `Decided::Forward` and `Decided::Local` through a bounded accept queue.
+  `Forward::relay` takes a connected back-end socket (`InvalidInput`
+  otherwise) that the caller opens for this forward only, and relays
+  until an error, an alert during the
+  hello exchange, a timeout (`TimedOut`; `Ok` for the idle timeout), the
+  driver dropping it (`ConnectionAborted`: an eviction, or the driver
+  gone) or cancellation. `Local` holds the connection after the cookie
+  exchange and a `DatagramPipe`, a `low_level::DatagramTransport` on which
+  `low_level::DtlsDriver` runs it (`into_driver`); `max_local` bounds the
+  local clients, which last until their pipe is dropped. The driver
+  forgets a client when its forward or pipe is dropped, and drops a
+  forward that stays unvalidated past its timeout (and a second of grace)
+  even if no relay runs.
+
+Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
+(loopback, blocking: a client through the split `UdpServer` to a back-end
+`UdpServer` with its cookie exchange, data both ways and the events,
+GREASE and stale offers completed locally with retry configurations, a
+restart with an offer that decrypts ignored, also when appended records
+make the parsers disagree, the total and per-source bounds over several
+loopback addresses, the eviction of the oldest unvalidated forward when
+either bound is reached, a full table of validated forwards dropping new
+ClientHellos, the unvalidated timeout, a back-end server without
+the cookie exchange, and the configuration checks) and
+`crates/browntls-tokio/tests/dtls_ech_split.rs` (a forward relayed to a
+Tokio back-end server, local clients on their pipe, the limits, eviction,
+cancellation and the timeout); the `tls_dtls_udp` and `tls_dtls_tokio`
+fuzz targets run both adapters. IPv6 sources are covered by the unit tests
+of `SplitLimits` only.
 
 Tests: `crates/browntls-core/tests/cases/dtls_ech_split.rs` (a client, the
 client-facing server and a back-end server on four simulated lossy links:
@@ -3559,10 +3673,10 @@ back-end servers without the cookie exchange refused, the back-end
 checks, the key log, connection IDs), and the `tls_ech` (client-facing
 server) and `tls_dtls` (back-end server) fuzz targets.
 
-Not implemented: ECH with QUIC, the blocking and Tokio adapters of split
-mode over DTLS, and a client-facing server that inspects anything after the
-back-end server's ServerHello (by design: it relays the encrypted handshake
-unmodified).
+Not implemented: ECH with QUIC, migration (RFC 9146, RFC 9853) through a
+client-facing server over DTLS, and a client-facing server that inspects
+anything after the back-end server's ServerHello (by design: it relays the
+encrypted handshake unmodified).
 
 ### ECH configuration files (RFC 9934)
 

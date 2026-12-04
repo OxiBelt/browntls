@@ -162,6 +162,40 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seed.extend_from_slice(&ech);
         seeds.push(seed);
     }
+    // ECH split mode (see `ech_split.rs`): limits (forwards, unvalidated,
+    // per source, timeouts), then operations. A handshake through the
+    // back-end server, first ClientHellos of every offer from several
+    // sources past the limits, junk, waits for expiries, new limits (one
+    // refused) and a replaced acceptor, on both providers.
+    let split: [(u8, &[u8]); 3] = [
+        // Every offer, a handshake, an expiry and junk.
+        (
+            0xa2,
+            &[
+                3, 3, 3, 1, 7, 1, 0, 0, 0, 1, 0, 1, 0, 0, 1, 2, 0, 2, 3, 3, 7, 2, 0, 0x16,
+            ],
+        ),
+        // One forward at most, new limits, one refused, a dropping route.
+        (
+            0xa3,
+            &[
+                0, 0, 0, 0, 7, 0, 0, 1, 0, 1, 1, 3, 7, 0, 1, 1, 4, 0, 3, 3, 0, 0, 0, 0, 0, 4, 4, 2,
+                1, 0, 0, 0, 0, 0, 5, 1, 0, 2, 1,
+            ],
+        ),
+        // One unvalidated forward per source, two in all: eviction.
+        (
+            0xa2,
+            &[
+                3, 1, 0, 7, 7, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 2, 1, 3, 7, 5, 0,
+            ],
+        ),
+    ];
+    for (header, ops) in split {
+        let mut seed = vec![header];
+        seed.extend_from_slice(ops);
+        seeds.push(seed);
+    }
 
     // 0-RTT (see `early.rs`): mode (the setting and the ticket's address,
     // no setting, another address, stateless tickets), early datagrams and

@@ -70,8 +70,9 @@ impl Tls12CipherSuite {
         self.common.fips() && self.prf_provider.fips() && self.record.fips()
     }
 
-    /// Whether the handshake needs a key exchange group: always but for a
-    /// `PSK` suite.
+    /// Whether the suite counts as using a key exchange group: always but
+    /// for a `PSK` suite (SRP counts as using one, see
+    /// `SupportedCipherSuite::uses_kx_group`).
     pub(crate) fn uses_kx_group(&self) -> bool {
         self.psk != Some(Tls12PskKeyExchange::Psk)
     }

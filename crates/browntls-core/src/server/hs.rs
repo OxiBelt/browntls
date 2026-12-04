@@ -351,15 +351,6 @@ impl ExpectClientHello {
         // client that offered nothing else shares no scheme with us. (A
         // TLS 1.3 handshake keeps only its own schemes, which the legacy
         // ones are not: `SignatureScheme::supported_in_tls13`.)
-        if version == ProtocolVersion::TLSv1_2 && sig_schemes.iter().any(|s| s.is_tls13_only()) {
-            sig_schemes.retain(|scheme| !scheme.is_tls13_only());
-            if sig_schemes.is_empty() && !tls12_psk {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::HandshakeFailure,
-                    PeerIncompatible::NoSignatureSchemesInCommon,
-                ));
-            }
-        }
         // RFC 5054: an SRP suite authenticates without signature_algorithms
         // or (plain SRP) a certificate, and needs no key exchange group.
         let srp_possible = srp::possible(
@@ -368,6 +359,15 @@ impl ExpectClientHello {
             version,
             !cx.common.is_dtls() && !cx.common.is_quic(),
         );
+        if version == ProtocolVersion::TLSv1_2 && sig_schemes.iter().any(|s| s.is_tls13_only()) {
+            sig_schemes.retain(|scheme| !scheme.is_tls13_only());
+            if sig_schemes.is_empty() && !tls12_psk && !srp_possible {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::HandshakeFailure,
+                    PeerIncompatible::NoSignatureSchemesInCommon,
+                ));
+            }
+        }
         let trusted_ca_keys_ack = core::sync::atomic::AtomicBool::new(false);
         let certkey = if sig_schemes.is_empty() {
             None
@@ -445,8 +445,7 @@ impl ExpectClientHello {
         // Key exchange groups (RFC 8446 §4.2.7, RFC 8422 §5.1.1).
         // RFC 8422 §5.1: without the extension no ECC suite may be
         // negotiated, and ECC suites are all there is (missing_extension is
-        // a TLS 1.3 alert). The `PSK` and SRP
-        // suites need no group.
+        // a TLS 1.3 alert). The `PSK` and SRP suites need no group.
         let no_groups: &[NamedGroup] = &[];
         let client_groups = client_hello
             .named_groups()
@@ -521,7 +520,8 @@ impl ExpectClientHello {
 
         // Cipher suite: suitable for the version, the certificate's key type
         // and the key exchange algorithms available. Without a certificate
-        // only TLS 1.3, whose suites are independent of it, gets here.
+        // only TLS 1.3, whose suites are independent of it, a TLS 1.2 PSK
+        // or a plain SRP suite gets here.
         let sigalg = certkey.as_ref().map(|k| k.get_key().algorithm());
         let kx_algo = selected_kxg.map(|g| g.name().key_exchange_algorithm());
         // RFC 8422 §5.3: in TLS 1.2 the server must respect the client's
@@ -695,7 +695,7 @@ impl ExpectClientHello {
 
         match suite {
             SupportedCipherSuite::Tls13(suite) => {
-                // Only a TLS 1.2 `PSK` suite goes without a group.
+                // Only a TLS 1.2 `PSK` or SRP suite goes without a group.
                 let Some(selected_kxg) = selected_kxg else {
                     return Err(no_kx_groups_in_common(cx));
                 };

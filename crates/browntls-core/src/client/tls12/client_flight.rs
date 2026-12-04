@@ -124,6 +124,7 @@ impl ExpectServerDone {
         }
 
         // 4. Our key exchange, and the master secret.
+        #[cfg_attr(not(feature = "native"), allow(clippy::infallible_destructuring_match))]
         let params = match &st.server_kx.params {
             ServerKxParams::Ecdh(params) => params,
             #[cfg(feature = "native")]

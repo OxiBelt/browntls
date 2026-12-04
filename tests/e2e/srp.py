@@ -2,15 +2,22 @@
 """Qualify SRP (RFC 5054) against OpenSSL (libssl) and GnuTLS peers.
 
 browntls runs as client and server against `openssl-srp`, a small libssl
-program (peer/openssl-srp.c), and as server against `gnutls-cli`. Every
-exchange is TLS 1.2 with an SRP suite, checks the negotiated suite, the
-authenticated user name and the data both ways; the refusals check that a
-browntls client refuses the 1024-bit group and that a wrong password fails.
+program (peer/openssl-srp.c), and against GnuTLS 3.7 (`gnutls-cli` and
+`gnutls-serv`, peer/gnutls-srp.Dockerfile). Every exchange is TLS 1.2 with
+an SRP suite, checks the negotiated suite, the authenticated user name and
+the data both ways; the refusals check that a browntls client refuses the
+1024-bit group and that a wrong password fails.
+
+`gnutls-serv` reads its users from a tpasswd file, which `srptool` only
+writes after reading the password from a terminal. The runner therefore
+takes the groups from `srptool --create-conf` and computes the verifier
+itself (RFC 5054 §2.4), in the base64 variant of the Stanford SRP files.
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import secrets
 import shlex
@@ -24,6 +31,7 @@ import e2e
 
 ROOT = e2e.REPO_ROOT
 PEER_DOCKERFILE = e2e.E2E_DIR / "peer" / "openssl-srp.Dockerfile"
+GNUTLS_DOCKERFILE = e2e.E2E_DIR / "peer" / "gnutls-srp.Dockerfile"
 PEER_CONTEXT = PEER_DOCKERFILE.parent
 PORT = 4433
 SERVER_NAME = "tls-server"
@@ -62,6 +70,12 @@ class Scenario:
     def rsa(self) -> bool:
         return "_RSA_" in self.suite
 
+    @property
+    def reply(self) -> str:
+        """The answer to REQUEST: `gnutls-serv --echo` echoes it, the
+        other servers reverse it."""
+        return REQUEST if (self.peer, self.role) == ("gnutls", "client") else REPLY
+
 
 SCENARIOS: tuple[Scenario, ...] = (
     *(
@@ -82,7 +96,63 @@ SCENARIOS: tuple[Scenario, ...] = (
              "TLS_SRP_SHA_WITH_AES_128_CBC_SHA", 2048),
     Scenario("gnutls-server-rsa-aes256-3072", "gnutls", "server",
              "TLS_SRP_SHA_RSA_WITH_AES_256_CBC_SHA", 3072),
+    Scenario("gnutls-client-aes128-2048", "gnutls", "client",
+             "TLS_SRP_SHA_WITH_AES_128_CBC_SHA", 2048),
+    Scenario("gnutls-client-rsa-aes128-3072", "gnutls", "client",
+             "TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA", 3072),
+    Scenario("gnutls-client-aes256-8192", "gnutls", "client",
+             "TLS_SRP_SHA_WITH_AES_256_CBC_SHA", 8192),
 )
+
+# The base64 alphabet of the Stanford SRP tpasswd files (libsrp `t_tob64`),
+# which GnuTLS reads: a big-endian number in base 64, no padding.
+SRP_B64 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz./"
+
+
+def srp_b64(value: int) -> str:
+    digits = ""
+    while value:
+        digits = SRP_B64[value & 63] + digits
+        value >>= 6
+    return digits or SRP_B64[0]
+
+
+def srp_unb64(text: str) -> int:
+    value = 0
+    for char in text:
+        value = value * 64 + SRP_B64.index(char)
+    return value
+
+
+def tpasswd_group(conf: str, bits: int) -> tuple[str, int, int]:
+    """The index, `N` and `g` of the `bits`-bit group of a tpasswd.conf."""
+    for line in conf.splitlines():
+        if line.count(":") != 2:
+            continue
+        index, n, g = line.split(":")
+        if srp_unb64(n).bit_length() == bits:
+            return index, srp_unb64(n), srp_unb64(g)
+    raise RuntimeError(f"tpasswd.conf has no {bits}-bit group")
+
+
+def tpasswd_entry(conf: str, bits: int, user: str, password: str, salt: bytes) -> str:
+    """A tpasswd line for `user`: `v = g^x % N` with
+    `x = SHA1(s | SHA1(I ":" P))` (RFC 5054 §2.4). The salt must encode to
+    whole base64 groups without a leading zero digit, so that GnuTLS reads
+    back exactly these bytes."""
+    if len(salt) % 3 or salt[0] < 4:
+        raise ValueError("the salt must have a multiple of 3 bytes, the first one at least 4")
+    index, n, g = tpasswd_group(conf, bits)
+    inner = hashlib.sha1(f"{user}:{password}".encode()).digest()
+    x = int.from_bytes(hashlib.sha1(salt + inner).digest(), "big")
+    verifier = pow(g, x, n)
+    return f"{user}:{srp_b64(verifier)}:{srp_b64(int.from_bytes(salt, 'big'))}:{index}\n"
+
+
+def gnutls_priority(sc: Scenario) -> str:
+    _, kx, cipher = SUITES[sc.suite]
+    return (f"NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:{kx}:-CIPHER-ALL:{cipher}"
+            ":-MAC-ALL:+SHA1")
 
 
 def browntls_command(sc: Scenario) -> list[str]:
@@ -97,7 +167,7 @@ def browntls_command(sc: Scenario) -> list[str]:
         return cmd
     cmd = ["client", "--connect", f"{SERVER_NAME}:{PORT}", "--server-name", SERVER_NAME,
            *common, "--srp-password", password, "--message", REQUEST,
-           "--expect-reply", REPLY]
+           "--expect-reply", sc.reply]
     if sc.rsa:
         cmd += ["--ca", f"{PKI}/ca.pem"]
     return cmd
@@ -105,7 +175,7 @@ def browntls_command(sc: Scenario) -> list[str]:
 
 def peer_command(sc: Scenario) -> list[str]:
     """The peer side of `sc` (always the other role)."""
-    openssl_name, kx, cipher = SUITES[sc.suite]
+    openssl_name = SUITES[sc.suite][0]
     password = "not-the-password" if sc.expect == "wrong-password" else PASSWORD
     if sc.peer == "openssl":
         if sc.role == "client":
@@ -118,11 +188,18 @@ def peer_command(sc: Scenario) -> list[str]:
         if sc.rsa:
             cmd += [f"{PKI}/ca.pem", SERVER_NAME]
         return cmd
+    if sc.peer == "gnutls" and sc.role == "client":
+        # The users of `tpasswd-BITS` and the groups of `tpasswd.conf` are
+        # written into /pki by `main`.
+        cmd = ["gnutls-serv", "--echo", "--port", str(PORT),
+               "--srppasswd", f"/pki/tpasswd-{sc.group}", "--srppasswdconf", "/pki/tpasswd.conf",
+               "--priority", gnutls_priority(sc)]
+        if sc.rsa:
+            cmd += ["--x509certfile", f"{PKI}/server.pem", "--x509keyfile", f"{PKI}/server.key"]
+        return cmd
     if sc.peer == "gnutls" and sc.role == "server":
-        priority = (f"NORMAL:-VERS-ALL:+VERS-TLS1.2:-KX-ALL:{kx}:-CIPHER-ALL:{cipher}"
-                    ":-MAC-ALL:+SHA1")
         cli = ["gnutls-cli", "--port", str(PORT), "--srpusername", USER,
-               "--srppasswd", password, "--priority", priority]
+               "--srppasswd", password, "--priority", gnutls_priority(sc)]
         if sc.rsa:
             cli += ["--x509cafile", f"{PKI}/ca.pem"]
         cli.append(SERVER_NAME)
@@ -131,6 +208,10 @@ def peer_command(sc: Scenario) -> list[str]:
         script = f"{{ printf '%s\\n' {shlex.quote(REQUEST)}; sleep 4; }} | {shlex.join(cli)}"
         return ["sh", "-c", script]
     raise ValueError(f"no {sc.peer} peer for a browntls {sc.role}")
+
+
+def peer_image(sc: Scenario, openssl_image: str, gnutls_image: str) -> str:
+    return gnutls_image if sc.peer == "gnutls" else openssl_image
 
 
 def records(output: str) -> list[dict]:
@@ -152,7 +233,7 @@ def check_browntls(sc: Scenario, output: str) -> None:
         problems.append("authenticated user name")
     if sc.role == "client" and r.get("peer_certificates") != (1 if sc.rsa else 0):
         problems.append("peer certificates")
-    expected = (REQUEST, REPLY) if sc.role == "client" else (REPLY, REQUEST)
+    expected = (REQUEST, sc.reply) if sc.role == "client" else (REPLY, REQUEST)
     if (r.get("sent"), r.get("received")) != expected:
         problems.append("data")
     if problems:
@@ -181,6 +262,14 @@ def check_peer(sc: Scenario, output: str) -> None:
             marker += f" user={USER}"
         if marker not in output:
             raise RuntimeError(f"{sc.name}: openssl-srp did not report {marker!r}")
+    elif sc.role == "client":
+        _, kx, cipher = SUITES[sc.suite]
+        # The echoed data is checked at the browntls client: gnutls-serv's
+        # own report of it may still be buffered when it is stopped.
+        for marker in (f"SRP authentication. Connected as '{USER}'", "Version: TLS1.2",
+                       f"Key Exchange: {kx[1:]}\n", f"Cipher: {cipher[1:]}"):
+            if marker not in output:
+                raise RuntimeError(f"{sc.name}: gnutls-serv did not report {marker!r}")
     elif REPLY not in output:
         raise RuntimeError(f"{sc.name}: gnutls-cli did not receive the reply")
 
@@ -215,13 +304,20 @@ def run_scenario(sc: Scenario, image: str, peer_image: str, network: str, volume
     server_image, server_cmd = (image, brown) if sc.role == "server" else (peer_image, peer)
     client_image, client_cmd = (image, brown) if sc.role == "client" else (peer_image, peer)
     mount = ["-v", f"{volume}:/pki:ro"]
+    # gnutls-serv serves until stopped and prints nothing before its first
+    # connection is done; the browntls client retries connecting.
+    gnutls_server = sc.peer == "gnutls" and sc.role == "client"
     try:
         docker("run", "-d", "--name", server_name, "--network", network,
                "--network-alias", SERVER_NAME, *mount, server_image, *server_cmd)
-        wait_listening(server_name)
+        if not gnutls_server:
+            wait_listening(server_name)
         client = docker("run", "--name", client_name, "--network", network, *mount,
                         client_image, *client_cmd, timeout=90, check=False)
-        docker("wait", server_name, timeout=60, check=False)
+        if gnutls_server:
+            docker("stop", "-t", "1", server_name, timeout=60, check=False)
+        else:
+            docker("wait", server_name, timeout=60, check=False)
         server = docker("logs", server_name, check=False)
         outputs = {
             "client": client.stdout.decode("utf-8", "replace"),
@@ -239,29 +335,56 @@ def run_scenario(sc: Scenario, image: str, peer_image: str, network: str, volume
         docker("rm", "-f", server_name, client_name, check=False)
 
 
+def write_tpasswd(gnutls_image: str, volume: str, selected: list[Scenario]) -> None:
+    """Writes /pki/tpasswd.conf (srptool's groups) and a /pki/tpasswd-BITS
+    with USER for each group a gnutls-serv scenario uses."""
+    conf = docker("run", "--rm", "-v", f"{volume}:/pki", gnutls_image, "sh", "-c",
+                  "srptool --create-conf /pki/tpasswd.conf >/dev/null && cat /pki/tpasswd.conf"
+                  ).stdout.decode()
+    groups = {sc.group for sc in selected if (sc.peer, sc.role) == ("gnutls", "client")}
+    for bits in sorted(groups):
+        salt = bytes([4 + secrets.randbelow(252)]) + secrets.token_bytes(14)
+        entry = tpasswd_entry(conf, bits, USER, PASSWORD, salt)
+        docker("run", "--rm", "-i", "-v", f"{volume}:/pki", gnutls_image, "sh", "-c",
+               f"cat > /pki/tpasswd-{bits}", input_data=entry.encode())
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True, help="local browntls-e2e image")
-    parser.add_argument("--build-peer", action="store_true", help="build the SRP peer image")
-    parser.add_argument("--peer-image", default="browntls-e2e:openssl-srp")
+    parser.add_argument("--build-peer", action="store_true", help="build the SRP peer images")
+    parser.add_argument("--peer-image", default="browntls-e2e:openssl-srp",
+                        help="OpenSSL peer image (also generates the PKI)")
+    parser.add_argument("--gnutls-image", default="browntls-e2e:gnutls-srp",
+                        help="GnuTLS peer image")
     parser.add_argument("--only", action="append", default=[], help="scenario name")
     args = parser.parse_args(argv)
     selected = [s for s in SCENARIOS if not args.only or s.name in args.only]
     run_id = secrets.token_hex(5)
     network = volume = f"browntls-srp-{run_id}"
     try:
+        gnutls = any(sc.peer == "gnutls" for sc in selected)
         if args.build_peer:
             docker("build", "-f", str(PEER_DOCKERFILE), "-t", args.peer_image,
                    str(PEER_CONTEXT), timeout=1800)
-        for tag, what in ((args.image, "browntls"), (args.peer_image, "SRP peer")):
+            if gnutls:
+                docker("build", "-f", str(GNUTLS_DOCKERFILE), "-t", args.gnutls_image,
+                       str(PEER_CONTEXT), timeout=1800)
+        images = [(args.image, "browntls"), (args.peer_image, "OpenSSL peer")]
+        if gnutls:
+            images.append((args.gnutls_image, "GnuTLS peer"))
+        for tag, what in images:
             if not e2e.image_exists(tag):
                 raise RuntimeError(f"{what} image {tag} is missing")
         docker("network", "create", "--label", f"{e2e.LABEL}={run_id}", network)
         docker("volume", "create", "--label", f"{e2e.LABEL}={run_id}", volume)
         docker("run", "--rm", "-v", f"{volume}:/pki", "--entrypoint", "sh", args.peer_image,
                f"{e2e.SHARE}/gen-pki.sh", "/pki", SERVER_NAME, timeout=600)
+        if gnutls:
+            write_tpasswd(args.gnutls_image, volume, selected)
         for sc in selected:
-            run_scenario(sc, args.image, args.peer_image, network, volume, run_id)
+            run_scenario(sc, args.image, peer_image(sc, args.peer_image, args.gnutls_image),
+                         network, volume, run_id)
         return 0
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"SRP e2e failed: {error}", file=sys.stderr)

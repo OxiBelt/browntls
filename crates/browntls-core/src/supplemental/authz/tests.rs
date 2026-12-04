@@ -59,6 +59,19 @@ fn objects_are_built_and_reported() {
 }
 
 #[test]
+fn debug_hides_objects() {
+    let text = alloc::format!("{:?}", saml(b"secret-assertion"));
+    assert!(!text.contains("secret"), "{text}");
+    assert!(text.contains("object_len: 16"), "{text}");
+    let text = alloc::format!("{:?}", ac_url("http://user:pw@a/?sig=x"));
+    assert!(!text.contains("pw") && !text.contains("sig"), "{text}");
+    assert!(
+        text.contains("url_len: 23") && text.contains("SHA256"),
+        "{text}"
+    );
+}
+
+#[test]
 fn urls_are_checked() {
     let url = ac_url("http://ac.example/a");
     assert_eq!(url.format(), X509AttrCertUrl);

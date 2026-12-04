@@ -33,6 +33,7 @@
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::fmt;
 
 use super::SupplementalDataError;
 use crate::crypto::hash::HashAlgorithm;
@@ -104,13 +105,36 @@ impl AuthzDataFormat {
 /// the application that fetches the object and compares its hash, and
 /// sends `certificate_unobtainable` or `bad_certificate_hash_value` by
 /// closing the connection as it sees fit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+///
+/// Its `Debug` output shows the length of an object or a URL, not its
+/// bytes: a bearer SAML assertion is a credential (RFC 5878 §3.3.2), and a
+/// URL can carry one too (user information, a pre-signed query).
+#[derive(Clone, PartialEq, Eq)]
 pub struct AuthorizationData {
     format: AuthzDataFormat,
     body: Body,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl fmt::Debug for AuthorizationData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("AuthorizationData");
+        out.field("format", &self.format);
+        match &self.body {
+            Body::Object(data) => out.field("object_len", &data.len()),
+            Body::Url {
+                url,
+                hash_algorithm,
+                hash,
+            } => out
+                .field("url_len", &url.len())
+                .field("hash_algorithm", hash_algorithm)
+                .field("hash", &crate::msgs::base::PayloadU8::new(hash.clone())),
+        };
+        out.finish()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
 enum Body {
     /// The object itself.
     Object(Vec<u8>),

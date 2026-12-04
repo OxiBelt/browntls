@@ -73,6 +73,52 @@ fn handshake_and_data_through_the_root() {
     });
 }
 
+/// RFC 6520 heartbeats: the mode, the error and the request API are named
+/// through `browntls::heartbeat` and the connections.
+#[test]
+fn rfc6520_heartbeats_through_the_facade() {
+    use browntls::heartbeat::{HeartbeatError, HeartbeatMode, MIN_PADDING};
+
+    let pki = Pki::new();
+    let mut client = pki.client_config();
+    client.heartbeat = Some(HeartbeatMode::PeerAllowedToSend);
+    let mut server = pki.server_config();
+    server.heartbeat = Some(HeartbeatMode::PeerAllowedToSend);
+    let mut client = ClientConnection::new(Arc::new(client), localhost()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server)).unwrap();
+    let mut flight = Vec::new();
+    let mut exchange = |client: &mut ClientConnection, server: &mut ServerConnection| {
+        for _ in 0..8 {
+            client.write_tls(&mut flight).unwrap();
+            server.read_tls(&mut flight.as_slice()).unwrap();
+            server.process_new_packets().unwrap();
+            flight.clear();
+            server.write_tls(&mut flight).unwrap();
+            client.read_tls(&mut flight.as_slice()).unwrap();
+            client.process_new_packets().unwrap();
+            flight.clear();
+        }
+    };
+    exchange(&mut client, &mut server);
+    assert_eq!(
+        client.peer_heartbeat_mode(),
+        Some(HeartbeatMode::PeerAllowedToSend)
+    );
+    client
+        .send_heartbeat_request(b"facade", MIN_PADDING)
+        .unwrap();
+    assert!(client.heartbeat_request_in_flight());
+    assert_eq!(
+        client.send_heartbeat_request(b"again", MIN_PADDING),
+        Err(browntls::Error::Heartbeat(HeartbeatError::RequestInFlight))
+    );
+    exchange(&mut client, &mut server);
+    assert_eq!(
+        client.take_heartbeat_response().as_deref(),
+        Some(&b"facade"[..])
+    );
+}
+
 #[test]
 fn rfc9973_through_the_facade() {
     let pki = Pki::new();

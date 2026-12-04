@@ -680,6 +680,15 @@ impl<Data: SideData> KernelConnection<Data> {
     pub fn common_state(&self) -> &CommonState {
         &self.core.common_state
     }
+
+    /// The payload of the response to the heartbeat request (RFC 6520)
+    /// that was in flight when the connection was handed to the kernel,
+    /// once [`Self::handle_record`] took it in; see
+    /// [`CommonState::take_heartbeat_response`]. A kernel connection sends
+    /// no requests of its own.
+    pub fn take_heartbeat_response(&mut self) -> Option<Vec<u8>> {
+        self.core.common_state.take_heartbeat_response()
+    }
 }
 
 impl KernelConnection<crate::client::ClientConnectionData> {

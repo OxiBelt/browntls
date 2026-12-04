@@ -72,7 +72,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// when the extension was not negotiated, the peer does not accept
     /// requests, a request is in flight, the padding is too short, the
     /// message does not fit one record, or the connection is closing. See
-    /// [`crate::heartbeat`].
+    /// [`crate::heartbeat`]. An error of the TLS 1.3 key refresh the
+    /// request's record calls for (RFC 9846 §5.5) is returned after the
+    /// request was queued: it then stays in flight.
     pub fn send_heartbeat_request(&mut self, payload: &[u8], padding: usize) -> Result<(), Error> {
         self.core.send_heartbeat_request(payload, padding)
     }

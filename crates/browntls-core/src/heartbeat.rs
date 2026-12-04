@@ -19,8 +19,9 @@
 //! with `illegal_parameter` (RFC 6520 §2) when this endpoint is configured.
 //! An endpoint that is not configured treats the extension and heartbeat
 //! records exactly as before: it ignores the client's offer, and a
-//! heartbeat record is an `unexpected_message` (TLS, DTLS 1.3) or is
-//! dropped (protected DTLS 1.2 records of an unknown type).
+//! heartbeat record is an `unexpected_message` (TLS, DTLS 1.3) or, over
+//! DTLS 1.2, a record of an unknown type whose plain header ends the
+//! reading of the rest of its datagram.
 //!
 //! # Messages
 //!
@@ -69,11 +70,21 @@
 //! oversized probe says something about the path, not about the peer. A
 //! probe the transport refuses as too big
 //! ([`crate::dtls::ConnectionCommon::datagram_too_big`]) is abandoned at
-//! once. The application then reads the outcome of a probe from
+//! once; so is our answer to the peer's probe, which copies its payload
+//! and may be as large, without changing the datagram size. The
+//! application then reads the outcome of a probe from
 //! [`CommonState::heartbeat_request_in_flight`] and
 //! [`CommonState::take_heartbeat_response`], and raises the datagram size
 //! with [`crate::dtls::ConnectionCommon::set_mtu`] once a probe was
 //! answered.
+//!
+//! A probe measures the path only when the transport sets Don't Fragment
+//! (IPv4) or forbids fragmentation (IPv6): otherwise the IP layer fragments
+//! an oversized datagram, which then usually arrives, and the transport
+//! seldom refuses one as too big. The UDP adapters of this crate set no
+//! such socket option; an application that probes sets it on the socket
+//! it hands them (`IP_MTU_DISCOVER` with `IP_PMTUDISC_DO`,
+//! `IPV6_DONTFRAG` or the platform's equivalent).
 //!
 //! # Resource bounds
 //!
@@ -93,7 +104,7 @@
 use alloc::vec::Vec;
 use core::fmt;
 
-use crate::common_state::CommonState;
+use crate::common_state::{CommonState, MAX_KEY_UPDATES};
 use crate::crypto::SecureRandom;
 use crate::enums::{ContentType, ProtocolVersion};
 use crate::error::Error;
@@ -102,6 +113,8 @@ use crate::msgs::message::PlainMessage;
 use crate::record_layer::PreEncryptAction;
 
 mod api;
+#[cfg(all(test, feature = "std", feature = "native"))]
+mod conn_tests;
 pub(crate) mod handshake;
 #[cfg(test)]
 mod tests;
@@ -406,7 +419,9 @@ impl CommonState {
                 return false;
             }
             PreEncryptAction::Refuse => {
-                if self.is_tls13() {
+                // As application data: TLS 1.3 waits for the key refresh,
+                // unless no refresh is possible any more (RFC 9846 §4.7.3).
+                if self.is_tls13() && self.sent_key_updates < MAX_KEY_UPDATES {
                     self.refresh_traffic_keys_pending = true;
                 } else {
                     self.send_close_notify();

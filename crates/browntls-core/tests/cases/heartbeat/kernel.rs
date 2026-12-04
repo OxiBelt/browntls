@@ -24,6 +24,16 @@ mod kernel_cases {
         client_mode: Option<HeartbeatMode>,
         server_mode: Option<HeartbeatMode>,
     ) -> KernelConnection<browntls_core::client::ClientConnectionData> {
+        offloaded_after(suite, client_mode, server_mode, |_| {})
+    }
+
+    /// Likewise, `before` acting on the client before the handover.
+    fn offloaded_after(
+        suite: SupportedCipherSuite,
+        client_mode: Option<HeartbeatMode>,
+        server_mode: Option<HeartbeatMode>,
+        before: impl FnOnce(&mut ClientConnection),
+    ) -> KernelConnection<browntls_core::client::ClientConnectionData> {
         let chain = server_chain(KeyType::EcdsaP256);
         let mut provider = prov::default_provider();
         provider.cipher_suites = vec![suite];
@@ -50,6 +60,7 @@ mod kernel_cases {
         server_config.heartbeat = server_mode;
         let (mut client, mut server) = connect(client_config, server_config);
         do_handshake(&mut client, &mut server).unwrap();
+        before(&mut client);
         while client.wants_write() {
             client.write_tls(&mut Vec::new()).unwrap();
         }
@@ -82,6 +93,28 @@ mod kernel_cases {
             assert_eq!(*typ, ContentType::Heartbeat);
             assert_eq!(response.len(), 3 + 5 + 16);
             assert_eq!(&response[..8], &[2, 0, 5, b'h', b'e', b'l', b'l', b'o']);
+        }
+    }
+
+    /// A request in flight at the handover: its response, read by the
+    /// application from the kernel, is matched and taken from the kernel
+    /// connection.
+    #[test]
+    fn a_request_in_flight_at_the_handover_takes_its_response() {
+        init_logging();
+        for suite in suites() {
+            let mut conn = offloaded_after(suite, Some(ALLOWED), Some(ALLOWED), |client| {
+                client.send_heartbeat_request(b"kept", 16).unwrap();
+            });
+            assert!(conn.common_state().heartbeat_request_in_flight());
+            conn.handle_record(ContentType::Heartbeat, &message(2, 4, b"lost", 16))
+                .unwrap();
+            assert_eq!(conn.take_heartbeat_response(), None, "{suite:?}");
+            conn.handle_record(ContentType::Heartbeat, &message(2, 4, b"kept", 16))
+                .unwrap();
+            assert_eq!(conn.take_heartbeat_response().as_deref(), Some(&b"kept"[..]));
+            assert!(!conn.common_state().heartbeat_request_in_flight());
+            assert!(!conn.has_output());
         }
     }
 

@@ -52,6 +52,7 @@ pub(super) fn client(options: &Options) -> Result<()> {
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    super::tls12_psk::client(options, &mut config)?;
     // The client answers each post-handshake CertificateRequest itself.
     config.enable_post_handshake_auth = options.post_handshake_auth;
     config.enable_early_data = options.early_data;

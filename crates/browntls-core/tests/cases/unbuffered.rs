@@ -547,3 +547,9 @@ include!("unbuffered/kernel.rs");
 include!("unbuffered/encrypt_failure.rs");
 include!("unbuffered/key_update_failure.rs");
 include!("unbuffered/server_grease.rs");
+#[cfg(feature = "tls12")]
+mod tls12_psk {
+    use super::*;
+
+    include!("unbuffered/tls12_psk.rs");
+}

@@ -433,6 +433,7 @@ fn dtls12_cid_is_negotiated_only_for_supported_cipher_directions() {
             kx: base.kx,
             sign: base.sign,
             record: Tls12RecordProtection::Aead(custom),
+            psk: base.psk,
         }));
         let mut provider = (*provider()).clone();
         provider.cipher_suites = vec![SupportedCipherSuite::Tls12(suite)];

@@ -138,6 +138,34 @@ impl SupportedCipherSuite {
         }
     }
 
+    /// Whether this is a TLS 1.2 suite authenticated by a pre-shared key
+    /// ([`crate::psk::tls12`]).
+    pub(crate) fn is_tls12_psk(&self) -> bool {
+        match self {
+            #[cfg(feature = "tls12")]
+            Self::Tls12(inner) => inner.psk.is_some(),
+            Self::Tls13(_) => false,
+        }
+    }
+
+    /// Whether the handshake needs a key exchange group: for every suite
+    /// but the TLS 1.2 `PSK` ones.
+    pub(crate) fn uses_kx_group(&self) -> bool {
+        match self {
+            #[cfg(feature = "tls12")]
+            Self::Tls12(inner) => inner.uses_kx_group(),
+            Self::Tls13(_) => true,
+        }
+    }
+
+    /// The rank of the suite in a server's choice, lowest first: preferred
+    /// suites, the non-preferred tier, then suites without forward secrecy
+    /// (RFC 9325 §4.1), each split the same way.
+    pub(crate) fn preference_tier(&self) -> u8 {
+        // A suite without a key exchange group has no forward secrecy.
+        2 * u8::from(!self.uses_kx_group()) + u8::from(self.suite().is_non_preferred())
+    }
+
     pub(crate) fn key_exchange_algorithms(&self) -> &[KeyExchangeAlgorithm] {
         match self {
             #[cfg(feature = "tls12")]
@@ -232,9 +260,9 @@ pub enum ConnectionTrafficSecrets {
 }
 
 impl ConnectionTrafficSecrets {
-    /// For TLS 1.2 AES-GCM, these keys with the IV advanced to the explicit
-    /// nonce of record `seq`; other algorithms derive each nonce from the
-    /// sequence number and are returned unchanged.
+    /// For TLS 1.2 AES-GCM and AES-CCM, these keys with the IV advanced to
+    /// the explicit nonce of record `seq`; other algorithms derive each
+    /// nonce from the sequence number and are returned unchanged.
     pub(crate) fn with_tls12_explicit_nonce_at(self, seq: u64) -> Self {
         match self {
             Self::Aes128Gcm { key, iv } => Self::Aes128Gcm {
@@ -242,6 +270,11 @@ impl ConnectionTrafficSecrets {
                 iv: iv.advance_explicit(seq),
             },
             Self::Aes256Gcm { key, iv } => Self::Aes256Gcm {
+                key,
+                iv: iv.advance_explicit(seq),
+            },
+            // RFC 6655 §3: the same explicit nonce as AES-GCM.
+            Self::Aes128Ccm { key, iv } => Self::Aes128Ccm {
                 key,
                 iv: iv.advance_explicit(seq),
             },

@@ -172,11 +172,12 @@ impl CompleteClientHelloHandling {
         let ticket_requested = client_hello.extensions.session_ticket.is_some();
 
         // RFC 8844 §5: a bound connection neither resumes nor is resumed.
+        // An OpenPGP peer is not recorded in sessions.
         let server_certs = server_key.as_ref().map_or(&[][..], |k| k.get_cert());
-        let resumable = resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
+        let resumable =
+            resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
                 && !client_revocation_enabled(&self.config)
                 && self.config.external_binding.is_none()
-                // An OpenPGP peer is not recorded in sessions.
                 && cx.common.openpgp.is_none();
         // RFC 5077 §3.4: a ticket takes precedence over a session ID.
         if resumable
@@ -519,6 +520,7 @@ impl CompleteClientHelloHandling {
                 &self.config,
                 client_hello,
                 cx.common,
+                self.suite,
                 resuming,
             ),
             alpn: cx

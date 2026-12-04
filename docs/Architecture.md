@@ -2585,21 +2585,27 @@ Negotiation (RFC 6091 §3.1, §3.2):
   `client_verifier` is configured, so that selecting it never skips client
   authentication. With no type it can serve, `unsupported_certificate`.
   It answers `cert_type` (OpenPGP or X.509) whenever it considered the
-  question; not on a resumption, which sends no certificate, and not when
-  the ClientHello also carries an RFC 7250 extension (the two answers
-  could contradict each other, so `cert_type` is then ignored as an
-  X.509-only server may).
-- OpenPGP is never combined with a TLS 1.2 PSK suite (RFC 4279) or an SRP
-  suite (RFC 5054), which send no certificate. The server selects OpenPGP
-  only when the client offers one of its suites that sends a certificate
-  and `require_external_psk` is off, and then leaves PSK and SRP suites
-  out of the suite choice; otherwise it passes OpenPGP over in the
-  client's list as a type it cannot serve. The client refuses OpenPGP
+  question; not on a resumption or with a suite that sends no
+  certificate, and not when the ClientHello also carries an RFC 7250
+  extension (the two answers could contradict each other, so `cert_type`
+  is then ignored as an X.509-only server may).
+- §3.2 asks for a type only with a suite that sends a certificate. When
+  the client offers none of the server's (only TLS 1.2 PSK suites, RFC
+  4279, or plain SRP suites, RFC 5054 §2.7, or `require_external_psk` is
+  on), the server ignores `cert_type`: no selection, no answer. SRP_RSA
+  suites do send a certificate, so they keep the question open.
+- OpenPGP is never combined with a PSK or SRP suite. The server selects
+  OpenPGP only when the client offers one of its suites that is neither
+  and that signs with the OpenPGP key's algorithm, and then leaves PSK
+  and SRP suites out of the suite choice; otherwise it passes OpenPGP
+  over in the client's list as a type it cannot serve (an RSA OpenPGP key
+  with only ECDSA suites falls back to X.509). The client refuses OpenPGP
   selected with a PSK or SRP suite (`illegal_parameter`).
 - The client refuses an answer it did not ask for
   (`unsupported_extension`), a type it did not offer or OpenPGP on a
   resumption (`illegal_parameter`), and X.509, or no answer, when it did
-  not offer X.509 (`unsupported_certificate`). An RFC 7924 `cached_info`
+  not offer X.509 (`unsupported_certificate`); no answer with a PSK or
+  plain SRP suite is accepted either way. An RFC 7924 `cached_info`
   answer beside OpenPGP is `illegal_parameter`: the server side never
   offers cached information under OpenPGP.
 - TLS 1.3 never uses the type (RFC 9846 §4.4.2 reserves it): a TLS 1.3

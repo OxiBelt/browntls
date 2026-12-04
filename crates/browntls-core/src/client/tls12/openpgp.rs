@@ -50,8 +50,10 @@ pub(in crate::client) fn offer(
 /// server, is accepted only if we offered X.509 (unsupported_certificate
 /// otherwise). OpenPGP on a resumed session, which has no certificate,
 /// or a type we did not offer, is illegal_parameter, and so is OpenPGP
-/// with a PSK or SRP suite, which sends no certificate. An answer we did
-/// not ask for was refused before as unsolicited.
+/// with a PSK or SRP suite, which sends no certificate. No answer with a
+/// PSK or plain SRP suite is accepted either way: §3.2 asks for a type
+/// only with a suite that sends a certificate. An answer we did not ask
+/// for was refused before as unsolicited.
 pub(super) fn process_server_hello(
     common: &mut CommonState,
     config: &ClientConfig,
@@ -90,6 +92,11 @@ pub(super) fn process_server_hello(
             }
             debug!("Server selected OpenPGP certificates");
             common.openpgp = OpenPgpState::negotiated();
+            Ok(())
+        }
+        None if suite.psk.is_some()
+            || (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty()) =>
+        {
             Ok(())
         }
         Some(CertificateType::X509) | None if ours.offer_x509 || resuming => Ok(()),

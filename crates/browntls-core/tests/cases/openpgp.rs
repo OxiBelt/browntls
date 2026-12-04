@@ -20,7 +20,8 @@ use browntls_core::server::danger::ClientCertVerifier;
 use browntls_core::sign::SigningKey;
 use browntls_core::{
     AlertDescription, ClientConfig, ClientConnection, Error, HandshakeKind, PeerIncompatible,
-    ProtocolVersion, ServerConfig, ServerConnection, SupportedProtocolVersion, version,
+    ProtocolVersion, ServerConfig, ServerConnection, SignatureAlgorithm, SupportedProtocolVersion,
+    version,
 };
 use common::hello_wire::*;
 use common::*;
@@ -730,5 +731,5 @@ fn malformed_certificate_message_is_decode_error() {
     assert_eq!(fatal_alert(&take_flight(&mut client)), Some(50));
 }
 
-include!("openpgp/psk.rs");
+include!("openpgp/suites.rs");
 include!("openpgp/unbuffered.rs");

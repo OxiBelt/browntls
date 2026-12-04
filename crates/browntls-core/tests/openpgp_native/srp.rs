@@ -18,14 +18,16 @@ impl SrpVerifierStore for Alice {
     }
 }
 
-/// The provider's SRP suites, then (with `certificate_suites`) its
-/// default ones.
+/// The provider's SRP suites, then its default ones; with
+/// `certificate_suites` false, its plain SRP suites only.
 fn srp_first_provider(certificate_suites: bool) -> Arc<browntls_core::crypto::CryptoProvider> {
     let mut provider = prov::default_provider();
     let srp = prov::cipher_suite::ALL_SRP_CIPHER_SUITES.iter().copied();
     provider.cipher_suites = match certificate_suites {
         true => srp.chain(provider.cipher_suites).collect(),
-        false => srp.collect(),
+        false => srp
+            .filter(|suite| !format!("{:?}", suite.suite()).contains("_RSA_"))
+            .collect(),
     };
     Arc::new(provider)
 }
@@ -39,15 +41,21 @@ fn is_srp_suite(conn: &browntls_core::CommonState) -> bool {
 
 /// A client and a server with OpenPGP settings, SRP credentials and the
 /// SRP suites first; the client offers certificate suites only with
-/// `certificate_suites`.
-fn openpgp_and_srp(setup: &Setup, certificate_suites: bool) -> (ClientConfig, ServerConfig) {
+/// `certificate_suites`, and X.509 only with `offer_x509`.
+fn openpgp_and_srp(
+    setup: &Setup,
+    certificate_suites: bool,
+    offer_x509: bool,
+) -> (ClientConfig, ServerConfig) {
     let mut client = ClientConfig::builder_with_provider(srp_first_provider(certificate_suites))
         .with_protocol_versions(&TLS12)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&setup.x509))
         .with_no_client_auth();
-    client.openpgp = Some(Arc::new(setup.client_openpgp()));
+    let mut openpgp = setup.client_openpgp();
+    openpgp.offer_x509 = offer_x509;
+    client.openpgp = Some(Arc::new(openpgp));
     client.srp = Some(SrpCredentials::new(USER, PASSWORD).unwrap());
     let verifier = SrpVerifier::generate(Group::Srp2048, USER, PASSWORD).unwrap();
     let mut server = ServerConfig::builder_with_provider(srp_first_provider(true))
@@ -65,7 +73,7 @@ fn openpgp_and_srp(setup: &Setup, certificate_suites: bool) -> (ClientConfig, Se
 fn openpgp_leaves_out_srp_suites() {
     init_logging();
     let setup = Setup::new(KeyType::EcdsaP256);
-    let (client, server) = openpgp_and_srp(&setup, true);
+    let (client, server) = openpgp_and_srp(&setup, true, true);
     let (mut client, mut server) = connect(client, server);
     do_handshake(&mut client, &mut server).unwrap();
     let peer = client.peer_openpgp().expect("OpenPGP server");
@@ -76,14 +84,17 @@ fn openpgp_leaves_out_srp_suites() {
 }
 
 #[test]
-fn srp_only_offer_does_not_select_openpgp() {
+fn srp_only_offer_ignores_cert_type() {
     init_logging();
     let setup = Setup::new(KeyType::EcdsaP256);
-    let (client, server) = openpgp_and_srp(&setup, false);
-    let (mut client, mut server) = connect(client, server);
-    do_handshake(&mut client, &mut server).unwrap();
-    // No certificate suite to sign in: plain SRP authenticates.
-    assert!(client.peer_openpgp().is_none());
-    assert!(is_srp_suite(&client));
-    assert_eq!(server.srp_username(), Some(USER));
+    // Plain SRP sends no certificate: the server neither selects a type
+    // nor answers, and the client accepts, X.509 offered or not.
+    for offer_x509 in [true, false] {
+        let (client, server) = openpgp_and_srp(&setup, false, offer_x509);
+        let (mut client, mut server) = connect(client, server);
+        do_handshake(&mut client, &mut server).unwrap();
+        assert!(client.peer_openpgp().is_none());
+        assert!(is_srp_suite(&client));
+        assert_eq!(server.srp_username(), Some(USER));
+    }
 }

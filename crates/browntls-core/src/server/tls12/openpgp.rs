@@ -10,7 +10,9 @@ use super::client_auth::{ExpectCertificate, ExpectCertificateVerify};
 use super::{ExpectClientKx, client_auth_schemes};
 use crate::common_state::CommonState;
 use crate::crypto::KeyExchangeAlgorithm;
-use crate::enums::{AlertDescription, CertificateType, ProtocolVersion, SignatureScheme};
+use crate::enums::{
+    AlertDescription, CertificateType, ProtocolVersion, SignatureAlgorithm, SignatureScheme,
+};
 use crate::error::{Error, PeerIncompatible};
 use crate::log::debug;
 use crate::msgs::base::Payload;
@@ -30,12 +32,16 @@ use crate::server::server_conn::ServerConfig;
 use crate::sign::CertifiedKey;
 use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
+use crate::tls12::Tls12CipherSuite;
 use crate::verify::DigitallySignedStruct;
 
 /// Whether the ClientHello asks this server about `cert_type` at all: a
-/// configured OpenPGP server, TLS 1.2 over TCP, the extension present and
-/// no RFC 7250 extension beside it (the two answers could contradict each
-/// other; with them, `cert_type` is ignored as an X.509-only server may).
+/// configured OpenPGP server, TLS 1.2 over TCP, the extension present, no
+/// RFC 7250 extension beside it (the two answers could contradict each
+/// other; with them, `cert_type` is ignored as an X.509-only server may),
+/// and a suite that sends a certificate to choose (RFC 6091 §3.2 applies
+/// only to those; a handshake that can only use a PSK or plain SRP suite
+/// ignores the extension).
 fn considered(
     config: &ServerConfig,
     client_hello: &ClientHelloPayload,
@@ -49,6 +55,40 @@ fn considered(
         && client_hello.extensions.cert_type.is_some()
         && client_hello.extensions.client_certificate_types.is_none()
         && client_hello.extensions.server_certificate_types.is_none()
+        && certificate_suite_offered(config, client_hello, None)
+}
+
+/// Whether `suite` authenticates the server without a certificate: a PSK
+/// suite (RFC 4279) or plain SRP (RFC 5054 §2.7).
+fn sends_no_certificate(suite: &Tls12CipherSuite) -> bool {
+    suite.psk.is_some() || (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty())
+}
+
+/// Whether the client offers a TLS 1.2 suite of ours that sends a
+/// certificate, allowed beside `require_external_psk` (which leaves only
+/// PSK suites). With `openpgp_key`, the suite must also suit an OpenPGP
+/// key of that algorithm: no SRP suite, and one that signs with it.
+fn certificate_suite_offered(
+    config: &ServerConfig,
+    client_hello: &ClientHelloPayload,
+    openpgp_key: Option<SignatureAlgorithm>,
+) -> bool {
+    !config.require_external_psk
+        && config
+            .provider
+            .cipher_suites
+            .iter()
+            .any(|suite| match suite {
+                SupportedCipherSuite::Tls12(inner) => {
+                    !sends_no_certificate(inner)
+                        && client_hello.cipher_suites.contains(&inner.common.suite)
+                        && openpgp_key.is_none_or(|alg| {
+                            inner.kx != KeyExchangeAlgorithm::SRP
+                                && suite.usable_for_signature_algorithm(alg)
+                        })
+                }
+                SupportedCipherSuite::Tls13(_) => false,
+            })
 }
 
 /// Selects the certificate type (RFC 6091 §3.2): the first type in the
@@ -56,8 +96,8 @@ fn considered(
 /// a credential, and only if client authentication is not lost by it: when
 /// the X.509 client verifier offers client authentication, an OpenPGP
 /// client verifier must be configured; and only when the handshake has a
-/// signature scheme to sign with (`signs`) and a certificate suite to
-/// sign in ([`certificate_suite_possible`]). X.509 can be served when the
+/// signature scheme to sign with (`signs`) and a suite, neither PSK nor
+/// SRP, that signs with the OpenPGP key. X.509 can be served when the
 /// resolver found a chain. With neither, unsupported_certificate. Once
 /// OpenPGP is selected, the suite choice leaves out PSK and SRP suites.
 ///
@@ -82,7 +122,11 @@ pub(in crate::server) fn select(
     let offered = wire::read_offer(offered.bytes())
         .map_err(|err| common.send_fatal_alert(AlertDescription::DecodeError, err))?;
     let openpgp_usable = signs
-        && certificate_suite_possible(config, client_hello)
+        && certificate_suite_offered(
+            config,
+            client_hello,
+            Some(ours.credential.certified_key().key.algorithm()),
+        )
         && (!config.verifier.offer_client_auth() || ours.client_verifier.is_some());
     for typ in &offered {
         match typ {
@@ -101,36 +145,21 @@ pub(in crate::server) fn select(
     ))
 }
 
-/// Whether the client offers a TLS 1.2 suite of ours that sends a
-/// certificate: neither a PSK suite (RFC 4279) nor an SRP one (RFC 5054),
-/// and allowed beside `require_external_psk`. Without one, selecting
-/// OpenPGP would leave no suite to choose.
-fn certificate_suite_possible(config: &ServerConfig, client_hello: &ClientHelloPayload) -> bool {
-    !config.require_external_psk
-        && config
-            .provider
-            .cipher_suites
-            .iter()
-            .any(|suite| match suite {
-                SupportedCipherSuite::Tls12(inner) => {
-                    inner.psk.is_none()
-                        && inner.kx != KeyExchangeAlgorithm::SRP
-                        && client_hello.cipher_suites.contains(&inner.common.suite)
-                }
-                SupportedCipherSuite::Tls13(_) => false,
-            })
-}
-
 /// The `cert_type` answer of the ServerHello: OpenPGP when selected, X.509
 /// when the client asked and X.509 was selected; nothing on resumption
-/// (which sends no certificate) or when the question was not considered.
+/// or with a `suite` that sends no certificate, or when the question was
+/// not considered.
 pub(super) fn server_hello_answer(
     config: &ServerConfig,
     client_hello: &ClientHelloPayload,
     common: &CommonState,
+    suite: &Tls12CipherSuite,
     resuming: bool,
 ) -> Option<Payload<'static>> {
-    if resuming || !considered(config, client_hello, ProtocolVersion::TLSv1_2, common) {
+    if resuming
+        || sends_no_certificate(suite)
+        || !considered(config, client_hello, ProtocolVersion::TLSv1_2, common)
+    {
         return None;
     }
     let selected = match common.openpgp {

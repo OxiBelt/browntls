@@ -263,7 +263,6 @@ fn generated_exchange_agrees() {
     let server = Server::generate(group, &v, &OsRng).unwrap();
     assert_eq!(client.group(), group);
     assert_eq!(server.group(), group);
-    assert!(client.a[group.exponent_limbs() - 1] >> 63 == 1);
     let (mut a_pub, mut b_pub) = ([0u8; 256], [0u8; 256]);
     client.public_key(&mut a_pub).unwrap();
     server.public_key(&mut b_pub).unwrap();
@@ -279,6 +278,43 @@ fn generated_exchange_agrees() {
     let n3 = server.premaster_secret(&a_pub[zeros..], &mut s3).unwrap();
     assert_eq!(s3[256 - n3..], s2[256 - n2..]);
     assert!(std::format!("{client:?}{server:?}").contains("Srp2048"));
+}
+
+/// A generator that repeats one byte.
+struct Fixed(u8);
+
+impl SecureRandom for Fixed {
+    fn fill(&self, dest: &mut [u8]) -> Result<(), Error> {
+        dest.fill(self.0);
+        Ok(())
+    }
+}
+
+#[test]
+fn exponents_keep_every_random_bit() {
+    // RFC 5054 §3.1: at least 256 random bits; no bit is forced, so a
+    // generator's 0x7f bytes give a top limb with its top bit clear.
+    for group in [Group::Srp2048, Group::Srp3072] {
+        let limbs = group.exponent_limbs();
+        let client = Client::generate(group, &Fixed(0x7f)).unwrap();
+        assert!(
+            client.a[..limbs]
+                .iter()
+                .all(|l| *l == 0x7f7f_7f7f_7f7f_7f7f)
+        );
+        assert!(client.a[limbs..].iter().all(|l| *l == 0));
+        // An all-zero exponent means a broken generator.
+        assert_eq!(
+            Client::generate(group, &Fixed(0)).map(|_| ()),
+            Err(Error::RandomFailure)
+        );
+    }
+    let mut v = [0u8; 256];
+    verifier(Group::Srp2048, I, P, b"salt", &mut v).unwrap();
+    assert_eq!(
+        Server::generate(Group::Srp2048, &v, &Fixed(0)).map(|_| ()),
+        Err(Error::RandomFailure)
+    );
 }
 
 #[test]
@@ -310,9 +346,28 @@ fn degenerate_public_values_are_refused() {
         );
         assert_eq!(out, [0u8; 256]);
     }
-    // A value in [N, 2^2048) is reduced, not refused.
+    // A value in [N, 2^2048) is refused, not reduced: N + 1 and 2^2048 - 1.
+    let mut n_plus_one = n.to_vec();
+    n_plus_one[255] += 1;
+    for bad in [&n_plus_one[..], &all_ones[..]] {
+        let mut out = [0xaau8; 256];
+        assert_eq!(
+            client.premaster_secret(bad, I, P, &salt, &mut out),
+            Err(Error::InvalidKey)
+        );
+        assert_eq!(out, [0u8; 256]);
+        let mut out = [0xaau8; 256];
+        assert_eq!(
+            server.premaster_secret(bad, &mut out),
+            Err(Error::InvalidKey)
+        );
+        assert_eq!(out, [0u8; 256]);
+    }
+    // N - 1 is accepted.
+    let mut n_minus_one = n.to_vec();
+    n_minus_one[255] -= 1;
     let mut out = [0u8; 256];
-    assert!(server.premaster_secret(&all_ones, &mut out).is_ok());
+    assert!(server.premaster_secret(&n_minus_one, &mut out).is_ok());
     // Wrong output lengths.
     let mut short = [0u8; 255];
     assert_eq!(

@@ -31,17 +31,20 @@
 //! # Checks
 //!
 //! A peer's public value is accepted with at most [`Group::element_len`]
-//! bytes (leading zeros allowed); it is reduced modulo `N` and refused when
-//! the result is zero (RFC 5054 §2.5.3: `B % N = 0`, §2.5.4: `A % N = 0`).
+//! bytes (leading zeros allowed) and a value in `[1, N)`; zero is refused
+//! as RFC 5054 §2.5.3 (`B % N = 0`) and §2.5.4 (`A % N = 0`) require, and a
+//! value of `N` or more, which no honest peer sends, is refused rather
+//! than reduced.
 //! A scrambling parameter `u = 0` and a shared value `S = 0` are refused
 //! too ([`Error::KeyAgreementFailed`]); neither happens with honest peers.
 //!
 //! # Private exponents
 //!
-//! `a` and `b` are drawn with [`Group::exponent_bits`] bits, the top one
-//! set: 256 bits for the 2048-bit group, then as for the RFC 7919 groups of
-//! the same size ([`crate::ffdhe`]), always at least the 256 bits of
-//! RFC 5054 §3.1.
+//! `a` and `b` are [`Group::exponent_bits`] uniformly random bits: 256 bits
+//! for the 2048-bit group, then as for the RFC 7919 groups of the same size
+//! ([`crate::ffdhe`]), always at least the 256 random bits of RFC 5054
+//! §3.1. No bit is forced: the exponentiation runs over every limb of the
+//! exponent whatever its value.
 //!
 //! # Timing
 //!
@@ -49,9 +52,9 @@
 //! `v^u`, the client's `(a + u x)` and the server's `b`) uses the
 //! constant-time fixed-window exponentiation of the RSA arithmetic over all
 //! the exponent's limbs, whose count depends only on the group. Modular
-//! additions, subtractions and the reduction of peer values are
-//! branch-free. The data-dependent decisions are on public values (the
-//! length of a peer value, `A % N = 0`, `B % N = 0`, `u = 0`), on whether
+//! additions and subtractions are branch-free. The data-dependent
+//! decisions are on public values (the length of a peer value, whether it
+//! is zero or below `N`, `u = 0`), on whether
 //! a verifier is below `N`, and on `S = 0`; only the accept or reject
 //! outcome of those is declassified. The length of the premaster secret
 //! (how many leading zero bytes `S` has) is revealed by the TLS key
@@ -61,8 +64,11 @@
 //!
 //! # Memory
 //!
-//! Nothing is heap allocated. Secret exponents, the verifier and every
-//! secret temporary are zeroised after use or on drop.
+//! Nothing is heap allocated. Secret exponents, the verifier, every secret
+//! big-number temporary and the SHA-1 states that hash the password are
+//! zeroised after use or on drop. The SHA-1 compression function's own
+//! stack temporaries (its message schedule) are not wiped, as in the other
+//! hash functions of this crate.
 //!
 //! ```
 //! use browntls_crypto::rand::OsRng;
@@ -245,16 +251,18 @@ fn strip_leading_zeros(bytes: &[u8]) -> &[u8] {
 
 /// `x = H(s | H(I | ":" | P))` (RFC 5054 §2.4).
 fn private_key_x(salt: &[u8], username: &[u8], password: &[u8]) -> [u8; HASH_LEN] {
+    // Both states hold secrets (the password, then `H(I | ":" | P)`):
+    // they are wiped once finished.
     let mut inner = Sha1::new();
     inner.update(username);
     inner.update(b":");
     inner.update(password);
-    let mut ip = inner.finalize();
+    let mut ip = inner.finalize_wiped();
     let mut outer = Sha1::new();
     outer.update(salt);
     outer.update(&ip);
     ip.zeroize();
-    outer.finalize()
+    outer.finalize_wiped()
 }
 
 /// `u = H(PAD(A) | PAD(B))` (RFC 5054 §2.6), from padded encodings.
@@ -320,12 +328,13 @@ pub struct Client {
 }
 
 impl Client {
-    /// Draws `a` with [`Group::exponent_bits`] bits, the top one set, and
-    /// computes `A` (one exponentiation).
+    /// Draws `a` as [`Group::exponent_bits`] random bits and computes `A`
+    /// (one exponentiation).
     ///
     /// # Errors
     ///
-    /// Returns [`Error::RandomFailure`] if the random source fails.
+    /// Returns [`Error::RandomFailure`] if the random source fails (or
+    /// yields a zero exponent).
     pub fn generate(group: Group, rng: &dyn SecureRandom) -> Result<Self, Error> {
         let a = random_exponent(group, rng)?;
         Self::new(group, a, Kernel::detect())
@@ -393,8 +402,8 @@ impl Client {
     /// # Errors
     ///
     /// Returns [`Error::InvalidLength`] if `out` has the wrong length,
-    /// [`Error::InvalidKey`] for a `B` longer than `N` or with
-    /// `B % N = 0`, and [`Error::KeyAgreementFailed`] if `u` or `S` is
+    /// [`Error::InvalidKey`] for a `B` longer than `N`, zero, or not below
+    /// `N`, and [`Error::KeyAgreementFailed`] if `u` or `S` is
     /// zero. `out` is zero on error.
     pub fn premaster_secret(
         &self,
@@ -609,8 +618,8 @@ impl Server {
     /// # Errors
     ///
     /// Returns [`Error::InvalidLength`] if `out` has the wrong length,
-    /// [`Error::InvalidKey`] for an `A` longer than `N` or with
-    /// `A % N = 0`, and [`Error::KeyAgreementFailed`] if `u` or `S` is
+    /// [`Error::InvalidKey`] for an `A` longer than `N`, zero, or not below
+    /// `N`, and [`Error::KeyAgreementFailed`] if `u` or `S` is
     /// zero. `out` is zero on error.
     pub fn premaster_secret(&self, client_public: &[u8], out: &mut [u8]) -> Result<usize, Error> {
         self.premaster_secret_with(client_public, out, Kernel::detect())
@@ -685,7 +694,8 @@ impl core::fmt::Debug for Server {
     }
 }
 
-/// Draws a private exponent of the group's length with its top bit set.
+/// Draws a private exponent of the group's length, every bit random
+/// (RFC 5054 §3.1: at least 256 random bits).
 fn random_exponent(
     group: Group,
     rng: &dyn SecureRandom,
@@ -701,7 +711,11 @@ fn random_exponent(
         x.zeroize();
         return Err(err);
     }
-    x[limbs - 1] |= 1 << 63;
+    // Zero has probability 2^-256 or less: a sign of a broken generator.
+    // Only the decision is declassified.
+    if bigint::is_zero(&x[..limbs]).declassify() {
+        return Err(Error::RandomFailure);
+    }
     Ok(x)
 }
 
@@ -812,18 +826,16 @@ impl dyn ArithOps + '_ {
         y.zeroize();
     }
 
-    /// Loads a peer's public value (at most `N`'s length), reduces it
-    /// modulo `N` and refuses zero (RFC 5054 §2.5.3, §2.5.4).
+    /// Loads a peer's public value (at most `N`'s length) and accepts it
+    /// only in `[1, N)`: zero is `A % N = 0` or `B % N = 0` (RFC 5054
+    /// §2.5.3, §2.5.4), and no honest peer sends `N` or more.
     fn load_peer(&self, peer: &[u8], out: &mut [u64]) -> Result<(), Error> {
         if peer.len() > 8 * self.len() {
             return Err(Error::InvalidKey);
         }
         bigint::from_be_bytes(out, peer)?;
-        // N has its top bit set, so a value of N's length is below 2 N and
-        // one conditional subtraction reduces it.
-        bigint::cond_sub_mod(out, 0, self.modulus());
-        // Public data: the decision may be declassified.
-        if bigint::is_zero(out).declassify() {
+        // Public data: the decisions may be declassified.
+        if bigint::is_zero(out).declassify() || !bigint::ct_lt(out, self.modulus()).declassify() {
             return Err(Error::InvalidKey);
         }
         Ok(())

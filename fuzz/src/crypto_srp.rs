@@ -303,7 +303,8 @@ fn peer(input: &mut Input<'_>) {
         let server = Server::from_exponent_be(group, &v, &a_e).unwrap();
         server.premaster_secret(&peer, &mut out)
     };
-    if peer.len() > len || &value % &n == BigUint::ZERO {
+    // RFC 5054 §2.5.3, §2.5.4: zero refused; `N` or more refused too.
+    if peer.len() > len || value == BigUint::ZERO || value >= n {
         assert_eq!(res, Err(Error::InvalidKey));
     } else if let Ok(stripped) = res {
         assert!(stripped <= len);

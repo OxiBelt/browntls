@@ -1460,10 +1460,19 @@ usual `status_request`. An `ocsp` answer feeds the end-entity response
 into the existing stapling path; an `ocsp_multi` list gives entry `i` to
 certificate `i`, and an empty entry counts as no response (§2.2). The
 responses reach the verifier through the per-certificate `PeerEvidence`
-of `verify_server_cert_with_context`, so the trait methods are unchanged,
-and the WebPKI verifier checks the intermediates' responses when its
+of `verify_server_cert_with_context`, so the trait methods are unchanged;
+the context's `TlsHandshake` variant gains
+`acknowledged_status_request_v2` (code that builds that variant must set
+it). The WebPKI verifier checks the intermediates' responses when its
 `RevocationPolicy` covers them (`check_full_chain`, see
-[Certificate revocation](#certificate-revocation)).
+[Certificate revocation](#certificate-revocation)). After the
+acknowledgement it also fails on an authenticated "revoked" response for
+any certificate of the path, under any policy, since §2.2 says a client
+that receives one aborts; other responses for certificates outside the
+policy's coverage (good, unknown, stale or invalid) are ignored as
+before. TLS 1.3 and `status_request` keep the configured coverage alone.
+Without a policy the responses are not interpreted, as with
+`status_request`.
 
 Server: `ServerConfig::enable_status_request_v2` answers the extension
 with the responses already on the `CertifiedKey`
@@ -1477,8 +1486,13 @@ entity has one. RFC 6961 sets no precedence between the two extensions;
 browntls answers `status_request_v2` when it can and `status_request`
 otherwise, never both, so exactly one CertificateStatus follows. Responder
 IDs and request extensions are not used, since the staples are fetched
-beforehand. A resumed handshake sends no certificate and answers neither
-extension, and a raw public key (RFC 7250) has no chain for the list.
+beforehand. An `ocsp_multi` CertificateStatus longer than 65535 bytes,
+the handshake message size browntls and other peers accept, is not sent:
+the server goes on to the client's next method, then to `status_request`.
+A resumed handshake sends no certificate and answers neither extension,
+and a server presenting a raw public key (RFC 7250), which has no chain
+for the list, declines `status_request_v2` and answers `status_request`
+as before.
 
 Alerts: a malformed extension body is `decode_error` at a server that
 answers the extension (one with the setting off ignores it as before); a
@@ -1508,7 +1522,9 @@ Go have `status_request` alone), so its image is now built with
 [cases](../tests/e2e/README.md#multiple-certificate-status-requests-rfc-6961)
 run a browntls server stapling to a wolfSSL client (which refuses a revoked
 intermediate) and a browntls client with a full-chain policy verifying what
-a wolfSSL server staples.
+a wolfSSL server staples. A wolfSSL server checks the responses it staples
+and refuses to send a revoked one, so the client's handling of a revoked
+intermediate is tested between browntls peers only.
 
 ### TLS 1.3 protocol rules (RFC 9846)
 

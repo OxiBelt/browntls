@@ -148,7 +148,12 @@ impl CertifiedKey {
     /// entity and sets [`Self::ocsp`]. The response is not interpreted.
     ///
     /// It is sent to a peer that asks for certificate status; TLS 1.3 can
-    /// carry one for every certificate in the chain (RFC 8446 §4.4.2.1).
+    /// carry one for every certificate in the chain (RFC 8446 §4.4.2.1), and
+    /// so can TLS 1.2 and DTLS 1.2 with `status_request_v2` (RFC 6961), when
+    /// [`ServerConfig::enable_status_request_v2`] is on; otherwise TLS 1.2
+    /// sends the end entity's alone.
+    ///
+    /// [`ServerConfig::enable_status_request_v2`]: crate::ServerConfig::enable_status_request_v2
     ///
     /// Fails if the chain has no such certificate, or if the response is
     /// longer than its 24-bit length field allows.

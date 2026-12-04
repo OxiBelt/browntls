@@ -327,10 +327,15 @@ pub struct ClientConfig {
     ///
     /// The responses reach the verifier as the stapled evidence of the
     /// certificates they belong to, in Certificate message order, as in
-    /// TLS 1.3. The built-in verifier checks them when its
-    /// [`RevocationPolicy`] covers the certificate
-    /// ([`RevocationPolicy::check_full_chain`] for intermediates).
+    /// TLS 1.3, with the acknowledgement in its
+    /// [`ServerCertVerificationContext`]. The built-in verifier checks them
+    /// when its [`RevocationPolicy`] covers the certificate
+    /// ([`RevocationPolicy::check_full_chain`] for intermediates), and, as
+    /// RFC 6961 §2.2 requires, fails on an authenticated "revoked" response
+    /// for any certificate of the path under any policy. Without a policy
+    /// the responses are not interpreted, as with `status_request`.
     ///
+    /// [`ServerCertVerificationContext`]: crate::client::danger::ServerCertVerificationContext
     /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
     /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
     pub enable_status_request_v2: bool,

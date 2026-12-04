@@ -107,6 +107,11 @@ pub const TARGETS: &[Target] = &[
         crate::tls_dtls_tokio::seeds,
     ),
     (
+        "tls_dtls_tokio_low_level",
+        crate::tls_dtls_tokio_low_level::run,
+        crate::tls_dtls_tokio_low_level::seeds,
+    ),
+    (
         "tls_dtls_udp",
         crate::tls_dtls_udp::run,
         crate::tls_dtls_udp::seeds,

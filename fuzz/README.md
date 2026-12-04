@@ -73,6 +73,7 @@ and re-encoding stability.
 | `tls_dtls` | tls-extensions | DTLS 1.3 (RFC 9147): in-process handshakes on both providers with fuzz-chosen versions, suites (CCM_8 refused), key types, groups and datagram sizes, the cookie exchange on or off, the stateless `Acceptor` (also with a cookie from another address, refused with an alert or a fresh HelloVerifyRequest no larger than the ClientHello), a deferred revocation check and resumption, over a network that drops, duplicates, reorders, damages and forges datagrams with a fuzz-driven clock; then data both ways, key updates, close_notify, exporters, MTU changes, exported authenticators (RFC 9261) in the post-handshake authentication programs, and datagrams shaped like DTLS records (plaintext and unified headers, ACKs, handshake fragments) and replays fed to established connections, and to fresh clients, servers and the `Acceptor`. An undamaged handshake must complete with matching exporters and DTLS 1.3, data must arrive exactly once, datagrams must fit the MTU, and nothing forged or replayed may fail an established connection |
 | `tls_dtls_udp` | tls-extensions | The blocking DTLS 1.3 API, `dtls::UdpClient` and `dtls::UdpServer`, over loopback sockets: a server run with short read timeouts in the harness's thread, clients connected with `connect` (the server then on a scoped thread) or with `from_connection` and handshake rounds (also with small MTUs), then data both ways (short buffers, oversized data), close_notify from either side, key updates through `connection_mut`, `remove`, the handshake limit and timeout, read timeouts down to zero, `into_parts` and `from_connection`, a verifier asking for live OCSP, post-handshake client authentication (`request_client_auth`, `ClientAuthCompleted`), Encrypted Client Hello retries (`set_max_ech_retries`, `ech_retries`), 0-RTT (`send_early_data`, `EarlyData`, the cookie exchange skipped for an address-bound ticket within its amplification limit, replays), and datagrams shaped like DTLS records sent to the server from other sockets and from clients' sockets, and to clients from the server's socket. The server must report events only for connected clients (or, as `EarlyData` and then `Failed` for an abandoned handshake, ones whose early data it accepted) and never `Failed` otherwise, data must arrive intact and once, `handshakes()` and `ech_retries()` must keep to their limits, blocking calls must keep to their read timeout (also under a flood of junk), and junk must never fail a connection |
 | `tls_dtls_tokio` | tls-extensions | The real `browntls_tokio::dtls::{UdpClient, UdpServer, UdpListener, SessionLimits, SessionDriver, UdpSession}` public APIs over ephemeral loopback sockets on a bounded current-thread runtime: constructors, authenticated cookie handshakes, separate and empty datagrams, short-buffer retention, oversized rejection, operation deadlines, cancellation and resumption, traffic key updates, close from either side, removal, limits, session isolation, driver lifecycle, accessors, post-handshake client authentication through the event server and a session, exported authenticators (RFC 9261) through the client, the event server and a session (tampered ones included), Encrypted Client Hello retries next to pending handshakes with `UdpSession::ech_status`, and 0-RTT through the event server (`EarlyData`) and sessions (`recv_early_data`); deterministic seed replay checks meaningful paths |
+| `tls_dtls_tokio_low_level` | tls-extensions | `browntls_tokio::dtls::low_level::{DtlsDriver, ClientDriver, ServerDriver, DatagramTransport, DriverParts}` over a faulty in-memory link under paused time and over loopback UDP: every constructor, handshakes through `ServerConnection` or an `Acceptor` (with stateless retries and a ClientHello coalesced with early data), DTLS 1.2, lent and copied receives, short buffers, KeyUpdates, cancelled operations, deadlines, held-back sends, junk, datagrams refused as too big, closes, `into_parts` and rebuilt drivers, 0-RTT with `send_early_data` and `recv_early_data`; a model of each direction checks what arrives |
 | `tls_auth` | tls-extensions | Delegated credentials (decoding, issuing, validity windows, `validate` against an independent validation, handshakes with a server's credential, and client authentication with a client's credential in or after the handshake, against a buffered or unbuffered server that asks for one or not, with fuzz-chosen schemes, sides and clocks, and resumption) and exported authenticators between connected peers, and client certificate URLs (RFC 6066 §5): PkiPath decoding and encoding, URL entries and lists against a model, TLS 1.2 handshakes whose server pauses for the chain (buffered, unbuffered and the six Tokio acceptors with a fetcher) with fuzz-chosen policies, URLs and answers; a query surfaces exactly when the policy allows every URL, a paused server reads nothing and refuses a wrong id; TLS 1.3 client authentication with ML-DSA (`draft-ietf-tls-mldsa-06`) and RFC 9963 legacy RSA identities, in or after the handshake, with or without either provider's opt-in, against a model of the scheme used and the decline |
 | `tls_codec` | tls-codec | The doc-hidden codec re-exports, record payload types, distinguished names and stored session values |
 
@@ -296,6 +297,42 @@ resumes, but a writable socket may finish the first poll. This target does
 not force socket backpressure, cancel a sealed send, saturate session receive
 or accept queues, test admission eviction or inject forged traffic. These
 are coverage limits, not reasons to exempt public functions.
+
+`tls_dtls_tokio_low_level` drives `browntls_tokio::dtls::low_level`: a
+client and a server `DtlsDriver` over an in-memory link of unbounded
+channels, in a current-thread runtime with paused time, so that
+retransmissions and deadlines advance Tokio's clock instead of waiting.
+Configurations, certificates and sealers come from `src/tls_dtls/setup.rs`,
+made once per process. The header byte picks the providers (bits 0 and 1),
+the key type (bits 2 and 3), a server admitted through `dtls::Acceptor`
+(bit 4, else `ServerConnection::new` with its own cookie exchange), DTLS 1.2
+(bit 5), the 0-RTT program (bit 6) and the loopback UDP program (bit 7).
+The second byte sets the link's drop, duplicate, reorder and corrupt
+periods in both directions; the third picks the client's constructor
+(`new`, `with_clock_origin`, `connect`, or a handshake polled once and
+dropped first). Up to 32 actions follow (`src/tls_dtls_tokio_low_level/ops.rs`):
+sends, lent and copied receives with fuzzed buffer lengths, KeyUpdates,
+operations polled once and dropped, deadlines, a gate that holds one
+side's sends back, junk datagrams, closes, `into_parts` with a rebuilt
+driver (its unsent datagram sent first, within the link's size limit),
+MTUs through `get_mut` with a size limit over which both links refuse
+datagrams as too big (`EMSGSIZE`), the accessors and oversized sends.
+Every application datagram is numbered, and a model of each direction
+requires every record received to be one sent, at most once; without
+faults or junk also in order, and, after both sides drain, every confirmed
+send. Application data refused as too big fails its operation and is
+never confirmed; the drivers go on. The limits stay above the 256-byte
+bottom of the handshake output's back-off, so `EMSGSIZE` may fail only a
+send, or an operation of a driver that may still hold the datagram of a
+cancelled or timed-out send. The 0-RTT program resumes with a ticket from
+a first handshake, sends up to three early datagrams, optionally hands the
+acceptor the ClientHello and the first of them together, and requires
+undisturbed early data to be accepted on both sides and taken whole
+through `recv_early_data`. The UDP program runs `connect` over an owned
+or borrowed connected socket against a server on an `Arc<UdpSocket>` in a
+boxed transport behind `&mut`, in real time with two-second bounds.
+`tls_dtls_tokio_low_level::tests::seeds_reach_the_driver_api` asserts that
+the seeds reach each of these paths.
 
 ### Connection targets
 

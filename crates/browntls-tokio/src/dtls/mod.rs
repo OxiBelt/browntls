@@ -3,6 +3,9 @@
 //! [`UdpClient`] drives a single connected socket. [`UdpServer`] drives
 //! multiple peers through an unconnected socket and reports peer events.
 //! Both use explicit calls and the runtime's I/O and time drivers.
+//! [`low_level`] drives one connection over a datagram transport the
+//! caller supplies, with the same invariants, and leaves demultiplexing,
+//! admission and path validation to the caller.
 //!
 //! Transport state-machine invariants:
 //!
@@ -21,8 +24,10 @@ use std::io;
 use std::task::Poll;
 
 pub mod client;
+pub mod low_level;
 mod server;
 mod session;
+mod wait;
 
 pub use client::UdpClient;
 pub use server::{ServerEvent, UdpServer};

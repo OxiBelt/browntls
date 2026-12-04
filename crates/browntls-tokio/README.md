@@ -216,6 +216,44 @@ independently. `SessionLimits` bounds retained sessions and all queues.
 Sends wait for command capacity. A full receive queue drops newly arriving
 application datagrams while retaining close and error state.
 
+`dtls::low_level` is the asynchronous low-level API, as `unbuffered` is for
+TLS: `DtlsDriver<T, C>` (`ClientDriver`, `ServerDriver`) drives one
+`browntls::dtls::ClientConnection` or `ServerConnection` over any
+`DatagramTransport`, a trait of `poll_recv` and `poll_send` that carry one
+whole datagram each. A connected `UdpSocket` (owned, borrowed or in an
+`Arc`) is one; so are the channels of a demultiplexer of your own, a
+datagram link other than UDP or a simulated network. `recv` lends each
+record's plaintext where it was decrypted, in the driver's buffer, and
+`recv_into` copies it. Handshake, send, KeyUpdate, close, 0-RTT
+(`send_early_data`, and `recv_early_data` on a server), deadlines and
+cancellation behave as on `UdpClient`, and `get_ref`, `get_mut` and
+`into_parts` expose the connection and the transport. The caller owns
+demultiplexing, admission (a server makes a driver from each
+`browntls::dtls::Acceptor` connection with `with_clock_origin`) and
+addresses: the driver runs no path validation and a transport stays bound
+to one peer. It cannot answer return routability checks either: once they
+are negotiated, its operations fail with `Unsupported`.
+
+```rust,no_run
+# #[cfg(feature = "dtls")]
+# async fn example(config: std::sync::Arc<browntls_tokio::browntls::ClientConfig>) -> std::io::Result<()> {
+use browntls_tokio::browntls::pki_types::ServerName;
+use browntls_tokio::dtls::low_level::ClientDriver;
+use tokio::net::UdpSocket;
+
+let socket = UdpSocket::bind("127.0.0.1:0").await?;
+socket.connect("127.0.0.1:4433").await?;
+let name = ServerName::try_from("localhost").expect("valid DNS name");
+let mut driver = ClientDriver::connect(config, name, socket).await?;
+driver.send(b"hello").await?;
+if let Some(record) = driver.recv().await? {
+    record.make_ascii_uppercase(); // the driver's buffer, lent in place
+}
+driver.close().await?;
+# Ok(())
+# }
+```
+
 The client, event server, and session listener default to DTLS 1.3.
 Use `new_with_versions` with `browntls::dtls::Versions` to enable DTLS 1.2.
 The certificates and suites in the shared TLS configuration determine the
@@ -706,10 +744,10 @@ counts still does).
 `ocsp` enables `browntls_tokio::revocation` (see above). It enables Tokio's
 `time` feature for the deadlines, which adds no dependency.
 
-`dtls` enables the datagram client and server described above and Tokio's
-`net`, `rt`, `sync` and `time` features (`rt` only to check for a runtime
-before registering the duplicate of a replaced socket). It adds no
-dependency and leaves the default feature set unchanged.
+`dtls` enables the datagram adapters and the low-level driver described
+above and Tokio's `net`, `rt`, `sync` and `time` features (`rt` only to
+check for a runtime before registering the duplicate of a replaced socket).
+It adds no dependency and leaves the default feature set unchanged.
 
 ## Minimum supported Rust and Tokio versions
 

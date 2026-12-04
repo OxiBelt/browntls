@@ -35,7 +35,7 @@ browntls            the crate applications depend on; no code of its own:
 | `browntls-crypto` | Hashes, MACs, KDFs, AEADs, key exchange, signatures, KEM, HPKE, CPU detection, OS entropy | Denied crate-wide; allowed only in architecture backend modules, CPU detection, zeroisation and the system-call trampoline |
 | `browntls-pki` | Certificate/key/name/time types, PEM, X.509 path building, name and revocation checks | Forbidden |
 | `browntls-core` | Record layer, handshake state machines, configuration, provider traits and providers | Forbidden |
-| `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`) | Forbidden |
+| `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`); with `dtls`, DTLS over Tokio UDP sockets and over any datagram transport (`browntls_tokio::dtls::low_level`) | Forbidden |
 | `browntls-ktls` | Hands buffered connections to Linux kernel TLS and drives what follows (`KtlsStream`; `AsyncKtlsStream` on Tokio sockets with the `tokio` feature) | Denied crate-wide; allowed only in `src/sys.rs`: the kernel TLS socket options, `sendmsg`/`recvmsg` control messages, `sendfile` and the other system calls listed under [Linux kernel TLS](#linux-kernel-tls-browntls-ktls) |
 | `browntls` | The crate applications depend on: re-exports `browntls-core` at its root and, by feature, `browntls-tokio` as `browntls::tokio` and `browntls-ktls` as `browntls::ktls`; no code of its own (see [Facade crate](#facade-crate-browntls)) | Forbidden |
 
@@ -4026,17 +4026,22 @@ clock origin.
   socket refuses with `EMSGSIZE` ("message too long",
   `dtls::is_datagram_too_big`, which reads the raw OS error number, as Rust
   maps it to no stable `io::ErrorKind`) goes to `datagram_too_big`, and the
-  connection's output continues at the smaller size at once, in both
-  blocking and Tokio adapters. When nothing smaller is left, the error
-  fails the client's call, or the server's connection with that client.
+  connection's output continues at the smaller size at once, in the
+  blocking and Tokio adapters and the low-level Tokio driver. When nothing
+  smaller is left, the error fails the client's call, or the server's
+  connection with that client; the low-level driver, client or server,
+  fails the operation and keeps the connection, whose later operations
+  meet the same refusal until the retransmission limit fails it (for a
+  flight or KeyUpdate that never gets through). The refused datagram is
+  lost, with any ACK or alert it carried.
   Application data never goes this way: refused as too big, it fails
   `send` (or `send_to`), and the Tokio adapters drop that datagram instead
   of retrying it; the connection, or the Tokio server's association,
   stays. A datagram of a cancelled Tokio send that a later operation
-  sends fails that operation on the client, and is dropped silently on
-  the server. Other send errors are unchanged: the blocking server treats
-  the datagram as lost, the Tokio server fails that peer, the clients fail
-  the call.
+  sends fails that operation on the client and the low-level driver, and
+  is dropped silently on the server. Other send errors are unchanged: the
+  blocking server treats the datagram as lost, the Tokio server fails
+  that peer, the clients fail the call.
 - Read timeouts: none by default, so `connect`, `complete_handshake`,
   `recv` and `next_event` wait as long as the connection does (a handshake
   the server never answers fails once its retransmissions run out, after
@@ -4096,6 +4101,91 @@ The opt-in Pion suite checks RFC 9853 rebind after mutual authentication and
 an application exchange on one association. The simulated network checks
 ACK loss and ordering, timeout, epoch rollover and replay independently
 of peer support for those scenarios.
+
+DTLS has the same four API levels as TLS: the sans-I/O connections
+(`browntls_core::dtls`), the blocking `UdpClient` and `UdpServer`, the
+Tokio `dtls::UdpClient`, `UdpServer` and `UdpListener` with `UdpSession`
+(which own a `tokio::net::UdpSocket` and, on the server, demultiplexing,
+cookies, admission bounds and path validation), and the asynchronous
+low-level `browntls_tokio::dtls::low_level`, the counterpart of
+`browntls_tokio::unbuffered`. Its generic `DtlsDriver<T, C>`
+(`ClientDriver`, `ServerDriver`) drives one `dtls::ClientConnection` or
+`dtls::ServerConnection` over a `DatagramTransport`: a trait of two poll
+methods that carry one whole datagram each, implemented for a connected
+Tokio `UdpSocket` (owned, borrowed or in an `Arc`) and for `&mut T` and
+`Box<T>`, and simple to implement over the channels of a demultiplexer, a
+non-UDP datagram link, a socket shared with another protocol or a test
+network.
+
+- The transport is bound to one peer; the trait carries no address. The
+  caller owns demultiplexing (by address, or by connection ID with
+  `dtls::CidDemux`), admission (a server makes a driver from each
+  `dtls::Acceptor` connection with `with_clock_origin`, giving the origin
+  of the `now` it passed to `accept`, and sends `accept`'s own replies),
+  bounds on peers, and any change of address: the driver runs no RFC 9853
+  path validation, so a transport must not follow a datagram from
+  elsewhere. The core never answers path challenges, so once return
+  routability checks are negotiated every operation but `close` fails with
+  `Unsupported`.
+- It keeps the Tokio `UdpClient`'s invariants and shares its operation
+  deadline and wakeup (`dtls/wait.rs`) and its whole-datagram send rule.
+  Its poll loop (`dtls/low_level/poll.rs`) is that of `UdpClient` without
+  path validation, generic over the transport and the connection: a
+  separate copy, so that `UdpClient` is unchanged. One sealed datagram is
+  owned by the driver until the transport accepts all of it, never
+  resealed; cancellation and operation timeouts keep it, the protocol
+  state and received plaintext; protocol failures are terminal with the
+  alert sent best effort; core time is Tokio time from one fixed origin;
+  each poll does at most 32 units of work.
+- Datagrams too big are handled as on `UdpClient` (`poll_send_output` in
+  `dtls/mod.rs`). A transport reports one as the platform's `EMSGSIZE`
+  (what a `UdpSocket` returns, and what `dtls::is_datagram_too_big`
+  recognises); the driver then drops that datagram rather than offering
+  it again. The connection's own output, from `write_datagram`, goes to
+  `datagram_too_big` and is written again at the smaller size within the
+  same operation. A sealed datagram of application (or 0-RTT) data
+  cannot shrink: its error fails the operation that flushes it (`send`,
+  or the next operation after a cancelled send), and the connection
+  stays. Output with nothing smaller left (256 bytes, or what a peer CID
+  needs) is lost, with any ACK or alert in it: the operation fails with
+  `EMSGSIZE`, on a `ServerDriver` too, the connection stays, and later
+  operations repeat this until the retransmission limit ends the
+  connection (for a flight or KeyUpdate that never gets through).
+  `into_parts` says which kind its unsent datagram is
+  (`unsent_is_protocol`). Any other error leaves the datagram pending.
+- `recv` lends the plaintext of one record where `read_datagram` decrypted
+  it, in the driver's 65,535-byte receive buffer; no datagram is read while
+  plaintext of the last one remains, and the poll loop refuses to read
+  rather than overwrite such plaintext. `recv_into` copies. A server copies
+  0-RTT data out as it arrives (within `max_early_data_size`; a 257th
+  unread record fails the driver rather than being dropped) and hands it
+  over through `recv_early_data`, after what an `Acceptor` connection kept
+  from the ClientHello's datagram.
+  `send`, `send_early_data`, `refresh_traffic_keys` (DTLS 1.3 only) and
+  `close` behave as on `UdpClient`; post-handshake authentication is
+  answered by the client while it receives and requested through the
+  server's connection (`get_mut`). `into_parts` returns the connection,
+  the transport, the clock origin, the unsent datagram and the unread
+  plaintext and early data.
+
+Evidence: `crates/browntls-tokio/tests/dtls_low_level.rs` with its
+submodules runs both sides over connected loopback sockets (owned,
+borrowed, `Arc` and boxed transports), a server behind a test
+demultiplexer built on `dtls::Acceptor` with channel transports serving
+two clients, DTLS 1.2, and pairs on an in-memory network under paused
+time: loss, duplication and reordering with KeyUpdates, handshakes, sends
+and receives cancelled at arbitrary polls (the pending datagram offered
+again byte for byte), operation timeouts, several records and a
+`close_notify` in one datagram, `into_parts`, a failed handshake, 0-RTT
+with a ticket through an `Acceptor` (also with the early data in the
+ClientHello's datagram), post-handshake authentication, and a transport
+that refuses datagrams over a size with `EMSGSIZE` (a handshake that
+backs off and completes, and application data refused with an error
+while the connection goes on, also after a cancelled send). The
+`tls_dtls_tokio_low_level` fuzz target drives the same API through
+fuzz-chosen programs over a faulty in-memory link, which can also refuse
+datagrams over a size as too big, and over loopback UDP
+([`fuzz/`](../fuzz/README.md)).
 
 ### Cargo features (`browntls-core`)
 

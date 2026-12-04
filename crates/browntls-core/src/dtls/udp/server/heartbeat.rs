@@ -4,6 +4,7 @@
 use std::io;
 use std::net::SocketAddr;
 
+use super::super::heartbeat::heartbeat_error;
 use super::{UdpServer, not_connected};
 
 impl UdpServer {
@@ -16,7 +17,7 @@ impl UdpServer {
     /// once the client answered none of ten transmissions.
     ///
     /// Fails with [`io::ErrorKind::NotConnected`] when `peer` is not a
-    /// connected client, and with [`io::ErrorKind::InvalidData`] when the
+    /// connected client, and with [`io::ErrorKind::InvalidInput`] when the
     /// connection refuses the request (see
     /// [`crate::heartbeat::HeartbeatError`]), which leaves it as it was.
     pub fn send_heartbeat_request(
@@ -32,7 +33,7 @@ impl UdpServer {
         entry
             .conn
             .send_heartbeat_request(payload, padding)
-            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+            .map_err(heartbeat_error)?;
         self.flush_peer(peer);
         Ok(())
     }

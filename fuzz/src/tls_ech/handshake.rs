@@ -15,6 +15,7 @@ use browntls_core::{
 };
 
 use super::split::split;
+use super::split_dtls::split_dtls;
 use super::split_tokio::split_tokio;
 use super::{ECH_VERSION, Fields, KEMS, PUBLIC, SECRET, State, config_list, fixture};
 use crate::input::Input;
@@ -186,12 +187,13 @@ pub(super) fn default_key(config_id: u8, maximum_name_length: u8) -> EchServerKe
 }
 
 /// Handshake input: scenario (accepted, stale, no server ECH, GREASE;
-/// split mode, also with random identifiers, and through `browntls-tokio`),
+/// split mode, also with random identifiers, through `browntls-tokio`, and
+/// over DTLS 1.3),
 /// HelloRetryRequest flag, config id and maximum name length for the
 /// default and stale keys, whether to serve the kept keys, the flight edit
 /// flag, offset (16 bits) and XOR byte.
 pub(super) fn handshake(input: &mut Input, state: &mut State) {
-    let scenario = input.choose(7);
+    let scenario = input.choose(8);
     let hrr = input.bool();
     let config_id = input.byte();
     let maximum_name_length = input.byte();
@@ -324,6 +326,8 @@ pub(super) fn handshake(input: &mut Input, state: &mut State) {
             edit,
         ),
         6 => split_tokio(input, &current, sound, hrr),
+        7 if sound => split_dtls(input, &current),
+        7 => {}
         _ => {
             // GREASE, against a server with or without ECH.
             let (config, valid) = match &state.grease {

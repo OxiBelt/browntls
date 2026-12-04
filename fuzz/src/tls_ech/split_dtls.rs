@@ -1,0 +1,544 @@
+//! Split mode over DTLS 1.3 (scenario 7 of the `tls_ech` handshakes): a
+//! client, the sans-I/O client-facing server
+//! (`ech::split::DtlsClientFacingAcceptor`, `DtlsClientFacing`) and a DTLS
+//! back-end server (`ServerConfig::ech_backend`) on a fuzz-driven network of
+//! four links that drops, duplicates, holds back, damages and forges
+//! datagrams.
+//!
+//! Checked properties: nothing panics; no datagram toward the back-end
+//! server is one of the client's unprotected handshake datagrams or holds
+//! the encrypted payload of an outer ClientHello; until the client's
+//! address is validated, the client is sent at most three times the bytes
+//! it sent; each call queues a bounded number of bytes; only accepted
+//! offers are forwarded, and the others are left to a shared-mode
+//! `dtls::Acceptor` with the same keys, which must not accept them either;
+//! over a network that damages and forges nothing, an accepted offer
+//! completes with the back-end server's cookie validating the address, and
+//! the client-facing server then only relays, application data passing
+//! unmodified, while a back-end server without the cookie exchange ends the
+//! forward.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::time::Duration;
+
+use browntls_core::dtls;
+use browntls_core::ech::split::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
+use browntls_core::ech::{EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchStatus};
+use browntls_core::pki_types::ServerName;
+use browntls_core::{Error, ServerConfig};
+
+use super::SECRET;
+use super::handshake::{NoKeyLogCalls, client_config, server_config};
+use super::split::stale_mode;
+use crate::input::Input;
+use browntls_core::crypto::native::hpke::ALL_SUPPORTED_SUITES;
+
+/// The back-end server's view of the client-facing server's socket.
+const PEER: &[u8] = b"192.0.2.7:4433";
+const START: Duration = Duration::from_secs(1000);
+/// What one call may queue at most: the queue bound of each direction and
+/// one more datagram.
+const MAX_DRAIN: usize = 2 * 128 * 1024 + 65_535;
+
+/// What the network does with a datagram, from the fuzzed script.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    Deliver,
+    Drop,
+    Duplicate,
+    Hold,
+    Damage,
+    Forge,
+}
+
+/// The four links, in the order of [`Fate`] scripts.
+const C2F: usize = 0;
+const F2C: usize = 1;
+const F2B: usize = 2;
+const B2F: usize = 3;
+
+struct Net<'a> {
+    now: Duration,
+    script: &'a [u8],
+    junk: &'a [u8],
+    inbox: [VecDeque<Vec<u8>>; 4],
+    held: [Option<Vec<u8>>; 4],
+    /// Whether a datagram was damaged or forged.
+    damaged: bool,
+    dropped: usize,
+}
+
+impl Net<'_> {
+    fn send(&mut self, link: usize, mut datagram: Vec<u8>) {
+        let fate = match self.script.split_first() {
+            Some((b, rest)) => {
+                self.script = rest;
+                match b % 8 {
+                    1 => Fate::Drop,
+                    2 => Fate::Duplicate,
+                    3 => Fate::Hold,
+                    4 => Fate::Damage,
+                    5 => Fate::Forge,
+                    _ => Fate::Deliver,
+                }
+            }
+            None => Fate::Deliver,
+        };
+        match fate {
+            Fate::Drop => {
+                self.dropped += 1;
+                return;
+            }
+            Fate::Duplicate => self.inbox[link].push_back(datagram.clone()),
+            Fate::Hold => {
+                if let Some(held) = self.held[link].replace(datagram) {
+                    self.inbox[link].push_back(held);
+                }
+                return;
+            }
+            Fate::Damage if !datagram.is_empty() => {
+                self.damaged = true;
+                let at = usize::from(self.junk.first().copied().unwrap_or(0)) % datagram.len();
+                datagram[at] ^= 0x41;
+            }
+            Fate::Forge => {
+                self.damaged = true;
+                let junk = self.junk.get(1..).unwrap_or_default();
+                self.inbox[link].push_back(junk.to_vec());
+            }
+            _ => {}
+        }
+        self.inbox[link].push_back(datagram);
+        if let Some(held) = self.held[link].take() {
+            self.inbox[link].push_back(held);
+        }
+    }
+
+    fn release(&mut self) -> bool {
+        let mut any = false;
+        for link in 0..4 {
+            if let Some(held) = self.held[link].take() {
+                self.inbox[link].push_back(held);
+                any = true;
+            }
+        }
+        any
+    }
+}
+
+/// The back-end server: behind a `dtls::Acceptor` until it keeps a
+/// connection, or a connection from the start.
+struct Backend {
+    acceptor: Option<dtls::Acceptor>,
+    conn: Option<dtls::ServerConnection>,
+    replies: VecDeque<Vec<u8>>,
+    error: Option<Error>,
+}
+
+impl Backend {
+    fn read(&mut self, datagram: &mut [u8], now: Duration) {
+        if self.error.is_some() {
+            return;
+        }
+        let result = match (&mut self.conn, &self.acceptor) {
+            (Some(conn), _) => conn.read_datagram(datagram, now).map(|_| ()),
+            (None, Some(acceptor)) => {
+                let mut out = Vec::new();
+                let accepted = acceptor.accept(datagram, PEER, &mut out, now);
+                if !out.is_empty() {
+                    self.replies.push_back(out);
+                }
+                match accepted {
+                    Ok(dtls::Accepted::EchRetry(conn) | dtls::Accepted::Connection(conn)) => {
+                        self.conn = Some(*conn);
+                        Ok(())
+                    }
+                    Ok(_) => Ok(()),
+                    Err(e) => Err(e),
+                }
+            }
+            (None, None) => Ok(()),
+        };
+        if let Err(e) = result {
+            self.error = Some(e);
+        }
+    }
+
+    fn write(&mut self, now: Duration) -> Option<Vec<u8>> {
+        if let Some(reply) = self.replies.pop_front() {
+            return Some(reply);
+        }
+        let conn = self.conn.as_mut()?;
+        let mut out = Vec::new();
+        matches!(conn.write_datagram(&mut out, now), Ok(true)).then_some(out)
+    }
+}
+
+/// Program (after the shared handshake fields): variant (accepted, stale,
+/// GREASE, no ECH), back-end (acceptor, connection, connection without the
+/// cookie exchange), back-end MTU byte (255: the default), second hello
+/// bound byte (0: the default), then the 8-bit-prefixed network script and
+/// junk (damage offset, then forged bytes).
+pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
+    let variant = input.choose(4);
+    let backend_kind = input.choose(3);
+    let mtu = input.byte();
+    let max_second = input.byte();
+    let script = input.short_field();
+    let junk = input.short_field();
+
+    let mut acceptor =
+        DtlsClientFacingAcceptor::new(current.clone()).with_key_log(Arc::new(NoKeyLogCalls));
+    assert!(Arc::ptr_eq(acceptor.config(), current));
+    assert!(
+        DtlsClientFacingAcceptor::new(current.clone())
+            .with_backend_mtu(usize::from(mtu))
+            .is_err()
+    );
+    if mtu != 255 {
+        acceptor = acceptor
+            .with_backend_mtu(256 + usize::from(mtu) * 4)
+            .expect("an MTU in range");
+    }
+    if max_second != 0 {
+        acceptor = acceptor.with_max_second_hello(usize::from(max_second) * 64);
+    }
+    let _ = format!("{acceptor:?}");
+
+    let mode = match variant {
+        0 => match EchConfig::new(current.ech_config_list(), ALL_SUPPORTED_SUITES) {
+            Ok(config) => Some(EchMode::Enable(config)),
+            Err(_) => return,
+        },
+        1 => Some(stale_mode()),
+        2 => Some(EchMode::Grease(
+            EchGreaseConfig::generate(ALL_SUPPORTED_SUITES[0]).expect("GREASE"),
+        )),
+        _ => None,
+    };
+    let name = ServerName::try_from(SECRET).expect("name");
+    let Ok(mut client) = dtls::ClientConnection::new(Arc::new(client_config(mode)), name) else {
+        return;
+    };
+    let mut backend_config: ServerConfig = (*server_config(None, false)).clone();
+    backend_config.ech_backend = true;
+    backend_config.hello_retry_cookies =
+        Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("cookie sealer"));
+    let backend_config = Arc::new(backend_config);
+    let mut backend = Backend {
+        acceptor: None,
+        conn: None,
+        replies: VecDeque::new(),
+        error: None,
+    };
+    match backend_kind {
+        0 => backend.acceptor = Some(dtls::Acceptor::new(backend_config).expect("acceptor")),
+        1 => {
+            backend.conn = Some(dtls::ServerConnection::new(backend_config, PEER).expect("server"))
+        }
+        _ => {
+            backend.conn = Some(
+                dtls::ServerConnection::new_without_cookie_exchange(backend_config, PEER)
+                    .expect("server"),
+            );
+        }
+    }
+
+    let mut run = Run {
+        net: Net {
+            now: START,
+            script,
+            junk,
+            inbox: Default::default(),
+            held: Default::default(),
+            damaged: false,
+            dropped: 0,
+        },
+        acceptor,
+        shared: None,
+        forward: None,
+        locals: 0,
+        front_error: None,
+        outer_payloads: Vec::new(),
+        client_hellos: Vec::new(),
+        received: 0,
+        sent: 0,
+    };
+    let client_error = run.run(&mut client, &mut backend);
+    // Nothing damaged or forged, and few enough losses that no
+    // retransmission limit is reached.
+    let gentle = !run.net.damaged && run.net.dropped <= 3;
+    let Some(forward) = run.forward.as_deref() else {
+        if gentle {
+            // Only an accepted offer is forwarded.
+            assert!(variant != 0 || client_error.is_some() || run.locals == 0);
+        }
+        return;
+    };
+    let _ = format!("{forward:?}");
+    assert_eq!(forward.ech_status(), EchStatus::Accepted);
+    assert_eq!(forward.server_name(), Some(SECRET));
+    assert!(variant == 0 || !gentle, "variant {variant} was forwarded");
+    if forward.is_relaying() {
+        assert!(forward.is_address_validated() && !forward.is_failed());
+    }
+    if backend_kind == 2 {
+        // Nothing validates the address: the forward ends.
+        assert!(!forward.is_address_validated() && !forward.is_relaying());
+        if gentle {
+            assert!(forward.is_failed(), "{forward:?}");
+            assert!(
+                matches!(run.front_error, Some(Error::General(_))),
+                "{:?}",
+                run.front_error
+            );
+            assert!(client.is_handshaking());
+        }
+    }
+    if gentle && max_second == 0 && backend_kind != 2 {
+        assert!(
+            client_error.is_none() && run.front_error.is_none() && backend.error.is_none(),
+            "{client_error:?} {:?} {:?}",
+            run.front_error,
+            backend.error
+        );
+        assert_eq!(client.ech_status(), EchStatus::Accepted);
+        assert!(!client.is_handshaking());
+        assert!(forward.is_relaying(), "{forward:?}");
+        // Application data passes unmodified.
+        let forward = run.forward.as_mut().expect("forward");
+        let mut out = Vec::new();
+        client.send(b"hidden", &mut out).expect("send");
+        forward.read_client(&out).expect("relay");
+        assert_eq!(forward.take_for_backend(), Some(out));
+    }
+}
+
+/// The client-facing server's side of a run.
+struct Run<'a> {
+    net: Net<'a>,
+    acceptor: DtlsClientFacingAcceptor,
+    /// A shared-mode acceptor with the same keys, made on first use.
+    shared: Option<dtls::Acceptor>,
+    forward: Option<Box<DtlsClientFacing>>,
+    locals: usize,
+    front_error: Option<Error>,
+    /// The tails of the encrypted payloads of the outer ClientHellos seen
+    /// whole, and every client datagram that starts with an unprotected
+    /// handshake record.
+    outer_payloads: Vec<Vec<u8>>,
+    client_hellos: Vec<Vec<u8>>,
+    /// UDP payload bytes from and to the client.
+    received: usize,
+    sent: usize,
+}
+
+impl Run<'_> {
+    /// Runs until nothing moves and no timer is armed (or for a bounded
+    /// number of steps); the client's error, if any.
+    fn run(&mut self, client: &mut dtls::ClientConnection, backend: &mut Backend) -> Option<Error> {
+        let mut client_error = None;
+        for _ in 0..2000 {
+            let now = self.net.now;
+            let mut moved = false;
+            let mut out = Vec::new();
+            while client_error.is_none() && matches!(client.write_datagram(&mut out, now), Ok(true))
+            {
+                self.net.send(C2F, std::mem::take(&mut out));
+                moved = true;
+            }
+            while let Some(datagram) = backend.write(now) {
+                self.net.send(B2F, datagram);
+                moved = true;
+            }
+            while let Some(datagram) = self.net.inbox[C2F].pop_front() {
+                self.client_sent(&datagram);
+                moved = true;
+            }
+            while let Some(datagram) = self.net.inbox[B2F].pop_front() {
+                if let Some(forward) = &mut self.forward
+                    && let Err(e) = forward.read_backend(&datagram)
+                {
+                    self.front_error.get_or_insert(e);
+                }
+                moved = true;
+            }
+            self.drain();
+            while let Some(mut datagram) = self.net.inbox[F2B].pop_front() {
+                backend.read(&mut datagram, now);
+                moved = true;
+            }
+            while let Some(mut datagram) = self.net.inbox[F2C].pop_front() {
+                if client_error.is_none()
+                    && let Err(e) = client.read_datagram(&mut datagram, now)
+                {
+                    client_error = Some(e);
+                }
+                moved = true;
+            }
+            if moved || self.net.release() {
+                continue;
+            }
+            let timers = [
+                client_error
+                    .is_none()
+                    .then(|| client.next_timeout())
+                    .flatten(),
+                backend.conn.as_ref().and_then(|c| c.next_timeout()),
+            ];
+            let Some(next) = timers.into_iter().flatten().min() else {
+                break;
+            };
+            self.net.now = self.net.now.max(next);
+            if client_error.is_none()
+                && let Err(e) = client.handle_timeout(self.net.now)
+            {
+                client_error = Some(e);
+            }
+            if let Some(conn) = &mut backend.conn
+                && let Err(e) = conn.handle_timeout(self.net.now)
+            {
+                backend.error.get_or_insert(e);
+            }
+        }
+        client_error
+    }
+
+    fn client_sent(&mut self, datagram: &[u8]) {
+        self.received += datagram.len();
+        if datagram.first() == Some(&22) && datagram.get(3..5) == Some(&[0, 0]) {
+            self.client_hellos.push(datagram.to_vec());
+            if let Some(tail) = outer_payload_tail(datagram) {
+                self.outer_payloads.push(tail);
+            }
+        }
+        let result = match &mut self.forward {
+            Some(forward) => forward.read_client(datagram),
+            None => match self.acceptor.accept(datagram) {
+                Ok(DtlsAccepted::Forward(forward)) => {
+                    self.forward = Some(forward);
+                    Ok(())
+                }
+                Ok(_) => {
+                    self.locals += 1;
+                    let keys = self.acceptor.config().clone();
+                    let shared = self.shared.get_or_insert_with(|| shared_acceptor(keys));
+                    local(shared, datagram, self.net.damaged);
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            },
+        };
+        if let Err(e) = result {
+            self.front_error.get_or_insert(e);
+        }
+    }
+
+    /// Sends what the client-facing server queued, checking the
+    /// invariants.
+    fn drain(&mut self) {
+        let Some(forward) = &mut self.forward else {
+            return;
+        };
+        let mut bytes = 0;
+        while let Some(datagram) = forward.take_for_backend() {
+            bytes += datagram.len();
+            assert!(
+                !self.client_hellos.contains(&datagram),
+                "an outer ClientHello datagram reached the back-end server"
+            );
+            for tail in &self.outer_payloads {
+                assert!(
+                    !datagram.windows(tail.len()).any(|w| w == tail.as_slice()),
+                    "an outer ECH payload reached the back-end server"
+                );
+            }
+            self.net.send(F2B, datagram);
+        }
+        while let Some(datagram) = forward.take_for_client() {
+            bytes += datagram.len();
+            self.sent += datagram.len();
+            if !forward.is_address_validated() {
+                assert!(self.sent <= 3 * self.received, "amplification");
+            }
+            self.net.send(F2C, datagram);
+        }
+        assert!(bytes <= MAX_DRAIN, "{bytes} bytes queued");
+    }
+}
+
+/// A first datagram the client-facing server left local: the shared-mode
+/// acceptor with the same keys answers it without keeping anything (for an
+/// offer that did not decrypt, with the retry configurations) or ignores
+/// it. Unless a datagram was `damaged` (which can make the two read
+/// different records of a datagram), it must not accept an offer there.
+fn local(shared: &dtls::Acceptor, datagram: &[u8], damaged: bool) {
+    let mut datagram = datagram.to_vec();
+    let mut out = Vec::new();
+    let accepted = shared.accept(&mut datagram, PEER, &mut out, START);
+    if let Ok(dtls::Accepted::EchRetry(_)) = accepted {
+        assert!(damaged, "an accepted offer was left local");
+    }
+}
+
+/// A shared-mode acceptor holding `keys`, as the client-facing server
+/// pairs with its `DtlsClientFacingAcceptor`.
+fn shared_acceptor(keys: Arc<EchServerConfig>) -> dtls::Acceptor {
+    let mut config: ServerConfig = (*server_config(Some(keys), false)).clone();
+    config.hello_retry_cookies =
+        Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("cookie sealer"));
+    dtls::Acceptor::new(Arc::new(config)).expect("acceptor")
+}
+
+/// The last 16 bytes of the outer ECH extension of the ClientHello that the
+/// datagram's first record holds whole, if it has one.
+fn outer_payload_tail(datagram: &[u8]) -> Option<Vec<u8>> {
+    let u24 = |at: usize| -> Option<usize> {
+        let b = datagram.get(at..at + 3)?;
+        Some(usize::from(b[0]) << 16 | usize::from(b[1]) << 8 | usize::from(b[2]))
+    };
+    let u16_at = |at: usize| -> Option<usize> {
+        let b = datagram.get(at..at + 2)?;
+        Some(usize::from(u16::from_be_bytes([b[0], b[1]])))
+    };
+    if datagram.get(13) != Some(&1) || u24(19)? != 0 || u24(22)? != u24(14)? {
+        return None;
+    }
+    let mut at = 25 + 34;
+    at += 1 + usize::from(*datagram.get(at)?);
+    at += 1 + usize::from(*datagram.get(at)?);
+    at += 2 + u16_at(at)?;
+    at += 1 + usize::from(*datagram.get(at)?);
+    let end = at + 2 + u16_at(at)?;
+    at += 2;
+    while at + 4 <= end {
+        let typ = u16_at(at)?;
+        let len = u16_at(at + 2)?;
+        let body = datagram.get(at + 4..at + 4 + len)?;
+        if typ == 0xfe0d && body.first() == Some(&0) && body.len() >= 16 {
+            return Some(body[body.len() - 16..].to_vec());
+        }
+        at += 4 + len;
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    /// The split-mode DTLS seeds (handshake operation 7, scenario 7), whole
+    /// and cut short.
+    #[test]
+    fn dtls_split_seeds_replay() {
+        let seeds: Vec<_> = crate::tls_ech::seeds()
+            .into_iter()
+            .filter(|seed| seed.starts_with(&[7, 7]))
+            .collect();
+        assert_eq!(seeds.len(), 9);
+        for seed in seeds {
+            for len in (2..=seed.len()).rev() {
+                crate::tls_ech::run(&seed[..len]);
+            }
+        }
+    }
+}

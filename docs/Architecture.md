@@ -2692,7 +2692,7 @@ hides.
 |---|---|
 | Client | Once, when the ClientHello carrying a real offer is on its way, whatever the server answers. Never for a handshake that fails before that, never for GREASE, and not again for a second ClientHello. |
 | Server, shared mode | Once, for an offer it accepts: the payload opened, the outer name matched the public name where that is checked, and the inner ClientHello decoded. The configuration is that of the key that decrypted. Nothing for a candidate that fails (another key, trial decryption, GREASE) or for a second ClientHello. |
-| Client-facing server, split mode | Only after `ech::split::ClientFacing::with_key_log`, and only for a connection it forwards. It has no configuration and reads no environment variable, so without that call it logs nothing. It never holds a TLS secret of the connection. |
+| Client-facing server, split mode | Only after `ech::split::ClientFacing::with_key_log` (over DTLS, `DtlsClientFacingAcceptor::with_key_log`: once per first ClientHello it turns into a forward, not for retransmissions it answers itself), and only for a connection it forwards. It has no configuration and reads no environment variable, so without that call it logs nothing. It never holds a TLS secret of the connection. |
 | Back-end server, split mode | Never. Its TLS secrets are identified by the inner ClientHello's random. |
 
 The secret leaves the HPKE implementation only when three things hold: the
@@ -3458,10 +3458,111 @@ the handshake limit, its eviction rule and the full handshake timeout.
 `crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
 `tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
 
-Not implemented: ECH with QUIC, split mode over DTLS (the back-end server
-of split mode refuses DTLS), and a client-facing server that inspects
-anything after the back-end server's ServerHello (by design: it relays the
-encrypted handshake unmodified).
+Split mode over DTLS 1.3 has the same two roles; the core is sans-I/O and
+the blocking and Tokio adapters that drive it are not written yet.
+
+- Back-end server: a `dtls::ServerConnection` or `dtls::Acceptor` with
+  `ServerConfig::ech_backend`, which confirms acceptance with the `dtls13`
+  label and refuses an `outer` extension and an inner ClientHello offering
+  DTLS 1.2, as over TLS. It keeps the cookie exchange: its
+  HelloRetryRequest for an inner ClientHello is stateful, as in shared mode
+  (`Accepted::EchRetry`, a random 32-byte cookie, never a sealed one, which
+  would also carry the inner server name), and a second ClientHello that
+  brings a stateless cookie with an inner extension is `illegal_parameter`
+  (`EchChangedOnRetry`). Each forwarded client is such a retry, so its
+  `set_max_ech_retries` bound should match the client-facing server's
+  forwards, and the back-end server should be reachable from the
+  client-facing server only: anyone who can reach it directly keeps a
+  retry per forged inner ClientHello, within those bounds.
+- Client-facing server (`ech::split::DtlsClientFacingAcceptor`,
+  `DtlsClientFacing`): `accept` classifies the first datagram of a client
+  address statelessly. Only a whole first ClientHello in that one datagram
+  (`message_seq` 0, no cookie, the shared-mode DTLS pre-checks, which live
+  in one function both servers call) whose offer decrypts becomes a
+  `Forward`; anything else is `Local` and goes to a shared-mode
+  `dtls::Acceptor` with the same keys, which sends the retry
+  configurations, decrypting a rejected or GREASE offer a second time.
+  A fatal error in that first ClientHello is returned without an alert,
+  since the address is not verified, as the `dtls::Acceptor` does. A
+  forward sends the inner ClientHello as unprotected epoch-0 handshake
+  fragments under the client's `message_seq` and record numbers, sized to
+  `with_backend_mtu` (1200 bytes by default, records of at most 2^14
+  bytes; the first one may take a datagram as large as the client's, since
+  a back-end server behind a `dtls::Acceptor` reads a first ClientHello
+  only whole in one datagram and the inner ClientHello is not larger than
+  the outer one), and keeps those datagrams: a client's retransmitted
+  ClientHello (its fragment at offset 0) is answered from them, at most 16
+  times, without decrypting or logging again. It classifies the back-end
+  server's first handshake message by its random (a HelloRetryRequest is
+  reassembled to see whether it carries a cookie), reassembles the second
+  ClientHelloOuter (at most `with_max_second_hello`, 16 KiB by default),
+  opens it with the first one's HPKE context (§7.1.1) and forwards its
+  inner ClientHello with `message_seq` 1, in records numbered after those
+  it already wrote. Fragments of a second ClientHello over the bound are
+  dropped, as anyone could forge them. Its errors (as in shared mode) send
+  an unprotected fatal alert to both sides; the back-end server
+  accepts it before it authenticated its peer and so releases its kept
+  connection. Other client records (alerts, ACKs, every unified-header
+  record, also with a connection ID) go to the back-end server unmodified,
+  in a datagram of their own when they shared one with ClientHello
+  fragments; the client's unprotected handshake records never do, so no
+  outer ClientHello reaches the back-end server; an epoch-0 handshake
+  record whose fragments cannot be delimited ends the walk of its
+  datagram, and nothing after it is passed on. The back-end server's
+  datagrams reach the client unmodified, but for its epoch-0 ACKs before
+  its ServerHello, which number the records the client-facing server wrote.
+  Once the back-end server's ServerHello has come and a client record of
+  epoch 2 or later arrives, nothing is kept for retransmissions.
+- Address validation: the client-facing server cannot issue a cookie of its
+  own (§7.1.1), so the back-end server's does the work. The back-end server
+  keeps its cookie, 32 random bytes, with the connection of the socket the
+  client-facing server uses for this client, and the client-facing server
+  relays it to that client's address only. With one such socket per client
+  address (a strict one-to-one mapping, never one shared back-end socket)
+  the cookie is a secret only that address receives, so a ServerHello that
+  answers the second ClientHello from that address shows that the client
+  received the cookie there (`is_address_validated`). Until then the
+  client is sent at most three times the bytes it sent (RFC 9147 §5.1):
+  back-end datagrams over that are dropped, and the back-end server
+  retransmits them. Split mode over DTLS therefore requires the back-end
+  server's cookie exchange: a back-end server that answers the first inner
+  ClientHello with its ServerHello, or with a HelloRetryRequest without a
+  cookie, ends the forward with `internal_error` to both sides (and
+  `Error::General` from `read_backend`), rather than leaving the client
+  limited, and losing data, for the whole connection. The 0-RTT that skips
+  the cookie exchange (`Settings::with_early_data_without_cookie`) cannot
+  be used through a client-facing server. `is_relaying` holds once the
+  client sends protected records after the validating ServerHello; the
+  caller may then copy datagrams itself. The `Debug` output of a forward
+  hides the inner server name.
+- Resources: each first datagram whose offer decrypts costs an HPKE
+  decryption and a forward before its address is checked. A forward keeps
+  at most one inner ClientHello's datagrams, one second ClientHello, one
+  back-end hello of 16 KiB and 128 KiB queued per direction. How many
+  forwards exist, how many are unvalidated, per source and for how long, is
+  for the adapters to bound.
+- Connection IDs and migration: forwards are found by client address. A
+  connection ID passes through untouched, but a datagram from a new address
+  belongs to no forward (it goes to the local acceptor, which drops it), so
+  migration through a client-facing server is not supported: routing by
+  connection ID there could not authenticate records.
+
+Tests: `crates/browntls-core/tests/cases/dtls_ech_split.rs` (a client, the
+client-facing server and a back-end server on four simulated lossy links:
+acceptance with the back-end server's cookie and no outer ClientHello
+toward it, every single loss, duplication and reordering, a second
+ClientHello fragmented at 256 bytes out of order, a small back-end MTU,
+local classification with retry configurations from a shared-mode
+acceptor, second ClientHello failures alerting both sides, an `inner`
+extension from the client, a forged oversized second ClientHello dropped,
+back-end servers without the cookie exchange refused, the back-end
+checks, the key log, connection IDs), and the `tls_ech` (client-facing
+server) and `tls_dtls` (back-end server) fuzz targets.
+
+Not implemented: ECH with QUIC, the blocking and Tokio adapters of split
+mode over DTLS, and a client-facing server that inspects anything after the
+back-end server's ServerHello (by design: it relays the encrypted handshake
+unmodified).
 
 ### ECH configuration files (RFC 9934)
 

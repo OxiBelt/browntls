@@ -48,12 +48,24 @@
 //! client-facing server (§7.1.1), so a `ClientFacing` holds its state for
 //! the whole handshake; the back-end server keeps its own HelloRetryRequest
 //! stateful too, since its retry confirms ECH.
+//!
+//! Over DTLS 1.3, [`DtlsClientFacingAcceptor`] classifies the first
+//! datagram of a client address without keeping anything, and a
+//! [`DtlsClientFacing`] forwards the inner ClientHellos as DTLS handshake
+//! fragments and relays the other datagrams; the back-end server is a DTLS
+//! server with [`ServerConfig::ech_backend`] and its cookie exchange, which
+//! validates the client's address and is required. See the [`dtls`]
+//! module.
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt;
+
+pub mod dtls;
+
+pub use dtls::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
 
 use super::server::{Accepted, Fatal, Opened, check_outer_extensions, client_hello};
 use super::{EchServerConfig, EchStatus};

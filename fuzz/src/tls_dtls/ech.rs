@@ -1,7 +1,9 @@
-//! Encrypted Client Hello over DTLS 1.3 (RFC 9849, shared mode): a
+//! Encrypted Client Hello over DTLS 1.3 (RFC 9849): in shared mode, a
 //! handshake with an accepted, a rejected (stale keys) or a GREASE offer,
 //! with or without the cookie exchange or through the `Acceptor`, over the
-//! fuzz-driven network, then application data both ways.
+//! fuzz-driven network, then application data both ways; and the back-end
+//! server of split mode (`ServerConfig::ech_backend`, §7.2), given the
+//! inner ClientHello a client-facing server forwards, optionally damaged.
 //!
 //! Checked properties: the `Acceptor` keeps the connection of an accepted
 //! offer (`EchRetry`) and nothing for a rejected or GREASE one (`Retry`);
@@ -9,14 +11,20 @@
 //! damages or forges none, an accepted offer completes with the inner
 //! hello (its ALPN offer) on both sides, a GREASE offer completes, and a
 //! rejection fails the client with the server's retry configurations;
-//! nothing else ends a gentle handshake.
+//! nothing else ends a gentle handshake. A back-end server keeps the
+//! connection of an undamaged inner ClientHello (`EchRetry`), which then
+//! completes through the client-facing server with ECH accepted on both
+//! sides, refuses an outer ClientHello with `illegal_parameter`, and keeps
+//! nothing for a damaged one unless it still has an inner extension.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use browntls_core::crypto::native::hpke::{
     ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
 };
 use browntls_core::dtls;
+use browntls_core::ech::split::{DtlsAccepted, DtlsClientFacingAcceptor};
 use browntls_core::ech::{
     EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey, EchStatus,
 };
@@ -33,6 +41,17 @@ const ALPN: &[u8] = b"h2";
 
 pub(super) fn seeds() -> Vec<Vec<u8>> {
     let mut seeds = Vec::new();
+    // The back-end server of split mode, undamaged and with a damaged
+    // inner ClientHello.
+    for offer in 0..3 {
+        for edit in [&[][..], &[2, 40, 0x10], &[2, 200, 0x01]] {
+            let mut seed = PREFIX.to_vec();
+            seed.extend_from_slice(&[3, offer]);
+            seed.extend_from_slice(edit);
+            seed.push(0);
+            seeds.push(seed);
+        }
+    }
     for mode in 0..3 {
         for offer in 0..3 {
             // A perfect network, one losing the second datagram, and one
@@ -95,16 +114,21 @@ fn configs(offer: usize) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     (Arc::new(client), Arc::new(server))
 }
 
-/// Program: mode (0: cookie, 1: no cookie, 2: `Acceptor`), offer (0:
-/// accepted, 1: rejected, 2: GREASE), then the handshake's 8-bit-prefixed
-/// fates and clock.
+/// Program: mode (0: cookie, 1: no cookie, 2: `Acceptor`, 3: split-mode
+/// back-end server), offer (0: accepted, 1: rejected, 2: GREASE), then the
+/// handshake's 8-bit-prefixed fates and clock (for the back-end server: an
+/// offset and an XOR byte damaging the inner ClientHello, if present).
 pub(super) fn run(data: &[u8]) {
     let mut input = Input::new(data);
-    let mode = input.choose(3);
+    let mode = input.choose(4);
     let offer = input.choose(3);
     let fates = input.short_field();
     let clock = input.short_field();
     let (client_config, server_config) = configs(offer);
+    if mode == 3 {
+        backend(client_config, &server_config, offer, fates);
+        return;
+    }
     let mut client = dtls::ClientConnection::new(client_config, setup::localhost()).unwrap();
     let mut net = Net::new(START);
     let mut server = match mode {
@@ -139,6 +163,123 @@ pub(super) fn run(data: &[u8]) {
         }
         (_, result) => assert!(!gentle, "ECH offer {offer}: {result:?}"),
     }
+}
+
+/// The back-end server of split mode behind a client-facing server with
+/// the shared-mode server's keys: the inner first ClientHello (damaged by
+/// `edit`, an offset and an XOR byte, if given) through a `dtls::Acceptor`,
+/// then the rest of the handshake through the forward.
+fn backend(
+    client_config: Arc<ClientConfig>,
+    shared: &Arc<ServerConfig>,
+    offer: usize,
+    edit: &[u8],
+) {
+    let mut config = (**shared).clone();
+    let keys = config.ech.take().expect("ECH keys");
+    config.ech_backend = true;
+    let config = Arc::new(config);
+    let acceptor = dtls::Acceptor::new(config.clone()).expect("back-end acceptor");
+    let front = DtlsClientFacingAcceptor::new(keys);
+    let mut client = dtls::ClientConnection::new(client_config, setup::localhost()).unwrap();
+    let first = drain(&mut client);
+    if first.len() != 1 {
+        return;
+    }
+    // An outer ClientHello is never for a back-end server (§7).
+    let mut outer = first[0].clone();
+    // A GREASE extension is an outer one too.
+    let mut refused = dtls::ServerConnection::new(config.clone(), PEER).unwrap();
+    assert!(refused.read_datagram(&mut outer, START).is_err());
+    let mut forward = match front.accept(&first[0]) {
+        Ok(DtlsAccepted::Forward(forward)) => forward,
+        Ok(_) => {
+            assert_ne!(offer, 0, "an accepted offer left local");
+            return;
+        }
+        Err(e) => panic!("an undamaged ClientHello failed: {e:?}"),
+    };
+    let mut inner = std::iter::from_fn(|| forward.take_for_backend()).collect::<Vec<_>>();
+    let damaged = match edit {
+        [at, xor, ..] if *xor != 0 && !inner.is_empty() => {
+            let len = inner[0].len();
+            inner[0][usize::from(*at) % len] ^= xor;
+            true
+        }
+        _ => false,
+    };
+    let mut retry = Vec::new();
+    let mut server = match acceptor.accept(&mut inner[0], PEER, &mut retry, START) {
+        Ok(dtls::Accepted::EchRetry(server)) => {
+            assert_eq!(server.ech_status(), EchStatus::Accepted);
+            *server
+        }
+        other => {
+            assert!(damaged, "an inner ClientHello gave {other:?}");
+            return;
+        }
+    };
+    if damaged {
+        return;
+    }
+    forward.read_backend(&retry).expect("HelloRetryRequest");
+    // The rest of the handshake through the forward, losing nothing.
+    let mut now = START;
+    for _ in 0..64 {
+        let mut moved = false;
+        for mut datagram in std::iter::from_fn(|| forward.take_for_client()) {
+            client.read_datagram(&mut datagram, now).expect("client");
+            moved = true;
+        }
+        for datagram in drain_at(&mut client, now) {
+            forward
+                .read_client(&datagram)
+                .expect("client-facing server");
+            moved = true;
+        }
+        for mut datagram in std::iter::from_fn(|| forward.take_for_backend()) {
+            server
+                .read_datagram(&mut datagram, now)
+                .expect("back-end server");
+            moved = true;
+        }
+        let mut out = Vec::new();
+        while server.write_datagram(&mut out, now).unwrap() {
+            forward
+                .read_backend(&std::mem::take(&mut out))
+                .expect("client-facing server");
+            moved = true;
+        }
+        if moved {
+            continue;
+        }
+        if !client.is_handshaking() && !server.is_handshaking() {
+            break;
+        }
+        let Some(next) = [client.next_timeout(), server.next_timeout()]
+            .into_iter()
+            .flatten()
+            .min()
+        else {
+            break;
+        };
+        now = now.max(next);
+        client.handle_timeout(now).expect("client timer");
+        server.handle_timeout(now).expect("server timer");
+    }
+    assert_eq!(client.ech_status(), EchStatus::Accepted);
+    assert_eq!(server.ech_status(), EchStatus::Accepted);
+    assert_eq!(server.alpn_protocol(), Some(ALPN));
+    assert!(forward.is_address_validated());
+}
+
+fn drain_at(client: &mut dtls::ClientConnection, now: Duration) -> Vec<Vec<u8>> {
+    let mut datagrams = Vec::new();
+    let mut out = Vec::new();
+    while client.write_datagram(&mut out, now).unwrap() {
+        datagrams.push(std::mem::take(&mut out));
+    }
+    datagrams
 }
 
 /// The cookie exchange through the `Acceptor`: only an accepted offer
@@ -221,7 +362,7 @@ mod tests {
     #[test]
     fn ech_seeds_replay() {
         let seeds = super::seeds();
-        assert_eq!(seeds.len(), 27);
+        assert_eq!(seeds.len(), 36);
         for seed in seeds {
             super::super::run(&seed);
         }

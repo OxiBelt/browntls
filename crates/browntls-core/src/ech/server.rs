@@ -154,26 +154,9 @@ fn shared(
     key_log: &dyn KeyLog,
 ) -> Result<Option<Message<'static>>, Fatal> {
     check_outer_extensions(ch)?;
-    if is_dtls(ch) && ch.extensions.encrypted_client_hello.is_some() {
-        // RFC 9147 §5.3: checked here too, as an accepted offer replaces
-        // this ClientHello before the DTLS checks see it.
-        if ch.legacy_cookie.as_ref().is_some_and(|c| !c.0.is_empty()) {
-            return Err(Fatal::illegal(PeerMisbehaved::IllegalDtlsLegacyCookie));
-        }
-        // RFC 9849 §7.1.1: after a rejection the server does not decrypt
-        // the second ClientHello. A first message with a cookie continues
-        // a stateless DTLS retry: only a rejected (or GREASE) offer gets a
-        // sealed cookie, and the cookie must say so (`server::hs::retry`).
-        if !done_retry
-            && ch.extensions.cookie.is_some()
-            && matches!(
-                ch.extensions.encrypted_client_hello,
-                Some(EchClientHello::Outer(_))
-            )
-        {
-            *state = ServerEch::Rejected;
-            return Ok(None);
-        }
+    if dtls_outer_prechecks(ch, done_retry)? == DtlsPrecheck::Rejected {
+        *state = ServerEch::Rejected;
+        return Ok(None);
     }
     if done_retry {
         let ServerEch::Accepted(accepted) = state else {
@@ -194,6 +177,48 @@ fn shared(
             Ok(Some(*inner))
         }
     }
+}
+
+/// What the DTLS checks of a ClientHelloOuter decided before decryption.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DtlsPrecheck {
+    /// Decrypt the ECH extension, if there is one (also for TLS).
+    Open,
+    /// Treat the offer as rejected without decrypting it.
+    Rejected,
+}
+
+/// The DTLS 1.3 checks of a ClientHello `ch` that offers ECH, before
+/// anything is decrypted; the shared-mode server and the client-facing
+/// server of split mode ([`super::split`]) apply the same ones. For a TLS
+/// ClientHello, or one without ECH, the answer is [`DtlsPrecheck::Open`].
+/// `done_retry` says that `ch` answers our HelloRetryRequest.
+pub(crate) fn dtls_outer_prechecks(
+    ch: &ClientHelloPayload,
+    done_retry: bool,
+) -> Result<DtlsPrecheck, Fatal> {
+    if !is_dtls(ch) || ch.extensions.encrypted_client_hello.is_none() {
+        return Ok(DtlsPrecheck::Open);
+    }
+    // RFC 9147 §5.3: checked here too, as an accepted offer replaces this
+    // ClientHello before the DTLS checks see it.
+    if ch.legacy_cookie.as_ref().is_some_and(|c| !c.0.is_empty()) {
+        return Err(Fatal::illegal(PeerMisbehaved::IllegalDtlsLegacyCookie));
+    }
+    // RFC 9849 §7.1.1: after a rejection the server does not decrypt the
+    // second ClientHello. A first message with a cookie continues a
+    // stateless DTLS retry: only a rejected (or GREASE) offer gets a sealed
+    // cookie, and the cookie must say so (`server::hs::retry`).
+    if !done_retry
+        && ch.extensions.cookie.is_some()
+        && matches!(
+            ch.extensions.encrypted_client_hello,
+            Some(EchClientHello::Outer(_))
+        )
+    {
+        return Ok(DtlsPrecheck::Rejected);
+    }
+    Ok(DtlsPrecheck::Open)
 }
 
 /// The back-end server of split mode (§7, §7.2).

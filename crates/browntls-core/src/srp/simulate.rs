@@ -31,6 +31,7 @@ fn expand(seed: &[u8; 32], label: &[u8], name: &[u8], out: &mut [u8]) {
 pub(super) fn verifier(seed: &[u8; 32], group: Group, salt_len: usize, name: &[u8]) -> SrpVerifier {
     let mut salt = vec![0u8; salt_len];
     expand(seed, b"browntls srp salt", name, &mut salt);
+    super::no_leading_zero(&mut salt);
     let mut verifier = vec![0u8; group.element_len()];
     expand(seed, b"browntls srp verifier", name, &mut verifier);
     verifier[0] &= 0x7f;
@@ -66,5 +67,14 @@ mod tests {
         let long = verifier(&seed, Group::Srp2048, 255, b"x");
         assert_eq!(long.salt().len(), 255);
         assert_ne!(long.salt()[..32], long.salt()[32..64]);
+    }
+
+    #[test]
+    fn salt_never_starts_with_zero() {
+        let seed = [7u8; 32];
+        for i in 0..2048u32 {
+            let name = i.to_be_bytes();
+            assert_ne!(verifier(&seed, Group::Srp2048, 1, &name).salt()[0], 0);
+        }
     }
 }

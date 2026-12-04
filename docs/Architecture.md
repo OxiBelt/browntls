@@ -1590,10 +1590,17 @@ the wire changes: a client without credentials offers no SRP suite and no
   implementations remove it. A user name has 1 to 255 bytes.
 - **Server.** An `SrpVerifierStore` returns an `SrpVerifier` (group, salt,
   verifier) by user name; `SrpVerifier::new` and `generate` compute one,
-  `from_parts` loads a stored one. Without the `srp` extension the server
-  drops the SRP suites whenever another suite remains, whatever the
-  client's order, and answers `unknown_psk_identity` only when an SRP
-  suite is all it could select (§2.5.1.2).
+  `from_parts` loads a stored one. The salt is used as bytes (§2.4), but
+  OpenSSL reads it as a number and drops its leading zero bytes, so an
+  OpenSSL client derives another `x` from a salt that starts with a zero
+  byte and fails at Finished; `generate` and simulated users therefore
+  draw salts whose first byte is 1 to 255. A salt from elsewhere
+  (`new`, `from_parts`, an imported store) that starts with a zero byte
+  fails with OpenSSL clients and tells any client that the user is real,
+  so such verifiers should be made again. Without the `srp` extension
+  the server drops the SRP suites whenever another suite remains,
+  whatever the client's order, and answers `unknown_psk_identity` only
+  when an SRP suite is all it could select (§2.5.1.2).
   An unknown user (or a name that is not UTF-8) is by default simulated
   (§2.5.1.3): the salt and a random-looking verifier are derived with
   HMAC-SHA256 from a server seed and the name, so the salt is stable per

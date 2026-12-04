@@ -228,6 +228,40 @@ fn rfc9973_ech_inner_rejects_a_seventeenth_distinct_identity() {
     );
 }
 
+#[test]
+fn outer_hellos_over_tcp_offer_no_alpn() {
+    use hello_wire::{give, hello_extension_types, take_flight};
+    const ALPN: u16 = 0x0010;
+
+    // Unlike QUIC's (`cases/quic_ech.rs`), a stream outer hello leaves the
+    // inner ALPN offer out: the first one, and the second one after a
+    // HelloRetryRequest that rejected the offer.
+    let certs = Certs::new();
+    let current = Arc::new(EchServerConfig::new(vec![server_key(31)]).unwrap());
+    let stale = Arc::new(EchServerConfig::new(vec![server_key(32)]).unwrap());
+    let groups = [prov::kx_group::SECP256R1];
+    let (mut client, mut server) = connect(
+        client_config(&certs, enable(stale.ech_config_list())),
+        server_config(&certs, Some(&current), Some(&groups[..])),
+    );
+    let first = take_flight(&mut client);
+    let types = hello_extension_types(&first, true);
+    assert!(types.contains(&0xfe0d), "an ECH offer");
+    assert!(!types.contains(&ALPN));
+
+    give(&mut server, &first);
+    server.process_new_packets().unwrap();
+    give(&mut client, &take_flight(&mut server));
+    client.process_new_packets().unwrap();
+    let mut second = take_flight(&mut client);
+    if second[0] == 20 {
+        // The middlebox-compatibility ChangeCipherSpec.
+        second.drain(..6);
+    }
+    let types = hello_extension_types(&second, true);
+    assert!(!types.contains(&ALPN));
+}
+
 /// Runs a handshake the server rejects ECH in; returns the client's error.
 fn expect_rejected(client: &mut ClientConnection, server: &mut ServerConnection) -> Error {
     let (client_res, server_res) = do_handshake_until_error(client, server);

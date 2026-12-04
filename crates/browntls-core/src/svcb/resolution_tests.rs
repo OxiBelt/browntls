@@ -223,6 +223,31 @@ fn dns_ech_override_and_no_downgrade() {
     ));
 }
 
+/// An HTTPS record for h3 with ECH gives a QUIC attempt that offers it:
+/// QUIC carries ECH like TLS (RFC 9849 over RFC 9001).
+#[test]
+#[cfg(feature = "native")]
+fn dns_ech_reaches_quic_attempts() {
+    let list = ech_list();
+    let mut client = config();
+    client.alpn_protocols = alloc::vec![b"h3".to_vec()];
+    let mut service = b"\0\x01\0".to_vec();
+    param(&mut service, 1, b"\x02h3");
+    param(&mut service, 2, b"");
+    param(&mut service, 5, &list);
+    let mut options = Policy::new(&|_, _, _| true);
+    options.ech = DnsEch::OverrideConfigured(ALL_SUPPORTED_SUITES);
+    let mut resolution = resolver(client, 443, options);
+    let result = plan(advance(&mut resolution, "origin.example", &[&service]).unwrap());
+    let attempt = &result.alternatives[0];
+    assert_eq!(attempt.endpoint().transport, Transport::Quic);
+    assert!(matches!(attempt.config.ech_mode, Some(EchMode::Enable(_))));
+    let conn = attempt
+        .quic_connection(crate::quic::Version::V1, alloc::vec![1, 2, 3])
+        .unwrap();
+    assert_eq!(conn.ech_status(), crate::ech::EchStatus::Offered);
+}
+
 #[test]
 #[ignore = "requires the isolated BIND fixture output"]
 fn external_bind_rrsets() {

@@ -9,6 +9,7 @@
 
 use std::sync::Arc;
 
+use browntls_core::ech::EchStatus as QuicEchStatus;
 use browntls_core::quic as bq;
 use browntls_core::{AlertDescription, Error, PeerMisbehaved, version};
 use common::*;
@@ -161,9 +162,33 @@ trait Endpoint {
     fn negotiated_group(&self) -> Option<browntls_core::NamedGroup> {
         None
     }
+    // Used by the cases of `quic_ech.rs`, which only the native target
+    // includes.
+    #[allow(dead_code)]
+    fn ech(&self) -> Option<QuicEchStatus> {
+        None
+    }
+    #[allow(dead_code)]
+    fn sni(&self) -> Option<String> {
+        None
+    }
 }
 
 impl Endpoint for bq::Connection {
+    fn ech(&self) -> Option<QuicEchStatus> {
+        Some(match self {
+            Self::Client(c) => c.ech_status(),
+            Self::Server(s) => s.ech_status(),
+        })
+    }
+
+    fn sni(&self) -> Option<String> {
+        match self {
+            Self::Client(_) => None,
+            Self::Server(s) => s.server_name().map(str::to_owned),
+        }
+    }
+
     fn negotiated_group(&self) -> Option<browntls_core::NamedGroup> {
         Some(self.negotiated_key_exchange_group()?.name())
     }

@@ -239,6 +239,14 @@ impl ClientConnection {
     pub fn tls13_tickets_received(&self) -> u32 {
         self.inner.core.data.tls13_tickets_received
     }
+
+    /// Where Encrypted Client Hello stands (RFC 9849). A rejection ends
+    /// the handshake with [`Error::RejectedEch`], which carries the retry
+    /// configurations, and [`ConnectionCommon::alert`] then holds
+    /// `ech_required`, for the CRYPTO_ERROR that closes the connection.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech_status
+    }
 }
 
 impl Deref for ClientConnection {
@@ -311,6 +319,13 @@ impl ServerConnection {
     /// Whether 0-RTT was accepted, once the ClientHello was processed.
     pub fn is_early_data_accepted(&self) -> bool {
         self.inner.core.data.early_data_accepted()
+    }
+
+    /// Where Encrypted Client Hello stands (RFC 9849), once the ClientHello
+    /// was processed: `Accepted` when the inner ClientHello was used, and
+    /// then [`Self::server_name`] is the name it carried.
+    pub fn ech_status(&self) -> crate::ech::EchStatus {
+        self.inner.core.data.ech.status()
     }
 }
 

@@ -753,9 +753,11 @@ impl ConnectionCore<ServerConnectionData> {
                 "QUIC servers must set max_early_data_size to 0 or u32::MAX".into(),
             ));
         }
-        if config.ech.is_some() || config.ech_backend {
+        // A split-mode back-end server needs a client-facing server that
+        // forwards the inner ClientHello in Initial packets.
+        if config.ech_backend {
             return Err(Error::General(
-                "Encrypted Client Hello is not supported over QUIC".into(),
+                "an ECH split-mode back-end server is not supported over QUIC".into(),
             ));
         }
         Self::for_server_with(config, Some(quic), None)

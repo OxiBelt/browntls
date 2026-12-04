@@ -25,6 +25,15 @@
 //! sessions are left alone, so the outer ClientHello's session ID is always
 //! fresh and cannot link the connection to an earlier one.
 //!
+//! Over QUIC (RFC 9001) every handshake needs ALPN and transport
+//! parameters, the one with the outer ClientHello that only authenticates a
+//! rejection included. A QUIC client therefore sends its ALPN list and its
+//! transport parameters in the outer ClientHello too, where an observer
+//! sees them; only the server name and the rest of the inner hello stay
+//! hidden. A server that rejects ECH over QUIC must support one of those
+//! protocols, or the rejection fails with `no_application_protocol` before
+//! it delivers the retry configurations.
+//!
 //! # Server topologies (§3.1)
 //!
 //! - Shared mode: one server holds the keys, decrypts the inner ClientHello

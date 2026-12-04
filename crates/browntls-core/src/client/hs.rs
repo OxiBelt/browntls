@@ -159,13 +159,16 @@ impl ClientHelloInput {
 
     /// Continues with the outer ClientHello after the server rejected ECH
     /// (RFC 9849 §6.1.6): its random, the public name (which the server
-    /// certificate is checked against), its extensions, no ALPN and no
-    /// resumption.
+    /// certificate is checked against), its extensions, no ALPN (over QUIC
+    /// the same ALPN offer) and no resumption.
     fn switch_to_outer(&mut self, offer: &EchOffer) {
         self.random = offer.outer_random;
         self.server_name = ServerName::DnsName(offer.config.public_name().clone());
         self.hello.sent_extensions = offer.outer_sent_extensions.clone();
-        self.alpn_protocols = Vec::new();
+        // Over QUIC the outer hello offered the same protocols.
+        if !offer.quic {
+            self.alpn_protocols = Vec::new();
+        }
         self.resuming = None;
     }
 }

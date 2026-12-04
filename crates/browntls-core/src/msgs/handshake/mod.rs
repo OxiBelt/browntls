@@ -5,6 +5,7 @@ mod certs;
 mod extensions;
 mod hello;
 mod kx;
+mod status_request_v2;
 mod tickets;
 mod trusted_ca;
 
@@ -33,6 +34,7 @@ pub(crate) use kx::ServerKeyExchangePayload;
 pub(crate) use kx::{
     ClientEcdhParams, ServerEcdhParams, ServerKeyExchange, ServerKeyExchangeParams,
 };
+pub(crate) use status_request_v2::{CertificateStatusRequestListV2, OcspResponseList};
 pub(crate) use tickets::{NewSessionTicketPayload, NewSessionTicketPayloadTls13};
 pub use trusted_ca::TrustedAuthority;
 pub(crate) use trusted_ca::{
@@ -277,6 +279,9 @@ pub(crate) enum HandshakePayload<'a> {
     KeyUpdate(KeyUpdateRequest),
     Finished(Payload<'a>),
     CertificateStatus(CertificateStatus<'a>),
+    /// RFC 6961 §2.2: a CertificateStatus of type `ocsp_multi`, TLS 1.2
+    /// only.
+    CertificateStatusMulti(OcspResponseList<'a>),
     /// RFC 6066 §5, TLS 1.2 only.
     CertificateUrl(CertificateUrlPayload),
     MessageHash(Payload<'a>),
@@ -304,6 +309,7 @@ impl<'a> HandshakePayload<'a> {
             Self::KeyUpdate(x) => x.encode(bytes),
             Self::Finished(x) => x.encode(bytes),
             Self::CertificateStatus(x) => x.encode(bytes),
+            Self::CertificateStatusMulti(x) => x.encode(bytes),
             Self::CertificateUrl(x) => x.encode(bytes),
             Self::MessageHash(x) => x.encode(bytes),
             Self::Unknown((_, x)) => x.encode(bytes),
@@ -332,7 +338,9 @@ impl<'a> HandshakePayload<'a> {
             Self::EncryptedExtensions(_) => HandshakeType::EncryptedExtensions,
             Self::KeyUpdate(_) => HandshakeType::KeyUpdate,
             Self::Finished(_) => HandshakeType::Finished,
-            Self::CertificateStatus(_) => HandshakeType::CertificateStatus,
+            Self::CertificateStatus(_) | Self::CertificateStatusMulti(_) => {
+                HandshakeType::CertificateStatus
+            }
             Self::CertificateUrl(_) => HandshakeType::CertificateURL,
             Self::MessageHash(_) => HandshakeType::MessageHash,
             Self::Unknown((t, _)) => *t,
@@ -362,6 +370,7 @@ impl<'a> HandshakePayload<'a> {
             KeyUpdate(x) => KeyUpdate(x),
             Finished(x) => Finished(x.into_owned()),
             CertificateStatus(x) => CertificateStatus(x.into_owned()),
+            CertificateStatusMulti(x) => CertificateStatusMulti(x.into_owned()),
             CertificateUrl(x) => CertificateUrl(x),
             MessageHash(x) => MessageHash(x.into_owned()),
             Unknown((t, x)) => Unknown((t, x.into_owned())),
@@ -409,7 +418,7 @@ pub(crate) fn read_payload<'a>(
         HandshakeType::KeyUpdate => KeyUpdate(KeyUpdateRequest::read(sub)?),
         HandshakeType::EndOfEarlyData if sub.left() == 0 => EndOfEarlyData,
         HandshakeType::Finished => Finished(Payload::read(sub)),
-        HandshakeType::CertificateStatus => CertificateStatus(certs::CertificateStatus::read(sub)?),
+        HandshakeType::CertificateStatus => status_request_v2::read_certificate_status(vers, sub)?,
         // RFC 6066 §5: TLS 1.2 only; in TLS 1.3 the type stays unknown.
         #[cfg(feature = "tls12")]
         HandshakeType::CertificateURL if vers != ProtocolVersion::TLSv1_3 => {

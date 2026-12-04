@@ -37,11 +37,6 @@ impl<'a> ActiveCertifiedKey<'a> {
         &*self.certified_key.key
     }
 
-    /// The end entity's OCSP response, if a non-empty one is configured.
-    pub(super) fn get_ocsp(&self) -> Option<&'a [u8]> {
-        self.certified_key.ocsp_for(0)
-    }
-
     /// The end entity's encoded `SignedCertificateTimestampList`.
     pub(super) fn get_sct_list(&self) -> Option<&'a [u8]> {
         self.certified_key.sct_list()

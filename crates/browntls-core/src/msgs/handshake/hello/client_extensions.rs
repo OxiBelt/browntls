@@ -38,6 +38,11 @@ pub(crate) struct ClientExtensions {
     pub(crate) signature_schemes_cert: Option<Vec<SignatureScheme>>,
     pub(crate) protocols: Option<Vec<ProtocolName>>,
     pub(crate) certificate_status_request: Option<CertificateStatusRequest>,
+    /// RFC 6961 §2.2: the `status_request_v2` body, a
+    /// `CertificateStatusRequestListV2` (TLS 1.2). Kept as received and
+    /// parsed only by a server that answers the extension, so that one
+    /// that does not ignores it as it ignores an unknown extension.
+    pub(crate) status_request_v2: Option<Payload<'static>>,
     pub(crate) sct_request: Option<()>,
     /// RFC 9162 §6.5: an empty `transparency_info` extension.
     pub(crate) transparency_info: Option<()>,
@@ -140,6 +145,10 @@ impl ClientExtensions {
         add(
             self.certificate_status_request.is_some(),
             ExtensionType::StatusRequest,
+        );
+        add(
+            self.status_request_v2.is_some(),
+            ExtensionType::StatusRequestV2,
         );
         add(self.sct_request.is_some(), ExtensionType::SCT);
         add(
@@ -289,6 +298,9 @@ impl ClientExtensions {
         }
         if let Some(csr) = &self.certificate_status_request {
             encode_extension(ExtensionType::StatusRequest, out, |b| csr.encode(b));
+        }
+        if let Some(list) = &self.status_request_v2 {
+            encode_extension(ExtensionType::StatusRequestV2, out, |b| list.encode(b));
         }
         if self.sct_request.is_some() {
             encode_extension(ExtensionType::SCT, out, |_| {});
@@ -463,6 +475,9 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::StatusRequest => {
                     out.certificate_status_request = Some(CertificateStatusRequest::read(body)?);
+                }
+                ExtensionType::StatusRequestV2 => {
+                    out.status_request_v2 = Some(Payload::read(body).into_owned());
                 }
                 ExtensionType::SCT => out.sct_request = Some(()),
                 // RFC 9162 §6.5: the body must be empty, which

@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::{
     ClientAuthDetails, ClientConfig, ClientContext, ClientHelloDetails, ExpectServerDone,
-    NextStateOrError,
+    NextStateOrError, is_plain_srp,
 };
 use crate::common_state::CommonState;
 use crate::crypto::KeyExchangeAlgorithm;
@@ -94,11 +94,7 @@ pub(super) fn process_server_hello(
             common.openpgp = OpenPgpState::negotiated();
             Ok(())
         }
-        None if suite.psk.is_some()
-            || (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty()) =>
-        {
-            Ok(())
-        }
+        None if suite.psk.is_some() || is_plain_srp(suite) => Ok(()),
         Some(CertificateType::X509) | None if ours.offer_x509 || resuming => Ok(()),
         Some(CertificateType::X509) | None => Err(common.send_fatal_alert(
             AlertDescription::UnsupportedCertificate,

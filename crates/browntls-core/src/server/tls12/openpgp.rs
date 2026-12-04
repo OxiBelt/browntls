@@ -68,6 +68,9 @@ fn sends_no_certificate(suite: &Tls12CipherSuite) -> bool {
 /// certificate, allowed beside `require_external_psk` (which leaves only
 /// PSK suites). With `openpgp_key`, the suite must also suit an OpenPGP
 /// key of that algorithm: no SRP suite, and one that signs with it.
+/// The later filters of the suite choice (groups, encrypt_then_mac, ...)
+/// are not applied here: if they leave no counted suite, the handshake
+/// fails closed with handshake_failure.
 fn certificate_suite_offered(
     config: &ServerConfig,
     client_hello: &ClientHelloPayload,

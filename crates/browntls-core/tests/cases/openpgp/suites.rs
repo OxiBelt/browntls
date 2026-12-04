@@ -128,8 +128,8 @@ fn no_answer_with_a_psk_suite() {
     let setup = Setup::new(KeyType::EcdsaP256);
     let (client, server) = openpgp_and_psk(&setup, true, true);
     let (mut client, mut server) = connect(client, server);
-    // X.509 only: the server selects it, then the PSK suite it prefers,
-    // which sends no certificate, so `cert_type` is not answered.
+    // The list [X.509]: the server selects X.509, then the PSK suite it
+    // prefers, which sends no certificate, so `cert_type` is not answered.
     let mut hello = take_flight(&mut client);
     assert!(remove_hello_extension(&mut hello, true, EXT_CERT_TYPE));
     add_hello_extension(&mut hello, true, EXT_CERT_TYPE, &[1, 0]);
@@ -138,4 +138,25 @@ fn no_answer_with_a_psk_suite() {
     assert!(is_psk_suite(&server));
     let flight = take_flight(&mut server);
     assert!(!hello_extension_types(&flight, false).contains(&EXT_CERT_TYPE));
+}
+
+#[test]
+fn openpgp_answer_with_a_psk_suite_is_refused() {
+    init_logging();
+    let setup = Setup::new(KeyType::EcdsaP256);
+    let (client, server) = openpgp_and_psk(&setup, false, true);
+    let (mut client, mut server) = connect(client, server);
+    give(&mut server, &take_flight(&mut client));
+    server.process_new_packets().unwrap();
+    assert!(is_psk_suite(&server));
+    // A server answering OpenPGP beside a PSK suite, which sends no
+    // certificate.
+    let mut flight = take_flight(&mut server);
+    add_hello_extension(&mut flight, false, EXT_CERT_TYPE, &[1]);
+    give(&mut client, &flight);
+    assert!(client.process_new_packets().is_err());
+    assert_eq!(
+        fatal_alert(&take_flight(&mut client)),
+        Some(ALERT_ILLEGAL_PARAMETER)
+    );
 }

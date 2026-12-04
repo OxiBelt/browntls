@@ -2601,6 +2601,19 @@ Negotiation (RFC 6091 §3.1, §3.2):
   over in the client's list as a type it cannot serve (an RSA OpenPGP key
   with only ECDSA suites falls back to X.509). The client refuses OpenPGP
   selected with a PSK or SRP suite (`illegal_parameter`).
+- Both suite checks (`certificate_suite_offered`) run before the suite
+  choice and look only at the suites offered and their signature
+  algorithm, not at the filters the choice applies afterwards (a common
+  key exchange group, encrypt_then_mac for block ciphers, and so on). In
+  the rare case that every suite they counted is then filtered out,
+  OpenPGP is already selected and the handshake ends in
+  `handshake_failure` where a PSK suite would have worked. This fails
+  closed: OpenPGP is still never combined with a PSK or SRP suite.
+- With a suite that sends a certificate offered, the question stays open
+  even when a PSK suite is offered too: a client listing only OpenPGP,
+  with only SRP_RSA and PSK suites to choose from, gets
+  `unsupported_certificate` (OpenPGP goes with neither, and X.509 is not
+  listed).
 - The client refuses an answer it did not ask for
   (`unsupported_extension`), a type it did not offer or OpenPGP on a
   resumption (`illegal_parameter`), and X.509, or no answer, when it did

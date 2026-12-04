@@ -275,6 +275,13 @@ pub struct ClientConfig {
     #[cfg(all(feature = "tls12", feature = "native"))]
     pub srp: Option<crate::srp::SrpCredentials>,
 
+    /// TLS-PWD credentials (RFC 8492); `None` (the default) offers no
+    /// TLS-PWD. With credentials, a TLS 1.2 ClientHello offers the
+    /// provider's TLS-PWD cipher suites, which no default list holds, and
+    /// names the user in `pwd_clear` or `pwd_protect`. See [`crate::pwd`].
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub pwd: Option<crate::pwd::PwdCredentials>,
+
     pub(super) versions: EnabledVersions,
     pub(super) verifier: Arc<dyn ServerCertVerifier>,
     pub(super) provider: Arc<CryptoProvider>,

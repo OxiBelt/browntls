@@ -4,6 +4,8 @@
 mod certificate_url;
 mod client_auth;
 mod psk;
+#[cfg(feature = "native")]
+mod pwd;
 pub(crate) mod resumption;
 #[cfg(feature = "native")]
 mod srp;
@@ -147,7 +149,7 @@ impl CompleteClientHelloHandling {
     pub(super) fn handle_client_hello(
         mut self,
         cx: &mut ServerContext<'_>,
-        // `None` for plain SRP only (RFC 5054 §2.7).
+        // `None` for plain SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492) only.
         server_key: Option<ActiveCertifiedKey<'_>>,
         chm: &Message<'_>,
         client_hello: &ClientHelloPayload,
@@ -172,10 +174,11 @@ impl CompleteClientHelloHandling {
 
         // RFC 8844 §5: a bound connection neither resumes nor is resumed.
         let server_certs = server_key.as_ref().map_or(&[][..], |k| k.get_cert());
-        let resumable =
-            resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
+        let resumable = resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
                 && !client_revocation_enabled(&self.config)
-                && self.config.external_binding.is_none();
+                && self.config.external_binding.is_none()
+                // RFC 8492: TLS-PWD sessions are not resumed (see crate::pwd).
+                && self.suite.kx != crate::crypto::KeyExchangeAlgorithm::ECCPWD;
         // RFC 5077 §3.4: a ticket takes precedence over a session ID.
         if resumable
             && let Some(ClientSessionTicket::Offer(ticket)) =
@@ -235,10 +238,11 @@ impl CompleteClientHelloHandling {
         }
 
         // RFC 4680 §3: supplemental data, in a full handshake over a
-        // stream only, and never with a plain SRP suite, whose flight has
-        // no Certificate (RFC 5054 §2.7) and so no place for the client's
-        // check. A session that carried some is not resumable: an
-        // abbreviated handshake carries none (RFC 5878 §2).
+        // stream only, and never with a plain SRP or TLS-PWD suite, whose
+        // flight has no Certificate (RFC 5054 §2.7, RFC 8492) and so no
+        // place for the client's check. A session that carried some is
+        // not resumable: an abbreviated handshake carries none (RFC 5878
+        // §2).
         if !cx.common.is_dtls() && server_key.is_some() {
             cx.data.supplemental = crate::supplemental::server::negotiate(
                 cx.common,
@@ -267,6 +271,10 @@ impl CompleteClientHelloHandling {
         // ClientHello.
         #[cfg(feature = "native")]
         let srp_start = srp::start(cx, &self.config, self.suite, client_hello)?;
+        // RFC 8492 §4.5.1.1: so is the TLS-PWD user, and its password
+        // element derived.
+        #[cfg(feature = "native")]
+        let pwd_start = pwd::start(cx, &self.config, self.suite, client_hello, &self.randoms)?;
 
         // RFC 6066 §8 or RFC 6961 §2.2; plain SRP has no certificate whose
         // status could be sent.
@@ -341,7 +349,9 @@ impl CompleteClientHelloHandling {
                 &self.randoms,
                 start,
             )?),
-            None => None,
+            None => {
+                pwd_start.map(|start| pwd::emit_server_kx(&mut self.transcript, cx.common, start))
+            }
         };
         #[cfg(not(feature = "native"))]
         let srp_kx: Option<Box<dyn ActiveKeyExchange>> = None;
@@ -740,6 +750,10 @@ impl State<ServerConnectionData> for ExpectClientKx {
             crate::crypto::KeyExchangeAlgorithm::SRP => {
                 srp_client_public(client_kx.bytes()).map(PayloadU8::new)
             }
+            // RFC 8492 §4.5.1.3: the element and scalar, which the key
+            // exchange decodes again.
+            crate::crypto::KeyExchangeAlgorithm::ECCPWD => pwd_client_kx(client_kx.bytes())
+                .map(|()| PayloadU8::new(client_kx.bytes().to_vec())),
             _ => ClientEcdhParams::read_bytes(client_kx.bytes()).map(|p| p.public),
         }
         .map_err(|err| {
@@ -811,6 +825,24 @@ fn srp_client_public(body: &[u8]) -> Result<Vec<u8>, crate::error::InvalidMessag
         Err(
             crate::error::InvalidMessage::UnsupportedKeyExchangeAlgorithm(
                 crate::crypto::KeyExchangeAlgorithm::SRP,
+            ),
+        )
+    }
+}
+
+/// Checks `ClientECPWDParams` (RFC 8492 §4.5.1.3); an error in a build
+/// without TLS-PWD, which never selects a TLS-PWD suite.
+fn pwd_client_kx(body: &[u8]) -> Result<(), crate::error::InvalidMessage> {
+    #[cfg(feature = "native")]
+    {
+        crate::pwd::read_client_kx(body).map(|_| ())
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = body;
+        Err(
+            crate::error::InvalidMessage::UnsupportedKeyExchangeAlgorithm(
+                crate::crypto::KeyExchangeAlgorithm::ECCPWD,
             ),
         )
     }

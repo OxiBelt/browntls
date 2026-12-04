@@ -41,6 +41,16 @@ impl UnbufferedServerConnection {
             .srp_username(&self.inner.core.common_state)
     }
 
+    /// The user name the client authenticated as with TLS-PWD (RFC 8492),
+    /// once the handshake has completed; `None` without TLS-PWD (TLS-PWD
+    /// sessions are not resumed). See [`crate::pwd`].
+    pub fn pwd_username(&self) -> Option<&str> {
+        self.inner
+            .core
+            .data
+            .pwd_username(&self.inner.core.common_state)
+    }
+
     /// Application data stored with a resumed session, once resumed.
     pub fn received_resumption_data(&self) -> Option<&[u8]> {
         self.inner.core.data.received_resumption_data.as_deref()

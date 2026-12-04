@@ -14,7 +14,7 @@ use aes_gcm::aes::{Aes128, Aes256};
 use browntls_crypto::Error;
 use browntls_crypto::aead::Aead;
 use browntls_crypto::aes;
-use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, AesCcm};
+use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm, AesCcm};
 use ccm::aead::consts::{U4, U6, U7, U8, U9, U10, U11, U12, U13, U14, U16};
 use ccm::{AeadInOut, KeyInit};
 use serde::Deserialize;
@@ -965,5 +965,34 @@ fn lengths_and_keys_are_validated() {
                 Some(Error::Unsupported)
             );
         }
+    }
+}
+
+/// AEAD_AES_256_CCM through [`Aead`] matches the RustCrypto `ccm` crate,
+/// opens, and refuses a changed tag and other key lengths.
+#[test]
+fn aes256_ccm_aead_matches_rustcrypto() {
+    let mut rng = Rng(0xfeed_beef_0bad_cafe);
+    assert!(Aes256Ccm::new(&[0; 16]).is_err());
+    for _ in 0..32 {
+        let key = rng.bytes(32);
+        let nonce: [u8; 12] = rng.bytes(12).try_into().unwrap();
+        let aad_len = rng.below(40);
+        let aad = rng.bytes(aad_len);
+        let pt_len = rng.below(300);
+        let pt = rng.bytes(pt_len);
+        let mut expected = pt.clone();
+        let expected_tag = reference_seal(&key, &nonce, &aad, &mut expected, 16);
+        let ccm = Aes256Ccm::new(&key).unwrap();
+        let mut buf = pt.clone();
+        let tag = ccm.seal_in_place(&nonce, &aad, &mut buf).unwrap();
+        assert_eq!(buf, expected);
+        assert_eq!(tag.to_vec(), expected_tag);
+        let (mut bad, mut copy) = (tag, buf.clone());
+        bad[0] ^= 1;
+        let refused = ccm.open_in_place(&nonce, &aad, &mut copy, &bad);
+        assert_eq!(refused, Err(Error::DecryptFailed));
+        ccm.open_in_place(&nonce, &aad, &mut buf, &tag).unwrap();
+        assert_eq!(buf, pt);
     }
 }

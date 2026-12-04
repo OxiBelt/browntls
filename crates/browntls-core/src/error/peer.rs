@@ -233,6 +233,14 @@ pub enum PeerMisbehaved {
     /// CertificateRequest: RFC 5246 §7.4.4 forbids it for an anonymous
     /// server, and a plain SRP server is treated as one (as OpenSSL does).
     CertificateRequestWithoutServerCertificate,
+    /// A TLS-PWD commit whose scalar is not in `(1, q)` or whose element
+    /// is not an uncompressed point of the curve, one that reflects ours,
+    /// or a ServerKeyExchange whose curve type is not `named_curve`
+    /// (RFC 8492 §4.5.1.2, §4.5.1.3).
+    InvalidPwdCommit,
+    /// A ClientHello with both `pwd_protect` and `pwd_clear` (RFC 8492
+    /// §4.3).
+    InvalidPwdNameExtensions,
 }
 
 impl From<PeerMisbehaved> for Error {
@@ -307,6 +315,10 @@ pub enum PeerIncompatible {
     /// The server's SRP group is not one of the RFC 5054 groups of at least
     /// 2048 bits (RFC 5054 §2.5.3, RFC 9325 §4.1).
     SrpGroupNotAccepted,
+    /// The server has no TLS-PWD record for the client's user name (or
+    /// cannot recover a protected one) and its configuration says so
+    /// (RFC 8492 §4.5.1.1).
+    PwdUnknownUser,
 }
 
 impl From<PeerIncompatible> for Error {

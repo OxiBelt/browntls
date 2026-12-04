@@ -82,6 +82,12 @@ pub(crate) fn allowed_in(ext: ExtensionType, msg: Tls13Message) -> Option<bool> 
         }
         // RFC 8844 §3.
         E::ExternalIdHash | E::ExternalSessionId => &[ClientHello, EncryptedExtensions],
+        // RFC 8492 §6 (TLS-PWD; browntls implements it in TLS 1.2 only, so
+        // it never sends these in TLS 1.3 and a ServerHello or
+        // HelloRetryRequest that carries `password_salt` answers nothing it
+        // sent: unsupported_extension).
+        E::PwdProtect | E::PwdClear => &[ClientHello],
+        E::PasswordSalt => &[ClientHello, ServerHello, HelloRetryRequest],
 
         // Defined for TLS 1.2 and earlier only ("-" in the TLS 1.3 column).
         E::ClientCertificateUrl
@@ -228,6 +234,41 @@ mod tests {
             allowed_in(ExtensionType::Unknown(0x3a3a), ServerHello),
             None
         );
+    }
+
+    #[test]
+    fn tls_pwd_extensions() {
+        // RFC 8492 §6 and the IANA TLS 1.3 column: recognised whether or not
+        // TLS-PWD is enabled, so a misplaced one is `illegal_parameter`.
+        use Tls13Message::*;
+        let all = [
+            ClientHello,
+            ServerHello,
+            HelloRetryRequest,
+            EncryptedExtensions,
+            CertificateRequest,
+            Certificate,
+            NewSessionTicket,
+        ];
+        for (ext, allowed) in [
+            (ExtensionType::PwdProtect, &[ClientHello][..]),
+            (ExtensionType::PwdClear, &[ClientHello][..]),
+            (
+                ExtensionType::PasswordSalt,
+                &[ClientHello, ServerHello, HelloRetryRequest][..],
+            ),
+        ] {
+            for msg in all {
+                assert_eq!(
+                    allowed_in(ext, msg),
+                    Some(allowed.contains(&msg)),
+                    "{ext:?} in {msg:?}"
+                );
+            }
+        }
+        assert_eq!(u16::from(ExtensionType::PwdProtect), 29);
+        assert_eq!(u16::from(ExtensionType::PwdClear), 30);
+        assert_eq!(u16::from(ExtensionType::PasswordSalt), 31);
     }
 
     #[test]

@@ -253,7 +253,7 @@ macro_rules! arith_module {
 
         /// The curve's field backends for the arithmetic types.
         #[derive(Clone, Copy, Debug)]
-        struct ArithBackends;
+        pub(crate) struct ArithBackends;
 
         impl crate::nist::arith::Arith<$n> for ArithBackends {
             type Soft = $soft;

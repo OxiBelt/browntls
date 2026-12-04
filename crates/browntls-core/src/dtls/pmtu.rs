@@ -70,7 +70,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// [`Self::mtu`] is taken to be a heartbeat one (RFC 6520 §5.1): our
     /// path MTU probe, which is then abandoned, or our answer to the peer's
     /// probe, which is lost. The size is left alone and this returns `true`
-    /// (see [`crate::heartbeat`]).
+    /// (see [`crate::heartbeat`]). Call this for the datagram that
+    /// [`Self::write_datagram`] produced most recently, before the next
+    /// one: which heartbeat datagram is meant is told from that state, not
+    /// from `len` alone.
     ///
     /// Returns `false` when nothing smaller is possible: the size is
     /// already 256 bytes, or a selected peer CID needs more. The datagram

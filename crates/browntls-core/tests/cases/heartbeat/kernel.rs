@@ -112,7 +112,10 @@ mod kernel_cases {
             assert_eq!(conn.take_heartbeat_response(), None, "{suite:?}");
             conn.handle_record(ContentType::Heartbeat, &message(2, 4, b"kept", 16))
                 .unwrap();
-            assert_eq!(conn.take_heartbeat_response().as_deref(), Some(&b"kept"[..]));
+            assert_eq!(
+                conn.take_heartbeat_response().as_deref(),
+                Some(&b"kept"[..])
+            );
             assert!(!conn.common_state().heartbeat_request_in_flight());
             assert!(!conn.has_output());
         }

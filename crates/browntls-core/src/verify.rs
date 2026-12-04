@@ -78,6 +78,11 @@ pub enum ServerCertVerificationContext {
         offered_transparency_info: bool,
         /// The effective ClientHello included `status_request`.
         offered_status_request: bool,
+        /// A TLS 1.2 or DTLS 1.2 server acknowledged `status_request_v2`
+        /// (RFC 6961): an authenticated "revoked" response stapled for any
+        /// certificate of the path must fail verification (§2.2), whatever
+        /// the certificates a revocation policy otherwise covers.
+        acknowledged_status_request_v2: bool,
     },
     /// Explicit evidence evaluation outside handshake authentication.
     LocalEvidence {
@@ -94,6 +99,16 @@ impl ServerCertVerificationContext {
             self,
             Self::TlsHandshake {
                 offered_transparency_info: true,
+                ..
+            }
+        )
+    }
+
+    pub(crate) fn acknowledged_status_request_v2(self) -> bool {
+        matches!(
+            self,
+            Self::TlsHandshake {
+                acknowledged_status_request_v2: true,
                 ..
             }
         )

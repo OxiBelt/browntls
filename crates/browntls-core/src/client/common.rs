@@ -192,6 +192,7 @@ impl ClientHelloDetails {
                 .sent_extensions
                 .contains(&ExtensionType::TransparencyInfo),
             offered_status_request: self.sent_extensions.contains(&ExtensionType::StatusRequest),
+            acknowledged_status_request_v2: self.status_request_v2_acked,
         }
     }
 

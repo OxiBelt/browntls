@@ -461,6 +461,7 @@ fn verifier_api_requires_explicit_context() {
             let result = check(ServerCertVerificationContext::TlsHandshake {
                 offered_transparency_info,
                 offered_status_request,
+                acknowledged_status_request_v2: false,
             });
             if offered_transparency_info && offered_status_request {
                 assert_eq!(result.unwrap().transparency, Some(status(1, 1, 0)));

@@ -327,3 +327,34 @@ fn resumption_answers_neither() {
         "the resumed handshake verifies nothing"
     );
 }
+
+/// A raw public key (RFC 7250) has no chain for an `ocsp_multi` list: a
+/// server presenting one declines `status_request_v2` and, as before this
+/// extension, answers `status_request` with the key's end-entity response.
+#[test]
+fn a_raw_public_key_server_declines_status_request_v2() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let verifier = Recording::new(PinnedServerVerifier::raw_public_key(&chain));
+    let key = provider()
+        .key_provider
+        .load_private_key(chain.private_key())
+        .unwrap();
+    let mut key = CertifiedKey::new(
+        vec![CertificateDer::from(chain.end_entity_spki.clone())],
+        key,
+    );
+    key.set_ocsp_for(0, Some(LEAF.to_vec())).unwrap();
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(TLS12)
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(RawKeyResolver(Arc::new(key))));
+    config.enable_status_request_v2 = true;
+    let (mut c, mut s) = connect(client(verifier.clone(), TLS12, true), config);
+    let seen = observe(&mut c, &mut s);
+    assert!(seen.client_offers(EXT_STATUS_REQUEST_V2).is_some());
+    assert_eq!(seen.server_acks(EXT_STATUS_REQUEST_V2), None);
+    assert_eq!(seen.server_acks(EXT_STATUS_REQUEST), Some(&[][..]));
+    assert_eq!(seen.status.unwrap()[4], 1);
+    assert_eq!(verifier.only(), [Some(LEAF.to_vec())]);
+}

@@ -46,21 +46,68 @@ fn good_responses_for_the_chain_pass_a_full_chain_policy() {
     );
 }
 
-/// A revoked intermediate fails the handshake with certificate_revoked.
+/// RFC 6961 §2.2: a client that receives a "revoked" response aborts. After
+/// `status_request_v2` an authenticated revoked staple for the intermediate
+/// fails the handshake with certificate_revoked under any revocation policy,
+/// also one that covers the end entity alone.
 #[test]
-fn a_revoked_intermediate_fails_the_handshake() {
+fn a_revoked_intermediate_fails_under_any_policy() {
     let pki = Pki::new();
     let revoked = [Some(pki.ocsp(0, false)), Some(pki.ocsp(1, true))];
-    let (result, sent, _) = verify_with(&pki, full_chain(), &revoked, true);
-    assert_eq!(
-        result,
-        Err(Error::InvalidCertificate(CertificateError::Revoked))
-    );
-    assert_eq!(sent, alert(AlertDescription::CertificateRevoked));
+    for policy in [
+        RevocationPolicy::new(digests()),
+        RevocationPolicy::new(digests()).best_effort(),
+        full_chain(),
+        full_chain().best_effort(),
+    ] {
+        let (result, sent, _) = verify_with(&pki, policy, &revoked, true);
+        assert_eq!(
+            result,
+            Err(Error::InvalidCertificate(CertificateError::Revoked))
+        );
+        assert_eq!(sent, alert(AlertDescription::CertificateRevoked));
+    }
+}
 
-    // A policy for the end entity alone does not look at it.
-    let (result, _, _) = verify_with(&pki, RevocationPolicy::new(digests()), &revoked, true);
+/// Outside an end-entity policy's coverage, only an authenticated revoked
+/// staple counts: a good one, one that is not an OCSP response, and a
+/// revoked one about another certificate leave the decision to the policy.
+#[test]
+fn other_intermediate_staples_follow_an_end_entity_policy() {
+    let pki = Pki::new();
+    for intermediate in [
+        pki.ocsp(1, false),
+        b"not an OCSP response".to_vec(),
+        pki.ocsp(0, true),
+    ] {
+        let responses = [Some(pki.ocsp(0, false)), Some(intermediate)];
+        let (result, _, c) = verify_with(&pki, RevocationPolicy::new(digests()), &responses, true);
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            c.peer_revocation_status(),
+            Some(browntls_core::revocation::RevocationStatus::Good)
+        );
+    }
+}
+
+/// Without `status_request_v2` nothing changes: `status_request` carries no
+/// intermediate response in TLS 1.2, and in TLS 1.3 an end-entity policy
+/// still ignores the intermediate's stapled response, revoked or not.
+#[test]
+fn a_revoked_intermediate_is_ignored_without_status_request_v2() {
+    let pki = Pki::new();
+    let revoked = [Some(pki.ocsp(0, false)), Some(pki.ocsp(1, true))];
+    let (result, _, _) = verify_with(&pki, RevocationPolicy::new(digests()), &revoked, false);
     assert_eq!(result, Ok(()));
+
+    let verifier = Recording::new(pki.webpki(Some(RevocationPolicy::new(digests()))));
+    let (mut c, mut s) = connect(
+        client(verifier.clone(), BOTH, true),
+        server(pki.key(&revoked), BOTH, true),
+    );
+    assert_eq!(do_handshake_until_error(&mut c, &mut s).0, Ok(()));
+    assert_eq!(c.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(verifier.only()[1], revoked[1]);
 }
 
 /// A revoked end entity in an `ocsp_multi` list fails as with

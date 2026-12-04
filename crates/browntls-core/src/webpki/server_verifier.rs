@@ -318,8 +318,9 @@ impl WebPkiServerVerifier {
             .map(Some)
     }
 
-    /// Verifies the chain under `policy`. `allow_live` says whether the
-    /// caller can transport the OCSP queries of a pending result.
+    /// Verifies the chain under `policy`. The `context` says whether the
+    /// caller can transport the OCSP queries of a pending result, and
+    /// whether a revoked staple for any certificate is fatal (RFC 6961).
     #[allow(clippy::too_many_arguments)]
     fn verify_with_policy(
         &self,
@@ -329,8 +330,9 @@ impl WebPkiServerVerifier {
         identity: CertificateIdentity<'_>,
         evidence: PeerEvidence<'_>,
         now: UnixTime,
-        allow_live: bool,
+        context: ServerCertVerificationContext,
     ) -> Result<ServerCertificateVerification, Error> {
+        let allow_live = context.allow_live();
         let cert = ParsedCertificate::try_from(end_entity)?;
         let (server_name, matched_reference) = match identity {
             CertificateIdentity::Name(name) => (Some(name), 0),
@@ -352,6 +354,7 @@ impl WebPkiServerVerifier {
             server_name,
             evidence,
             allow_live,
+            revoked_staples_fatal: context.acknowledged_status_request_v2(),
         })?;
         let revocation = if allow_live {
             revocation
@@ -511,7 +514,7 @@ impl ServerCertVerifier for WebPkiServerVerifier {
                 identity,
                 evidence,
                 now,
-                context.allow_live(),
+                context,
             ),
             None => self.verify_without_policy(end_entity, intermediates, identity, evidence, now),
         }

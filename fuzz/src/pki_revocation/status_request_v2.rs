@@ -521,16 +521,19 @@ pub(super) fn run(bytes: &[u8]) {
     });
     let completed = rest.is_ok() && !client.is_handshaking();
     // A policy completes the handshake only without a revoked or invalid
-    // response for a certificate it covers.
+    // response for a certificate it covers, or a revoked one for any.
     let covered = match policy {
         0 => 0,
         1 => 1,
         _ => 2,
     };
-    let bad = (0..covered).any(|index| {
-        matches!(picked[index], Staple::Revoked | Staple::Garbage)
-            && seen[0].get(index).is_some_and(Option::is_some)
-    });
+    let delivered = |index: usize| seen[0].get(index).is_some_and(Option::is_some);
+    // After status_request_v2 a revoked staple fails any policy (RFC 6961
+    // §2.2), whatever it covers; only `ocsp_multi` delivers the
+    // intermediate's.
+    let bad = (0..covered)
+        .any(|index| matches!(picked[index], Staple::Revoked | Staple::Garbage) && delivered(index))
+        || (policy != 0 && picked[1] == Staple::Revoked && delivered(1));
     assert!(!(completed && bad), "{answer:?} {picked:?}");
     // An edited ClientHello leaves the two transcripts apart, so the
     // Finished messages cannot agree.

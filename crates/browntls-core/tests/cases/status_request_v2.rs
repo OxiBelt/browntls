@@ -268,6 +268,10 @@ impl ServerCertVerifier for Recording {
     fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
         None
     }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.inner.requires_raw_public_keys()
+    }
 }
 
 fn client(

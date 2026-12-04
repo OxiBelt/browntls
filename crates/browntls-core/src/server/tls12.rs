@@ -5,12 +5,16 @@ mod certificate_url;
 mod client_auth;
 mod psk;
 pub(crate) mod resumption;
+mod ticket;
+mod traffic;
 
 use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
 use client_auth::{ExpectCertificate, ExpectCertificateVerify};
+use ticket::{emit_ticket, make_session_value};
+use traffic::{ExpectCcs, emit_finished};
 
 use super::common::{
     ActiveCertifiedKey, ClientCertAwaitingProof, client_revocation_enabled, transparency_info_for,
@@ -23,32 +27,26 @@ use crate::common_state::{CommonState, ConnectionRandoms, HandshakeKind, Side};
 use crate::conn::State;
 use crate::crypto::cipher::Tls12MacOrder;
 use crate::crypto::{ActiveKeyExchange, SupportedKxGroup};
-use crate::ct::constant_time_eq;
 use crate::enums::{
-    AlertDescription, CipherSuite, ContentType, HandshakeType, ProtocolVersion, SignatureScheme,
+    AlertDescription, CipherSuite, HandshakeType, ProtocolVersion, SignatureScheme,
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
-use crate::log::{debug, trace, warning};
+use crate::log::{debug, trace};
 use crate::msgs::base::{Payload, PayloadU8};
 use crate::msgs::codec::Codec;
 use crate::msgs::enums::{ClientCertificateType, Compression, ECPointFormat};
 use crate::msgs::handshake::{
     CertificateChain, CertificateRequestPayload, CertificateStatus, ClientEcdhParams,
     ClientHelloPayload, ClientSessionTicket, DOWNGRADE_SENTINEL_TLS12, HandshakeMessagePayload,
-    HandshakePayload, NewSessionTicketPayload, ServerEcdhParams, ServerExtensions,
-    ServerHelloPayload, ServerKeyExchange, ServerKeyExchangeParams, ServerKeyExchangePayload,
-    SessionId,
+    HandshakePayload, ServerEcdhParams, ServerExtensions, ServerHelloPayload, ServerKeyExchange,
+    ServerKeyExchangeParams, ServerKeyExchangePayload, SessionId,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::ServerSessionValue;
-use crate::suites::PartiallyExtractedSecrets;
 use crate::sync::Arc;
 use crate::tls12::{ConnectionSecrets, Tls12CipherSuite};
-use crate::verify::{DigitallySignedStruct, FinishedMessageVerified};
-
-/// How many unsolicited ClientHellos (renegotiation attempts) we tolerate.
-const MAX_RENEGOTIATION_REQUESTS: u8 = 16;
+use crate::verify::DigitallySignedStruct;
 
 /// The MAC order negotiated for a block cipher suite (RFC 7366).
 fn mac_order(using_etm: bool) -> Tls12MacOrder {
@@ -641,99 +639,6 @@ fn emit_server_hello_done(transcript: &mut HandshakeHash, common: &mut CommonSta
     common.send_msg(m, false);
 }
 
-fn emit_finished(
-    secrets: &ConnectionSecrets,
-    transcript: &mut HandshakeHash,
-    common: &mut CommonState,
-) {
-    let vh = transcript.current_hash();
-    let verify_data = secrets.server_verify_data(&vh);
-    let m = Message {
-        version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Finished(
-            Payload::new(verify_data),
-        ))),
-    };
-    common.hash_tls12(transcript, &m);
-    common.send_msg(m, true);
-}
-
-fn make_session_value(
-    cx: &mut ServerContext<'_>,
-    config: &ServerConfig,
-    secrets: &ConnectionSecrets,
-    suite: &'static Tls12CipherSuite,
-    using_ems: bool,
-) -> Result<ServerSessionValue, Error> {
-    let now = config.current_time()?;
-    let mut value = ServerSessionValue::new(
-        cx.data.sni.as_ref(),
-        if cx.common.is_dtls() {
-            ProtocolVersion::DTLSv1_2
-        } else {
-            ProtocolVersion::TLSv1_2
-        },
-        suite.common.suite,
-        secrets.master_secret(),
-        cx.common.peer_certificates.clone(),
-        cx.common.alpn_protocol.clone(),
-        cx.data.resumption_data.clone(),
-        now,
-        0,
-    );
-    if using_ems {
-        value.set_extended_ms_used();
-    }
-    Ok(value)
-}
-
-/// Sends a NewSessionTicket (RFC 5077 §3.3) holding `value`.
-fn emit_ticket(
-    transcript: &mut HandshakeHash,
-    cx: &mut ServerContext<'_>,
-    config: &ServerConfig,
-    value: ServerSessionValue,
-) -> Result<(), Error> {
-    let ticketer = resumption::ticketer(config, cx.common);
-    let Some(ticket) = ticketer.encrypt(&resumption::encode(cx, &value)?) else {
-        // A failed encryption yields an empty ticket, which the client ignores.
-        return emit_empty_ticket(transcript, cx.common);
-    };
-    let m = Message {
-        version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::NewSessionTicket(NewSessionTicketPayload::new(
-                if cx.common.is_dtls() {
-                    ticketer
-                        .lifetime()
-                        .min(crate::msgs::persist::MAX_TICKET_LIFETIME)
-                } else {
-                    ticketer.lifetime()
-                },
-                ticket,
-            )),
-        )),
-    };
-    cx.common.hash_tls12(transcript, &m);
-    cx.common.send_msg(m, false);
-    Ok(())
-}
-
-fn emit_empty_ticket(
-    transcript: &mut HandshakeHash,
-    common: &mut CommonState,
-) -> Result<(), Error> {
-    let m = Message {
-        version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::NewSessionTicket(NewSessionTicketPayload::new(0, Vec::new())),
-        )),
-    };
-    common.hash_tls12(transcript, &m);
-    common.send_msg(m, false);
-    Ok(())
-}
-
 struct ExpectClientKx {
     config: Arc<ServerConfig>,
     transcript: HandshakeHash,
@@ -810,165 +715,5 @@ impl State<ServerConnectionData> for ExpectClientKx {
                 send_ticket: st.send_ticket,
             })),
         }
-    }
-}
-
-struct ExpectCcs {
-    config: Arc<ServerConfig>,
-    secrets: ConnectionSecrets,
-    transcript: HandshakeHash,
-    session_id: SessionId,
-    using_ems: bool,
-    resuming: bool,
-    send_ticket: bool,
-}
-
-impl State<ServerConnectionData> for ExpectCcs {
-    fn expects_dtls12_ccs(&self) -> bool {
-        true
-    }
-
-    fn handle(self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
-        match m.payload {
-            MessagePayload::ChangeCipherSpec(..) => {}
-            payload => {
-                return Err(crate::check::inappropriate_message(
-                    &payload,
-                    &[ContentType::ChangeCipherSpec],
-                ));
-            }
-        }
-        cx.common.start_decrypting_tls12();
-        Ok(Box::new(ExpectFinished {
-            config: self.config,
-            secrets: self.secrets,
-            transcript: self.transcript,
-            session_id: self.session_id,
-            using_ems: self.using_ems,
-            resuming: self.resuming,
-            send_ticket: self.send_ticket,
-        }))
-    }
-}
-
-struct ExpectFinished {
-    config: Arc<ServerConfig>,
-    secrets: ConnectionSecrets,
-    transcript: HandshakeHash,
-    session_id: SessionId,
-    using_ems: bool,
-    resuming: bool,
-    send_ticket: bool,
-}
-
-impl State<ServerConnectionData> for ExpectFinished {
-    fn handle(self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
-        let mut st = *self;
-        let finished =
-            require_handshake_msg!(m, HandshakeType::Finished, HandshakePayload::Finished)?;
-
-        let vh = st.transcript.current_hash();
-        let expect_verify_data = st.secrets.client_verify_data(&vh);
-        if !constant_time_eq(&expect_verify_data, finished.bytes()) {
-            return Err(cx
-                .common
-                .send_fatal_alert(AlertDescription::DecryptError, Error::DecryptError));
-        }
-        let fin = FinishedMessageVerified::assertion();
-        st.transcript.add_message(&m);
-        // The client has proved it holds the TLS 1.2 PSK it named.
-        cx.common.external_psk_confirmed = cx.common.tls12_psk.is_some();
-
-        if !st.resuming {
-            // Full handshake: store the session, then finish our side.
-            if st.send_ticket {
-                let value = make_session_value(
-                    cx,
-                    &st.config,
-                    &st.secrets,
-                    st.secrets.suite(),
-                    st.using_ems,
-                )?;
-                emit_ticket(&mut st.transcript, cx, &st.config, value)?;
-            } else if !st.session_id.is_empty() {
-                let value = make_session_value(
-                    cx,
-                    &st.config,
-                    &st.secrets,
-                    st.secrets.suite(),
-                    st.using_ems,
-                )?;
-                let id = resumption::key(cx.common, st.session_id.as_ref()).into_owned();
-                if st
-                    .config
-                    .session_storage
-                    .put(id.clone(), resumption::encode(cx, &value)?)
-                {
-                    cx.data.tls12_session = Some((st.config.session_storage.clone(), id));
-                } else {
-                    debug!("session not stored by the session cache");
-                }
-            }
-            cx.common.send_change_cipher_spec();
-            emit_finished(&st.secrets, &mut st.transcript, cx.common);
-        }
-
-        cx.common.start_traffic();
-        Ok(Box::new(ExpectTraffic {
-            secrets: st.secrets,
-            renegotiation_requests: 0,
-            _fin_verified: fin,
-        }))
-    }
-}
-
-struct ExpectTraffic {
-    secrets: ConnectionSecrets,
-    renegotiation_requests: u8,
-    _fin_verified: FinishedMessageVerified,
-}
-
-impl State<ServerConnectionData> for ExpectTraffic {
-    fn handle(mut self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
-        match m.payload {
-            MessagePayload::ApplicationData(payload) => cx.common.take_received_plaintext(payload),
-            MessagePayload::Handshake {
-                parsed: HandshakeMessagePayload(HandshakePayload::ClientHello(..)),
-                ..
-            } => {
-                // RFC 5746 §4.3: renegotiation is refused with a warning alert.
-                self.renegotiation_requests = self.renegotiation_requests.saturating_add(1);
-                if self.renegotiation_requests > MAX_RENEGOTIATION_REQUESTS {
-                    return Err(cx.common.send_fatal_alert(
-                        AlertDescription::UnexpectedMessage,
-                        PeerMisbehaved::TooManyRenegotiationRequests,
-                    ));
-                }
-                warning!("Refusing renegotiation request");
-                cx.common
-                    .send_warning_alert(AlertDescription::NoRenegotiation);
-            }
-            payload => {
-                return Err(crate::check::inappropriate_handshake_message(
-                    &payload,
-                    &[ContentType::ApplicationData],
-                    &[],
-                ));
-            }
-        }
-        Ok(self)
-    }
-
-    fn export_keying_material(
-        &self,
-        output: &mut [u8],
-        label: &[u8],
-        context: Option<&[u8]>,
-    ) -> Result<(), Error> {
-        self.secrets.export_keying_material(output, label, context)
-    }
-
-    fn extract_secrets(&self) -> Result<PartiallyExtractedSecrets, Error> {
-        self.secrets.extract_secrets(Side::Server)
     }
 }

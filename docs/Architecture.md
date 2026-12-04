@@ -1429,6 +1429,20 @@ providers (`crates/browntls-core/tests/client_certificate_url*.rs`,
 buffered and unbuffered), the Tokio fetcher tests, and codec and PkiPath
 vectors checked with `openssl asn1parse` and Python `hashlib`.
 
+### Legacy optional extensions and suites
+
+The older optional extensions are implemented one by one, each off by
+default; their own sections describe them as they land. One is excluded:
+
+- **Kerberos cipher suites (RFC 2712)** are intentionally unsupported.
+  Every suite of RFC 2712 encrypts with DES, 3DES, RC4, IDEA or RC2, and
+  none has forward secrecy: the premaster secret travels encrypted under a
+  Kerberos session key. RC4 is forbidden by RFC 7465, DES and IDEA were
+  removed from TLS 1.2 by RFC 5469, export-grade ciphers are forbidden by
+  RFC 9325 §4.1, and 3DES (64-bit blocks, Sweet32) is below the 128-bit
+  level RFC 9325 §4.1 asks for. The suites are not recognised: a
+  ClientHello offering them is treated like any other unknown suite.
+
 ### TLS 1.3 protocol rules (RFC 9846)
 
 TLS 1.3 follows RFC 9846, which obsoletes RFC 8446; RFC 6066 supplies

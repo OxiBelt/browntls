@@ -125,6 +125,7 @@ end, has one standing:
 | TLS 1.2 PSK cipher suites | RFC 4279; RFC 5487; RFC 5489; RFC 8442 | Partial: the `PSK` and `ECDHE_PSK` suites with AES (see the next row) | Off: the suites and the keys are both opt-in | `PSK` suites have no forward secrecy and rank last; an unknown identity is answered with `unknown_psk_identity`, not hidden; no resumption; the RFC 8442 AES-GCM and AES-CCM suites have no external peer (OpenSSL and GnuTLS lack them) |
 | `DHE_PSK`, `RSA_PSK` and `NULL` PSK suites | RFC 4279; RFC 5487; RFC 5489 | Intentionally unsupported | – | RFC 10015 forbids finite-field Diffie-Hellman and RSA key transport in TLS 1.2; RFC 9325 §4.1 forbids `NULL` encryption |
 | RFC 6066 `truncated_hmac` | RFC 6066 §7 | Intentionally unsupported | Recognised, never offered or acknowledged | RFC 9325 §4.6 forbids its use |
+| Kerberos cipher suites | RFC 2712 | Intentionally unsupported | Never offered or selected | Every suite uses DES, 3DES, RC4, IDEA or RC2 without forward secrecy (RFC 7465, RFC 5469, RFC 9325 §4.1); see [Architecture](Architecture.md#legacy-optional-extensions-and-suites) |
 | QUIC transport | RFC 9000 | Intentionally unsupported | – | Only QUIC-TLS (RFC 9001) is in scope |
 
 ## Governance gaps
@@ -220,6 +221,9 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
 - The RFC 6066 `truncated_hmac` extension is recognised but never offered or
   acknowledged, on purpose (RFC 9325 §4.6 forbids its use); see
   [Architecture](Architecture.md#tls-12-only-extensions-of-rfc-6066).
+- The RFC 2712 Kerberos cipher suites are not implemented, on purpose
+  (DES, 3DES, RC4, IDEA and RC2 only, no forward secrecy); see
+  [Architecture](Architecture.md#legacy-optional-extensions-and-suites).
 - Known deviations from RFC 9846 in the TLS 1.3 implementation, deliberate:
   a peer that sends more than eight `update_requested` KeyUpdates without
   non-empty application data in between is cut off with `unexpected_message`

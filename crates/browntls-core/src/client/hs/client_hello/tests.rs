@@ -4,8 +4,10 @@
 
 use alloc::vec::Vec;
 
+use super::resume::take_tls13_ticket;
 use super::*;
-use crate::client::ClientSessionMemoryCache;
+use crate::client::{ClientSessionMemoryCache, ClientSessionStore};
+use crate::msgs::persist::Tls13ClientSessionValue;
 use crate::msgs::persist::tests::tls13_client_value;
 
 fn name() -> ServerName<'static> {

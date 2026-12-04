@@ -1,7 +1,8 @@
 use alloc::vec::Vec;
 
-use super::{Dtls, HandshakeHeader, HandshakeType, RecordNumber, Settings, Side};
+use super::{Dtls, HandshakeType, RecordNumber, Settings, Side};
 use crate::dtls::reassembly::WINDOW;
+use crate::dtls::wire::HandshakeHeader;
 
 #[test]
 fn record_ack_requires_every_fragment_to_be_buffered() {

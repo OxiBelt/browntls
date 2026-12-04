@@ -34,7 +34,9 @@ pub(crate) use kx::ServerKeyExchangePayload;
 pub(crate) use kx::{
     ClientEcdhParams, ServerEcdhParams, ServerKeyExchange, ServerKeyExchangeParams,
 };
-pub(crate) use status_request_v2::{CertificateStatusRequestListV2, OcspResponseList};
+#[cfg(feature = "tls12")]
+pub(crate) use status_request_v2::CertificateStatusRequestListV2;
+pub(crate) use status_request_v2::OcspResponseList;
 pub(crate) use tickets::{NewSessionTicketPayload, NewSessionTicketPayloadTls13};
 pub use trusted_ca::TrustedAuthority;
 pub(crate) use trusted_ca::{

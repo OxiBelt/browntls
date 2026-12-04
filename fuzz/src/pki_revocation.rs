@@ -10,6 +10,7 @@ mod drivers;
 mod evidence;
 mod fixtures;
 mod handshake;
+mod status_request_v2;
 mod transparency;
 mod transparency_tls;
 
@@ -28,6 +29,7 @@ pub fn run(data: &[u8]) {
         6 => asynchronous::run(fixtures::Fixture::get(), bytes),
         7 => transparency::run(bytes),
         8 => transparency_tls::run(bytes),
+        9 => status_request_v2::run(bytes),
         _ => match kind % 4 {
             0 => clubcard::filter(bytes),
             1 => evidence::ocsp(fixtures::Fixture::get(), bytes),
@@ -78,6 +80,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
         transparency_tls::seeds()
             .into_iter()
             .map(|seed| [&[8][..], &seed].concat()),
+    );
+    seeds.extend(
+        status_request_v2::seeds()
+            .into_iter()
+            .map(|seed| [&[9][..], &seed].concat()),
     );
     seeds
 }

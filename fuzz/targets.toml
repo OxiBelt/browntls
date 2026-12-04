@@ -249,6 +249,9 @@ sources = [
   "crates/browntls-core/src/quic/**",
   "crates/browntls-core/src/unbuffered.rs",
   "crates/browntls-core/src/webpki/**",
+  "crates/browntls-core/src/client/tls12/status_request_v2.rs",
+  "crates/browntls-core/src/server/tls12/status_request_v2.rs",
+  "crates/browntls-core/src/msgs/handshake/status_request_v2.rs",
   "crates/browntls-tokio/src/**",
 ]
 

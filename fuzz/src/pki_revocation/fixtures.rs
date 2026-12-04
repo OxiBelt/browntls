@@ -17,7 +17,7 @@ use rcgen::{
 };
 
 #[path = "../../../crates/browntls-pki/tests/common/ocsp_wire.rs"]
-mod wire;
+pub(super) mod wire;
 
 use wire::{Response, Single, seq, tlv};
 

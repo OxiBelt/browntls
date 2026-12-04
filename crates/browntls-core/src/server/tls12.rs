@@ -3,6 +3,7 @@
 
 mod certificate_url;
 mod client_auth;
+mod psk;
 pub(crate) mod resumption;
 
 use alloc::boxed::Box;
@@ -74,17 +75,17 @@ pub(super) struct CompleteClientHelloHandling {
 }
 
 impl CompleteClientHelloHandling {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn handle_client_hello(
-        mut self,
+    /// What every full TLS 1.2 handshake does with the ClientHello first:
+    /// the downgrade sentinel, the RFC 5746 and RFC 8844 checks, the DTLS
+    /// connection ID and return routability choices, and the transcript.
+    /// Returns whether the client supports secure renegotiation.
+    fn begin(
+        &mut self,
         cx: &mut ServerContext<'_>,
-        server_key: ActiveCertifiedKey<'_>,
         chm: &Message<'_>,
         client_hello: &ClientHelloPayload,
-        selected_kxg: &'static dyn SupportedKxGroup,
-        sigschemes_ext: Vec<SignatureScheme>,
         tls13_enabled: bool,
-    ) -> NextStateOrError {
+    ) -> Result<bool, Error> {
         // RFC 8446 §4.1.3: a TLS 1.3-capable server negotiating TLS 1.2 marks
         // its random so a downgraded client can detect the downgrade.
         if tls13_enabled {
@@ -114,18 +115,11 @@ impl CompleteClientHelloHandling {
             }
             dtls.select_rrc(client_hello.extensions.return_routability_check.is_some());
         }
+        // RFC 5746 §3.6: a client signals secure renegotiation support.
         let client_supports_secure_renegotiation = client_hello
             .cipher_suites
             .contains(&CipherSuite::TLS_EMPTY_RENEGOTIATION_INFO_SCSV)
             || client_hello.extensions.renegotiation_info.is_some();
-
-        let sigschemes = self.suite.resolve_sig_schemes(&sigschemes_ext);
-        if sigschemes.is_empty() {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::HandshakeFailure,
-                PeerIncompatible::NoSignatureSchemesInCommon,
-            ));
-        }
 
         if let Some(dtls) = &cx.common.dtls {
             if let MessagePayload::Handshake { encoded, .. } = &chm.payload {
@@ -136,6 +130,30 @@ impl CompleteClientHelloHandling {
             }
         } else {
             self.transcript.add_message(chm);
+        }
+        Ok(client_supports_secure_renegotiation)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn handle_client_hello(
+        mut self,
+        cx: &mut ServerContext<'_>,
+        server_key: ActiveCertifiedKey<'_>,
+        chm: &Message<'_>,
+        client_hello: &ClientHelloPayload,
+        selected_kxg: &'static dyn SupportedKxGroup,
+        sigschemes_ext: Vec<SignatureScheme>,
+        tls13_enabled: bool,
+    ) -> NextStateOrError {
+        let client_supports_secure_renegotiation =
+            self.begin(cx, chm, client_hello, tls13_enabled)?;
+
+        let sigschemes = self.suite.resolve_sig_schemes(&sigschemes_ext);
+        if sigschemes.is_empty() {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                PeerIncompatible::NoSignatureSchemesInCommon,
+            ));
         }
 
         let ticket_requested = client_hello.extensions.session_ticket.is_some();
@@ -432,8 +450,10 @@ impl CompleteClientHelloHandling {
             transparency_info: transparency_info.map(|list| Payload::new(list.to_vec())),
             client_certificate_type: self.cert_types.client,
             server_certificate_type: self.cert_types.server,
-            // RFC 6066 §5: never on resumption, which sends no certificate.
+            // RFC 6066 §5: never on resumption, which sends no certificate,
+            // nor with a PSK suite, which asks for none.
             client_certificate_url: (!resuming
+                && self.suite.psk.is_none()
                 && !cx.common.is_dtls()
                 && certificate_url::acknowledged(&self.config, client_hello, &self.cert_types))
             .then_some(()),
@@ -856,6 +876,8 @@ impl State<ServerConnectionData> for ExpectFinished {
         }
         let fin = FinishedMessageVerified::assertion();
         st.transcript.add_message(&m);
+        // The client has proved it holds the TLS 1.2 PSK it named.
+        cx.common.external_psk_confirmed = cx.common.tls12_psk.is_some();
 
         if !st.resuming {
             // Full handshake: store the session, then finish our side.

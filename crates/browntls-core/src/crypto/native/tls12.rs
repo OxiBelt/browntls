@@ -26,9 +26,9 @@ use crate::suites::{CipherSuiteCommon, ConnectionTrafficSecrets, SupportedCipher
 use crate::tls12::{TLS12_ECDSA_SCHEMES, TLS12_RSA_SCHEMES, Tls12CipherSuite};
 
 /// The explicit nonce carried in each AES-GCM record (RFC 5288 §3).
-const GCM_EXPLICIT_NONCE_LEN: usize = 8;
+pub(super) const GCM_EXPLICIT_NONCE_LEN: usize = 8;
 /// The implicit (key block) part of the AES-GCM nonce (RFC 5288 §3).
-const GCM_FIXED_IV_LEN: usize = 4;
+pub(super) const GCM_FIXED_IV_LEN: usize = 4;
 
 macro_rules! tls12_suite {
     ($(#[$m:meta])* $name:ident, $suite:ident, $hash:ident, $prf:ident, $sign:ident, $aead:ident, $limit:expr) => {
@@ -43,6 +43,7 @@ macro_rules! tls12_suite {
             sign: $sign,
             prf_provider: &prf::$prf,
             record: Tls12RecordProtection::Aead(&$aead),
+            psk: None,
         });
     };
 }
@@ -109,7 +110,7 @@ tls12_suite!(
 );
 
 /// Copies up to `N` bytes of `src` into a zero-padded array.
-fn padded<const N: usize>(src: &[u8]) -> [u8; N] {
+pub(super) fn padded<const N: usize>(src: &[u8]) -> [u8; N] {
     let mut out = [0u8; N];
     let n = src.len().min(N);
     out[..n].copy_from_slice(&src[..n]);
@@ -118,7 +119,7 @@ fn padded<const N: usize>(src: &[u8]) -> [u8; N] {
 
 /// The 12-byte GCM IV: the 4-byte fixed part followed by the 8-byte seed
 /// from which explicit nonces are derived.
-fn gcm_iv(fixed: &[u8], explicit: &[u8]) -> Iv {
+pub(super) fn gcm_iv(fixed: &[u8], explicit: &[u8]) -> Iv {
     let mut iv = [0u8; NONCE_LEN];
     iv[..GCM_FIXED_IV_LEN].copy_from_slice(&padded::<GCM_FIXED_IV_LEN>(fixed));
     iv[GCM_FIXED_IV_LEN..].copy_from_slice(&padded::<GCM_EXPLICIT_NONCE_LEN>(explicit));

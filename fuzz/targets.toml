@@ -100,7 +100,7 @@ sources = [
 
 [targets.tls_psk]
 topic = "tls-extensions"
-sources = ["crates/browntls-core/src/psk.rs", "crates/browntls-core/src/psk/**", "crates/browntls-core/src/tls13/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
+sources = ["crates/browntls-core/src/psk.rs", "crates/browntls-core/src/psk/**", "crates/browntls-core/src/tls13/**", "crates/browntls-core/src/tls12/**", "crates/browntls-core/src/crypto/native/tls12_psk.rs", "crates/browntls-core/src/crypto/native/tls12_ccm.rs", "crates/browntls-core/src/crypto/native/tls12_ccm/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
 
 [targets.tls_binding]
 topic = "tls-extensions"

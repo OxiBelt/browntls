@@ -146,7 +146,7 @@ pub use crate::suites::{
     CipherSuiteCommon, ConnectionTrafficSecrets, ExtractedSecrets, SupportedCipherSuite,
 };
 #[cfg(feature = "tls12")]
-pub use crate::tls12::Tls12CipherSuite;
+pub use crate::tls12::{Tls12CipherSuite, Tls12PskKeyExchange};
 pub use crate::tls13::Tls13CipherSuite;
 pub use crate::verify::DigitallySignedStruct;
 pub use crate::versions::{ALL_VERSIONS, DEFAULT_VERSIONS, SupportedProtocolVersion};

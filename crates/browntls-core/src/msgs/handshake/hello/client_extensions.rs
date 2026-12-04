@@ -75,6 +75,12 @@ pub(crate) struct ClientExtensions {
     pub(crate) certificate_compression: Option<Vec<CertificateCompressionAlgorithm>>,
     pub(crate) client_certificate_types: Option<Vec<CertificateType>>,
     pub(crate) server_certificate_types: Option<Vec<CertificateType>>,
+    /// RFC 6091 §3.1: the certificate types for both directions, in
+    /// preference order (TLS 1.2), as the body of the extension. It is
+    /// read only by a server with OpenPGP settings
+    /// (`openpgp::wire::read_offer`), so that without them a malformed one
+    /// is ignored as any unknown extension is.
+    pub(crate) cert_type: Option<Payload<'static>>,
     pub(crate) transport_parameters: Option<Payload<'static>>,
     /// Only ever valid inside an EncodedClientHelloInner (RFC 9849 §5.1);
     /// parsed so a server can reject it anywhere else.
@@ -209,6 +215,7 @@ impl ClientExtensions {
             self.server_certificate_types.is_some(),
             ExtensionType::ServerCertificateType,
         );
+        add(self.cert_type.is_some(), ExtensionType::CertificateType);
         add(
             self.transport_parameters.is_some(),
             ExtensionType::TransportParameters,
@@ -395,6 +402,9 @@ impl ClientExtensions {
                 encode_vec_u8(b, types);
             });
         }
+        if let Some(body) = &self.cert_type {
+            encode_extension(ExtensionType::CertificateType, out, |b| body.encode(b));
+        }
         if let Some(tp) = &self.transport_parameters {
             encode_extension(ExtensionType::TransportParameters, out, |b| tp.encode(b));
         }
@@ -552,6 +562,9 @@ impl Codec<'_> for ClientExtensions {
                 ExtensionType::ServerCertificateType => {
                     out.server_certificate_types =
                         Some(read_nonempty_vec_u8(body, "ServerCertificateTypes")?);
+                }
+                ExtensionType::CertificateType => {
+                    out.cert_type = Some(Payload::read(body).into_owned());
                 }
                 // RFC 9001 §8.2 only; the pre-RFC draft code point 0xffa5 is
                 // left unrecognised.

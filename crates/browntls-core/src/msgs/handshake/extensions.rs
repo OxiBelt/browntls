@@ -367,6 +367,11 @@ pub(crate) struct ServerExtensions {
     pub(crate) transport_parameters: Option<Payload<'static>>,
     pub(crate) client_certificate_type: Option<CertificateType>,
     pub(crate) server_certificate_type: Option<CertificateType>,
+    /// RFC 6091 §3.2: the certificate type for both directions (TLS 1.2
+    /// ServerHello), as the body of the extension. It is read only by a
+    /// client that offered `cert_type` (`openpgp::wire::read_answer`); an
+    /// unsolicited one is refused before, whatever its body.
+    pub(crate) cert_type: Option<Payload<'static>>,
     /// TLS 1.3 EncryptedExtensions only: the server's groups, in preference
     /// order (RFC 9846 §4.3.7). Informational for the client.
     pub(crate) supported_groups: Option<Vec<NamedGroup>>,
@@ -474,6 +479,7 @@ impl ServerExtensions {
             self.server_certificate_type.is_some(),
             ExtensionType::ServerCertificateType,
         );
+        add(self.cert_type.is_some(), ExtensionType::CertificateType);
         add(
             self.supported_groups.is_some(),
             ExtensionType::EllipticCurves,
@@ -586,6 +592,9 @@ impl Codec<'_> for ServerExtensions {
         if let Some(ct) = &self.server_certificate_type {
             encode_extension(ExtensionType::ServerCertificateType, out, |b| ct.encode(b));
         }
+        if let Some(body) = &self.cert_type {
+            encode_extension(ExtensionType::CertificateType, out, |b| body.encode(b));
+        }
         if let Some(groups) = &self.supported_groups {
             encode_extension(ExtensionType::EllipticCurves, out, |b| {
                 crate::msgs::codec::encode_vec_u16(b, groups)
@@ -679,6 +688,9 @@ impl Codec<'_> for ServerExtensions {
                 }
                 ExtensionType::ServerCertificateType => {
                     out.server_certificate_type = Some(CertificateType::read(body)?);
+                }
+                ExtensionType::CertificateType => {
+                    out.cert_type = Some(Payload::read(body).into_owned());
                 }
                 ExtensionType::EllipticCurves => {
                     out.supported_groups = Some(crate::msgs::codec::read_nonempty_vec_u16(

@@ -360,6 +360,10 @@ pub struct ClientConfig {
     /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
     /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
     pub enable_status_request_v2: bool,
+
+    /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
+    /// (the default) offers X.509 only. See [`crate::openpgp`].
+    pub openpgp: Option<Arc<crate::openpgp::OpenPgpClientConfig>>,
 }
 
 impl ClientConfig {

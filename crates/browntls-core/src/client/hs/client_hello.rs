@@ -49,7 +49,11 @@ pub(in crate::client) fn start_handshake(
     cx: &mut ClientContext<'_>,
 ) -> NextStateOrError {
     let mut transcript_buffer = HandshakeHashBuffer::new();
-    if config.client_auth_cert_resolver.has_certs() {
+    let openpgp_credential = config
+        .openpgp
+        .as_ref()
+        .is_some_and(|o| o.credential.is_some());
+    if config.client_auth_cert_resolver.has_certs() || openpgp_credential {
         transcript_buffer.set_client_auth_enabled();
     }
 
@@ -593,6 +597,8 @@ pub(super) fn emit_client_hello_for_retry(
             );
         }
         exts.cached_info = input.hello.cached_info.as_ref().and_then(|c| c.extension());
+        // RFC 6091 §3.1: OpenPGP certificates, when configured.
+        exts.cert_type = super::super::tls12::openpgp::offer(config, supports_tls12, !dtls);
     }
 
     // What the server's choices are checked against: never a GREASE value.

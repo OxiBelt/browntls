@@ -400,6 +400,9 @@ enum_builder! {
     pub enum CertificateType {
         #[default]
         X509 => 0x00,
+        /// OpenPGP (RFC 6091), TLS 1.2 `cert_type` only; reserved since
+        /// TLS 1.3 (RFC 9846 §11).
+        OpenPgp => 0x01,
         RawPublicKey => 0x02,
     }
 }

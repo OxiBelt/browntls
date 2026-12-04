@@ -99,6 +99,7 @@ mod key_log;
 mod key_log_file;
 #[cfg(feature = "std")]
 mod limited_cache;
+pub mod openpgp;
 pub mod psk;
 pub mod quic;
 mod rand;

@@ -47,6 +47,9 @@ impl State<ServerConnectionData> for ExpectCertificate {
         {
             return super::certificate_url::pause(self, cx, &m, urls);
         }
+        if cx.common.openpgp.is_some() {
+            return super::openpgp::accept_client_certificate(*self, cx, &m);
+        }
         let cert_chain =
             require_handshake_msg!(m, HandshakeType::Certificate, HandshakePayload::Certificate)?;
         self.transcript.add_message(&m);
@@ -120,7 +123,7 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
         )?;
 
         // Only a scheme the CertificateRequest listed.
-        if !super::client_auth_schemes(&self.config).contains(&sig.scheme) {
+        if !super::openpgp::requested_schemes(&self.config, cx.common).contains(&sig.scheme) {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
                 PeerMisbehaved::SignedHandshakeWithUnadvertisedSigScheme,
@@ -134,16 +137,23 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
                 Error::general("TLS 1.2 client authentication needs the raw transcript"),
             ));
         };
-        let end_entity = self.client_cert.chain.0.first().ok_or_else(|| {
-            cx.common.send_fatal_alert(
-                AlertDescription::DecodeError,
-                Error::NoCertificatesPresented,
-            )
-        })?;
-        self.config
-            .verifier
-            .verify_tls12_signature(&handshake_msgs, end_entity, sig)
-            .map_err(|err| crate::client::tls13::send_cert_verify_error_alert(cx.common, err))?;
+        match super::openpgp::verify_client_signature(&self, cx.common, &handshake_msgs, sig) {
+            Some(verified) => verified?,
+            None => {
+                let end_entity = self.client_cert.chain.0.first().ok_or_else(|| {
+                    cx.common.send_fatal_alert(
+                        AlertDescription::DecodeError,
+                        Error::NoCertificatesPresented,
+                    )
+                })?;
+                self.config
+                    .verifier
+                    .verify_tls12_signature(&handshake_msgs, end_entity, sig)
+                    .map_err(|err| {
+                        crate::client::tls13::send_cert_verify_error_alert(cx.common, err)
+                    })?;
+            }
+        }
 
         trace!("client CertificateVerify OK");
         self.transcript.add_message(&m);
@@ -156,7 +166,8 @@ impl State<ServerConnectionData> for ExpectCertificateVerify {
             chain, revocation, ..
         } = st.client_cert;
         finish_or_pause(cx, revocation, move |cx, status| {
-            cx.common.peer_certificates = Some(chain);
+            // An OpenPGP client has no X.509 chain.
+            cx.common.peer_certificates = (!chain.0.is_empty()).then_some(chain);
             cx.common.peer_revocation_status = status;
             Ok(Box::new(ExpectCcs {
                 config: st.config,

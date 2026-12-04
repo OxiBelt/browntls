@@ -69,7 +69,7 @@ fn unsolicited_server_supplemental_data_is_unexpected() {
         give(&mut server, &take_flight(&mut client));
         server.process_new_packets().unwrap();
         let flight = take_flight(&mut server);
-        assert_eq!(handshake_types(&flight)[0], 2, "ServerHello first");
+        assert_eq!(handshake_types(&flight)[0], SERVER_HELLO);
         // RFC 4680 §3: where a negotiated one would be, after ServerHello.
         let flight = insert_record(&flight, 1, &handshake_record(SUPPLEMENTAL_DATA, &body));
         assert_unexpected(&fails_with(&mut client, &flight));
@@ -89,7 +89,14 @@ fn unsolicited_client_supplemental_data_is_unexpected() {
             // RFC 4680 §3: before the client's Certificate, or its
             // ClientKeyExchange when no certificate was requested.
             let first = handshake_types(&flight)[0];
-            assert_eq!(first, if client_auth { 11 } else { 16 });
+            assert_eq!(
+                first,
+                if client_auth {
+                    CERTIFICATE
+                } else {
+                    CLIENT_KEY_EXCHANGE
+                }
+            );
             let flight = insert_record(&flight, 0, &handshake_record(SUPPLEMENTAL_DATA, &body));
             assert_unexpected(&fails_with(&mut server, &flight));
         }

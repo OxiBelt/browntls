@@ -241,10 +241,11 @@ impl CompleteClientHelloHandling {
         // abbreviated handshake carries none (RFC 5878 §2).
         if !cx.common.is_dtls() && server_key.is_some() {
             cx.data.supplemental = crate::supplemental::server::negotiate(
+                cx.common,
                 &self.config,
                 &client_hello.extensions,
                 self.config.verifier.offer_client_auth(),
-            );
+            )?;
         }
         let resumable = resumable && cx.data.supplemental.allows_resumption();
 

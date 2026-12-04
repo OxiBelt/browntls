@@ -78,3 +78,50 @@ fn fails_with<D: browntls_core::SideData>(
     let alert = fatal_alert(&take_flight(conn));
     Failure { error, alert }
 }
+
+/// Drives an unbuffered connection until it needs input or may write
+/// application data; appends what it sends to `out`.
+fn pump<D: browntls_core::SideData>(
+    conn: &mut browntls_core::unbuffered::UnbufferedConnectionCommon<D>,
+    incoming: &mut Vec<u8>,
+    out: &mut Vec<u8>,
+) -> bool {
+    use browntls_core::unbuffered::ConnectionState;
+    for _ in 0..100 {
+        let status = conn.process_tls_records(incoming);
+        let discard = status.discard;
+        let mut done = None;
+        match status.state.unwrap() {
+            ConnectionState::EncodeTlsData(mut e) => {
+                let mut buf = vec![0u8; 0x1_0000];
+                let n = e.encode(&mut buf).unwrap();
+                out.extend_from_slice(&buf[..n]);
+            }
+            ConnectionState::TransmitTlsData(t) => t.done(),
+            ConnectionState::BlockedHandshake => done = Some(false),
+            ConnectionState::WriteTraffic(_) => done = Some(true),
+            other => panic!("unexpected state {other:?}"),
+        }
+        incoming.drain(..discard);
+        if let Some(writable) = done {
+            return writable;
+        }
+    }
+    panic!("unbuffered connection did not settle");
+}
+
+/// Runs an unbuffered client and server to the end of their handshake.
+fn unbuffered_handshake(
+    client: &mut browntls_core::client::UnbufferedClientConnection,
+    server: &mut browntls_core::server::UnbufferedServerConnection,
+) {
+    let (mut to_server, mut to_client) = (Vec::new(), Vec::new());
+    for _ in 0..8 {
+        let client_done = pump(client, &mut to_client, &mut to_server);
+        let server_done = pump(server, &mut to_server, &mut to_client);
+        if server_done && client_done && to_server.is_empty() && to_client.is_empty() {
+            return;
+        }
+    }
+    panic!("unbuffered handshake did not complete");
+}

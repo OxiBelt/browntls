@@ -35,6 +35,8 @@ pub(crate) struct SupplementalState {
     /// carries no SupplementalData, and must not offer the application
     /// other data than the original handshake did (RFC 5878 §2).
     pub(crate) negotiated: bool,
+    /// RFC 4681.
+    pub(crate) user_mapping: super::user_mapping::UserMappingState,
 }
 
 impl SupplementalState {
@@ -114,17 +116,35 @@ pub(crate) fn receive(
 
 /// Processes one entry of a negotiated type.
 fn receive_entry(
-    _state: &mut SupplementalState,
+    state: &mut SupplementalState,
     entry: &SupplementalDataEntry,
 ) -> Result<(), Failure> {
     match entry.typ {
-        // No type is negotiated yet, so `receive` never gets here.
-        SupplementalDataType::UserMappingData
-        | SupplementalDataType::AuthzData
-        | SupplementalDataType::Unknown(_) => Err((
+        // RFC 4681 §3: only a server that agreed expects it.
+        SupplementalDataType::UserMappingData => {
+            state.user_mapping.received =
+                super::user_mapping::read_list(&entry.data).map_err(user_mapping_failure)?;
+            Ok(())
+        }
+        // Never agreed on, so `receive` never gets here.
+        SupplementalDataType::AuthzData | SupplementalDataType::Unknown(_) => Err((
             AlertDescription::UnexpectedMessage,
             PeerMisbehaved::UnnegotiatedSupplementalDataType.into(),
         )),
+    }
+}
+
+/// The alert for a malformed `UserMappingDataList`: `decode_error` for its
+/// framing, `illegal_parameter` for a hint that breaks RFC 4681 §6.
+pub(crate) fn user_mapping_failure(err: super::user_mapping::ReceiveError) -> Failure {
+    match err {
+        super::user_mapping::ReceiveError::Decode(err) => {
+            (AlertDescription::DecodeError, Error::InvalidMessage(err))
+        }
+        super::user_mapping::ReceiveError::Illegal(_) => (
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::InvalidUserMappingData.into(),
+        ),
     }
 }
 

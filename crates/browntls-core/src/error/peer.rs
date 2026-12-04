@@ -202,9 +202,12 @@ pub enum PeerMisbehaved {
     /// The server's `use_srtp` carried an MKI other than ours (RFC 5764
     /// §4.1.3).
     SrtpMkiMismatch,
-    /// An SRP public value `A` or `B` that is zero modulo `N`, or longer
-    /// than `N` (RFC 5054 §2.5.3, §2.5.4).
+    /// An SRP public value `A` or `B` that is zero (RFC 5054 §2.5.3,
+    /// §2.5.4), not below `N`, or longer than `N`.
     InvalidSrpPublicValue,
+    /// A server without a certificate (plain SRP, RFC 5054 §2.7) sent a
+    /// CertificateRequest, which RFC 5246 §7.4.4 forbids.
+    CertificateRequestWithoutServerCertificate,
 }
 
 impl From<PeerMisbehaved> for Error {

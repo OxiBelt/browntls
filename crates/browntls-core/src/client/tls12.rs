@@ -366,9 +366,18 @@ struct ExpectServerDoneOrCertReq {
 impl ExpectServerDoneOrCertReq {
     fn certificate_request(
         mut self: Box<Self>,
+        cx: &mut ClientContext<'_>,
         m: &Message<'_>,
         certreq: &crate::msgs::handshake::CertificateRequestPayload,
     ) -> NextStateOrError {
+        // RFC 5246 §7.4.4: an anonymous server (plain SRP, RFC 5054 §2.7)
+        // must not request client authentication.
+        if is_plain_srp(self.suite) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                PeerMisbehaved::CertificateRequestWithoutServerCertificate,
+            ));
+        }
         self.transcript.add_message(m);
         debug!("Got CertificateRequest {:?}", certreq);
 
@@ -416,13 +425,13 @@ impl State<ClientConnectionData> for ExpectServerDoneOrCertReq {
             self.hello.cached_info.as_mut(),
             &m,
         )? {
-            return self.certificate_request(&m, &certreq);
+            return self.certificate_request(cx, &m, &certreq);
         }
         match &m.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateRequest(certreq)),
                 ..
-            } => self.certificate_request(&m, certreq),
+            } => self.certificate_request(cx, &m, certreq),
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::ServerHelloDone),
                 ..

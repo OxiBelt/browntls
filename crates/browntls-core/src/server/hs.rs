@@ -548,7 +548,9 @@ impl ExpectClientHello {
                 }
                 None => srp::is_srp(suite),
             })
-            .filter(|suite| srp::suite_allowed(suite, srp_possible, certkey.is_some()))
+            .filter(|suite| {
+                srp::suite_allowed(&self.config, suite, srp_possible, certkey.is_some())
+            })
             .filter(|suite| block_ciphers_usable || !suite.is_tls12_block_cipher())
             // RFC 9001 §5.3: QUIC needs a header protection scheme.
             .filter(|suite| !cx.common.is_quic() || suite.usable_for_quic())
@@ -556,6 +558,7 @@ impl ExpectClientHello {
             // and no CCM_8 suite.
             .filter(|suite| !cx.common.is_dtls() || suite.usable_for_dtls())
             .collect();
+        srp::without_extension(&mut suitable, client_hello);
 
         // External PSKs the client offered (RFC 9846 §4.3.11). The server
         // "MUST ensure that it selects a compatible PSK (if any) and cipher

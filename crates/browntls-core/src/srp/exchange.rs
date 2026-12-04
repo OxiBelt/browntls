@@ -180,7 +180,7 @@ fn premaster(
 ) -> Result<SharedSecret, Error> {
     let secret = match result {
         Ok(len) => Ok(SharedSecret::from(&padded[n - len..n])),
-        // B % N = 0 or A % N = 0 (RFC 5054 §2.5.3, §2.5.4), or the
+        // B or A zero (RFC 5054 §2.5.3, §2.5.4) or not below N, or the
         // degenerate u = 0 or S = 0.
         Err(_) => Err(PeerMisbehaved::InvalidSrpPublicValue.into()),
     };
@@ -201,8 +201,8 @@ impl SrpClientKx {
     ///
     /// # Errors
     ///
-    /// `PeerMisbehaved::InvalidSrpPublicValue` for `B % N = 0` (RFC 5054
-    /// §2.5.3) or a degenerate `u` or `S`.
+    /// `PeerMisbehaved::InvalidSrpPublicValue` for a `B` outside `[1, N)`
+    /// (RFC 5054 §2.5.3) or a degenerate `u` or `S`.
     pub(crate) fn start(
         credentials: &SrpCredentials,
         params: &ServerSrpParams,
@@ -335,21 +335,27 @@ pub(crate) fn server_start(
         }
     };
     let group = record.group();
-    let server = Server::generate(group, record.verifier(), &OsRng).map_err(|_| {
-        common.send_fatal_alert(
-            AlertDescription::InternalError,
-            Error::General("unusable SRP verifier".into()),
-        )
-    })?;
+    // `b` and `v` go straight into the box rather than through a named
+    // local, to keep the number of moved-from (not zeroised) copies of
+    // them on the stack down; Rust gives no in-place guarantee.
+    let mut kx = Box::new(SrpServerKx {
+        server: Server::generate(group, record.verifier(), &OsRng).map_err(|_| {
+            common.send_fatal_alert(
+                AlertDescription::InternalError,
+                Error::General("unusable SRP verifier".into()),
+            )
+        })?,
+        public: Vec::new(),
+    });
     let mut padded = [0u8; MAX_ELEMENT_LEN];
     let n = group.element_len();
-    server
+    kx.server
         .public_key(&mut padded[..n])
         .map_err(|_| Error::General("SRP key generation failed".into()))?;
     let params = ServerSrpParams::new(group, record.salt(), &padded[..n]);
-    let public = params.public.clone();
+    kx.public = params.public.clone();
     Ok(ServerStart {
-        kx: Box::new(SrpServerKx { server, public }),
+        kx,
         params,
         username,
     })

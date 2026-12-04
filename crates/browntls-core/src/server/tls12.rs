@@ -265,9 +265,13 @@ impl CompleteClientHelloHandling {
                 client_hello.extensions.cached_info.as_ref()
             },
             certificate_message(server_certs),
-            certificate_request(&self.config)?.map(|request| {
-                HandshakeMessagePayload(HandshakePayload::CertificateRequest(request))
-            }),
+            // RFC 5246 §7.4.4: a server without a certificate (plain SRP,
+            // RFC 5054 §2.7) requests none from the client.
+            match server_key {
+                Some(_) => certificate_request(&self.config)?,
+                None => None,
+            }
+            .map(|request| HandshakeMessagePayload(HandshakePayload::CertificateRequest(request))),
         );
         cx.common.cached_info.replaced = cached.replaced();
 

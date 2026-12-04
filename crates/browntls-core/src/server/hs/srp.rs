@@ -5,6 +5,8 @@
 use super::super::server_conn::ServerConfig;
 #[cfg(feature = "tls12")]
 use crate::crypto::KeyExchangeAlgorithm;
+use alloc::vec::Vec;
+
 use crate::enums::ProtocolVersion;
 use crate::msgs::handshake::ClientHelloPayload;
 use crate::suites::SupportedCipherSuite;
@@ -58,11 +60,33 @@ pub(super) fn possible(
 
 /// Whether `suite` is selectable: an SRP suite only when [`possible`] (and
 /// with a certificate unless plain), a TLS 1.2 suite of another kind only
-/// with a certificate. TLS 1.3 suites are unaffected.
-pub(super) fn suite_allowed(suite: &SupportedCipherSuite, possible: bool, has_cert: bool) -> bool {
-    if is_srp(suite) {
-        possible && (has_cert || is_plain(suite))
+/// with a certificate. TLS 1.3 suites are unaffected. A plain SRP server
+/// sends no CertificateRequest (RFC 5246 §7.4.4), so a configuration that
+/// requires client certificates never selects a plain SRP suite.
+pub(super) fn suite_allowed(
+    config: &ServerConfig,
+    suite: &SupportedCipherSuite,
+    possible: bool,
+    has_cert: bool,
+) -> bool {
+    if is_plain(suite) {
+        possible && !config.verifier.client_auth_mandatory()
+    } else if is_srp(suite) {
+        possible && has_cert
     } else {
         has_cert || suite.version().version != ProtocolVersion::TLSv1_2
+    }
+}
+
+/// RFC 5054 §2.5.1.2: a client that offers SRP suites without the `srp`
+/// extension gets `unknown_psk_identity` only if the server would select
+/// an SRP suite. Without the extension the SRP suites are dropped whenever
+/// another suite remains, whatever the client's order or the tiers.
+pub(super) fn without_extension(
+    suitable: &mut Vec<SupportedCipherSuite>,
+    client_hello: &ClientHelloPayload,
+) {
+    if client_hello.extensions.srp.is_none() && suitable.iter().any(|s| !is_srp(s)) {
+        suitable.retain(|s| !is_srp(s));
     }
 }

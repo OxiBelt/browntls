@@ -1,6 +1,6 @@
 //! Hostile SRP values on the wire. The plain SRP ServerKeyExchange is
 //! unsigned and the ClientKeyExchange unprotected, so a test rewrites them
-//! between the peers.
+//! between the peers; under SRP_RSA the signature catches a rewrite.
 
 use browntls_core::srp::Group;
 use browntls_core::{AlertDescription, Error, PeerIncompatible, PeerMisbehaved, ServerConnection};
@@ -31,7 +31,7 @@ fn unhex(hex: &str) -> Vec<u8> {
 
 /// The handshake messages of the plaintext handshake records at the start
 /// of `flight` (headers included), and the rest of the flight.
-fn split(flight: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
+pub(crate) fn split(flight: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
     let mut payload = Vec::new();
     let mut at = 0;
     while at < flight.len() && flight[at] == 22 {
@@ -52,7 +52,7 @@ fn split(flight: &[u8]) -> (Vec<Vec<u8>>, Vec<u8>) {
 }
 
 /// `messages`, one per TLS 1.2 handshake record, then `rest`.
-fn join(messages: &[Vec<u8>], rest: &[u8]) -> Vec<u8> {
+pub(crate) fn join(messages: &[Vec<u8>], rest: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     for message in messages {
         out.extend_from_slice(&[22, 3, 3]);
@@ -64,7 +64,7 @@ fn join(messages: &[Vec<u8>], rest: &[u8]) -> Vec<u8> {
 }
 
 /// A handshake message of type `typ` around `body`.
-fn message(typ: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn message(typ: u8, body: &[u8]) -> Vec<u8> {
     let len = body.len() as u32;
     let mut out = vec![typ];
     out.extend_from_slice(&len.to_be_bytes()[1..]);
@@ -77,12 +77,14 @@ fn u16_vec(out: &mut Vec<u8>, value: &[u8]) {
     out.extend_from_slice(value);
 }
 
-/// `ServerSRPParams` (RFC 5054 §2.8.2): `N`, `g`, `s` and `B`.
+/// `ServerSRPParams` (RFC 5054 §2.8.2): `N`, `g`, `s` and `B`, then the
+/// signature of an SRP_RSA ServerKeyExchange (empty for plain SRP).
 struct Params {
     n: Vec<u8>,
     g: Vec<u8>,
     s: Vec<u8>,
     b: Vec<u8>,
+    signed: Vec<u8>,
 }
 
 impl Params {
@@ -98,8 +100,8 @@ impl Params {
             value
         };
         let (n, g, s, b) = (take(2), take(2), take(1), take(2));
-        assert_eq!(at, body.len(), "plain SRP params only");
-        Self { n, g, s, b }
+        let signed = body[at..].to_vec();
+        Self { n, g, s, b, signed }
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -109,6 +111,7 @@ impl Params {
         out.push(self.s.len() as u8);
         out.extend_from_slice(&self.s);
         u16_vec(&mut out, &self.b);
+        out.extend_from_slice(&self.signed);
         out
     }
 }
@@ -126,15 +129,21 @@ fn pair(user: &str, password: &str) -> (ClientConnection, ServerConnection) {
 /// Runs the server's first flight through `edit` (on the ServerKeyExchange
 /// params) into the client; returns the client's result and what it sent.
 fn tamper_server_kx(edit: impl FnOnce(&mut Params)) -> (Result<(), Error>, Vec<u8>) {
-    let (mut c, mut s) = pair(USER, PASSWORD);
+    tamper_flight(pair(USER, PASSWORD), edit)
+}
+
+/// [`tamper_server_kx`] for any client and server.
+fn tamper_flight(
+    (mut c, mut s): (ClientConnection, ServerConnection),
+    edit: impl FnOnce(&mut Params),
+) -> (Result<(), Error>, Vec<u8>) {
     give(&mut s, &take_flight(&mut c));
     s.process_new_packets().unwrap();
     let (mut messages, rest) = split(&take_flight(&mut s));
-    let types: Vec<u8> = messages.iter().map(|m| m[0]).collect();
-    assert_eq!(types, [2, 12, 14]);
-    let mut params = Params::read(&messages[1][4..]);
+    let kx = messages.iter().position(|m| m[0] == 12).unwrap();
+    let mut params = Params::read(&messages[kx][4..]);
     edit(&mut params);
-    messages[1] = message(12, &params.encode());
+    messages[kx] = message(12, &params.encode());
     give(&mut c, &join(&messages, &rest));
     let res = c.process_new_packets().map(|_| ());
     (res, take_flight(&mut c))
@@ -173,10 +182,12 @@ fn client_refuses_groups_outside_appendix_a() {
 }
 
 #[test]
-fn client_refuses_b_zero_modulo_n() {
-    // RFC 5054 §2.5.3: B % N = 0 aborts with illegal_parameter.
-    let n = Params::read_n();
-    for b in [vec![0], vec![0; 256], n.clone()] {
+fn client_refuses_b_outside_the_group() {
+    // RFC 5054 §2.5.3: B % N = 0 aborts with illegal_parameter, and so
+    // does a B of N or more.
+    let n = Params::read_n(Group::Srp2048);
+    let [plus_one, all_ones] = above_n(&n);
+    for b in [vec![0], vec![0; 256], n.clone(), plus_one, all_ones] {
         let (res, sent) = tamper_server_kx(|p| p.b = b.clone());
         assert_eq!(
             res,
@@ -194,12 +205,83 @@ fn client_refuses_b_zero_modulo_n() {
 }
 
 impl Params {
-    /// The 2048-bit prime `N`, as a server sends it.
-    fn read_n() -> Vec<u8> {
-        let mut n = None;
-        let _ = tamper_server_kx(|p| n = Some(p.n.clone()));
-        n.unwrap()
+    /// The prime `N` of `group`, as a server sends it.
+    fn read_n(group: Group) -> Vec<u8> {
+        Self::of(group).n
     }
+
+    /// The parameters a plain SRP server of `group` sends.
+    fn of(group: Group) -> Self {
+        let chain = server_chain(KeyType::EcdsaP256);
+        let pair = connect(
+            client(&chain, &plain_suites(), Some((USER, PASSWORD))),
+            server(&plain_suites(), Some(srp_config(group)), None),
+        );
+        let mut params = None;
+        let _ = tamper_flight(pair, |p| {
+            params = Some(Self {
+                n: p.n.clone(),
+                g: p.g.clone(),
+                s: p.s.clone(),
+                b: p.b.clone(),
+                signed: p.signed.clone(),
+            });
+        });
+        params.unwrap()
+    }
+}
+
+/// `N + 1` and `2^bits - 1`: values of `N`'s length that are not below it.
+fn above_n(n: &[u8]) -> [Vec<u8>; 2] {
+    let mut plus_one = n.to_vec();
+    *plus_one.last_mut().unwrap() += 1;
+    [plus_one, vec![0xff; n.len()]]
+}
+
+#[test]
+fn srp_rsa_signature_covers_the_params() {
+    // RFC 5054 §2.8: under SRP_RSA the ServerKeyExchange is signed, so a
+    // rewritten salt, B or N (another accepted group here) fails the
+    // signature with decrypt_error before the client sends A.
+    let chain = server_chain(KeyType::Rsa2048);
+    let other = Params::of(Group::Srp3072);
+    type Edit = Box<dyn FnOnce(&mut Params)>;
+    let edits: [Edit; 3] = [
+        Box::new(|p: &mut Params| p.s[0] ^= 1),
+        Box::new(|p: &mut Params| *p.b.last_mut().unwrap() ^= 1),
+        Box::new(move |p: &mut Params| (p.n, p.g) = (other.n, other.g)),
+    ];
+    for edit in edits {
+        let pair = connect(
+            client(&chain, &rsa_suites(), Some((USER, PASSWORD))),
+            server(
+                &rsa_suites(),
+                Some(srp_config(Group::Srp2048)),
+                Some(&chain),
+            ),
+        );
+        let (res, sent) = tamper_flight(pair, |p| {
+            assert!(!p.signed.is_empty());
+            edit(p);
+        });
+        assert!(res.is_err());
+        assert_eq!(
+            fatal_alert(&sent),
+            Some(u8::from(AlertDescription::DecryptError))
+        );
+        // Only the alert went out: no ClientKeyExchange.
+        assert_eq!(sent.len(), 7, "{sent:?}");
+    }
+    // Untouched, the same flight completes.
+    let pair = connect(
+        client(&chain, &rsa_suites(), Some((USER, PASSWORD))),
+        server(
+            &rsa_suites(),
+            Some(srp_config(Group::Srp2048)),
+            Some(&chain),
+        ),
+    );
+    assert_eq!(tamper_flight(pair, |_| {}).0, Ok(()));
 }
 
 #[test]
@@ -231,9 +313,10 @@ fn tamper_client_kx(a: &[u8]) -> (Result<(), Error>, Vec<u8>) {
 }
 
 #[test]
-fn server_refuses_a_zero_modulo_n() {
-    let n = Params::read_n();
-    for a in [vec![0], vec![0; 256], n] {
+fn server_refuses_a_outside_the_group() {
+    let n = Params::read_n(Group::Srp2048);
+    let [plus_one, all_ones] = above_n(&n);
+    for a in [vec![0], vec![0; 256], n, plus_one, all_ones] {
         let (res, sent) = tamper_client_kx(&a);
         assert_eq!(
             res,

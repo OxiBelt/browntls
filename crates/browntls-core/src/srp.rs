@@ -33,9 +33,22 @@
 //! They are TLS 1.2 only, never offered or accepted over DTLS, QUIC or in
 //! an Encrypted Client Hello, and use the AES-CBC record protection of the
 //! ECDHE CBC suites: Encrypt-then-MAC unless `allow_mac_then_encrypt`. They
-//! form part of the non-preferred tier: a server picks one only when the
-//! client shares no AEAD suite, so a client that needs SRP authentication
-//! should offer SRP suites only.
+//! form part of the non-preferred tier, with the ECDHE CBC suites: a server
+//! picks one only when the client shares no AEAD suite, and then follows
+//! the client's order within the tier (unless `ignore_client_order`), so a
+//! client that needs SRP authentication should offer SRP suites only.
+//!
+//! # Versions
+//!
+//! RFC 5054 defines SRP for TLS 1.2 only. A server configured with
+//! [`ConfigBuilder::with_srp_only`](crate::ConfigBuilder::with_srp_only)
+//! enables TLS 1.2 alone, so a client that also offers TLS 1.3 reaches it
+//! with SRP. A client with credentials and TLS 1.3 enabled offers both
+//! versions; a server that negotiates TLS 1.3 (one with a certificate)
+//! then authenticates with its certificate as usual, no SRP takes place,
+//! and the client's certificate verifier decides (with an empty root store
+//! the handshake fails). A client that must authenticate with SRP enables
+//! TLS 1.2 only (`with_protocol_versions(&[&TLS12])`).
 //!
 //! # Groups
 //!
@@ -44,8 +57,9 @@
 //! Appendix A groups of at least 2048 bits ([`Group`]). A client refuses
 //! any other `(N, g)` with `insufficient_security` (RFC 5054 §2.5.3, §2.9;
 //! the 1024- and 1536-bit groups are below RFC 9325 §4.1's floor), and a
-//! public value `B % N = 0` (or `A % N = 0` on the server) with
-//! `illegal_parameter`.
+//! public value `B` (or `A` on the server) outside `[1, N)` with
+//! `illegal_parameter`: zero is `B % N = 0` (RFC 5054 §2.5.3, §2.5.4), and
+//! a value of `N` or more is refused rather than reduced.
 //!
 //! # Text preparation
 //!
@@ -57,7 +71,11 @@
 //! prohibited characters of RFC 4013 §2.3 (control, private use,
 //! non-character, change-display and tagging code points) are refused. It
 //! does not apply NFKC normalisation, the bidirectional checks or the
-//! unassigned code point check: give NFKC-normalised strings. Printable
+//! unassigned code point check: give NFKC-normalised strings. ZERO WIDTH
+//! SPACE (U+200B) is in RFC 3454 Table C.1.2 and is mapped to U+0020 as a
+//! non-ASCII space (RFC 4013 §2.1), as the RFC text says; some SASLprep
+//! implementations take it from Table B.1 and remove it instead, so a
+//! credential containing it can differ between peers. Printable
 //! ASCII strings are unchanged by SASLprep and by this, and are what other
 //! implementations (GnuTLS, OpenSSL, which apply no preparation) agree on.
 //!
@@ -68,14 +86,21 @@
 //! (the default) carries on with a salt and verifier derived from a secret
 //! seed, so that the same name always gets the same salt, and refuses the
 //! client's Finished as for a wrong password (RFC 5054 §2.5.1.3). See
-//! [`UnknownUsers`]. Nothing slows down password guessing: an application
-//! should limit authentication attempts (RFC 5054 §3.3).
+//! [`UnknownUsers`]. [`SrpServerConfig::new`] draws that seed when it is
+//! called, so a restarted process, or another server of the same
+//! deployment, gives an unknown name a different salt while a real user
+//! keeps theirs: an observer who asks twice across a restart can tell them
+//! apart. Keep one seed for every server and across restarts with
+//! [`SimulatedUsers::new`]. Nothing slows down password guessing: an
+//! application should limit authentication attempts (RFC 5054 §3.3).
 //!
 //! # A missing `srp` extension
 //!
-//! A client that offers an SRP suite the server would select, without the
-//! `srp` extension, gets `unknown_psk_identity` (RFC 5054 §2.5.1.2, which
-//! says the server SHOULD).
+//! A client that offers SRP suites without the `srp` extension is served
+//! with another suite whenever the server has one in common with it,
+//! whatever the client's order; only when an SRP suite is all that remains
+//! does it get `unknown_psk_identity` (RFC 5054 §2.5.1.2, which says the
+//! server SHOULD send that alert if it would like to select an SRP suite).
 //!
 //! # After the handshake
 //!

@@ -9,8 +9,10 @@
 //! * Nothing changes while SRP is not configured: no suite, no extension,
 //!   and a server without SRP never selects an SRP suite.
 //! * `wire`: hostile values on the wire (groups the client refuses, `B` or
-//!   `A` that is zero modulo `N`, a missing `srp` extension, a suite the
+//!   `A` outside `[1, N)`, a missing `srp` extension, a suite the
 //!   client did not offer).
+//! * `policy`: a missing `srp` extension leaves the other suites, TLS 1.3
+//!   on either side, and no client certificate request under plain SRP.
 //! * `resume`: session IDs and tickets keep the user name, and a client
 //!   never resumes another user's session; the unbuffered API.
 
@@ -22,6 +24,8 @@ mod prov;
 
 mod common;
 
+#[path = "srp_native/policy.rs"]
+mod policy;
 #[path = "srp_native/resume.rs"]
 mod resume;
 #[path = "srp_native/wire.rs"]
@@ -355,7 +359,7 @@ fn credentials_without_srp_suites_change_nothing() {
 
 #[test]
 fn srp_suites_are_the_non_preferred_tier() {
-    // A server with a certificate prefers any shared ECDHE suite.
+    // A server with a certificate prefers any shared AEAD ECDHE suite.
     let chain = server_chain(KeyType::Rsa2048);
     let mut suites = prov::cipher_suite::ALL_SRP_CIPHER_SUITES.to_vec();
     suites.extend(ecdhe_suites());

@@ -33,8 +33,11 @@ fn non_ascii_space(c: char) -> bool {
     )
 }
 
-/// RFC 3454 Table B.1 (U+200B is a space under Table C.1.2 and is mapped
-/// to U+0020 first).
+/// RFC 3454 Table B.1. U+200B is in this table and in Table C.1.2; RFC
+/// 4013 §2.1 maps non-ASCII spaces to U+0020, which is applied first, so it
+/// becomes a space here. Implementations that remove it (Table B.1 first)
+/// disagree on credentials holding it, as on those NFKC would change; see
+/// the [module documentation](super).
 fn mapped_to_nothing(c: char) -> bool {
     matches!(
         c,

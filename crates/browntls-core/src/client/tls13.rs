@@ -510,6 +510,12 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             true,
             cx.data.ech_status == EchStatus::Rejected,
         )?;
+        crate::heartbeat::handshake::client_check(
+            cx.common,
+            self.config.heartbeat,
+            self.config.provider.secure_random,
+            exts,
+        )?;
 
         let psk_selected = self.resuming_session.is_some() || self.external_psk.is_some();
         // RFC 9846 §4.3.10: early_data here requires a PSK, and the first

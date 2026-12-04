@@ -146,6 +146,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
                     received.early_data.push(range);
                     None
                 }
+                Incoming::Heartbeat(range) => {
+                    self.receive_heartbeat(&datagram[range]);
+                    None
+                }
                 Incoming::ApplicationData(range) => {
                     let message = Message {
                         version: ProtocolVersion::TLSv1_3,
@@ -193,7 +197,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
 
     /// Fails the connection with `err`: from now on it only sends the
     /// alerts already queued.
-    fn fail(&mut self, err: Error) -> Error {
+    pub(super) fn fail(&mut self, err: Error) -> Error {
         self.dtls_mut().abandon();
         self.core.fail(err)
     }
@@ -368,6 +372,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
             out.truncate(start);
             return Err(err);
         }
+        // RFC 6520: a heartbeat record goes in a datagram of its own.
+        if result == Ok(false) && out.len() == start {
+            return Ok(self.write_heartbeat(out, now));
+        }
         result
     }
 
@@ -386,7 +394,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// what the ten-record limit of a transmission holds back until the
     /// next ACK or timer.
     pub fn wants_write(&self, now: Duration) -> bool {
-        self.dtls().wants_write(now)
+        self.dtls().wants_write(now) || self.heartbeat_wants_write()
     }
 
     /// Seals `data` as one application data record, appended to `out` as
@@ -513,7 +521,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// When [`Self::handle_timeout`] is next due, if anything waits on a
     /// timer.
     pub fn next_timeout(&self) -> Option<Duration> {
-        self.dtls().next_timeout()
+        match (self.dtls().next_timeout(), self.heartbeat_deadline()) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
     }
 
     /// Acts on the timers that expired by `now`: retransmissions and
@@ -525,7 +536,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         if let Err(err) = self.dtls_mut().handle_timeout(now) {
             return Err(self.fail(err));
         }
-        Ok(())
+        self.heartbeat_timeout(now)
     }
 
     /// The largest datagram this connection sends.

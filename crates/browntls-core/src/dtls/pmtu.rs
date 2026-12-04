@@ -70,6 +70,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// already 256 bytes, or a selected peer CID needs more. The datagram
     /// is then lost, as is any ACK or alert it carried.
     pub fn datagram_too_big(&mut self, len: usize) -> bool {
+        if len > self.mtu() {
+            // Only a heartbeat record exceeds the datagram size: a path
+            // MTU probe, which is abandoned (see `crate::heartbeat`).
+            self.heartbeat_datagram_too_big();
+            return true;
+        }
         let dtls = self.dtls_mut();
         if !dtls.back_off_mtu(len) {
             return false;

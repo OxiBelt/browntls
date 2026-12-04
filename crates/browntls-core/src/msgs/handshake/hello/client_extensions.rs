@@ -94,6 +94,8 @@ pub(crate) struct ClientExtensions {
     pub(crate) external_session_id: Option<ExternalSessionId>,
     /// RFC 7924: the fingerprints of cached messages (TLS 1.2).
     pub(crate) cached_info: Option<crate::cached_info::ClientHelloCachedInfo>,
+    /// RFC 6520 §2: the body as received, checked only when configured.
+    pub(crate) heartbeat: Option<crate::heartbeat::handshake::HeartbeatExtension>,
     /// RFC 8701: an empty GREASE extension of this type, encoded first.
     /// Never part of `present_types`.
     pub(crate) grease_first: Option<u16>,
@@ -221,6 +223,7 @@ impl ClientExtensions {
         );
         add(self.ticket_request.is_some(), ExtensionType::TicketRequest);
         add(self.cached_info.is_some(), ExtensionType::CachedInfo);
+        add(self.heartbeat.is_some(), ExtensionType::Heartbeat);
         add(
             self.external_id_hash.is_some(),
             ExtensionType::ExternalIdHash,
@@ -415,6 +418,11 @@ impl ClientExtensions {
         if let Some(cached) = &self.cached_info {
             encode_extension(ExtensionType::CachedInfo, out, |b| cached.encode(b));
         }
+        if let Some(heartbeat) = &self.heartbeat {
+            encode_extension(ExtensionType::Heartbeat, out, |b| {
+                b.extend_from_slice(&heartbeat.0);
+            });
+        }
         if self.cert_with_extern_psk.is_some() {
             encode_extension(ExtensionType::TlsCertWithExternPsk, out, |_| {});
         }
@@ -564,6 +572,11 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::CachedInfo => {
                     out.cached_info = Some(crate::cached_info::ClientHelloCachedInfo::read(body)?);
+                }
+                ExtensionType::Heartbeat => {
+                    out.heartbeat = Some(crate::heartbeat::handshake::HeartbeatExtension(
+                        body.rest().to_vec(),
+                    ));
                 }
                 ExtensionType::Padding => {
                     // RFC 7685 §3: the server ignores the content.

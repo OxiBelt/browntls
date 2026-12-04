@@ -359,6 +359,8 @@ impl<Data: SideData> KernelConnection<Data> {
         }
         let state = match typ {
             ContentType::Handshake => self.handle_handshake(state, payload)?,
+            // RFC 6520: answered through the kernel queue, once negotiated.
+            ContentType::Heartbeat if self.core.common_state.receive_heartbeat(payload) => state,
             _ => {
                 let result = match Message::try_from(InboundPlainMessage::new(
                     typ,

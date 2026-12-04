@@ -63,6 +63,7 @@ pub(crate) mod cid;
 mod connection;
 mod early_data;
 mod flight;
+mod heartbeat;
 mod integrity;
 mod keys;
 mod output_limit;
@@ -90,6 +91,7 @@ pub use cid::{AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdUsage, MAX_CO
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
 pub(crate) use flight::MAX_TICKETS;
 pub use srtp::{SrtpKeyingMaterial, SrtpProtectionProfile, SrtpSettings};
+pub(crate) use heartbeat::HeartbeatOutput;
 pub use state::Settings;
 pub(crate) use state::{DEFAULT_MTU, Dtls, MAX_MTU, MIN_MTU};
 #[cfg(feature = "std")]

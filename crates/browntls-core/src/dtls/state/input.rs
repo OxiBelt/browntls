@@ -227,6 +227,13 @@ impl Dtls {
                 self.read_handshake_fragments(&record[content], number, true)?;
                 Ok(Incoming::Handled)
             }
+            ContentType::Heartbeat if self.heartbeat => {
+                Ok(if self.reads_heartbeat(number.epoch, latest_epoch) {
+                    Incoming::Heartbeat(base + content.start..base + content.end)
+                } else {
+                    Incoming::Handled
+                })
+            }
             ContentType::Ack => {
                 let numbers =
                     wire::read_ack(&record[content]).ok_or(InvalidMessage::MessageTooShort)?;

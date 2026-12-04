@@ -249,6 +249,9 @@ pub struct CommonState {
         Option<alloc::boxed::Box<crate::external_binding::PeerExternalBinding>>,
     /// RFC 7924 state of this handshake ([`crate::cached_info`]).
     pub(crate) cached_info: crate::cached_info::CachedInfoState,
+    /// RFC 6520 state, once the handshake negotiated heartbeats
+    /// ([`crate::heartbeat`]).
+    pub(crate) heartbeat: Option<alloc::boxed::Box<crate::heartbeat::Heartbeat>>,
 }
 
 impl CommonState {
@@ -300,6 +303,7 @@ impl CommonState {
             kernel: None,
             peer_external_binding: None,
             cached_info: Default::default(),
+            heartbeat: None,
         }
     }
 

@@ -19,6 +19,7 @@ use crate::log::debug;
 use crate::sync::Arc;
 
 mod demux;
+mod heartbeat;
 mod migration;
 mod output;
 mod server;

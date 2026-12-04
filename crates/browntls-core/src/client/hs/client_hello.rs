@@ -553,6 +553,8 @@ pub(super) fn emit_client_hello_for_retry(
         });
     // RFC 8844: the same values in every ClientHello.
     crate::external_binding::handshake::client_offer(config.external_binding.as_ref(), &mut exts);
+    // RFC 6520 §2: the same mode in every ClientHello.
+    crate::heartbeat::handshake::client_offer(config.heartbeat, cx.common, &mut exts);
 
     let mut cipher_suites: Vec<CipherSuite> = config
         .provider

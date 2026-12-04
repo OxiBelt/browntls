@@ -125,6 +125,12 @@ impl CompleteServerHelloHandling {
             false,
             false,
         )?;
+        crate::heartbeat::handshake::client_check(
+            cx.common,
+            self.config.heartbeat,
+            self.config.provider.secure_random,
+            &server_hello.extensions,
+        )?;
         // RFC 7924 §4: which messages the server replaces by fingerprints.
         cached_info::process_server_hello(
             cx.common,

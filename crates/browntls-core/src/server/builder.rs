@@ -130,6 +130,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             enable_delegated_credentials: false,
             record_size_limit: Some(crate::common_state::max_record_size_limit(true)),
             external_binding: None,
+            heartbeat: None,
             enable_grease: false,
             ech: None,
             ech_backend: false,

@@ -68,6 +68,9 @@ pub enum PeerMisbehaved {
     IllegalHelloRetryRequestWithWrongSessionId,
     IllegalCertificateRequestContext,
     IllegalClientHelloLegacyVersion,
+    /// A heartbeat extension whose body is not one known `HeartbeatMode`
+    /// (RFC 6520 §2).
+    IllegalHeartbeatMode,
     IllegalMiddleboxChangeCipherSpec,
     IllegalProtectedChangeCipherSpec,
     /// A `record_size_limit` below 64 (RFC 8449 §4).

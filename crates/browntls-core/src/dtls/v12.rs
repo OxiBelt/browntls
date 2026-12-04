@@ -286,6 +286,9 @@ impl Dtls {
                 )),
                 _ => Err(InvalidMessage::MessageTooShort.into()),
             },
+            ContentType::Heartbeat if self.heartbeat && !handshaking => {
+                Ok(Incoming::Heartbeat(start..start + len))
+            }
             ContentType::ApplicationData if !handshaking => {
                 // Authenticated application data acknowledges the final
                 // flight, but whenever the peer's application sends: no

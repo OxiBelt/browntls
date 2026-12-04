@@ -135,6 +135,9 @@ pub(crate) enum Incoming {
     ApplicationData(Range<usize>),
     /// Accepted 0-RTT data (epoch 1), likewise.
     EarlyData(Range<usize>),
+    /// A heartbeat record (RFC 6520), likewise: once negotiated, in the
+    /// newest application epoch.
+    Heartbeat(Range<usize>),
     #[cfg(feature = "tls12")]
     ChangeCipherSpec,
 }
@@ -146,6 +149,8 @@ pub(crate) struct Dtls {
     pub(crate) rrc_negotiated: bool,
     /// What the handshake negotiated of RFC 5764 (`srtp`).
     pub(crate) srtp: Option<super::srtp::Negotiated>,
+    /// RFC 6520: heartbeat records are read ([`crate::heartbeat`]).
+    pub(crate) heartbeat: bool,
     pub(super) authenticated_record: Option<AuthenticatedRecord>,
     pub(super) side: Side,
     pub(super) version: Option<ProtocolVersion>,
@@ -216,6 +221,7 @@ impl Dtls {
             cid: Cids::default(),
             rrc_negotiated: false,
             srtp: None,
+            heartbeat: false,
             authenticated_record: None,
             side,
             version: None,

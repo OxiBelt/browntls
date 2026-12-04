@@ -71,3 +71,21 @@ The certificates are self-signed v3 CA certificates for
 keyCertSign, cRLSign), critical `basicConstraints` (cA TRUE) and a subject
 key identifier. The Appendix C.1 private keys (seeds and expanded keys) were
 deliberately not copied.
+
+## `pkits/`
+
+The certificates of NIST's Public Key Interoperability Test Suite (PKITS,
+the 2011 edition that uses SHA-256 and 2048-bit RSA keys) that sections 4.8
+to 4.12 use (certificate policies, require explicit policy, policy
+mappings, inhibit policy mapping, inhibit any policy), with the trust
+anchor. They are the DER files of BoringSSL's `pki/testdata/nist-pkits/certs/`
+at commit `1008a51a02ec2201d94231580b76781de5dd4eed`, unchanged. PKITS is
+published by NIST's PKI Testing project
+(<https://csrc.nist.gov/projects/pki-testing>) as a U.S. Government work.
+
+`policy_cases.txt` restates, one line per case, the inputs and expected
+results of those sections as BoringSSL's generated
+`pki/testdata/nist-pkits/pkits_testcases-inl.h` (same commit) gives them,
+including its subparts and its expected user-constrained policy sets. The
+file header describes the format and the one case this crate expects to
+fail for another reason (4.8.6, whose end entity is a CA certificate).

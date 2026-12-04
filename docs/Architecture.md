@@ -304,10 +304,11 @@ signature, validity period or trust.
 - Extensions: every extension as an undecoded `Extension`, and typed views of
   the ones the parser decodes (basic constraints, key usage, extended key
   usage, subject and authority key identifiers, subject alternative names,
-  name constraints, CRL distribution points). Values validated at parse time
-  iterate without errors. Two parts that path validation reads leniently are
-  parsed strictly on access instead: each CRL distribution point, and the
-  issuer names of an authority key identifier. Both report
+  name constraints, CRL distribution points, and the four policy extensions
+  of [Certificate policies][certificate-policies]). Values validated at
+  parse time iterate without errors. Two parts that path validation reads
+  leniently are parsed strictly on access instead: each CRL distribution
+  point, and the issuer names of an authority key identifier. Both report
   `ExtensionValueInvalid`, and both reject empty `GeneralNames`. Changing the
   parser to reject them up front would have changed which certificates path
   validation accepts. The revocation code's extensions are decoded by free
@@ -339,6 +340,51 @@ signature, validity period or trust.
 Everything returned borrows from the input, and work is linear in input
 lengths that the parser already bounds (64 KiB per certificate element, 4 GiB
 for a signed structure's `tbs`).
+
+### Certificate policies (RFC 5280 §6.1, RFC 9618)
+
+Path validation runs the policy processing of RFC 5280 §6.1 on every
+candidate path, with the valid policy graph of RFC 9618 in place of the
+valid policy tree (`browntls_pki::policy`):
+
+- Parsing: `certificatePolicies`, `policyMappings`, `policyConstraints` and
+  `inhibitAnyPolicy` are decoded when an end entity or intermediate is
+  parsed. An empty list, a malformed value, a policy listed twice in
+  `certificatePolicies` (RFC 5280 §4.2.1.4) or a `policyConstraints` with
+  neither field rejects the certificate with `ExtensionValueInvalid`.
+  Policy qualifiers are checked for structure only and are not kept (RFC
+  9618 §4.2). `SkipCerts` values above 255 read as 255. A trust anchor's
+  policy extensions are not decoded: RFC 5280 §6.1.1 (d) takes no policy
+  input from the anchor, so a constraint on a root changes nothing.
+- Inputs: `verify_for_usage` uses the RFC 5280 §6.1.1 defaults:
+  `user-initial-policy-set` is `anyPolicy` and `initial-explicit-policy`,
+  `initial-policy-mapping-inhibit` and `initial-any-policy-inhibit` are
+  false. With those inputs a path fails only where its own certificates
+  require an explicit policy and none is valid, or where an intermediate
+  maps `anyPolicy`, as in Go's `crypto/x509` and Chromium's verifier.
+  `verify_for_usage_with_policies` takes a `PolicyOptions` with other
+  inputs.
+- Output: `VerifiedPath::policies` is the user-constrained policy set of RFC
+  9618 §5.5, in the trust anchor's policy domain; the caller's
+  `PathVerifier` sees it on each candidate path.
+- Failures: `Error::RequiredPolicyNotFound` (§6.1.3 (f), §6.1.5) and
+  `Error::InvalidPolicyMapping` (§6.1.4 (a)) reject the candidate path only,
+  so path building goes on to other issuers. They rank below name
+  constraint violations and above path length violations.
+- Cost: each level of the graph has at most one node per policy, so the
+  graph is linear in the path's policies and mappings, where the tree could
+  grow exponentially (CVE-2023-0464). Processing runs only after every
+  signature of the candidate path verified (RFC 9618 §6.1), so the
+  signature budget also bounds how often it runs.
+- Tests: NIST PKITS sections 4.8 to 4.12, all 88 cases as BoringSSL states
+  them, with each case's expected user-constrained policy set
+  (`crates/browntls-pki/tests/pkits_policies.rs`). PKITS 4.8.6 ends with a
+  CA certificate as its end entity, which path validation refuses
+  (`CaUsedAsEndEntity`); its policies are checked by a unit test that runs
+  the processing directly. Generated chains cover the defaults, trust
+  anchors, rejected encodings and path building past a policy failure
+  (`tests/policies.rs`), and a unit test maps 100 policies to each other at
+  every level of a seven-certificate path.
 
 ### Certificate revocation
 
@@ -4608,6 +4654,7 @@ module (its own opt-in uses the RustCrypto `ml-dsa` crate). HashML-DSA is
 not implemented. Its module documentation states which operations are constant
 time, the stack use and the key sizes.
 
+[certificate-policies]: #certificate-policies-rfc-5280-61-rfc-9618
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider-opt-in
 [ml-dsa-tls13]: #ml-dsa-tls-13-authentication-opt-in-experimental
 

@@ -16,6 +16,7 @@ use crate::extensions::{
     KeyPurposeIdIter, KeyUsageFlags, NameConstraints, UnknownExtensionPolicy, set_once,
 };
 use crate::name::{self, GeneralName, GeneralNames, Name};
+use crate::policy::{self, CertificatePolicies, PolicyConstraints, PolicyMappings};
 use crate::signed_data::{SignedData, Spki};
 use crate::{CertificateDer, SubjectPublicKeyInfoDer, UnixTime};
 
@@ -101,6 +102,13 @@ pub struct Cert<'a> {
     pub(crate) authority_key_id: Option<AuthorityKeyIdentifier<'a>>,
     /// Whether the `DelegationUsage` extension (RFC 9345 §4.2) is present.
     pub(crate) delegation_usage: Option<()>,
+    /// `certificatePolicies` contents: a `SEQUENCE OF PolicyInformation`.
+    pub(crate) certificate_policies: Option<&'a [u8]>,
+    /// `policyMappings` contents: a `SEQUENCE OF` pairs of policies.
+    pub(crate) policy_mappings: Option<&'a [u8]>,
+    pub(crate) policy_constraints: Option<PolicyConstraints>,
+    /// `inhibitAnyPolicy` (`SkipCerts`, saturated at 255).
+    pub(crate) inhibit_any_policy: Option<u8>,
 }
 
 impl<'a> TryFrom<&'a CertificateDer<'a>> for Cert<'a> {
@@ -178,6 +186,10 @@ impl<'a> Cert<'a> {
                 subject_key_id: None,
                 authority_key_id: None,
                 delegation_usage: None,
+                certificate_policies: None,
+                policy_mappings: None,
+                policy_constraints: None,
+                inhibit_any_policy: None,
             };
 
             if let Some(wrapped) = tbs.optional(tag::context_constructed(3))? {
@@ -265,6 +277,22 @@ impl<'a> Cert<'a> {
                 .map_err(|_| Error::ExtensionValueInvalid)?;
                 Ok(dps)
             }),
+            // A trust anchor's policy extensions have no place in path
+            // validation (RFC 5280 §6.1.1 (d)): they are ignored like
+            // unknown extensions.
+            Some(32 | 33 | 36 | 54) if policy == UnknownExtensionPolicy::IgnoreCritical => Ok(()),
+            // id-ce-certificatePolicies
+            Some(32) => set_once(&mut self.certificate_policies, || {
+                let policies = sequence(ext)?;
+                policy::validate_certificate_policies(policies)?;
+                Ok(policies)
+            }),
+            // id-ce-policyMappings
+            Some(33) => set_once(&mut self.policy_mappings, || {
+                let mappings = sequence(ext)?;
+                policy::validate_policy_mappings(mappings)?;
+                Ok(mappings)
+            }),
             // id-ce-authorityKeyIdentifier
             Some(35) => set_once(&mut self.authority_key_id, || {
                 value(ext, |r| {
@@ -280,6 +308,10 @@ impl<'a> Cert<'a> {
                     })
                 })
             }),
+            // id-ce-policyConstraints
+            Some(36) => set_once(&mut self.policy_constraints, || {
+                value(ext, policy::read_policy_constraints)
+            }),
             // id-ce-extKeyUsage
             Some(37) => set_once(&mut self.eku, || {
                 let purposes = sequence(ext)?;
@@ -291,6 +323,10 @@ impl<'a> Cert<'a> {
                 })
                 .map_err(|_| Error::ExtensionValueInvalid)?;
                 Ok(purposes)
+            }),
+            // id-ce-inhibitAnyPolicy
+            Some(54) => set_once(&mut self.inhibit_any_policy, || {
+                value(ext, policy::read_inhibit_any_policy)
             }),
             _ => ext.unsupported(policy),
         }
@@ -484,6 +520,35 @@ impl<'a> Cert<'a> {
     #[must_use]
     pub fn name_constraints(&self) -> Option<NameConstraints<'a>> {
         self.name_constraints.map(NameConstraints::from_validated)
+    }
+
+    /// The `certificatePolicies` extension's policy identifiers (RFC 5280
+    /// §4.2.1.4). `None` for a certificate parsed as a trust anchor.
+    #[must_use]
+    pub fn certificate_policies(&self) -> Option<CertificatePolicies<'a>> {
+        self.certificate_policies.map(CertificatePolicies::new)
+    }
+
+    /// The `policyMappings` extension (RFC 5280 §4.2.1.5). `None` for a
+    /// certificate parsed as a trust anchor.
+    #[must_use]
+    pub fn policy_mappings(&self) -> Option<PolicyMappings<'a>> {
+        self.policy_mappings.map(PolicyMappings::new)
+    }
+
+    /// The `policyConstraints` extension (RFC 5280 §4.2.1.11). `None` for
+    /// a certificate parsed as a trust anchor.
+    #[must_use]
+    pub fn policy_constraints(&self) -> Option<PolicyConstraints> {
+        self.policy_constraints
+    }
+
+    /// The `inhibitAnyPolicy` extension's `SkipCerts` (RFC 5280
+    /// §4.2.1.14), saturated at 255. `None` for a certificate parsed as a
+    /// trust anchor.
+    #[must_use]
+    pub fn inhibit_any_policy(&self) -> Option<u8> {
+        self.inhibit_any_policy
     }
 }
 

@@ -11,6 +11,7 @@
 //!   handshake signature verification. Use [`ServiceIdentity`] and
 //!   [`EndEntityCert::verify_service_identity`] for RFC 9525 DNS-ID, IP-ID,
 //!   URI-ID and SRV-ID verification. [`crl`]: certificate revocation lists.
+//!   [`policy`]: certificate policies (RFC 5280 §6.1, RFC 9618).
 //! * Inspection of any certificate with the same strict parser: [`Cert`]
 //!   (which `EndEntityCert` dereferences to) with its [`extensions`] and
 //!   subject alternative names ([`GeneralName`]); [`Name`]: X.501
@@ -47,6 +48,7 @@ pub mod name;
 pub mod ocsp;
 mod path;
 pub mod pem;
+pub mod policy;
 mod revocation;
 mod rsassa_pss;
 pub mod sct;
@@ -69,6 +71,7 @@ pub use crl::{
 pub use error::Error;
 pub use extensions::Extension;
 pub use name::{AttributeTypeAndValue, GeneralName, Name, RelativeDistinguishedName};
+pub use policy::{PathPolicies, PolicyOptions};
 pub use server_name::{DnsName, InvalidDnsNameError, IpAddr, ServerName};
 pub use service_identity::{
     InvalidServiceIdentity, ReferenceIdentifier, ServiceIdentity, SrvId, UriId, WildcardPolicy,

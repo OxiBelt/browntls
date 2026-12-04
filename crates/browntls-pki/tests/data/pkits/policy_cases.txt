@@ -1,0 +1,193 @@
+# NIST PKITS sections 4.8 to 4.12 (certificate policies, require
+# explicit policy, policy mappings, inhibit policy mapping, inhibit any
+# policy), as BoringSSL's pkits_testcases-inl.h (commit
+# 1008a51a02ec2201d94231580b76781de5dd4eed) states them, subparts and the
+# expectations that differ from PKITS.pdf included. See ../README.md.
+#
+# One case per line:
+#   <test>.<subpart> valid|invalid user=<set> [options] : <certificates>
+# Policies are NIST-test-policy-N written as N, "any" for anyPolicy and
+# "-" for the empty set. user= is the expected user-constrained policy
+# set of a valid path. Options: initial=<set> (user-initial-policy-set,
+# default any), explicit, inhibit-mapping, inhibit-any, and ca-ee: the
+# end entity is a CA certificate, which this crate refuses as an end
+# entity (Error::CaUsedAsEndEntity) whatever its policies, so the case
+# expects that error. Certificates are file names without ".crt", from
+# the one TrustAnchorRootCertificate issued down to the end entity.
+
+# 4.8.1 All Certificates Same Policy Test1, subpart 1
+4.8.1.1 valid user=1 explicit : GoodCACert ValidCertificatePathTest1EE
+# 4.8.1 All Certificates Same Policy Test1, subpart 2
+4.8.1.2 valid user=1 initial=1 explicit : GoodCACert ValidCertificatePathTest1EE
+# 4.8.1 All Certificates Same Policy Test1, subpart 3
+4.8.1.3 invalid user=- initial=2 explicit : GoodCACert ValidCertificatePathTest1EE
+# 4.8.1 All Certificates Same Policy Test1, subpart 4
+4.8.1.4 valid user=1 initial=1,2 explicit : GoodCACert ValidCertificatePathTest1EE
+# 4.8.2 All Certificates No Policies Test2, subpart 1
+4.8.2.1 valid user=- : NoPoliciesCACert AllCertificatesNoPoliciesTest2EE
+# 4.8.2 All Certificates No Policies Test2, subpart 2
+4.8.2.2 invalid user=- explicit : NoPoliciesCACert AllCertificatesNoPoliciesTest2EE
+# 4.8.3 Different Policies Test3, subpart 1
+4.8.3.1 valid user=- : GoodCACert PoliciesP2subCACert DifferentPoliciesTest3EE
+# 4.8.3 Different Policies Test3, subpart 2
+4.8.3.2 invalid user=- explicit : GoodCACert PoliciesP2subCACert DifferentPoliciesTest3EE
+# 4.8.3 Different Policies Test3, subpart 3
+4.8.3.3 invalid user=- initial=1,2 explicit : GoodCACert PoliciesP2subCACert DifferentPoliciesTest3EE
+# 4.8.4 Different Policies Test4
+4.8.4.1 invalid user=- : GoodCACert GoodsubCACert DifferentPoliciesTest4EE
+# 4.8.5 Different Policies Test5
+4.8.5.1 invalid user=- : GoodCACert PoliciesP2subCA2Cert DifferentPoliciesTest5EE
+# 4.8.6 Overlapping Policies Test6, subpart 1
+4.8.6.1 valid user=1 ca-ee : PoliciesP1234CACert PoliciesP1234subCAP123Cert PoliciesP1234subsubCAP123P12Cert OverlappingPoliciesTest6EE
+# 4.8.6 Overlapping Policies Test6, subpart 2
+4.8.6.2 valid user=1 initial=1 ca-ee : PoliciesP1234CACert PoliciesP1234subCAP123Cert PoliciesP1234subsubCAP123P12Cert OverlappingPoliciesTest6EE
+# 4.8.6 Overlapping Policies Test6, subpart 3
+4.8.6.3 invalid user=- initial=2 ca-ee : PoliciesP1234CACert PoliciesP1234subCAP123Cert PoliciesP1234subsubCAP123P12Cert OverlappingPoliciesTest6EE
+# 4.8.7 Different Policies Test7
+4.8.7.1 invalid user=- : PoliciesP123CACert PoliciesP123subCAP12Cert PoliciesP123subsubCAP12P1Cert DifferentPoliciesTest7EE
+# 4.8.8 Different Policies Test8
+4.8.8.1 invalid user=- : PoliciesP12CACert PoliciesP12subCAP1Cert PoliciesP12subsubCAP1P2Cert DifferentPoliciesTest8EE
+# 4.8.9 Different Policies Test9
+4.8.9.1 invalid user=- : PoliciesP123CACert PoliciesP123subCAP12Cert PoliciesP123subsubCAP12P2Cert PoliciesP123subsubsubCAP12P2P1Cert DifferentPoliciesTest9EE
+# 4.8.10 All Certificates Same Policies Test10, subpart 1
+4.8.10.1 valid user=1,2 : PoliciesP12CACert AllCertificatesSamePoliciesTest10EE
+# 4.8.10 All Certificates Same Policies Test10, subpart 2
+4.8.10.2 valid user=1 initial=1 : PoliciesP12CACert AllCertificatesSamePoliciesTest10EE
+# 4.8.10 All Certificates Same Policies Test10, subpart 3
+4.8.10.3 valid user=2 initial=2 : PoliciesP12CACert AllCertificatesSamePoliciesTest10EE
+# 4.8.11 All Certificates AnyPolicy Test11, subpart 1
+4.8.11.1 valid user=any : anyPolicyCACert AllCertificatesanyPolicyTest11EE
+# 4.8.11 All Certificates AnyPolicy Test11, subpart 2
+4.8.11.2 valid user=1 initial=1 : anyPolicyCACert AllCertificatesanyPolicyTest11EE
+# 4.8.12 Different Policies Test12
+4.8.12.1 invalid user=- : PoliciesP3CACert DifferentPoliciesTest12EE
+# 4.8.13 All Certificates Same Policies Test13, subpart 1
+4.8.13.1 valid user=1 initial=1 : PoliciesP123CACert AllCertificatesSamePoliciesTest13EE
+# 4.8.13 All Certificates Same Policies Test13, subpart 2
+4.8.13.2 valid user=2 initial=2 : PoliciesP123CACert AllCertificatesSamePoliciesTest13EE
+# 4.8.13 All Certificates Same Policies Test13, subpart 3
+4.8.13.3 valid user=3 initial=3 : PoliciesP123CACert AllCertificatesSamePoliciesTest13EE
+# 4.8.14 AnyPolicy Test14, subpart 1
+4.8.14.1 valid user=1 initial=1 : anyPolicyCACert AnyPolicyTest14EE
+# 4.8.14 AnyPolicy Test14, subpart 2
+4.8.14.2 invalid user=- initial=2 : anyPolicyCACert AnyPolicyTest14EE
+# 4.8.15 User Notice Qualifier Test15
+4.8.15.1 valid user=1 : UserNoticeQualifierTest15EE
+# 4.8.16 User Notice Qualifier Test16
+4.8.16.1 valid user=1 : GoodCACert UserNoticeQualifierTest16EE
+# 4.8.17 User Notice Qualifier Test17
+4.8.17.1 valid user=1 : GoodCACert UserNoticeQualifierTest17EE
+# 4.8.18 User Notice Qualifier Test18, subpart 1
+4.8.18.1 valid user=1 initial=1 : PoliciesP12CACert UserNoticeQualifierTest18EE
+# 4.8.18 User Notice Qualifier Test18, subpart 2
+4.8.18.2 valid user=2 initial=2 : PoliciesP12CACert UserNoticeQualifierTest18EE
+# 4.8.19 User Notice Qualifier Test19
+4.8.19.1 valid user=1 : UserNoticeQualifierTest19EE
+# 4.8.20 CPS Pointer Qualifier Test20
+4.8.20.1 valid user=1 initial=1 explicit : GoodCACert CPSPointerQualifierTest20EE
+# 4.9.1 Valid RequireExplicitPolicy Test1
+4.9.1.1 valid user=- : requireExplicitPolicy10CACert requireExplicitPolicy10subCACert requireExplicitPolicy10subsubCACert requireExplicitPolicy10subsubsubCACert ValidrequireExplicitPolicyTest1EE
+# 4.9.2 Valid RequireExplicitPolicy Test2
+4.9.2.1 valid user=- : requireExplicitPolicy5CACert requireExplicitPolicy5subCACert requireExplicitPolicy5subsubCACert requireExplicitPolicy5subsubsubCACert ValidrequireExplicitPolicyTest2EE
+# 4.9.3 Invalid RequireExplicitPolicy Test3
+4.9.3.1 invalid user=- : requireExplicitPolicy4CACert requireExplicitPolicy4subCACert requireExplicitPolicy4subsubCACert requireExplicitPolicy4subsubsubCACert InvalidrequireExplicitPolicyTest3EE
+# 4.9.4 Valid RequireExplicitPolicy Test4
+4.9.4.1 valid user=1 : requireExplicitPolicy0CACert requireExplicitPolicy0subCACert requireExplicitPolicy0subsubCACert requireExplicitPolicy0subsubsubCACert ValidrequireExplicitPolicyTest4EE
+# 4.9.5 Invalid RequireExplicitPolicy Test5
+4.9.5.1 invalid user=- : requireExplicitPolicy7CACert requireExplicitPolicy7subCARE2Cert requireExplicitPolicy7subsubCARE2RE4Cert requireExplicitPolicy7subsubsubCARE2RE4Cert InvalidrequireExplicitPolicyTest5EE
+# 4.9.6 Valid Self-Issued requireExplicitPolicy Test6
+4.9.6.1 valid user=- : requireExplicitPolicy2CACert requireExplicitPolicy2SelfIssuedCACert ValidSelfIssuedrequireExplicitPolicyTest6EE
+# 4.9.7 Invalid Self-Issued requireExplicitPolicy Test7
+4.9.7.1 invalid user=- : requireExplicitPolicy2CACert requireExplicitPolicy2SelfIssuedCACert requireExplicitPolicy2subCACert InvalidSelfIssuedrequireExplicitPolicyTest7EE
+# 4.9.8 Invalid Self-Issued requireExplicitPolicy Test8
+4.9.8.1 invalid user=- : requireExplicitPolicy2CACert requireExplicitPolicy2SelfIssuedCACert requireExplicitPolicy2subCACert requireExplicitPolicy2SelfIssuedsubCACert InvalidSelfIssuedrequireExplicitPolicyTest8EE
+# 4.10.1.1 Valid Policy Mapping Test1
+4.10.1.1.1 valid user=1 initial=1 : Mapping1to2CACert ValidPolicyMappingTest1EE
+# 4.10.1.2 Valid Policy Mapping Test1, subpart 2
+4.10.1.2.2 invalid user=- initial=2 : Mapping1to2CACert ValidPolicyMappingTest1EE
+# 4.10.1.3 Valid Policy Mapping Test1, subpart 3
+4.10.1.3.3 invalid user=- inhibit-mapping : Mapping1to2CACert ValidPolicyMappingTest1EE
+# 4.10.2 Invalid Policy Mapping Test2, subpart 1
+4.10.2.1 invalid user=- : Mapping1to2CACert InvalidPolicyMappingTest2EE
+# 4.10.2 Invalid Policy Mapping Test2, subpart 2
+4.10.2.2 invalid user=- inhibit-mapping : Mapping1to2CACert InvalidPolicyMappingTest2EE
+# 4.10.3 Valid Policy Mapping Test3, subpart 1
+4.10.3.1 invalid user=- initial=1 : P12Mapping1to3CACert P12Mapping1to3subCACert P12Mapping1to3subsubCACert ValidPolicyMappingTest3EE
+# 4.10.3 Valid Policy Mapping Test3, subpart 2
+4.10.3.2 valid user=2 initial=2 : P12Mapping1to3CACert P12Mapping1to3subCACert P12Mapping1to3subsubCACert ValidPolicyMappingTest3EE
+# 4.10.4 Invalid Policy Mapping Test4
+4.10.4.1 invalid user=- : P12Mapping1to3CACert P12Mapping1to3subCACert P12Mapping1to3subsubCACert InvalidPolicyMappingTest4EE
+# 4.10.5 Valid Policy Mapping Test5, subpart 1
+4.10.5.1 valid user=1 initial=1 : P1Mapping1to234CACert P1Mapping1to234subCACert ValidPolicyMappingTest5EE
+# 4.10.5 Valid Policy Mapping Test5, subpart 2
+4.10.5.2 invalid user=- initial=6 : P1Mapping1to234CACert P1Mapping1to234subCACert ValidPolicyMappingTest5EE
+# 4.10.6 Valid Policy Mapping Test6, subpart 1
+4.10.6.1 valid user=1 initial=1 : P1Mapping1to234CACert P1Mapping1to234subCACert ValidPolicyMappingTest6EE
+# 4.10.6 Valid Policy Mapping Test6, subpart 2
+4.10.6.2 invalid user=- initial=6 : P1Mapping1to234CACert P1Mapping1to234subCACert ValidPolicyMappingTest6EE
+# 4.10.7 Invalid Mapping From anyPolicy Test7
+4.10.7.1 invalid user=- : MappingFromanyPolicyCACert InvalidMappingFromanyPolicyTest7EE
+# 4.10.8 Invalid Mapping To anyPolicy Test8
+4.10.8.1 invalid user=- : MappingToanyPolicyCACert InvalidMappingToanyPolicyTest8EE
+# 4.10.9 Valid Policy Mapping Test9
+4.10.9.1 valid user=1 : PanyPolicyMapping1to2CACert ValidPolicyMappingTest9EE
+# 4.10.10 Invalid Policy Mapping Test10
+4.10.10.1 invalid user=- : GoodCACert GoodsubCAPanyPolicyMapping1to2CACert InvalidPolicyMappingTest10EE
+# 4.10.11 Valid Policy Mapping Test11
+4.10.11.1 valid user=1 : GoodCACert GoodsubCAPanyPolicyMapping1to2CACert ValidPolicyMappingTest11EE
+# 4.10.12 Valid Policy Mapping Test12, subpart 1
+4.10.12.1 valid user=1 initial=1 : P12Mapping1to3CACert ValidPolicyMappingTest12EE
+# 4.10.12 Valid Policy Mapping Test12, subpart 2
+4.10.12.2 valid user=2 initial=2 : P12Mapping1to3CACert ValidPolicyMappingTest12EE
+# 4.10.13 Valid Policy Mapping Test13, subpart 1
+4.10.13.1 valid user=1 : P1anyPolicyMapping1to2CACert ValidPolicyMappingTest13EE
+# 4.10.13 Valid Policy Mapping Test13, subpart 2
+4.10.13.2 valid user=1 initial=1,2 : P1anyPolicyMapping1to2CACert ValidPolicyMappingTest13EE
+# 4.10.13 Valid Policy Mapping Test13, subpart 3
+4.10.13.3 invalid user=- initial=2 : P1anyPolicyMapping1to2CACert ValidPolicyMappingTest13EE
+# 4.10.14 Valid Policy Mapping Test14
+4.10.14.1 valid user=1 : P1anyPolicyMapping1to2CACert ValidPolicyMappingTest14EE
+# 4.11.1 Invalid inhibitPolicyMapping Test1
+4.11.1.1 invalid user=- : inhibitPolicyMapping0CACert inhibitPolicyMapping0subCACert InvalidinhibitPolicyMappingTest1EE
+# 4.11.2 Valid inhibitPolicyMapping Test2
+4.11.2.1 valid user=1 : inhibitPolicyMapping1P12CACert inhibitPolicyMapping1P12subCACert ValidinhibitPolicyMappingTest2EE
+# 4.11.3 Invalid inhibitPolicyMapping Test3
+4.11.3.1 invalid user=- : inhibitPolicyMapping1P12CACert inhibitPolicyMapping1P12subCACert inhibitPolicyMapping1P12subsubCACert InvalidinhibitPolicyMappingTest3EE
+# 4.11.4 Valid inhibitPolicyMapping Test4
+4.11.4.1 valid user=2 : inhibitPolicyMapping1P12CACert inhibitPolicyMapping1P12subCACert inhibitPolicyMapping1P12subsubCACert ValidinhibitPolicyMappingTest4EE
+# 4.11.5 Invalid inhibitPolicyMapping Test5
+4.11.5.1 invalid user=- : inhibitPolicyMapping5CACert inhibitPolicyMapping5subCACert inhibitPolicyMapping5subsubCACert inhibitPolicyMapping5subsubsubCACert InvalidinhibitPolicyMappingTest5EE
+# 4.11.6 Invalid inhibitPolicyMapping Test6
+4.11.6.1 invalid user=- : inhibitPolicyMapping1P12CACert inhibitPolicyMapping1P12subCAIPM5Cert inhibitPolicyMapping1P12subsubCAIPM5Cert InvalidinhibitPolicyMappingTest6EE
+# 4.11.7 Valid Self-Issued inhibitPolicyMapping Test7
+4.11.7.1 valid user=1 : inhibitPolicyMapping1P1CACert inhibitPolicyMapping1P1SelfIssuedCACert inhibitPolicyMapping1P1subCACert ValidSelfIssuedinhibitPolicyMappingTest7EE
+# 4.11.8 Invalid Self-Issued inhibitPolicyMapping Test8
+4.11.8.1 invalid user=- : inhibitPolicyMapping1P1CACert inhibitPolicyMapping1P1SelfIssuedCACert inhibitPolicyMapping1P1subCACert inhibitPolicyMapping1P1subsubCACert InvalidSelfIssuedinhibitPolicyMappingTest8EE
+# 4.11.9 Invalid Self-Issued inhibitPolicyMapping Test9
+4.11.9.1 invalid user=- : inhibitPolicyMapping1P1CACert inhibitPolicyMapping1P1SelfIssuedCACert inhibitPolicyMapping1P1subCACert inhibitPolicyMapping1P1subsubCACert InvalidSelfIssuedinhibitPolicyMappingTest9EE
+# 4.11.10 Invalid Self-Issued inhibitPolicyMapping Test10
+4.11.10.1 invalid user=- : inhibitPolicyMapping1P1CACert inhibitPolicyMapping1P1SelfIssuedCACert inhibitPolicyMapping1P1subCACert inhibitPolicyMapping1P1SelfIssuedsubCACert InvalidSelfIssuedinhibitPolicyMappingTest10EE
+# 4.11.11 Invalid Self-Issued inhibitPolicyMapping Test11
+4.11.11.1 invalid user=- : inhibitPolicyMapping1P1CACert inhibitPolicyMapping1P1SelfIssuedCACert inhibitPolicyMapping1P1subCACert inhibitPolicyMapping1P1SelfIssuedsubCACert InvalidSelfIssuedinhibitPolicyMappingTest11EE
+# 4.12.1 Invalid inhibitAnyPolicy Test1
+4.12.1.1 invalid user=- : inhibitAnyPolicy0CACert InvalidinhibitAnyPolicyTest1EE
+# 4.12.2 Valid inhibitAnyPolicy Test2
+4.12.2.1 valid user=1 : inhibitAnyPolicy0CACert ValidinhibitAnyPolicyTest2EE
+# 4.12.3 inhibitAnyPolicy Test3, subpart 1
+4.12.3.1 valid user=1 : inhibitAnyPolicy1CACert inhibitAnyPolicy1subCA1Cert inhibitAnyPolicyTest3EE
+# 4.12.3 inhibitAnyPolicy Test3, subpart 2
+4.12.3.2 invalid user=- inhibit-any : inhibitAnyPolicy1CACert inhibitAnyPolicy1subCA1Cert inhibitAnyPolicyTest3EE
+# 4.12.4 Invalid inhibitAnyPolicy Test4
+4.12.4.1 invalid user=- : inhibitAnyPolicy1CACert inhibitAnyPolicy1subCA1Cert InvalidinhibitAnyPolicyTest4EE
+# 4.12.5 Invalid inhibitAnyPolicy Test5
+4.12.5.1 invalid user=- : inhibitAnyPolicy5CACert inhibitAnyPolicy5subCACert inhibitAnyPolicy5subsubCACert InvalidinhibitAnyPolicyTest5EE
+# 4.12.6 Invalid inhibitAnyPolicy Test6
+4.12.6.1 invalid user=- : inhibitAnyPolicy1CACert inhibitAnyPolicy1subCAIAP5Cert InvalidinhibitAnyPolicyTest6EE
+# 4.12.7 Valid Self-Issued inhibitAnyPolicy Test7
+4.12.7.1 valid user=1 : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert ValidSelfIssuedinhibitAnyPolicyTest7EE
+# 4.12.8 Invalid Self-Issued inhibitAnyPolicy Test8
+4.12.8.1 invalid user=- : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert inhibitAnyPolicy1subsubCA2Cert InvalidSelfIssuedinhibitAnyPolicyTest8EE
+# 4.12.9 Valid Self-Issued inhibitAnyPolicy Test9
+4.12.9.1 valid user=1 : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert inhibitAnyPolicy1SelfIssuedsubCA2Cert ValidSelfIssuedinhibitAnyPolicyTest9EE
+# 4.12.10 Invalid Self-Issued inhibitAnyPolicy Test10
+4.12.10.1 invalid user=- : inhibitAnyPolicy1CACert inhibitAnyPolicy1SelfIssuedCACert inhibitAnyPolicy1subCA2Cert InvalidSelfIssuedinhibitAnyPolicyTest10EE

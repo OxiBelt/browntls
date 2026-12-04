@@ -8,6 +8,7 @@ use crate::der::{self, tag};
 use crate::error::Error;
 use crate::name;
 use crate::path::ChainOptions;
+use crate::policy::{PathPolicies, PolicyOptions};
 use crate::signed_data::{self, Spki};
 use crate::{
     CertificateDer, Der, ServerName, SignatureVerificationAlgorithm, SubjectPublicKeyInfoDer,
@@ -52,11 +53,13 @@ impl<'a> EndEntityCert<'a> {
     /// Checks signatures with `supported_sig_algs`, validity at `time`, basic
     /// constraints, path length, issuer key usage, the key usage RFC 9881 §5
     /// allows for ML-DSA keys (end entity and intermediates), name
-    /// constraints, the required `usage`, and revocation when `revocation`
-    /// is supplied. Only `supported_sig_algs` decides which signature
-    /// algorithms are accepted. `verify_path`, if given, is
-    /// called for each otherwise-valid path and may reject it so that path
-    /// building continues with alternatives.
+    /// constraints, certificate policies with the default
+    /// [`PolicyOptions`] (see [`policy`](crate::policy)), the required
+    /// `usage`, and revocation when `revocation` is supplied. Only
+    /// `supported_sig_algs` decides which signature algorithms are
+    /// accepted. `verify_path`, if given, is called for each
+    /// otherwise-valid path and may reject it so that path building
+    /// continues with alternatives.
     ///
     /// # Errors
     ///
@@ -73,6 +76,42 @@ impl<'a> EndEntityCert<'a> {
         revocation: Option<RevocationOptions<'_>>,
         verify_path: Option<PathVerifier<'_>>,
     ) -> Result<VerifiedPath<'p>, Error> {
+        self.verify_for_usage_with_policies(
+            supported_sig_algs,
+            trust_anchors,
+            intermediate_certs,
+            time,
+            usage,
+            revocation,
+            verify_path,
+            &PolicyOptions::new(),
+        )
+    }
+
+    /// [`Self::verify_for_usage`] with the policy inputs of RFC 5280
+    /// §6.1.1 in `policies`: the acceptable policies, and whether an
+    /// explicit policy is required and policy mapping or `anyPolicy`
+    /// inhibited. [`VerifiedPath::policies`] gives the policies the path is
+    /// valid for.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::verify_for_usage`]; a path that fails policy
+    /// processing is rejected with [`Error::RequiredPolicyNotFound`] or
+    /// [`Error::InvalidPolicyMapping`], and path building goes on with
+    /// alternatives.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_for_usage_with_policies<'p>(
+        &'p self,
+        supported_sig_algs: &[&dyn SignatureVerificationAlgorithm],
+        trust_anchors: &'p [TrustAnchor<'_>],
+        intermediate_certs: &'p [CertificateDer<'p>],
+        time: UnixTime,
+        usage: KeyUsage,
+        revocation: Option<RevocationOptions<'_>>,
+        verify_path: Option<PathVerifier<'_>>,
+        policies: &PolicyOptions<'_>,
+    ) -> Result<VerifiedPath<'p>, Error> {
         ChainOptions {
             algs: supported_sig_algs,
             trust_anchors,
@@ -81,6 +120,7 @@ impl<'a> EndEntityCert<'a> {
             usage,
             revocation,
             verify_path,
+            policies: *policies,
         }
         .build(self)
     }
@@ -184,6 +224,7 @@ pub struct VerifiedPath<'p> {
     end_entity: &'p EndEntityCert<'p>,
     intermediates: Vec<&'p CertificateDer<'p>>,
     anchor: &'p TrustAnchor<'p>,
+    policies: PathPolicies,
 }
 
 impl<'p> VerifiedPath<'p> {
@@ -191,11 +232,13 @@ impl<'p> VerifiedPath<'p> {
         end_entity: &'p EndEntityCert<'p>,
         intermediates: Vec<&'p CertificateDer<'p>>,
         anchor: &'p TrustAnchor<'p>,
+        policies: PathPolicies,
     ) -> Self {
         Self {
             end_entity,
             intermediates,
             anchor,
+            policies,
         }
     }
 
@@ -214,6 +257,13 @@ impl<'p> VerifiedPath<'p> {
     #[must_use]
     pub fn anchor(&self) -> &'p TrustAnchor<'p> {
         self.anchor
+    }
+
+    /// The policies the path is valid for: the user-constrained policy
+    /// set of RFC 5280 §6.1.5 (g), computed as RFC 9618 §5.5 does.
+    #[must_use]
+    pub fn policies(&self) -> &PathPolicies {
+        &self.policies
     }
 }
 

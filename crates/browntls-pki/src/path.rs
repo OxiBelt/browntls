@@ -5,8 +5,9 @@
 //! basic constraints, key usage including the RFC 9881 §5 restrictions on
 //! ML-DSA keys, extended key usage), then every trust anchor whose subject
 //! is the head's issuer is tried (signatures, revocation, name
-//! constraints, the caller's path check), then every intermediate whose
-//! subject is the head's issuer is pushed and the search recurses.
+//! constraints, certificate policies, the caller's path check), then every
+//! intermediate whose subject is the head's issuer is pushed and the search
+//! recurses.
 //!
 //! Work is bounded by the path depth, the number of signature checks, the
 //! number of recursive build calls and the number of name constraint
@@ -23,6 +24,7 @@ use crate::crl::RevocationOptions;
 use crate::der::Reader;
 use crate::error::Error;
 use crate::name;
+use crate::policy::{self, PathPolicies, PolicyInfo, PolicyOptions};
 use crate::signed_data::{self, Spki};
 use crate::types::{CertificateDer, SignatureVerificationAlgorithm, TrustAnchor};
 use crate::verify::{EndEntityCert, KeyUsage, PathVerifier, VerifiedPath};
@@ -125,6 +127,7 @@ pub(crate) struct ChainOptions<'a, 'p> {
     pub(crate) usage: KeyUsage,
     pub(crate) revocation: Option<RevocationOptions<'a>>,
     pub(crate) verify_path: Option<PathVerifier<'a>>,
+    pub(crate) policies: PolicyOptions<'a>,
 }
 
 /// The end entity plus the intermediates pushed so far, nearest first.
@@ -192,10 +195,11 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
         };
         let mut budget = Budget::default();
         match self.build_from(&mut path, 0, &mut budget) {
-            Ok(anchor) => Ok(VerifiedPath::new(
+            Ok((anchor, policies)) => Ok(VerifiedPath::new(
                 end_entity,
                 path.intermediate_ders(self.intermediates),
                 anchor,
+                policies,
             )),
             Err(fail) => Err(fail.into_error()),
         }
@@ -208,7 +212,7 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
         path: &mut PartialPath<'p>,
         sub_ca_count: usize,
         budget: &mut Budget,
-    ) -> Attempt<&'p TrustAnchor<'p>> {
+    ) -> Attempt<(&'p TrustAnchor<'p>, PathPolicies)> {
         let role = path.role();
         check_issuer_independent(path.head(), self.time, role, sub_ca_count, &self.usage)?;
 
@@ -220,7 +224,7 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
             .filter(|anchor| anchor.subject.as_ref() == path.head().issuer)
         {
             match self.try_anchor(path, anchor, budget) {
-                Ok(()) => return Ok(anchor),
+                Ok(policies) => return Ok((anchor, policies)),
                 Err(Fail::Fatal(e)) => return Err(Fail::Fatal(e)),
                 Err(Fail::Reject(e)) => error = error.most_specific(e),
             }
@@ -268,7 +272,7 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
                 };
                 path.intermediates.push((index, cert));
                 match self.build_from(path, next_sub_ca_count, budget) {
-                    Ok(anchor) => return Ok(anchor),
+                    Ok(found) => return Ok(found),
                     Err(Fail::Fatal(e)) => return Err(Fail::Fatal(e)),
                     Err(Fail::Reject(e)) => {
                         path.intermediates.pop();
@@ -281,25 +285,34 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
         Err(Fail::Reject(error))
     }
 
-    /// Checks the complete candidate path ending at `anchor`.
+    /// Checks the complete candidate path ending at `anchor`, returning
+    /// the policies it is valid for.
     fn try_anchor(
         &self,
         path: &PartialPath<'p>,
         anchor: &'p TrustAnchor<'p>,
         budget: &mut Budget,
-    ) -> Attempt<()> {
+    ) -> Attempt<PathPolicies> {
         self.check_signatures_and_revocation(path, anchor, budget)?;
         check_name_constraints(path, anchor, budget)?;
+        // RFC 9618 §6.1: policy processing runs only once the signatures
+        // verified, so its work is bounded by the signature budget too.
+        let certs: Vec<PolicyInfo<'_>> = path
+            .nodes_from_head()
+            .map(|(_, cert)| PolicyInfo::from(cert))
+            .collect();
+        let policies = policy::process(&certs, &self.policies)?;
         if let Some(verify) = self.verify_path {
             let candidate = VerifiedPath::new(
                 path.end_entity,
                 path.intermediate_ders(self.intermediates),
                 anchor,
+                policies.clone(),
             );
             // The caller's rejection never ends the search.
             verify(&candidate).map_err(Fail::Reject)?;
         }
-        Ok(())
+        Ok(policies)
     }
 
     /// Verifies each signature from the anchor down to the end entity, and

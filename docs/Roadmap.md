@@ -122,6 +122,7 @@ end, has one standing:
 | Encrypted Client Hello | RFC 9849 | Partial: TLS and DTLS 1.3 in shared and split mode (DTLS split mode through the core, the blocking `UdpServer` and Tokio); QUIC-TLS in shared and split mode (the client-facing server's Initial packet work is the QUIC proxy's) | Off: client and server configuration | Over QUIC the outer ClientHello carries the ALPN offer (RFC 9001 §8.1), and ECH over QUIC has Go crypto/tls as its external peer in the Docker E2E matrix (shared mode, over a test transport; split mode is tested in process only); no migration through a DTLS client-facing server; no external peer for accepted DTLS offers (wolfSSL 5.9.4 cannot complete one), GREASE ones have one |
 | HTTPS/SVCB service binding | RFC 9460; RFC 9848 | Partial: caller-fed client | Off: an application API | No DNS resolver or DNSSEC validation (intentionally unsupported: the application owns DNS); generic schemes understand keys 0–6 only; `Policy::new` fails closed, so HTTPS callers opt into fallback for RFC 9460 §3 |
 | RFC 6066 `truncated_hmac` | RFC 6066 §7 | Intentionally unsupported | Recognised, never offered or acknowledged | RFC 9325 §4.6 forbids its use |
+| Kerberos cipher suites | RFC 2712 | Intentionally unsupported | Never offered or selected | Every suite uses DES, 3DES, RC4, IDEA or RC2 without forward secrecy (RFC 7465, RFC 5469, RFC 9325 §4.1); see [Architecture](Architecture.md#legacy-optional-extensions-and-suites) |
 | QUIC transport | RFC 9000 | Intentionally unsupported | – | Only QUIC-TLS (RFC 9001) is in scope |
 
 ## Governance gaps
@@ -217,6 +218,9 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
 - The RFC 6066 `truncated_hmac` extension is recognised but never offered or
   acknowledged, on purpose (RFC 9325 §4.6 forbids its use); see
   [Architecture](Architecture.md#tls-12-only-extensions-of-rfc-6066).
+- The RFC 2712 Kerberos cipher suites are not implemented, on purpose
+  (DES, 3DES, RC4, IDEA and RC2 only, no forward secrecy); see
+  [Architecture](Architecture.md#legacy-optional-extensions-and-suites).
 - Known deviations from RFC 9846 in the TLS 1.3 implementation, deliberate:
   a peer that sends more than eight `update_requested` KeyUpdates without
   non-empty application data in between is cut off with `unexpected_message`

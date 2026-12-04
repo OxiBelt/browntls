@@ -169,6 +169,8 @@ pub mod ticketer;
 pub use ticketer::Ticketer;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12;
+#[cfg(feature = "tls12")]
+mod tls12_psk;
 pub(crate) mod tls13;
 pub mod verify;
 mod verify_mldsa;
@@ -231,7 +233,9 @@ impl KeyProvider for RustCrypto {
 /// The cipher suites enabled by [`default_provider`], in preference order.
 pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 
-/// Every cipher suite this provider implements, in preference order.
+/// Every certificate-authenticated cipher suite this provider implements,
+/// in preference order. The TLS 1.2 PSK suites are opt-in and listed
+/// apart, in [`TLS12_PSK_CIPHER_SUITES`].
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
     tls13::TLS13_AES_128_GCM_SHA256,
@@ -250,6 +254,19 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls12::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 ];
 
+/// The TLS 1.2 AES-GCM cipher suites authenticated by a pre-shared key
+/// instead of a certificate, in preference order; in no default list. The
+/// `ECDHE_PSK` suites (RFC 8442) come first, then the `PSK` suites (RFC
+/// 5487), which lack forward secrecy. See [`crate::psk::tls12`] for how
+/// to use them.
+#[cfg(feature = "tls12")]
+pub static TLS12_PSK_CIPHER_SUITES: &[SupportedCipherSuite] = &[
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
+    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256,
+    tls12_psk::TLS_PSK_WITH_AES_256_GCM_SHA384,
+    tls12_psk::TLS_PSK_WITH_AES_128_GCM_SHA256,
+];
+
 /// The individual cipher suites.
 pub mod cipher_suite {
     #[cfg(feature = "tls12")]
@@ -257,6 +274,11 @@ pub mod cipher_suite {
         TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
         TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256, TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
         TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384, TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
+    };
+    #[cfg(feature = "tls12")]
+    pub use super::tls12_psk::{
+        TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256, TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
+        TLS_PSK_WITH_AES_128_GCM_SHA256, TLS_PSK_WITH_AES_256_GCM_SHA384,
     };
     pub use super::tls13::{
         TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,

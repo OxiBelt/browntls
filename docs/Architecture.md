@@ -1259,7 +1259,9 @@ TLS 1.2 suites are either `GenericAEADCipher` or `GenericBlockCipher`
 (RFC 5246 §6.2.3); `Tls12RecordProtection` names which, and the key block
 (RFC 5246 §6.3) is split accordingly (`KeyBlockShape`). Stream ciphers (RC4,
 RFC 7465) and the RSA and finite-field Diffie-Hellman key exchanges that
-RFC 10015 prohibits in TLS 1.2 are not implemented.
+RFC 10015 prohibits in TLS 1.2 are not implemented, in the certificate
+suites or in the PSK ones (see [TLS 1.2 pre-shared
+keys](#tls-12-pre-shared-keys-rfc-4279-opt-in)).
 
 For the CBC suites the client sends `encrypt_then_mac` (RFC 7366) whenever a
 CBC suite is on offer, and the server acknowledges it only when it selects a
@@ -1864,6 +1866,84 @@ RFC 9257 guidance and what browntls enforces:
 - A server that holds an external PSK and a certificate authenticates with
   the PSK when one is offered; the PSK proves only possession of the key,
   not any certificate identity.
+
+### TLS 1.2 pre-shared keys (RFC 4279, opt-in)
+
+The TLS 1.2 PSK cipher suites authenticate both peers with a pre-shared key
+instead of certificates: `PSK` (RFC 4279 §2, RFC 5487), where the traffic
+keys come from the key alone, and `ECDHE_PSK` (RFC 5489, RFC 8442), which
+adds an ephemeral ECDH exchange and so forward secrecy. They are off by
+default and take two opt-ins: the suites in the provider's `cipher_suites`
+(no default list has them; the native provider's
+`TLS12_PSK_CIPHER_SUITES` has all twelve, the RustCrypto provider's its four
+AES-GCM suites), and keys in `ClientConfig::tls12_psks` and
+`ServerConfig::tls12_psks` (`with_tls12_psks_only` builds a server without
+a certificate). The module `browntls_core::psk::tls12` documents the API.
+
+| Suites | Specification | Native | RustCrypto |
+|---|---|---|---|
+| `TLS_ECDHE_PSK_WITH_AES_{128_GCM_SHA256,256_GCM_SHA384}` | RFC 8442 | yes | yes |
+| `TLS_ECDHE_PSK_WITH_AES_128_{CCM,CCM_8}_SHA256` | RFC 8442 | yes | no |
+| `TLS_ECDHE_PSK_WITH_AES_{128,256}_CBC_{SHA,SHA256/SHA384}` | RFC 5489 | yes | no |
+| `TLS_PSK_WITH_AES_{128_GCM_SHA256,256_GCM_SHA384}` | RFC 5487 | yes | yes |
+| `TLS_PSK_WITH_AES_{128_CBC_SHA256,256_CBC_SHA384}` | RFC 5487 | yes | no |
+
+Left out: the `DHE_PSK` and `RSA_PSK` suites of the same RFCs (RFC 10015
+forbids finite-field Diffie-Hellman and RSA key transport in TLS 1.2), the
+`NULL` suites (RFC 9325 §4.1), the ChaCha20-Poly1305 PSK suites of RFC 7905
+and the AES-CCM `PSK` suites of RFC 6655, which no one asked for.
+
+- Keys: a `Tls12Psk` is a type of its own, not an `ExternalPsk`: RFC 9258
+  §1 asks for separate keys for TLS 1.3 and earlier versions. Identities
+  are 1 to 65,535 bytes and keys 16 to 1,024 bytes; the key bytes are wiped
+  on drop and never shown by `Debug`. A key can be restricted to one server
+  name, which the server checks against the client's `server_name`.
+- Client: it offers the PSK suites only when it has a key usable for the
+  server name (never with ECH, which offers TLS 1.3 only), uses the first
+  such key and ignores the server's identity hint (RFC 4279 §5.2). The
+  ClientKeyExchange carries the identity, then for `ECDHE_PSK` its ECDH
+  share. With a key shorter than 192 bits it offers no AES-256 suite (RFC
+  8442 §5).
+- Server: it selects a PSK suite only when TLS 1.2 is negotiated, it has a
+  resolver and the client offered one of its PSK suites; a TLS 1.2 client that
+  offers PSK suites may leave out `signature_algorithms` (and, for the `PSK`
+  suites, `supported_groups`), and is then served only with them. It sends no
+  Certificate or CertificateRequest (RFC 4279 §2): the client certificate
+  verifier is not consulted. The ServerKeyExchange is sent when the suite is
+  `ECDHE_PSK` (the hint, possibly empty, and the ECDH parameters, unsigned) or
+  when the resolver gives an identity hint (`PSK`); RFC 4279 §5.2 says not to
+  send one unless an application profile asks for it. The identity of the
+  ClientKeyExchange is resolved with `ResolvesServerTls12Psk`; an identity it
+  does not know, or a key restricted to another server name, is answered with
+  `unknown_psk_identity` (RFC 4279 §2 lets a server hide that instead by
+  failing as for a wrong key; browntls does not, so identities can be probed).
+  A key shorter than 192 bits with an AES-256 suite is answered with
+  `insufficient_security`. A wrong key fails at the Finished message.
+- Suite order: a server ranks the `PSK` suites, which have no forward
+  secrecy, after every other suite it could select (RFC 9325 §4.1), then
+  applies its usual order within each tier, so an `ECDHE_PSK` suite competes
+  with the certificate suites and a `PSK` suite is chosen only when nothing
+  else is common. A server that enables TLS 1.3 negotiates it with every
+  client that offers it; a server without a certificate should enable
+  TLS 1.2 alone.
+- The premaster secret is `uint16 N, other_secret, uint16 N, psk` (RFC 4279
+  §2, RFC 5489 §2), where `other_secret` is N zero bytes for `PSK` and the
+  ECDH shared secret for `ECDHE_PSK`; the extended master secret (RFC 7627)
+  and Encrypt-then-MAC (RFC 7366) apply as for the certificate suites.
+- After the handshake `CommonState::external_psk_identity` names the key
+  (once the peer's Finished has verified), and `require_external_psk`, on
+  either side, accepts such a handshake. Sessions of a PSK suite are not
+  resumed: the server issues no session ID or ticket and the client stores
+  none, so a removed or replaced key takes effect at once.
+- The AES-CCM suites use the explicit nonce of RFC 6655 §3 (the AES-GCM
+  layout of RFC 5288) and the integrity limits of RFC 9147 Appendix B;
+  their keys are exported for kernel TLS (`TLS_CIPHER_AES_CCM_128`, with
+  the IV at the next record's explicit nonce, as for AES-GCM) except
+  CCM_8's. DTLS 1.2 takes the suites too (RFC 8442 §3 names it).
+- What browntls cannot enforce (RFC 9257): a key known to exactly two
+  parties, with at least 128 bits of entropy (a password is not a key), and
+  identities that reveal nothing private; they are sent in clear and link
+  connections.
 
 ### Optional ClientHello extensions
 

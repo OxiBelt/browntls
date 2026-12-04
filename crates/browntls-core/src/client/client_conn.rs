@@ -271,6 +271,13 @@ pub struct ClientConfig {
     /// and when RFC 9973 is negotiated.
     pub external_psks: Vec<Arc<crate::psk::ExternalPsk>>,
 
+    /// TLS 1.2 pre-shared keys (RFC 4279), in preference order; empty by
+    /// default. The PSK cipher suites of the provider are offered only when
+    /// one is usable for the server name, and the first such key is used.
+    /// See [`crate::psk::tls12`].
+    #[cfg(feature = "tls12")]
+    pub tls12_psks: Vec<Arc<crate::psk::Tls12Psk>>,
+
     /// Whether to ask a server that selects an external PSK to authenticate
     /// with its certificate as well (`tls_cert_with_extern_psk`, RFC 9973).
     /// Off by default. The server may decline; set
@@ -290,7 +297,8 @@ pub struct ClientConfig {
     /// [`Self::external_psks`]: the handshake fails unless the server selects
     /// one, or resumes a session that was itself established with one (its
     /// key still configured here). Only such tickets are offered, and a
-    /// TLS 1.2 server is refused. Off by default.
+    /// TLS 1.2 server is refused unless it selects a PSK suite with one of
+    /// [`Self::tls12_psks`]. Off by default.
     ///
     /// Without it, a server that selects no external PSK is authenticated
     /// with its certificate instead; an application that needs PSK

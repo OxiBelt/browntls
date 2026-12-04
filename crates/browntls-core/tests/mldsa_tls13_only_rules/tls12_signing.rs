@@ -130,6 +130,7 @@ fn suite_signing_with_ml_dsa() -> SupportedCipherSuite {
         kx: base.kx,
         sign,
         record: base.record,
+        psk: base.psk,
     })))
 }
 

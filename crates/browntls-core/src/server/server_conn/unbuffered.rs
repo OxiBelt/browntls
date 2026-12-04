@@ -151,6 +151,23 @@ impl UnbufferedServerConnection {
             .user_mapping_hint(&self.inner.core.common_state)
     }
 
+    /// The client's authorization data (RFC 5878), when
+    /// [`ServerConfig::authz`](crate::ServerConfig::authz) accepted a format
+    /// the client provides in a TLS 1.2 full handshake. Empty until the
+    /// handshake is complete. This crate neither verifies nor fetches it:
+    /// see [`AuthorizationData`](crate::supplemental::AuthorizationData).
+    ///
+    /// Empty means "not provided": a resumed connection carries no data,
+    /// and can resume a session whose full handshake agreed on none even
+    /// when both sides would agree now. Refuse the connection if the data
+    /// is required.
+    pub fn peer_authorization_data(&self) -> &[crate::supplemental::AuthorizationData] {
+        self.inner
+            .core
+            .data
+            .peer_authorization_data(&self.inner.core.common_state)
+    }
+
     /// See
     /// [`crate::unbuffered::UnbufferedConnectionCommon::dangerous_extract_secrets`].
     pub fn dangerous_extract_secrets(self) -> Result<crate::suites::ExtractedSecrets, Error> {

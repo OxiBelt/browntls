@@ -78,6 +78,9 @@ struct Case {
     /// mandatory).
     client_auth: u8,
     unbuffered: bool,
+    /// RFC 5878: the client's provided (low four bits) and accepted (high
+    /// four bits) formats, then the server's.
+    authz: [u8; 2],
 }
 
 impl Case {
@@ -89,12 +92,37 @@ impl Case {
             accept: flags & 8 != 0,
             client_auth: (flags >> 4) % 3,
             unbuffered: flags & 0x40 != 0,
+            authz: [0; 2],
         }
     }
 
     /// Whether the model says the hint reaches the server.
     fn hint_sent(&self) -> bool {
         hint(self.hint).is_some() && self.client_cert && self.accept && self.client_auth != 0
+    }
+
+    /// The formats the client sends and those the server sends: what one
+    /// provides and the other accepts.
+    fn authz_sent(&self) -> (u8, u8) {
+        let [client, server] = self.authz;
+        (client & (server >> 4) & 0x0f, server & (client >> 4) & 0x0f)
+    }
+
+    /// The data each side should report: (client's, server's).
+    fn authz_expected(&self) -> (Vec<AuthorizationData>, Vec<AuthorizationData>) {
+        let (from_client, from_server) = self.authz_sent();
+        let samples = |mask, side| -> Vec<AuthorizationData> {
+            authz::formats(mask)
+                .into_iter()
+                .map(|f| authz::sample(f, side))
+                .collect()
+        };
+        (samples(from_server, 1), samples(from_client, 0))
+    }
+
+    /// Whether the session carried supplemental data, so is not resumed.
+    fn negotiated(&self) -> bool {
+        self.hint_sent() || self.authz_sent() != (0, 0)
     }
 
     /// Whether the handshake completes undisturbed.
@@ -113,6 +141,7 @@ impl Case {
             false => builder.with_no_client_auth(),
         };
         config.user_mapping_hint = hint(self.hint);
+        config.authz = authz::config(self.authz[0], self.authz[0] >> 4, 0);
         config
     }
 
@@ -134,6 +163,7 @@ impl Case {
             .with_single_cert(pki.server_chain.clone(), key(&pki.server_key))
             .expect("server certificate");
         config.accept_user_mapping = self.accept;
+        config.authz = authz::config(self.authz[1], self.authz[1] >> 4, 1);
         config
     }
 }
@@ -282,10 +312,12 @@ fn name() -> ServerName<'static> {
 
 /// One handshake: a flags byte (see [`Case::read`]), a tamper flag and,
 /// when set, the SupplementalData body to put in place of the client's
-/// (16-bit-prefixed field).
+/// (16-bit-prefixed field), then the client's and the server's RFC 5878
+/// format masks (see [`Case::authz`]).
 pub(super) fn handshake(input: &mut Input) {
-    let case = Case::read(input);
+    let mut case = Case::read(input);
     let tamper = input.bool().then(|| input.field());
+    case.authz = input.array();
     let client_config = Arc::new(case.client());
     let server_config = Arc::new(case.server());
 
@@ -304,6 +336,9 @@ pub(super) fn handshake(input: &mut Input) {
                 server.user_mapping_hint(),
                 hint(case.hint).filter(|_| case.hint_sent()).as_ref()
             );
+            let (client_data, server_data) = case.authz_expected();
+            assert_eq!(client.peer_authorization_data(), client_data, "{case:?}");
+            assert_eq!(server.peer_authorization_data(), server_data, "{case:?}");
         }
         return;
     }
@@ -331,8 +366,15 @@ pub(super) fn handshake(input: &mut Input) {
             server.user_mapping_hint(),
             hint(case.hint).filter(|_| case.hint_sent()).as_ref()
         );
+        let (client_data, server_data) = match client.handshake_kind() {
+            // Nothing was agreed, or the session would not have been kept.
+            Some(HandshakeKind::Resumed) => Default::default(),
+            _ => case.authz_expected(),
+        };
+        assert_eq!(client.peer_authorization_data(), client_data, "{case:?}");
+        assert_eq!(server.peer_authorization_data(), server_data, "{case:?}");
         // A session with supplemental data is not resumed.
-        if round == 1 && case.hint_sent() {
+        if round == 1 && case.negotiated() {
             assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
         }
     }
@@ -346,6 +388,17 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
         0x2f_u8, 0x1f, 0x27, 0x0f, 0x2d, 0x2b, 0x07, 0x6f, 0x5f, 0x4b, 0x23, 0x2c,
     ] {
         seeds.push(vec![1, flags, 0]);
+    }
+    // RFC 5878: each direction, both, and offers left unanswered.
+    for (client, server) in [
+        (0x21_u8, 0x42_u8),
+        (0x0f, 0xf0),
+        (0xf0, 0x0f),
+        (0x35, 0x9a),
+        (0x10, 0x01),
+    ] {
+        seeds.push(vec![1, 0x0c, 0, client, server]);
+        seeds.push(vec![1, 0x4c, 0, client, server]);
     }
     let mut tampered = vec![1, 0x2f, 1];
     let body = [0u8, 0, 8, 0, 0, 0, 4, 0, 2, 0x40, 0];

@@ -280,3 +280,65 @@ fn a_client_refuses_a_certificate_request_under_plain_srp() {
         Some(u8::from(AlertDescription::HandshakeFailure))
     );
 }
+
+/// Supplemental data (RFC 4680) needs the server's Certificate as the
+/// point where the client checks the server's SupplementalData, so plain
+/// SRP, which has none (RFC 5054 §2.7), never negotiates it, and a client
+/// refuses an answer that comes with it; SRP_RSA does negotiate it.
+#[test]
+fn supplemental_data_only_with_a_certificate() {
+    use crate::common::hello_wire::{add_hello_extension, hello_extension_types};
+    use browntls_core::supplemental::{AuthorizationData, AuthzConfig, AuthzDataFormat};
+    let saml = AuthorizationData::saml_assertion(b"<Assertion/>").unwrap();
+    let ac = AuthorizationData::x509_attr_cert(&[0x30, 0x00]).unwrap();
+    let chain = server_chain(KeyType::Rsa2048);
+    for (suites, with_cert) in [(plain_suites(), false), (rsa_suites(), true)] {
+        let mut client_config = client(&chain, &suites, Some((USER, PASSWORD)));
+        client_config.authz =
+            AuthzConfig::new(vec![saml.clone()], &[AuthzDataFormat::X509AttrCert]).unwrap();
+        let mut server_config = server(
+            &suites,
+            Some(srp_config(Group::Srp2048)),
+            with_cert.then_some(&chain),
+        );
+        server_config.authz =
+            AuthzConfig::new(vec![ac.clone()], &[AuthzDataFormat::SamlAssertion]).unwrap();
+        if !with_cert {
+            // An answer with a plain SRP suite is refused as unsolicited.
+            for typ in [7, 8] {
+                let (mut c, mut s) = connect(client_config.clone(), server_config.clone());
+                give(&mut s, &take_flight(&mut c));
+                s.process_new_packets().unwrap();
+                let mut flight = take_flight(&mut s);
+                add_hello_extension(&mut flight, false, typ, &[1, 1]);
+                give(&mut c, &flight);
+                assert_eq!(
+                    c.process_new_packets().unwrap_err(),
+                    Error::PeerMisbehaved(PeerMisbehaved::UnsolicitedServerHelloExtension)
+                );
+                assert_eq!(
+                    fatal_alert(&take_flight(&mut c)),
+                    Some(u8::from(AlertDescription::UnsupportedExtension))
+                );
+            }
+        }
+        let (mut c, mut s) = connect(client_config, server_config);
+        give(&mut s, &take_flight(&mut c));
+        s.process_new_packets().unwrap();
+        let flight = take_flight(&mut s);
+        let answered = hello_extension_types(&flight, false)
+            .iter()
+            .any(|t| [7, 8].contains(t));
+        assert_eq!(answered, with_cert);
+        assert_eq!(types(&flight).contains(&23), with_cert);
+        give(&mut c, &flight);
+        do_handshake(&mut c, &mut s).unwrap();
+        assert_eq!(s.srp_username(), Some(USER));
+        let (client_got, server_got) = match with_cert {
+            true => (vec![ac.clone()], vec![saml.clone()]),
+            false => (Vec::new(), Vec::new()),
+        };
+        assert_eq!(c.peer_authorization_data(), client_got);
+        assert_eq!(s.peer_authorization_data(), server_got);
+    }
+}

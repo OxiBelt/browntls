@@ -654,7 +654,9 @@ impl Codec<'_> for ServerExtensions {
                 ExtensionType::ClientCertificateUrl => out.client_certificate_url = Some(()),
                 ExtensionType::TrustedCAKeys => out.trusted_ca_keys_ack = Some(()),
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
-                ExtensionType::UserMapping => out.supplemental.read(typ, body)?,
+                ExtensionType::UserMapping
+                | ExtensionType::ClientAuthz
+                | ExtensionType::ServerAuthz => out.supplemental.read(typ, body)?,
                 ExtensionType::SessionTicket => out.session_ticket_ack = Some(()),
                 ExtensionType::StatusRequest => out.status_request_ack = Some(()),
                 ExtensionType::StatusRequestV2 => {

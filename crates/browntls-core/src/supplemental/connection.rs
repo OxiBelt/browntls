@@ -1,6 +1,6 @@
 //! What the connection APIs report about supplemental data.
 
-use super::UpnDomainHint;
+use super::{AuthorizationData, UpnDomainHint};
 use crate::client::ClientConnectionData;
 use crate::common_state::CommonState;
 use crate::server::ServerConnectionData;
@@ -12,6 +12,24 @@ impl ClientConnectionData {
         return self.supplemental.user_mapping.sent;
         #[cfg(not(feature = "tls12"))]
         false
+    }
+
+    /// The server's authorization data (RFC 5878), once the handshake is
+    /// complete.
+    pub(crate) fn peer_authorization_data<'a>(
+        &'a self,
+        common: &CommonState,
+    ) -> &'a [AuthorizationData] {
+        #[cfg(feature = "tls12")]
+        return match common.is_handshaking() {
+            true => &[],
+            false => &self.supplemental.authz.received,
+        };
+        #[cfg(not(feature = "tls12"))]
+        {
+            let _ = common;
+            &[]
+        }
     }
 }
 
@@ -31,6 +49,24 @@ impl ServerConnectionData {
         {
             let _ = common;
             None
+        }
+    }
+
+    /// The client's authorization data (RFC 5878), once the handshake is
+    /// complete.
+    pub(crate) fn peer_authorization_data<'a>(
+        &'a self,
+        common: &CommonState,
+    ) -> &'a [AuthorizationData] {
+        #[cfg(feature = "tls12")]
+        return match common.is_handshaking() {
+            true => &[],
+            false => &self.supplemental.authz.received,
+        };
+        #[cfg(not(feature = "tls12"))]
+        {
+            let _ = common;
+            &[]
         }
     }
 }

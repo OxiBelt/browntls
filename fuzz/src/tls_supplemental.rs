@@ -1,4 +1,4 @@
-//! Supplemental data in TLS 1.2, RFC 4680
+//! Supplemental data in TLS 1.2, RFC 4680, with RFC 4681 and RFC 5878
 //! (`fuzz_targets/tls_supplemental.rs`).
 //!
 //! Reaches every public function of `browntls_core::supplemental` and the
@@ -6,20 +6,26 @@
 //!
 //! * [`UpnDomainHint`] construction from fuzzed user principal and domain
 //!   names (RFC 4681 §6), its accessors and its error;
-//! * TLS 1.2 handshakes, buffered or unbuffered, in which the client's hint
-//!   and certificate, the server's acceptance and its request for a
-//!   certificate are fuzz-chosen, optionally with the client's
-//!   SupplementalData message replaced by fuzzed bytes, and a second
-//!   handshake that tries to resume.
+//! * [`AuthorizationData`] construction of every format from fuzzed
+//!   objects, URLs, hash algorithms and hashes (RFC 5878 §3.3), its
+//!   accessors, and `AuthzConfig` of the entries built, against a model
+//!   of the constructors and of the configuration bounds;
+//! * TLS 1.2 handshakes, buffered or unbuffered, in which the client's
+//!   hint and certificate, the server's acceptance and its request for a
+//!   certificate, and the formats each side provides and accepts are
+//!   fuzz-chosen, optionally with the client's SupplementalData message
+//!   replaced by fuzzed bytes, and a second handshake that tries to
+//!   resume.
 //!
 //! Checked properties: construction accepts exactly what an independent
-//! model of the RFC 4681 §6 syntax and the local length bounds accept, and
-//! the accessors return what was given; an undisturbed handshake completes,
-//! and the hint reaches the server exactly when a model of the negotiation
-//! says so (both sides opted in, the server asked for a certificate and
-//! the client sent one); a session that carried supplemental data is not
-//! resumed; a replaced SupplementalData message never completes a
-//! handshake.
+//! model of the RFC 4681 §6 and RFC 5878 §3.3 rules and the local bounds
+//! accept, and the accessors return what was given; an undisturbed
+//! handshake completes, the hint reaches the server exactly when a model
+//! of the negotiation says so (both sides opted in, the server asked for a
+//! certificate and the client sent one), and each side reports exactly
+//! the authorization data of the formats it accepts and the peer
+//! provides; a session that carried supplemental data is not resumed; a
+//! replaced SupplementalData message never completes a handshake.
 //!
 //! Input: up to 16 operations, each an operation byte followed by its
 //! arguments (see [`run`]); at most four handshakes per input.
@@ -30,7 +36,8 @@ use browntls_core::client::UnbufferedClientConnection;
 use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use browntls_core::server::{UnbufferedServerConnection, WebPkiClientVerifier};
 use browntls_core::supplemental::{
-    MAX_DOMAIN_NAME_LEN, MAX_USER_PRINCIPAL_NAME_LEN, SupplementalDataError, UpnDomainHint,
+    AuthorizationData, MAX_DOMAIN_NAME_LEN, MAX_USER_PRINCIPAL_NAME_LEN, SupplementalDataError,
+    UpnDomainHint,
 };
 use browntls_core::{
     ClientConfig, ClientConnection, HandshakeKind, RootCertStore, ServerConfig, ServerConnection,
@@ -39,6 +46,7 @@ use browntls_core::{
 
 use crate::input::{Input, put_short_field};
 
+mod authz;
 mod handshake;
 
 use self::handshake::handshake;
@@ -51,11 +59,13 @@ const MAX_HANDSHAKES: usize = 4;
 
 /// The `tls_supplemental` fuzz target.
 ///
-/// Operations (first byte modulo 2):
+/// Operations (first byte modulo 3):
 ///
 /// 0. build a UPN domain hint: presence flags, then the user principal
 ///    name and the domain name (8-bit-prefixed fields);
-/// 1. handshake: see [`handshake`].
+/// 1. handshake: see [`handshake`];
+/// 2. build RFC 5878 authorization data and a configuration of it: see
+///    [`authz::build`].
 pub fn run(data: &[u8]) {
     crate::init();
     let mut input = Input::new(data);
@@ -64,13 +74,14 @@ pub fn run(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        match input.choose(2) {
+        match input.choose(3) {
             0 => {
                 let flags = input.byte();
                 let upn = input.short_field();
                 let domain = input.short_field();
                 build_hint(flags, upn, domain);
             }
+            2 => authz::build(&mut input),
             _ => {
                 if handshakes < MAX_HANDSHAKES {
                     handshakes += 1;
@@ -160,6 +171,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(seed);
     }
     seeds.extend(handshake::seeds());
+    seeds.extend(authz::seeds());
     seeds
 }
 

@@ -109,7 +109,9 @@ impl ExpectServerDone {
     ) -> NextStateOrError {
         let mut st = self;
         let cert_verified = ServerCertVerified::assertion();
-        cx.common.peer_certificates = Some(core::mem::take(&mut st.server_cert.cert_chain));
+        // A plain SRP server sends no certificate (RFC 5054 §2.7).
+        let chain = core::mem::take(&mut st.server_cert.cert_chain);
+        cx.common.peer_certificates = (!is_plain_srp(st.suite)).then_some(chain);
 
         // 3. Client certificate (or the URLs of RFC 6066 §5), if requested.
         if let Some(client_auth) = st.client_auth.take() {

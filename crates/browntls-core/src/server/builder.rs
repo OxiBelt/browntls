@@ -147,4 +147,14 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
         config.external_psks = Some(psks);
         config
     }
+
+    /// Serves only TLS 1.2 clients that select a plain SRP cipher suite
+    /// (RFC 5054 §2.7) of the provider, authenticated by `srp`; without a
+    /// certificate, any other client is refused. See [`crate::srp`].
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub fn with_srp_only(self, srp: crate::srp::SrpServerConfig) -> ServerConfig {
+        let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
+        config.srp = Some(srp);
+        config
+    }
 }

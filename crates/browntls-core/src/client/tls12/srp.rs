@@ -23,9 +23,9 @@ pub(super) fn decode_server_kx(
     })
 }
 
-/// Sends `A` and computes the master secret from the premaster secret
-/// `S` (RFC 5054 §2.6). `B % N = 0` is refused with `illegal_parameter`
-/// (RFC 5054 §2.5.3).
+/// Computes the premaster secret `S` (RFC 5054 §2.6), sends `A` and
+/// derives the master secret. `B % N = 0` is refused with
+/// `illegal_parameter` before `A` is sent (RFC 5054 §2.5.3).
 pub(super) fn key_exchange(
     cx: &mut ClientContext<'_>,
     config: &ClientConfig,
@@ -38,7 +38,13 @@ pub(super) fn key_exchange(
     let Some(credentials) = &config.srp else {
         return Err(Error::General("SRP suite without credentials".into()));
     };
-    let kx = SrpClientKx::start(credentials, params)?;
+    // `B % N = 0` aborts before `A` is sent.
+    let kx = SrpClientKx::start(credentials, params).map_err(|err| match err {
+        Error::PeerMisbehaved(_) => cx
+            .common
+            .send_fatal_alert(AlertDescription::IllegalParameter, err),
+        other => other,
+    })?;
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(HandshakeMessagePayload(
@@ -50,12 +56,5 @@ pub(super) fn key_exchange(
 
     // RFC 7627 §4: the session hash covers the ClientKeyExchange.
     let ems_seed = using_ems.then(|| transcript.current_hash());
-    ConnectionSecrets::from_key_exchange(kx, params.public(), ems_seed, randoms, suite).map_err(
-        |err| match err {
-            Error::PeerMisbehaved(_) => cx
-                .common
-                .send_fatal_alert(AlertDescription::IllegalParameter, err),
-            other => other,
-        },
-    )
+    ConnectionSecrets::from_key_exchange(kx, params.public(), ems_seed, randoms, suite)
 }

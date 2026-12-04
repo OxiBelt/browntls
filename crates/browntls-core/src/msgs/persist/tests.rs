@@ -208,6 +208,37 @@ fn server_value_peer_address_roundtrip() {
     assert!(ServerSessionValue::read_bytes(&v.get_encoding()).is_err());
 }
 
+/// RFC 5054 §2.5.1.1: a TLS 1.2 SRP session records the user name in the
+/// optional tail; other versions, empty and non-UTF-8 names are refused.
+#[test]
+fn server_value_srp_username_roundtrip() {
+    let mut v = sample();
+    v.version = ProtocolVersion::TLSv1_2;
+    let plain = v.get_encoding();
+    v.srp_username = Some("alice".into());
+    let encoded = v.get_encoding();
+    assert_eq!(encoded.len(), plain.len() + 1 + 1 + 5);
+    assert_eq!(encoded[plain.len()], 8);
+    let back = ServerSessionValue::read_bytes(&encoded).unwrap();
+    assert_eq!(back.srp_username.as_deref(), Some("alice"));
+    assert!(alloc::format!("{back:?}").contains("alice"));
+    assert!(ServerSessionValue::read_bytes(&encoded[..encoded.len() - 1]).is_err());
+    assert_eq!(
+        ServerSessionValue::read_bytes(&plain).unwrap().srp_username,
+        None
+    );
+
+    let mut bad = encoded.clone();
+    let last = bad.len() - 1;
+    bad[last] = 0xff;
+    assert!(ServerSessionValue::read_bytes(&bad).is_err());
+    v.srp_username = Some(alloc::string::String::new());
+    assert!(ServerSessionValue::read_bytes(&v.get_encoding()).is_err());
+    v.srp_username = Some("alice".into());
+    v.version = ProtocolVersion::TLSv1_3;
+    assert!(ServerSessionValue::read_bytes(&v.get_encoding()).is_err());
+}
+
 #[test]
 fn client_value_protocol() {
     let v = tls13_client_value(1);

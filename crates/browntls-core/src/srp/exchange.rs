@@ -13,7 +13,7 @@ use browntls_crypto::srp::{Client, MAX_ELEMENT_LEN, Server};
 
 use super::{Group, SrpCredentials, SrpServerConfig, UnknownUsers};
 use crate::common_state::CommonState;
-use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm, SharedSecret, zeroize_vec};
+use crate::crypto::{ActiveKeyExchange, KeyExchangeAlgorithm, SharedSecret};
 use crate::enums::AlertDescription;
 use crate::error::{Error, InvalidMessage, PeerIncompatible, PeerMisbehaved};
 use crate::msgs::base::{Payload, PayloadU8, PayloadU16};
@@ -188,15 +188,21 @@ fn premaster(
     secret
 }
 
-/// The client's side: `a`, `A` and what the premaster secret needs.
+/// The client's side: `A` and the premaster secret, which is computed
+/// before `A` is sent so that a bad `B` aborts the handshake first.
 pub(crate) struct SrpClientKx {
-    client: Client,
-    credentials: SrpCredentials,
-    salt: Vec<u8>,
+    secret: Option<SharedSecret>,
     public: Vec<u8>,
 }
 
 impl SrpClientKx {
+    /// Draws `a` and computes `A` and the premaster secret for the server's
+    /// `params`.
+    ///
+    /// # Errors
+    ///
+    /// `PeerMisbehaved::InvalidSrpPublicValue` for `B % N = 0` (RFC 5054
+    /// §2.5.3) or a degenerate `u` or `S`.
     pub(crate) fn start(
         credentials: &SrpCredentials,
         params: &ServerSrpParams,
@@ -209,10 +215,16 @@ impl SrpClientKx {
             .public_key(&mut padded[..n])
             .map_err(|_| Error::General("SRP key generation failed".into()))?;
         let public = strip_leading_zeros(&padded[..n]).to_vec();
+        let result = client.premaster_secret(
+            &params.public,
+            credentials.username().as_bytes(),
+            credentials.password(),
+            &params.salt,
+            &mut padded[..n],
+        );
+        let secret = premaster(result, &mut padded, n)?;
         Ok(Box::new(Self {
-            client,
-            credentials: credentials.clone(),
-            salt: params.salt.clone(),
+            secret: Some(secret),
             public,
         }))
     }
@@ -226,17 +238,12 @@ impl SrpClientKx {
 }
 
 impl ActiveKeyExchange for SrpClientKx {
-    fn complete(self: Box<Self>, peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
-        let n = self.client.group().element_len();
-        let mut padded = [0u8; MAX_ELEMENT_LEN];
-        let result = self.client.premaster_secret(
-            peer_pub_key,
-            self.credentials.username().as_bytes(),
-            self.credentials.password(),
-            &self.salt,
-            &mut padded[..n],
-        );
-        premaster(result, &mut padded, n)
+    /// The premaster secret [`Self::start`] computed; `peer_pub_key` is the
+    /// `B` it was computed from.
+    fn complete(mut self: Box<Self>, _peer_pub_key: &[u8]) -> Result<SharedSecret, Error> {
+        self.secret
+            .take()
+            .ok_or_else(|| Error::General("SRP secret already taken".into()))
     }
 
     fn complete_for_tls_version(
@@ -346,12 +353,6 @@ pub(crate) fn server_start(
         params,
         username,
     })
-}
-
-impl Drop for SrpClientKx {
-    fn drop(&mut self) {
-        zeroize_vec(&mut self.salt);
-    }
 }
 
 #[cfg(test)]

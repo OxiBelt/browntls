@@ -15,6 +15,7 @@ use browntls_core::openpgp::{
     ResolvesOpenPgpFingerprint,
 };
 use browntls_core::pki_types::UnixTime;
+use browntls_core::psk::Tls12Psk;
 use browntls_core::server::danger::ClientCertVerifier;
 use browntls_core::sign::SigningKey;
 use browntls_core::{
@@ -729,4 +730,5 @@ fn malformed_certificate_message_is_decode_error() {
     assert_eq!(fatal_alert(&take_flight(&mut client)), Some(50));
 }
 
+include!("openpgp/psk.rs");
 include!("openpgp/unbuffered.rs");

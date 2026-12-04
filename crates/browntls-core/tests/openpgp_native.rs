@@ -12,3 +12,6 @@ mod prov;
 mod common;
 
 include!("cases/openpgp.rs");
+
+#[path = "openpgp_native/srp.rs"]
+mod srp;

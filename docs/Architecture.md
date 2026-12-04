@@ -2589,6 +2589,13 @@ Negotiation (RFC 6091 §3.1, §3.2):
   the ClientHello also carries an RFC 7250 extension (the two answers
   could contradict each other, so `cert_type` is then ignored as an
   X.509-only server may).
+- OpenPGP is never combined with a TLS 1.2 PSK suite (RFC 4279) or an SRP
+  suite (RFC 5054), which send no certificate. The server selects OpenPGP
+  only when the client offers one of its suites that sends a certificate
+  and `require_external_psk` is off, and then leaves PSK and SRP suites
+  out of the suite choice; otherwise it passes OpenPGP over in the
+  client's list as a type it cannot serve. The client refuses OpenPGP
+  selected with a PSK or SRP suite (`illegal_parameter`).
 - The client refuses an answer it did not ask for
   (`unsupported_extension`), a type it did not offer or OpenPGP on a
   resumption (`illegal_parameter`), and X.509, or no answer, when it did
@@ -2704,7 +2711,8 @@ more (GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never
 had it), so the end-to-end matrix has no peer for it and there is no
 third-party interoperability evidence. The evidence is self-interoperation
 on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
-`tests/cases/openpgp.rs`, buffered and unbuffered), the Tokio streams
+`tests/cases/openpgp.rs`, buffered and unbuffered, beside the PSK suites
+and, native only, the SRP suites), the Tokio streams
 (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the

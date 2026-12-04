@@ -9,6 +9,7 @@ use alloc::vec::Vec;
 use super::client_auth::{ExpectCertificate, ExpectCertificateVerify};
 use super::{ExpectClientKx, client_auth_schemes};
 use crate::common_state::CommonState;
+use crate::crypto::KeyExchangeAlgorithm;
 use crate::enums::{AlertDescription, CertificateType, ProtocolVersion, SignatureScheme};
 use crate::error::{Error, PeerIncompatible};
 use crate::log::debug;
@@ -27,6 +28,7 @@ use crate::server::common::ClientCertAwaitingProof;
 use crate::server::hs::{NextStateOrError, ServerContext};
 use crate::server::server_conn::ServerConfig;
 use crate::sign::CertifiedKey;
+use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 use crate::verify::DigitallySignedStruct;
 
@@ -54,7 +56,8 @@ fn considered(
 /// a credential, and only if client authentication is not lost by it: when
 /// the X.509 client verifier offers client authentication, an OpenPGP
 /// client verifier must be configured; and only when the handshake has a
-/// signature scheme to sign with (`signs`). X.509 can be served when the
+/// signature scheme to sign with (`signs`) and a certificate suite to
+/// sign in ([`certificate_suite_possible`]). X.509 can be served when the
 /// resolver found a chain. With neither, unsupported_certificate. Once
 /// OpenPGP is selected, the suite choice leaves out PSK and SRP suites.
 ///
@@ -78,8 +81,9 @@ pub(in crate::server) fn select(
     // malformed or not, as any unknown one.
     let offered = wire::read_offer(offered.bytes())
         .map_err(|err| common.send_fatal_alert(AlertDescription::DecodeError, err))?;
-    let openpgp_usable =
-        signs && (!config.verifier.offer_client_auth() || ours.client_verifier.is_some());
+    let openpgp_usable = signs
+        && certificate_suite_possible(config, client_hello)
+        && (!config.verifier.offer_client_auth() || ours.client_verifier.is_some());
     for typ in &offered {
         match typ {
             CertificateType::OpenPgp if openpgp_usable => {
@@ -95,6 +99,26 @@ pub(in crate::server) fn select(
         AlertDescription::UnsupportedCertificate,
         PeerIncompatible::IncorrectCertificateTypeExtension,
     ))
+}
+
+/// Whether the client offers a TLS 1.2 suite of ours that sends a
+/// certificate: neither a PSK suite (RFC 4279) nor an SRP one (RFC 5054),
+/// and allowed beside `require_external_psk`. Without one, selecting
+/// OpenPGP would leave no suite to choose.
+fn certificate_suite_possible(config: &ServerConfig, client_hello: &ClientHelloPayload) -> bool {
+    !config.require_external_psk
+        && config
+            .provider
+            .cipher_suites
+            .iter()
+            .any(|suite| match suite {
+                SupportedCipherSuite::Tls12(inner) => {
+                    inner.psk.is_none()
+                        && inner.kx != KeyExchangeAlgorithm::SRP
+                        && client_hello.cipher_suites.contains(&inner.common.suite)
+                }
+                SupportedCipherSuite::Tls13(_) => false,
+            })
 }
 
 /// The `cert_type` answer of the ServerHello: OpenPGP when selected, X.509

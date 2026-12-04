@@ -481,3 +481,59 @@ fn trusted_ca_keys_through_the_root() {
         Some(browntls::ProtocolVersion::TLSv1_2)
     );
 }
+
+/// `status_request_v2` (RFC 6961), named through `browntls` only: a TLS 1.2
+/// client and server with it on staple a response for every certificate
+/// of the chain, which reach the client's verifier.
+#[cfg(all(feature = "tls12", feature = "native"))]
+#[test]
+fn status_request_v2_through_the_root() {
+    use browntls::client::danger::ServerCertVerifier;
+    use browntls::revocation::{RevocationDigests, RevocationPolicy};
+    use browntls::sign::{CertifiedKey, SingleCertAndKey};
+    use browntls::{ServerConfig, version};
+
+    let pki = Pki::new();
+    let mut key = CertifiedKey::clone(&pki.certified_key());
+    key.set_ocsp_for(0, Some(b"end entity".to_vec())).unwrap();
+    key.set_ocsp_for(1, Some(b"CA".to_vec())).unwrap();
+    assert_eq!(key.ocsp_for(1), Some(&b"CA"[..]));
+    let mut server_config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(SingleCertAndKey::from(Arc::new(key))));
+    assert!(!server_config.enable_status_request_v2);
+    server_config.enable_status_request_v2 = true;
+
+    // A verifier whose policy covers the chain refuses the opaque
+    // responses: they did reach it.
+    let verifier: Arc<dyn ServerCertVerifier> =
+        browntls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(pki.roots()),
+            provider(),
+        )
+        .with_revocation_policy(
+            RevocationPolicy::new(RevocationDigests::native()).check_full_chain(),
+        )
+        .build()
+        .unwrap();
+    let mut client_config = browntls::ClientConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(verifier)
+        .with_no_client_auth();
+    assert!(!client_config.enable_status_request_v2);
+    client_config.enable_status_request_v2 = true;
+
+    let mut client = ClientConnection::new(Arc::new(client_config), localhost()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+    let (client_result, _) = handshake(&mut client, &mut server);
+    assert_eq!(
+        client_result,
+        Err(browntls::Error::InvalidCertificate(
+            browntls::CertificateError::InvalidOcspResponse
+        ))
+    );
+}

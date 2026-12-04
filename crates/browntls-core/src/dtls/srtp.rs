@@ -5,9 +5,11 @@
 //! connection. A client offers its profiles, in preference order, and an
 //! optional MKI in every ClientHello; a server that shares a profile picks
 //! the first of the client's list that it supports and answers in the
-//! ServerHello (DTLS 1.2) or EncryptedExtensions (DTLS 1.3, RFC 9147 §5.3
-//! via RFC 9846 Table 1). Stream TLS and QUIC never send the extension,
-//! and a server that has not enabled it ignores it as before.
+//! ServerHello (DTLS 1.2) or EncryptedExtensions (DTLS 1.3, as the
+//! extensions table of RFC 9846 §4.2 places it). Stream TLS and QUIC never
+//! send the extension, and a server that has not enabled it ignores it as
+//! before. The client's offer, MKI included, is in the clear, also in the
+//! outer ClientHello of an Encrypted Client Hello offer.
 //!
 //! The extension is negotiated afresh in every handshake, resumed or not:
 //! nothing of it is stored with a session. After the handshake,
@@ -64,8 +66,13 @@ impl SrtpProtectionProfile {
     ///
     /// RFC 5764 §4.1.2 gives the NULL profiles a cipher key and salt of
     /// zero bits, but the SRTP key derivation (RFC 3711 §4.3) still needs a
-    /// master key and salt for the authentication key: like GnuTLS, those
-    /// profiles export the 128-bit key and 112-bit salt of the AES-CM ones.
+    /// master key and salt for the authentication key. Those profiles
+    /// therefore export the 128-bit key and 112-bit salt of the AES-CM
+    /// ones, which is what the SRTP stack consuming them expects: libsrtp
+    /// (`srtp_profile_get_master_key_length` and
+    /// `srtp_profile_get_master_salt_length`) and GnuTLS use the same
+    /// lengths. This departs from the RFC's table, and wolfSSL, which
+    /// exports no key for them, derives different material.
     pub(crate) fn master_lengths(self) -> Option<(usize, usize)> {
         match self {
             Self::SRTP_AES128_CM_HMAC_SHA1_80
@@ -252,10 +259,12 @@ pub(crate) fn server_answer(common: &CommonState) -> Option<Payload<'static>> {
 }
 
 /// Checks the server's answer (DTLS 1.2 ServerHello, DTLS 1.3
-/// EncryptedExtensions) against what the client offered.
+/// EncryptedExtensions) against what the client offered. `unsolicited` is
+/// the error of an answer to no offer, for the message that carried it.
 pub(crate) fn client_check(
     common: &mut CommonState,
     answer: Option<&Payload<'_>>,
+    unsolicited: PeerMisbehaved,
 ) -> Result<(), Error> {
     let Some(answer) = answer else {
         if let Some(dtls) = common.dtls.as_deref_mut() {
@@ -268,12 +277,9 @@ pub(crate) fn client_check(
         .as_deref()
         .and_then(|dtls| dtls.settings.srtp.as_ref())
     else {
-        // Not offered: the unsolicited extension checks run first, so
-        // this is a second line of defence.
-        return Err(common.send_fatal_alert(
-            AlertDescription::UnsupportedExtension,
-            PeerMisbehaved::UnsolicitedServerHelloExtension,
-        ));
+        // Not offered: the generic unsolicited extension checks of both
+        // messages run first, so this is a second line of defence.
+        return Err(common.send_fatal_alert(AlertDescription::UnsupportedExtension, unsolicited));
     };
     let answer = match UseSrtpData::parse(answer) {
         Ok(answer) => answer,

@@ -31,6 +31,9 @@ impl<Data: crate::conn::SideData> ConnectionCommon<Data> {
         if self.core.common_state.is_handshaking() {
             return Err(Error::HandshakeNotComplete);
         }
+        // Like the CID and RRC calls of a connection that did not
+        // negotiate them, an `Error::General`: no typed error fits, and
+        // `srtp_protection_profile` tells the case apart.
         let profile = self
             .srtp_protection_profile()
             .ok_or_else(|| Error::General("DTLS-SRTP was not negotiated".into()))?;

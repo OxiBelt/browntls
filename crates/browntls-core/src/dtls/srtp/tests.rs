@@ -164,6 +164,9 @@ mod negotiation {
 
     use SrtpProtectionProfile as P;
 
+    /// The error of an unsolicited DTLS 1.2 answer.
+    const SH: PeerMisbehaved = PeerMisbehaved::UnsolicitedServerHelloExtension;
+
     fn common(side: Side, srtp: Option<SrtpSettings>) -> CommonState {
         let mut settings = Settings::default();
         if let Some(srtp) = srtp {
@@ -307,14 +310,14 @@ mod negotiation {
             (body(&[7], &[4, 2]), alloc::vec![4, 2]),
         ] {
             let mut common = common(Side::Client, Some(srtp.clone()));
-            client_check(&mut common, Some(&answer)).unwrap();
+            client_check(&mut common, Some(&answer), SH).unwrap();
             let got = negotiated(&common).unwrap();
             assert_eq!(got.mki, mki);
             assert!(!common.sent_fatal_alert);
         }
         // No answer: nothing negotiated, the handshake goes on.
         let mut common = common(Side::Client, Some(srtp));
-        client_check(&mut common, None).unwrap();
+        client_check(&mut common, None, SH).unwrap();
         assert!(negotiated(&common).is_none());
     }
 
@@ -364,7 +367,7 @@ mod negotiation {
             ),
         ] {
             let mut common = common(Side::Client, Some(srtp.clone()));
-            let err = client_check(&mut common, Some(&answer)).unwrap_err();
+            let err = client_check(&mut common, Some(&answer), SH).unwrap_err();
             assert_eq!(alert(&common), Some(desc), "{answer:?}");
             match error {
                 Some(expected) => assert_eq!(err, Error::PeerMisbehaved(expected)),
@@ -378,23 +381,24 @@ mod negotiation {
             Some(settings(&[P::SRTP_AES128_CM_HMAC_SHA1_80])),
         );
         assert_eq!(
-            client_check(&mut common, Some(&body(&[1], &[1]))).unwrap_err(),
+            client_check(&mut common, Some(&body(&[1], &[1])), SH).unwrap_err(),
             Error::PeerMisbehaved(PeerMisbehaved::SrtpMkiMismatch)
         );
     }
 
     #[test]
     fn an_unsolicited_answer_is_refused() {
-        for mut common in [CommonState::new(Side::Client), common(Side::Client, None)] {
-            let err = client_check(&mut common, Some(&body(&[1], &[]))).unwrap_err();
-            assert_eq!(
-                err,
-                Error::PeerMisbehaved(PeerMisbehaved::UnsolicitedServerHelloExtension)
-            );
-            assert!(common.sent_fatal_alert);
+        // With the error of the message that carried it.
+        for unsolicited in [SH, PeerMisbehaved::UnsolicitedEncryptedExtension] {
+            for mut common in [CommonState::new(Side::Client), common(Side::Client, None)] {
+                let answer = body(&[1], &[]);
+                let err = client_check(&mut common, Some(&answer), unsolicited.clone());
+                assert_eq!(err.unwrap_err(), Error::PeerMisbehaved(unsolicited.clone()));
+                assert!(common.sent_fatal_alert);
+            }
         }
         // With nothing to check, nothing happens on any connection.
         let mut stream = CommonState::new(Side::Client);
-        client_check(&mut stream, None).unwrap();
+        client_check(&mut stream, None, SH).unwrap();
     }
 }

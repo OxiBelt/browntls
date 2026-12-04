@@ -139,6 +139,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             cached_info: Default::default(),
             #[cfg(all(feature = "tls12", feature = "native"))]
             srp: None,
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            pwd: None,
         }
     }
 
@@ -188,6 +190,27 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     ) -> ServerConfig {
         let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
         config.tls12_psks = Some(psks);
+        config
+    }
+
+    /// Serves only TLS 1.2 clients that select a TLS-PWD cipher suite
+    /// (RFC 8492) of the provider, authenticated by `pwd`; without a
+    /// certificate, any other client is refused. See [`crate::pwd`].
+    ///
+    /// As with [`Self::with_srp_only`], the configuration enables TLS 1.2
+    /// alone (if the builder enabled it), so that a client that also
+    /// offers TLS 1.3 negotiates TLS 1.2 and TLS-PWD.
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub fn with_pwd_only(self, pwd: crate::pwd::PwdServerConfig) -> ServerConfig {
+        let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
+        let tls12: &[&'static versions::SupportedProtocolVersion] =
+            if config.supports_version(crate::enums::ProtocolVersion::TLSv1_2) {
+                &[&versions::TLS12]
+            } else {
+                &[]
+            };
+        config.versions = versions::EnabledVersions::new(tls12);
+        config.pwd = Some(pwd);
         config
     }
 }

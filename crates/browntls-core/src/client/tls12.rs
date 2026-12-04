@@ -4,6 +4,8 @@
 mod certificate_url;
 mod client_flight;
 mod psk;
+#[cfg(feature = "native")]
+mod pwd;
 mod server_hello;
 #[cfg(feature = "native")]
 mod srp;
@@ -240,6 +242,8 @@ enum ServerKxParams {
     Ecdh(ServerEcdhParams),
     #[cfg(feature = "native")]
     Srp(crate::srp::ServerSrpParams),
+    #[cfg(feature = "native")]
+    Pwd(crate::pwd::ServerPwdParams),
 }
 
 impl ServerKxParams {
@@ -249,30 +253,43 @@ impl ServerKxParams {
             Self::Ecdh(params) => params.encode(out),
             #[cfg(feature = "native")]
             Self::Srp(params) => out.extend_from_slice(params.encoded()),
+            // Never signed; for completeness.
+            #[cfg(feature = "native")]
+            Self::Pwd(params) => out.extend_from_slice(params.server_kx().bytes()),
         }
     }
 }
 
-/// Whether `suite` is SRP without a certificate (RFC 5054 §2.7).
-fn is_plain_srp(suite: &Tls12CipherSuite) -> bool {
-    suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty()
+/// Whether `suite` authenticates the server without a certificate: plain
+/// SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492). The server sends no
+/// Certificate, an unsigned ServerKeyExchange and no CertificateRequest.
+fn is_certless(suite: &Tls12CipherSuite) -> bool {
+    (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty())
+        || suite.kx == KeyExchangeAlgorithm::ECCPWD
 }
 
-/// Refuses an SRP suite we did not offer: one we have no credentials for,
-/// or any in a build without SRP.
+/// Refuses an SRP or TLS-PWD suite we did not offer: one we have no
+/// credentials for, or any in a build without SRP and TLS-PWD.
 fn check_srp_selected(
     cx: &mut ClientContext<'_>,
     config: &ClientConfig,
     suite: &Tls12CipherSuite,
 ) -> Result<(), Error> {
     #[cfg(feature = "native")]
-    let offered = config.srp.is_some();
+    let offered = match suite.kx {
+        KeyExchangeAlgorithm::SRP => config.srp.is_some(),
+        KeyExchangeAlgorithm::ECCPWD => config.pwd.is_some() && !cx.common.is_dtls(),
+        _ => true,
+    };
     #[cfg(not(feature = "native"))]
     let offered = {
         let _ = config;
-        false
+        !matches!(
+            suite.kx,
+            KeyExchangeAlgorithm::SRP | KeyExchangeAlgorithm::ECCPWD
+        )
     };
-    if suite.kx == KeyExchangeAlgorithm::SRP && !offered {
+    if !offered {
         return Err(cx.common.send_fatal_alert(
             AlertDescription::IllegalParameter,
             PeerMisbehaved::SelectedUnofferedCipherSuite,
@@ -307,6 +324,8 @@ impl State<ClientConnectionData> for ExpectServerKx {
         let server_kx = match self.suite.kx {
             #[cfg(feature = "native")]
             KeyExchangeAlgorithm::SRP => srp::decode_server_kx(cx, self.suite, opaque_kx)?,
+            #[cfg(feature = "native")]
+            KeyExchangeAlgorithm::ECCPWD => pwd::decode_server_kx(cx, &self.config, opaque_kx)?,
             _ => {
                 let decoded = opaque_kx.unwrap_given_kxa(self.suite.kx).map_err(|err| {
                     cx.common
@@ -373,7 +392,7 @@ impl ExpectServerDoneOrCertReq {
     ) -> NextStateOrError {
         // RFC 5246 §7.4.4: an anonymous server (plain SRP, RFC 5054 §2.7)
         // must not request client authentication.
-        if is_plain_srp(self.suite) {
+        if is_certless(self.suite) {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
                 PeerMisbehaved::CertificateRequestWithoutServerCertificate,
@@ -664,6 +683,10 @@ impl ExpectFinished {
             || self.config.external_binding.is_some()
             || self.secrets.suite().psk.is_some()
         {
+            return;
+        }
+        // RFC 8492: TLS-PWD sessions are not resumed (see crate::pwd).
+        if self.secrets.suite().kx == KeyExchangeAlgorithm::ECCPWD {
             return;
         }
         // Without a replacement, keep the original ticket and its expiry.

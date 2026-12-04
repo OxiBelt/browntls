@@ -9,7 +9,7 @@ use super::{
     ContentType, Error, ExpectCcs, ExpectNewTicket, ExpectServerDone, HandshakeMessagePayload,
     HandshakePayload, HandshakeSignatureValid, HandshakeType, KxState, Message, MessagePayload,
     NextStateOrError, PeerMisbehaved, ProtocolVersion, ServerCertVerified, ServerKxParams, Side,
-    State, emit_certverify, emit_client_kx, emit_finished, is_plain_srp, mac_order, tls13,
+    State, emit_certverify, emit_client_kx, emit_finished, is_certless, mac_order, tls13,
 };
 use crate::revocation::finish_or_pause;
 
@@ -31,9 +31,10 @@ impl State<ClientConnectionData> for ExpectServerDone {
         }
         st.transcript.add_message(&m);
 
-        // Plain SRP (RFC 5054 §2.7): the verifier authenticates the server,
-        // which sent no Certificate and an unsigned ServerKeyExchange.
-        if is_plain_srp(st.suite) {
+        // Plain SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492): the password
+        // authenticates the server, which sent no Certificate and an
+        // unsigned ServerKeyExchange.
+        if is_certless(st.suite) {
             return st.finish_client_flight(cx, HandshakeSignatureValid::assertion());
         }
 
@@ -111,7 +112,7 @@ impl ExpectServerDone {
         let cert_verified = ServerCertVerified::assertion();
         // A plain SRP server sends no certificate (RFC 5054 §2.7).
         let chain = core::mem::take(&mut st.server_cert.cert_chain);
-        cx.common.peer_certificates = (!is_plain_srp(st.suite)).then_some(chain);
+        cx.common.peer_certificates = (!is_certless(st.suite)).then_some(chain);
 
         // 3. Client certificate (or the URLs of RFC 6066 §5), if requested.
         if let Some(client_auth) = st.client_auth.take() {
@@ -130,6 +131,19 @@ impl ExpectServerDone {
             #[cfg(feature = "native")]
             ServerKxParams::Srp(params) => {
                 let secrets = super::srp::key_exchange(
+                    cx,
+                    &st.config,
+                    params,
+                    &mut st.transcript,
+                    st.using_ems,
+                    st.randoms,
+                    st.suite,
+                )?;
+                return st.finish_after_key_exchange(cx, secrets, cert_verified, sig_verified);
+            }
+            #[cfg(feature = "native")]
+            ServerKxParams::Pwd(params) => {
+                let secrets = super::pwd::key_exchange(
                     cx,
                     &st.config,
                     params,

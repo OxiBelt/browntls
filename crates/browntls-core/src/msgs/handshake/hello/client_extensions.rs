@@ -62,6 +62,10 @@ pub(crate) struct ClientExtensions {
     /// raw so that a server without SRP ignores it as before; a server
     /// with SRP decodes it when it selects an SRP suite.
     pub(crate) srp: Option<Payload<'static>>,
+    /// RFC 8492 §4.3: the `pwd_protect` and `pwd_clear` extension bodies
+    /// (`pwd_name<1..2^8-1>`), kept raw as `srp` is.
+    pub(crate) pwd_protect: Option<Payload<'static>>,
+    pub(crate) pwd_clear: Option<Payload<'static>>,
     pub(crate) session_ticket: Option<ClientSessionTicket>,
     pub(crate) supported_versions: Option<Vec<ProtocolVersion>>,
     pub(crate) key_shares: Option<Vec<KeyShareEntry>>,
@@ -175,6 +179,8 @@ impl ClientExtensions {
         );
         add(self.trusted_ca_keys.is_some(), ExtensionType::TrustedCAKeys);
         add(self.srp.is_some(), ExtensionType::SRP);
+        add(self.pwd_protect.is_some(), ExtensionType::PwdProtect);
+        add(self.pwd_clear.is_some(), ExtensionType::PwdClear);
         add(self.truncated_hmac.is_some(), ExtensionType::TruncatedHMAC);
         add(self.session_ticket.is_some(), ExtensionType::SessionTicket);
         add(
@@ -335,6 +341,12 @@ impl ClientExtensions {
         }
         if let Some(srp) = &self.srp {
             encode_extension(ExtensionType::SRP, out, |b| srp.encode(b));
+        }
+        if let Some(name) = &self.pwd_protect {
+            encode_extension(ExtensionType::PwdProtect, out, |b| name.encode(b));
+        }
+        if let Some(name) = &self.pwd_clear {
+            encode_extension(ExtensionType::PwdClear, out, |b| name.encode(b));
         }
         if let Some(ticket) = &self.session_ticket {
             encode_extension(ExtensionType::SessionTicket, out, |b| match ticket {
@@ -507,6 +519,10 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
                 ExtensionType::SRP => out.srp = Some(Payload::read(body).into_owned()),
+                ExtensionType::PwdProtect => {
+                    out.pwd_protect = Some(Payload::read(body).into_owned());
+                }
+                ExtensionType::PwdClear => out.pwd_clear = Some(Payload::read(body).into_owned()),
                 ExtensionType::SessionTicket => {
                     out.session_ticket = Some(if body.any_left() {
                         ClientSessionTicket::Offer(Payload::read(body).into_owned())

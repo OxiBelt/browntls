@@ -173,6 +173,8 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             cached_info: None,
             #[cfg(all(feature = "tls12", feature = "native"))]
             srp: None,
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            pwd: None,
         }
     }
 }

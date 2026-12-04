@@ -153,6 +153,10 @@ enum_builder! {
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA => 0xc036,
         TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256 => 0xc037,
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384 => 0xc038,
+        TLS_ECCPWD_WITH_AES_128_GCM_SHA256 => 0xc0b0,
+        TLS_ECCPWD_WITH_AES_256_GCM_SHA384 => 0xc0b1,
+        TLS_ECCPWD_WITH_AES_128_CCM_SHA256 => 0xc0b2,
+        TLS_ECCPWD_WITH_AES_256_CCM_SHA384 => 0xc0b3,
         TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => 0xcca8,
         TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 => 0xcca9,
         TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256 => 0xd001,
@@ -166,10 +170,11 @@ impl CipherSuite {
     /// Whether the suite belongs to the non-preferred tier: the TLS 1.3
     /// suites RFC 9846 defines beyond those §9.1 makes mandatory or
     /// recommended, i.e. AES-128-CCM and AES-128-CCM-8, the TLS 1.2 AES-CBC
-    /// suites (ECDHE, SRP of RFC 5054, PSK), and the TLS 1.2 ECDHE_PSK
-    /// AES-CCM suites (RFC 8442). A server ranks them after every other
-    /// mutually supported suite of the same forward secrecy
-    /// ([`Self::lacks_forward_secrecy`]), whatever the client's order.
+    /// suites (ECDHE, SRP of RFC 5054, PSK), the TLS 1.2 ECDHE_PSK AES-CCM
+    /// suites (RFC 8442) and the TLS-PWD AES-CCM suites (RFC 8492). A server
+    /// ranks them after every other mutually supported suite of the same
+    /// forward secrecy ([`Self::lacks_forward_secrecy`]), whatever the
+    /// client's order.
     pub fn is_non_preferred(self) -> bool {
         matches!(
             self,
@@ -195,6 +200,8 @@ impl CipherSuite {
                 | Self::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384
                 | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256
                 | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256
+                | Self::TLS_ECCPWD_WITH_AES_128_CCM_SHA256
+                | Self::TLS_ECCPWD_WITH_AES_256_CCM_SHA384
         )
     }
 

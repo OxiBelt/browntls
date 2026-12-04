@@ -183,6 +183,11 @@ pub(super) struct ClientHelloDetails {
     /// A TLS 1.2 server acknowledged `status_request_v2` (RFC 6961 §2.2):
     /// its CertificateStatus may be an `ocsp_multi` list.
     pub(super) status_request_v2_acked: bool,
+    /// The TLS-PWD name extension (RFC 8492 §4.3) of the first
+    /// ClientHello, which a second one repeats: a fresh `pwd_protect`
+    /// would differ.
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub(super) pwd_name: Option<(ExtensionType, crate::msgs::base::Payload<'static>)>,
 }
 
 impl ClientHelloDetails {
@@ -222,6 +227,8 @@ impl ClientHelloDetails {
             cached_info: None,
             certificate_url_accepted: false,
             status_request_v2_acked: false,
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            pwd_name: None,
         }
     }
 

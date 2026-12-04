@@ -71,7 +71,7 @@ impl Tls12CipherSuite {
     }
 
     /// Whether the suite counts as using a key exchange group: always but
-    /// for a `PSK` suite (SRP counts as using one, see
+    /// for a `PSK` suite (SRP and TLS-PWD count as using one, see
     /// `SupportedCipherSuite::uses_kx_group`).
     pub(crate) fn uses_kx_group(&self) -> bool {
         self.psk != Some(Tls12PskKeyExchange::Psk)

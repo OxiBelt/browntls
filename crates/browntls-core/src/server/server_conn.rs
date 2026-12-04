@@ -348,6 +348,14 @@ pub struct ServerConfig {
     #[cfg(all(feature = "tls12", feature = "native"))]
     pub srp: Option<crate::srp::SrpServerConfig>,
 
+    /// TLS-PWD authentication (RFC 8492); `None` (the default) never
+    /// selects a TLS-PWD cipher suite. With a configuration, a TLS 1.2
+    /// client that names itself with `pwd_clear` or `pwd_protect` is
+    /// authenticated by its password, without a certificate, when a
+    /// TLS-PWD suite of the provider is selected. See [`crate::pwd`].
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub pwd: Option<crate::pwd::PwdServerConfig>,
+
     pub(super) versions: EnabledVersions,
     pub(crate) verifier: Arc<dyn ClientCertVerifier>,
     pub(super) provider: Arc<CryptoProvider>,
@@ -657,6 +665,9 @@ pub struct ServerConnectionData {
     /// handshake starts or from the resumed session; reported once the
     /// handshake has completed.
     pub(crate) srp_username: Option<alloc::string::String>,
+    /// The TLS-PWD user name (RFC 8492) of a known user, set when its
+    /// handshake starts; reported once the handshake has completed.
+    pub(crate) pwd_username: Option<alloc::string::String>,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846
@@ -722,6 +733,13 @@ impl ServerConnectionData {
     /// The SRP user name, once the handshake is complete.
     pub(crate) fn srp_username(&self, common: &CommonState) -> Option<&str> {
         self.srp_username
+            .as_deref()
+            .filter(|_| !common.is_handshaking())
+    }
+
+    /// The TLS-PWD user name, once the handshake is complete.
+    pub(crate) fn pwd_username(&self, common: &CommonState) -> Option<&str> {
+        self.pwd_username
             .as_deref()
             .filter(|_| !common.is_handshaking())
     }

@@ -82,6 +82,12 @@ pub(crate) fn allowed_in(ext: ExtensionType, msg: Tls13Message) -> Option<bool> 
         }
         // RFC 8844 §3.
         E::ExternalIdHash | E::ExternalSessionId => &[ClientHello, EncryptedExtensions],
+        // RFC 8492 §6 (TLS-PWD; browntls implements it in TLS 1.2 only, so
+        // it never sends these in TLS 1.3 and a ServerHello or
+        // HelloRetryRequest that carries `password_salt` answers nothing it
+        // sent: unsupported_extension).
+        E::PwdProtect | E::PwdClear => &[ClientHello],
+        E::PasswordSalt => &[ClientHello, ServerHello, HelloRetryRequest],
 
         // Defined for TLS 1.2 and earlier only ("-" in the TLS 1.3 column).
         E::ClientCertificateUrl

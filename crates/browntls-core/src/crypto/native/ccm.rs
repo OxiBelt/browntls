@@ -43,7 +43,7 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use browntls_crypto::aead::Aead as _;
-use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8};
+use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm};
 
 use super::aead::Kind;
 use crate::crypto::cipher::{
@@ -69,6 +69,8 @@ pub(crate) trait Variant: Send + Sync + Sized + 'static {
     const INTEGRITY_LIMIT: u64;
     /// The kernel TLS mapping, if any.
     const KIND: Option<Kind>;
+    /// The key length in bytes.
+    const KEY_LEN: usize = 16;
 
     fn new(key: &[u8]) -> Result<Self, browntls_crypto::Error>;
 
@@ -98,6 +100,47 @@ impl Variant for Aes128Ccm {
     /// ⌊2^23.5⌋ (RFC 9147 Appendix B.2).
     const INTEGRITY_LIMIT: u64 = 11_863_283;
     const KIND: Option<Kind> = Some(Kind::Aes128Ccm);
+
+    fn new(key: &[u8]) -> Result<Self, browntls_crypto::Error> {
+        <Self as browntls_crypto::aead::Aead>::new(key)
+    }
+
+    fn seal(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+        tag: &mut [u8],
+    ) -> Result<(), browntls_crypto::Error> {
+        let t = self.seal_in_place(nonce, aad, body)?;
+        tag.copy_from_slice(&t);
+        Ok(())
+    }
+
+    fn open(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+        tag: &[u8],
+    ) -> Result<(), browntls_crypto::Error> {
+        let tag = tag
+            .try_into()
+            .map_err(|_| browntls_crypto::Error::InvalidLength)?;
+        self.open_in_place(nonce, aad, body, tag)
+    }
+}
+
+/// AEAD_AES_256_CCM (RFC 5116 §5.4), used in TLS 1.2 only, by the
+/// TLS-PWD suites (RFC 8492 §5). The CCM limits of RFC 9147 Appendix B
+/// depend on the block size, not the key size.
+impl Variant for Aes256Ccm {
+    const TAG_LEN: usize = 16;
+    /// ⌊2^23.5⌋ (RFC 9147 Appendix B.2).
+    const INTEGRITY_LIMIT: u64 = 11_863_283;
+    /// Kernel TLS has no AES-256-CCM.
+    const KIND: Option<Kind> = None;
+    const KEY_LEN: usize = 32;
 
     fn new(key: &[u8]) -> Result<Self, browntls_crypto::Error> {
         <Self as browntls_crypto::aead::Aead>::new(key)

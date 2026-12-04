@@ -73,6 +73,9 @@ enum_builder! {
         /// Secure Remote Password (RFC 5054); a browntls-internal value
         /// with no wire meaning.
         SRP => 0x03,
+        /// TLS-PWD over elliptic curves (`ec_pwd`, RFC 8492 §4.5.1.2); a
+        /// browntls-internal value with no wire meaning.
+        ECCPWD => 0x04,
     }
 }
 

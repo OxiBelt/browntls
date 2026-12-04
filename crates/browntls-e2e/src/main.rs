@@ -86,9 +86,10 @@
 //! every certificate of the chain; its `connection` event reports the
 //! result as `revocation` (`none` without a policy).
 //! `--heartbeat` (blocking `client` and `server`) advertises RFC 6520
-//! `peer_allowed_to_send`: each side answers the peer's requests and, after
-//! the handshake and before its request or reply, sends one request when
-//! the peer allows it and waits for the response (see `heartbeat.rs`).
+//! `peer_allowed_to_send`: each side answers the peer's requests and, when
+//! the peer allows them, sends one request and waits for the response: the
+//! client before its request, the server after reading the request and
+//! before its reply (see `heartbeat.rs`).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -561,7 +562,6 @@ fn serve(
 ) -> Result<()> {
     #[cfg(feature = "zstd")]
     observed_zstd::reset();
-    let heartbeat = heartbeat::exchange(o, &mut tls)?;
     let line = match read_line(&mut tls) {
         Ok(line) => line,
         Err(e) => {
@@ -580,6 +580,10 @@ fn serve(
             };
         }
     };
+    // After the request: `gnutls-cli` answers a request only while it
+    // waits for data, and then reads nothing from its input until data
+    // comes.
+    let heartbeat = heartbeat::exchange(o, &mut tls)?;
     if o.key_update {
         key_update(&mut tls)?;
     }

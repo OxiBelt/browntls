@@ -9,15 +9,12 @@ mod common;
 
 use std::io;
 use std::sync::Arc;
-use std::time::Duration;
 
 use browntls_core::heartbeat::HeartbeatMode;
 use browntls_core::{ClientConfig, ServerConfig, SupportedProtocolVersion};
 use common::*;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, duplex};
-use tokio::time::timeout;
 
-const LIMIT: Duration = Duration::from_secs(10);
 const ALLOWED: Option<HeartbeatMode> = Some(HeartbeatMode::PeerAllowedToSend);
 
 fn tls_versions() -> Vec<&'static SupportedProtocolVersion> {
@@ -174,9 +171,14 @@ mod dtls {
     use browntls_tokio::dtls::{
         Recv, ServerEvent, SessionLimits, UdpClient, UdpListener, UdpServer,
     };
+    use std::time::Duration;
+
     use tokio::net::UdpSocket;
+    use tokio::time::timeout;
 
     use super::*;
+
+    const LIMIT: Duration = Duration::from_secs(10);
 
     fn versions() -> Vec<(Versions, &'static SupportedProtocolVersion)> {
         vec![

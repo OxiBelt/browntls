@@ -60,6 +60,12 @@ ECH_PUBLIC_NAME = "ech-public.test"
 ECH_KEYS = {"current": 1, "stale": 2}
 PORT = 4433
 MESSAGE = "browntls end-to-end check"
+# The request of the heartbeat scenarios: `gnutls-serv` takes it as a
+# command, sends a HeartbeatRequest of its own, waits for the response, and
+# replies with GNUTLS_COMMAND_DONE (also when the extension was not
+# negotiated); it closes the connection instead when no response came.
+HEARTBEAT_COMMAND = "**HEARTBEAT**"
+GNUTLS_COMMAND_DONE = "Successfully executed command"
 # How long a client may retry connecting while the server starts up, and how
 # long a single scenario may take before it is abandoned.
 CONNECT_WAIT = 30
@@ -438,9 +444,11 @@ class Scenario:
     ml_dsa: bool = False
     # RFC 6520 heartbeats (`--heartbeat` on both sides): browntls offers
     # `peer_allowed_to_send`, and against a peer that negotiates the
-    # extension each side sends one request after the handshake and must
-    # see it answered (`heartbeat_answered`); against one that does not,
-    # the extension must stay unnegotiated and the exchange unaffected.
+    # extension each side sends one request and must see it answered
+    # (`heartbeat_answered`); a `gnutls-serv` peer also sends one of its
+    # own, which browntls must answer for the reply to come (see
+    # HEARTBEAT_COMMAND). Against a peer that does not negotiate it, the
+    # extension must stay unnegotiated and the exchange unaffected.
     heartbeat: bool = False
     # Focused qualification inputs for asymmetric RFC 8449 exchanges.
     message: str | None = None
@@ -828,6 +836,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         ("X25519", "secp256r1"),
         "ecdsa-p256",
         heartbeat=True,
+        message=HEARTBEAT_COMMAND,
         requires=frozenset({"heartbeat-option"}),
     ),
     _tls13(
@@ -836,6 +845,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         "X25519",
         "ecdsa-p256",
         heartbeat=True,
+        message=HEARTBEAT_COMMAND,
         requires=frozenset({"heartbeat-option"}),
     ),
     # TLS 1.3 authentication with ML-DSA certificates
@@ -1143,7 +1153,9 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
 def expected_reply(server_impl: str, sc: Scenario) -> str:
     """What a client receives for this scenario's request."""
     message = sc.message or MESSAGE
-    return message if server_impl == "gnutls" else message[::-1]
+    if server_impl == "gnutls":
+        return GNUTLS_COMMAND_DONE if message == HEARTBEAT_COMMAND else message
+    return message[::-1]
 
 
 # `openssl -msg` lines of a TLS 1.3 KeyUpdate, each followed by its bytes:

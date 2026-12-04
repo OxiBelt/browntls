@@ -493,6 +493,10 @@ class CheckTest(unittest.TestCase):
             self.assertIn("--heartbeat", e2e.peer_client_command(sc, "gnutls")[2])
             suites = {n for n, suite in e2e.SUITES.items() if sc.applies_to(suite)}
             self.assertEqual(suites, {"gnutls", "browntls"}, name)
+            # gnutls-serv pings the client before it replies.
+            self.assertEqual(e2e.expected_reply("gnutls", sc), e2e.GNUTLS_COMMAND_DONE)
+            self.assertEqual(e2e.expected_reply("browntls", sc), e2e.HEARTBEAT_COMMAND[::-1])
+            self.assertIn(e2e.HEARTBEAT_COMMAND, e2e.browntls_args(sc, "client"))
         plain = self.scenario("tls13-aes128gcm-x25519")
         self.assertNotIn("--heartbeat", e2e.browntls_args(plain, "client"))
         self.assertNotIn("--heartbeat", e2e.peer_server_command(plain, "gnutls"))

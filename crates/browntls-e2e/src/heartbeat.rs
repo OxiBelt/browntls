@@ -1,7 +1,7 @@
 //! `--heartbeat` (RFC 6520): both sides advertise `peer_allowed_to_send`
-//! and answer the peer's requests. After the handshake, before its request
-//! (client) or reply (server), each side sends one HeartbeatRequest when the
-//! peer allows it and waits for the matching response; its `connection`
+//! and answer the peer's requests. Before its request (client) or reply
+//! (server), each side sends one HeartbeatRequest when the peer allows it
+//! and waits for the matching response; its `connection`
 //! event reports the peer's mode (`heartbeat_peer_mode`: `none` when the
 //! extension was not negotiated) and whether its request was answered
 //! (`heartbeat_answered`).

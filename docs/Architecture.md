@@ -2444,8 +2444,12 @@ GnuTLS and browntls. GnuTLS 3.8 implements RFC 6520 for TLS 1.2 (ServerHello)
 and TLS 1.3 (EncryptedExtensions) but only when configured with
 `--enable-heartbeat-support`, which is off by default and not used by the
 Alpine or Ubuntu packages: against the stock GnuTLS peer the scenarios
-show that the extension stays unnegotiated and the exchange works.
-OpenSSL removed heartbeat support in 1.1.0, so no OpenSSL peer applies.
+show that the extension stays unnegotiated and the exchange works. Against
+GnuTLS 3.8.3 built with heartbeat support, the same commands were run by
+hand (not in CI) over TLS 1.2 and 1.3 in both roles: the extension was
+negotiated, GnuTLS answered browntls's requests, and browntls answered
+the request `gnutls-serv` sends for its `**HEARTBEAT**` command. OpenSSL
+removed heartbeat support in 1.1.0, so no OpenSSL peer applies.
 
 ### Connection APIs
 

@@ -129,8 +129,11 @@ allows it, with browntls as server against the peer's client:
   `tls13-heartbeat`; suites `gnutls` and `browntls`, both roles): both sides
   run with `--heartbeat` (`browntls-e2e --heartbeat` advertises
   `peer_allowed_to_send` and, when the peer allows requests, sends one after
-  the handshake and waits for its response). Between two browntls peers each
-  side must report `"heartbeat_peer_mode":"peer_allowed_to_send"` and
+  the handshake and waits for its response). The request line is
+  `**HEARTBEAT**`, a `gnutls-serv` command: the server sends a request of its
+  own, waits for the answer and replies `Successfully executed command`.
+  Between two browntls peers each side must report
+  `"heartbeat_peer_mode":"peer_allowed_to_send"` and
   `"heartbeat_answered":true`. The Alpine GnuTLS is built without
   `--enable-heartbeat-support` (GnuTLS disables heartbeats unless configured
   with it), so its `--heartbeat` neither offers nor accepts the extension:

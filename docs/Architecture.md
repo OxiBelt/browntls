@@ -3828,6 +3828,26 @@ supported.
 - Retry: `retry_integrity_tag` and `verify_retry_integrity` compute and check
   the §5.8 tag with a provider's TLS_AES_128_GCM_SHA256 suite (any other
   suite is refused).
+- Interoperability: in process with rustls's QUIC API in both directions
+  (`crates/browntls-core/tests/cases/quic/interop.rs`), and in the
+  [Docker end-to-end tests](../tests/e2e/README.md#quic-tls-interoperability)
+  with Go crypto/tls (`tls.QUICClient`, `tls.QUICServer`) and browntls in
+  separate containers, in both directions: `browntls-e2e quic-client` and
+  `quic-server` carry CRYPTO data by encryption level, protected test
+  packets and CRYPTO_ERROR closes over TCP, since browntls has no QUIC
+  transport. Both sides must agree on an exporter value, the ALPN protocol,
+  the suite, the group and each other's transport parameters. Each side
+  sends one test packet at the Handshake and 1-RTT levels (and the client
+  one at 0-RTT), whose packet and header protection browntls derives with
+  `browntls_core::quic` and the Go peer with its own RFC 9001 §5 code from
+  the secrets crypto/tls hands out (checked against RFC 9001 Appendix A
+  when its image is built); the other side must open it. This is done with
+  an AES-GCM suite, because Go has no public ChaCha20-Poly1305, for a full
+  handshake, a HelloRetryRequest, resumption, 0-RTT accepted and refused
+  by the server (the client reports the rejection and still resumes), a
+  failed ALPN negotiation (`0x0178` on both sides), and ECH accepted and
+  rejected with retry configurations (the client closes with `0x0179`)
+  then retried; and GREASE, with a browntls client only.
 
 ### DTLS 1.3 (RFC 9147)
 
@@ -5098,7 +5118,7 @@ entropy from the optional `getrandom` crate feature.
 | Entropy | Millions of samples per public generator (OS entropy and both providers' `secure_random`, every key-generation function, HPKE, key-exchange groups, ticket keys and nonces, and full TLS 1.3 and 1.2 handshakes for randoms, session IDs, key shares and traffic secrets), each checked for duplicates, bit and byte bias with per-byte min-entropy and Shannon floors, window collision entropy, repeated blocks and serial correlation at a 10^-9 false-alarm level, on x86-64, and at smoke size on aarch64 and riscv64 ([`crates/browntls-entropy/`](../crates/browntls-entropy/README.md)); detects visible low entropy only, not a well-hashed small seed |
 | Fuzzing | cargo-fuzz targets for the message codecs, deframer, certificate decompression, PKI parsers and path validation, both connection state machines, and API-sequence targets grouped by topic that together reach every public function of `browntls-crypto`, `browntls-pki`, `browntls-core` and `browntls-tokio` (`browntls-ktls` is not fuzzed; `browntls` defines no function of its own) ([`fuzz/`](../fuzz/README.md)); CI runs generated seeds on the stable toolchain, checks public API coverage, and fuzzes the targets as a GitHub Actions matrix on one x86-64 runner on pull requests and weekly |
 | Facade | `browntls` adds paths and features, no behaviour: a handshake through each of its three paths (the root, `browntls::tokio`, and `browntls::ktls` against the running kernel), probes that the forwarded features reach the crates behind it, the feature sets an application picks in their own CI job, and a manifest check of the feature tables (`crates/browntls/tests/`, `tests/scripts/check_facade_features.py`; see [Facade crate](#facade-tests)) |
-| End-to-end | Release builds of the `browntls-e2e` client and server (built on the `browntls` facade alone) in containers on a Docker network against OpenSSL 3.5 (Alpine and Ubuntu 26.04, the latter not on native riscv64), OpenSSL 3.0 (Ubuntu 24.04), GnuTLS 3.8, Go `crypto/tls` (Encrypted Client Hello scenarios only) and browntls itself, for x86-64-v3, aarch64, native riscv64 and riscv64 with vector crypto under QEMU: TLS 1.3 and 1.2 suites and groups including X25519MLKEM768, HelloRetryRequest, client authentication, resumption, Encrypt-then-MAC required by default (`tests/e2e/`, [Docker end-to-end tests](../tests/e2e/README.md)) |
+| End-to-end | Release builds of the `browntls-e2e` client and server (built on the `browntls` facade alone) in containers on a Docker network against OpenSSL 3.5 (Alpine and Ubuntu 26.04, the latter not on native riscv64), OpenSSL 3.0 (Ubuntu 24.04), GnuTLS 3.8, Go `crypto/tls` (Encrypted Client Hello and QUIC-TLS scenarios only; QUIC-TLS over a test transport on TCP) and browntls itself, for x86-64-v3, aarch64, native riscv64 and riscv64 with vector crypto under QEMU: TLS 1.3 and 1.2 suites and groups including X25519MLKEM768, HelloRetryRequest, client authentication, resumption, Encrypt-then-MAC required by default (`tests/e2e/`, [Docker end-to-end tests](../tests/e2e/README.md)) |
 
 Test certificates and keys are generated at run time; no private keys are
 committed. Successful CI is evidence for the tested configurations only and

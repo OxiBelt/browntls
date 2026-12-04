@@ -33,6 +33,10 @@
 //!         --ech-retry
 //! ```
 //!
+//! `quic-client` and `quic-server` run QUIC-TLS (RFC 9001) handshakes over a
+//! test transport on TCP (see `quic_peer.rs`); they take `--alpn PROTO`
+//! (repeatable), the ECH options and `--early-data` for 0-RTT.
+//!
 //! `dtls-client` and `dtls-server` use UDP with the same credentials and
 //! `--tls` options: `1.2` selects DTLS 1.2, `1.3` selects DTLS 1.3, and
 //! repeating both permits either. With no `--tls`, DTLS remains 1.3 only.
@@ -141,6 +145,8 @@ mod ech_options;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
 mod output;
+mod quic_peer;
+mod quic_wire;
 mod svcb_client;
 mod tls_client;
 mod unbuffered_io;
@@ -283,6 +289,12 @@ fn main() {
             Options::parse(rest, cmd).and_then(|o| dtls::client(&o))
         }
         Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
+        Some((cmd, rest)) if cmd == "quic-server" => {
+            Options::parse(rest, cmd).and_then(|o| quic_peer::server(&o))
+        }
+        Some((cmd, rest)) if cmd == "quic-client" => {
+            Options::parse(rest, cmd).and_then(|o| quic_peer::client(&o))
+        }
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
@@ -298,7 +310,8 @@ fn main() {
         }
         _ => Err(concat!(
             "usage: browntls-e2e info | ech-keygen | server | client-facing | client",
-            " | dtls-server | dtls-client | svcb-client | early-data-server | early-data-client [OPTIONS]"
+            " | dtls-server | dtls-client | quic-server | quic-client | svcb-client",
+            " | early-data-server | early-data-client [OPTIONS]"
         )
         .into()),
     };
@@ -315,6 +328,8 @@ struct Options {
     listen: Option<String>,
     connect: Option<String>,
     server_name: Option<String>,
+    /// ALPN protocols of `quic-client` and `quic-server` (`--alpn`).
+    alpn: Vec<String>,
     reference_ids: Vec<String>,
     ca: Option<String>,
     client_ca: Option<String>,
@@ -365,6 +380,8 @@ struct Options {
     dtls_cid: bool,
     post_handshake_auth: bool,
     early_data: bool,
+    /// `quic-server`: the 0-RTT check refuses (`--refuse-early-data`).
+    refuse_early_data: bool,
     /// A KeyUpdate before this side's application data (`--key-update`).
     key_update: bool,
     external_psk_file: Option<String>,
@@ -405,7 +422,11 @@ impl Options {
                 "--post-handshake-auth" if command.starts_with("dtls-") => {
                     Some(&mut o.post_handshake_auth)
                 }
-                "--early-data" if command.starts_with("dtls-") || command == "server" => {
+                "--early-data"
+                    if command.starts_with("dtls-")
+                        || command.starts_with("quic-")
+                        || command == "server" =>
+                {
                     Some(&mut o.early_data)
                 }
                 "--key-update"
@@ -413,6 +434,7 @@ impl Options {
                 {
                     Some(&mut o.key_update)
                 }
+                "--refuse-early-data" if command == "quic-server" => Some(&mut o.refuse_early_data),
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
                 "--ml-dsa" => Some(&mut o.ml_dsa),
@@ -430,6 +452,7 @@ impl Options {
                 "--listen" => o.listen = Some(value),
                 "--connect" => o.connect = Some(value),
                 "--server-name" => o.server_name = Some(value),
+                "--alpn" => o.alpn.push(value),
                 "--reference-id" => o.reference_ids.push(value),
                 "--ca" => o.ca = Some(value),
                 "--client-ca" => o.client_ca = Some(value),

@@ -1,6 +1,7 @@
 // Command go-peer is the Go crypto/tls peer of the browntls Docker
 // end-to-end matrix (tests/e2e/): an Encrypted Client Hello (RFC 9849)
-// client and shared-mode server.
+// client and shared-mode server, and a QUIC-TLS (RFC 9001) client and
+// server (quic.go).
 //
 //	go-peer server -listen ADDR -cert FILE -key FILE [-cert FILE -key FILE]
 //	               -ech-config FILE -ech-key FILE [-accept N] [-p256-only]
@@ -56,13 +57,22 @@ func versionName(v uint16) string {
 
 func main() {
 	if len(os.Args) < 2 {
-		fail(errors.New("usage: go-peer server|client [flags]"))
+		fail(errors.New("usage: go-peer server|client|quic-server|quic-client|selftest [flags]"))
 	}
 	switch os.Args[1] {
 	case "server":
 		server(os.Args[2:])
 	case "client":
 		client(os.Args[2:])
+	case "quic-server":
+		quicServer(os.Args[2:])
+	case "quic-client":
+		quicClient(os.Args[2:])
+	case "selftest":
+		if err := selftest(); err != nil {
+			fail(err)
+		}
+		emit(map[string]any{"event": "selftest", "passed": true})
 	default:
 		fail(fmt.Errorf("unknown command %q", os.Args[1]))
 	}

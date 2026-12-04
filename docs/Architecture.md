@@ -4629,9 +4629,11 @@ offers and is unchanged), `cases/dtls_udp_srtp.rs` (blocking adapters),
 `crates/browntls-tokio/tests/dtls_srtp.rs` and the facade's
 `crates/browntls/tests/dtls_srtp.rs`. The `tls_dtls` fuzz target runs
 DTLS-SRTP programs ([`fuzz/`](../fuzz/README.md)). The end-to-end matrix
-compares the profile, the exported keys and their four parts with OpenSSL over
-DTLS 1.2 (`SRTP_AEAD_AES_128_GCM` and `SRTP_AES128_CM_HMAC_SHA1_80`) and with
-wolfSSL over DTLS 1.3, in both roles ([`tests/e2e`](../tests/e2e/README.md)).
+compares the profile and the exported keys with OpenSSL over DTLS 1.2
+(`SRTP_AEAD_AES_128_GCM` and `SRTP_AES128_CM_HMAC_SHA1_80`) and with wolfSSL
+over DTLS 1.3, in both roles ([`tests/e2e`](../tests/e2e/README.md)); the
+peer programs also cut the keys at the §4.2 offsets, which checks browntls's
+split against the RFC layout, not against another library's.
 
 ### Cargo features (`browntls-core`)
 

@@ -4,9 +4,11 @@ browntls offers (or accepts) two profiles, the peer only one of them, so
 both roles must select the peer's. Each side reports the RFC 5764 §4.2
 exporter output (label EXTRACTOR-dtls_srtp, no context) and its split into
 the client and server master keys and salts: browntls in its connection
-record, the OpenSSL or wolfSSL peer in an "srtp" event. Equal material and
-equal parts prove that both derived the same SRTP master keys and salts
-and laid them out alike.
+record, the OpenSSL or wolfSSL peer in an "srtp" event. Neither peer library
+splits the material itself: the peer programs cut the exported block at the
+RFC 5764 section 4.2 offsets. Equal material is the evidence that both sides
+derived the same keys; equal parts check browntls's split against those
+offsets.
 """
 
 import re

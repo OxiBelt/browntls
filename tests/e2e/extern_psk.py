@@ -80,8 +80,11 @@ def wait_server(server, timeout=20):
 def scenario(image, wolf_image, network, volume, protocol, brown_role, suffix):
     port = str(PORT)
     pki = "/pki/ecdsa-p256"
+    # The wolfSSL peer sets no groups; browntls opts into the compatibility
+    # groups so that the case does not depend on wolfSSL's default key share.
     brown_opts = ["--tls", "1.3", "--external-psk-file", "/pki/psk.bin",
-                  "--external-psk-identity", IDENTITY]
+                  "--external-psk-identity", IDENTITY, "--group", "X25519MLKEM768",
+                  "--group", "X25519", "--group", "secp256r1"]
     if protocol == "tcp":
         brown_opts.append("--async")
         brown_server = ["server", "--listen", f"0.0.0.0:{port}", "--cert",

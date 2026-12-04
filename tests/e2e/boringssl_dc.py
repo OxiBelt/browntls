@@ -137,6 +137,10 @@ def run_case(image, peer_image):
             "client", "--connect", f"{e2e.SERVER_ALIAS}:{PORT}",
             "--server-name", SERVER_NAME, "--ca", "/client/ca.pem",
             "--tls", "1.3", "--async", "--delegated-credentials",
+            # The browntls defaults hold X25519MLKEM768 alone; X25519 keeps
+            # the case about delegated credentials whatever groups the
+            # pinned BoringSSL enables by default.
+            "--group", "X25519MLKEM768", "--group", "X25519",
             "--message", MESSAGE, "--expect-reply", REPLY, timeout=60, check=False,
         )
         client = client_result.stdout

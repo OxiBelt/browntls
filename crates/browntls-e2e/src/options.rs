@@ -282,8 +282,22 @@ impl Options {
 
     /// The native provider restricted to the requested suites and groups,
     /// with the ML-DSA opt-in when requested.
+    ///
+    /// The library defaults are TLS 1.3 suites and X25519MLKEM768 alone. A
+    /// run that enables TLS 1.2 (`--tls 1.2`) opts in as an application
+    /// would: every certificate suite ([`native::ALL_CIPHER_SUITES`]) unless
+    /// `--suite` names some, and [`native::COMPAT_KX_GROUPS`] unless
+    /// `--group` names some.
     pub(crate) fn provider(&self) -> Arc<CryptoProvider> {
         let mut provider = native::default_provider();
+        if self
+            .versions
+            .iter()
+            .any(|v| v.version == version::TLS12.version)
+        {
+            provider.cipher_suites = native::ALL_CIPHER_SUITES.to_vec();
+            provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
+        }
         if self.ml_dsa {
             provider.signature_verification_algorithms =
                 native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;

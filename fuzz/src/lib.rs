@@ -50,6 +50,7 @@ pub mod tls_dtls_udp;
 pub mod tls_ech;
 pub mod tls_heartbeat;
 pub mod tls_kernel;
+pub mod tls_openpgp;
 pub mod tls_psk;
 pub mod tls_quic;
 pub mod tls_srp;

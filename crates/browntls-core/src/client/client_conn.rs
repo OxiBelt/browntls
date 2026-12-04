@@ -322,15 +322,17 @@ pub struct ClientConfig {
     /// `ocsp`). Off by default. Sent only when TLS 1.2 or DTLS 1.2 is
     /// offered, beside the `status_request` extension (RFC 6066 §8) that
     /// is always sent; TLS 1.3 carries a response for every certificate of
-    /// the chain without it (RFC 9846 §4.4.2.1), and RFC 9846 obsoletes
+    /// the chain without it (RFC 9846 §4.5.1.1), and RFC 9846 obsoletes
     /// RFC 6961.
     ///
     /// The responses reach the verifier as the stapled evidence of the
     /// certificates they belong to, in Certificate message order, as in
     /// TLS 1.3. The built-in verifier checks them when its
-    /// [`RevocationPolicy`](crate::revocation::RevocationPolicy) covers the
-    /// certificate ([`check_full_chain`](crate::revocation::RevocationPolicy::check_full_chain)
-    /// for intermediates).
+    /// [`RevocationPolicy`] covers the certificate
+    /// ([`RevocationPolicy::check_full_chain`] for intermediates).
+    ///
+    /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
+    /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
     pub enable_status_request_v2: bool,
 }
 

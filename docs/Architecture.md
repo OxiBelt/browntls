@@ -403,7 +403,9 @@ OCSP responses are checked against the certificate and its verified issuer.
 A response can be signed by the issuer or a directly issued responder
 authorized for OCSP signing. Authenticated revocation takes precedence over
 affirmative evidence. A certificate marked Must-Staple requires a fresh
-good staple. TLS 1.2 carries server staples in CertificateStatus. TLS 1.3
+good staple. TLS 1.2 carries server staples in CertificateStatus, for the
+end entity or, with `status_request_v2`, for the whole chain (see
+[RFC 6961](#multiple-certificate-status-requests-rfc-6961)). TLS 1.3
 carries per-certificate staples in CertificateEntry, including client
 authentication when requested. With the policy enabled, the client offers the
 RFC 6962 SCT extension. SCTs from certificates, authenticated OCSP responses,
@@ -1440,6 +1442,73 @@ default; their own sections describe them as they land. One is excluded:
   RFC 9325 §4.1, and 3DES (64-bit blocks, Sweet32) is below the 128-bit
   level RFC 9325 §4.1 asks for. The suites are not recognised: a
   ClientHello offering them is treated like any other unknown suite.
+
+#### Multiple certificate status requests (RFC 6961)
+
+The `status_request_v2` extension (17) lets a TLS 1.2 client ask for an
+`ocsp_multi` CertificateStatus: one stapled OCSP response per certificate
+of the server's chain, so that intermediates can be checked too. RFC 9846
+obsoletes RFC 6961 and §4.5.1.1 forbids a TLS 1.3 server to act on the
+extension; RFC 9325 lists it as deprecated. It is therefore implemented
+for TLS 1.2 and DTLS 1.2 only, off by default on both sides, and the
+`tls12` feature builds it.
+
+Client: `ClientConfig::enable_status_request_v2` sends the extension,
+`ocsp_multi` then `ocsp`, each with an empty `OCSPStatusRequest` (the
+server knows its responders), whenever TLS 1.2 is offered, alongside the
+usual `status_request`. An `ocsp` answer feeds the end-entity response
+into the existing stapling path; an `ocsp_multi` list gives entry `i` to
+certificate `i`, and an empty entry counts as no response (§2.2). The
+responses reach the verifier through the per-certificate `PeerEvidence`
+of `verify_server_cert_with_context`, so the trait methods are unchanged,
+and the WebPKI verifier checks the intermediates' responses when its
+`RevocationPolicy` covers them (`check_full_chain`, see
+[Certificate revocation](#certificate-revocation)).
+
+Server: `ServerConfig::enable_status_request_v2` answers the extension
+with the responses already on the `CertifiedKey`
+(`set_ocsp_for(index, ...)`, the same staples TLS 1.3 sends per
+certificate). The server acknowledges `status_request_v2` with an empty
+body only when the client offered it, the setting is on, and it has a
+response for one of the client's methods, taken in the client's order:
+`ocsp_multi` when any certificate has one (entries up to the last
+certificate that has one, empty entries for gaps), `ocsp` when the end
+entity has one. RFC 6961 sets no precedence between the two extensions;
+browntls answers `status_request_v2` when it can and `status_request`
+otherwise, never both, so exactly one CertificateStatus follows. Responder
+IDs and request extensions are not used, since the staples are fetched
+beforehand. A resumed handshake sends no certificate and answers neither
+extension, and a raw public key (RFC 7250) has no chain for the list.
+
+Alerts: a malformed extension body is `decode_error` at a server that
+answers the extension (one with the setting off ignores it as before); a
+ServerHello acknowledgement the client did not ask for is
+`unsupported_extension`, and one with a body is `decode_error` (§2.2:
+empty `extension_data`). A malformed `ocsp_multi` list, or one after
+`status_request` alone was acknowledged, is `decode_error`; a list with
+more responses than the chain has certificates is `illegal_parameter`
+(§2.2: "MUST NOT be more responses"). A revoked certificate is
+`certificate_revoked` and an invalid response
+`bad_certificate_status_response`, as for `status_request`: browntls keeps
+its existing `certificate_revoked` where §2.2 names
+`bad_certificate_status_response` for every unacceptable response.
+
+With the settings off nothing on the wire changes: the extension bodies
+are only parsed when the setting asks for them. One reply changed: a
+CertificateStatus of type `ocsp_multi` where no status was negotiated is
+now `unexpected_message` rather than `decode_error`.
+
+Tests run browntls against itself on both providers over the buffered,
+unbuffered and DTLS 1.2 connections
+(`crates/browntls-core/tests/status_request_v2*.rs`), the Tokio streams,
+the `browntls` facade and the `pki_revocation` fuzz target. Of the
+end-to-end peers only wolfSSL implements the extension (OpenSSL, GnuTLS and
+Go have `status_request` alone), so its image is now built with
+`WOLFSSL_OCSPSTAPLING_V2` and its opt-in RFC 6961
+[cases](../tests/e2e/README.md#multiple-certificate-status-requests-rfc-6961)
+run a browntls server stapling to a wolfSSL client (which refuses a revoked
+intermediate) and a browntls client with a full-chain policy verifying what
+a wolfSSL server staples.
 
 ### TLS 1.3 protocol rules (RFC 9846)
 

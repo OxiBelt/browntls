@@ -114,7 +114,14 @@ impl ExpectServerDone {
         let chain = core::mem::take(&mut st.server_cert.cert_chain);
         cx.common.peer_certificates = (!is_certless(st.suite)).then_some(chain);
 
-        // 3. Client certificate (or the URLs of RFC 6066 §5), if requested.
+        // 3. Our SupplementalData (RFC 4680 §3), then our certificate (or
+        //    the URLs of RFC 6066 §5), if requested.
+        let entries = crate::supplemental::client::entries(
+            &st.config,
+            &mut cx.data.supplemental,
+            matches!(st.client_auth, Some(ClientAuthDetails::Verify { .. })),
+        );
+        crate::supplemental::handshake::emit(cx.common, &mut st.transcript, entries);
         if let Some(client_auth) = st.client_auth.take() {
             st.client_auth = Some(super::certificate_url::emit_client_certificate(
                 &mut st.transcript,

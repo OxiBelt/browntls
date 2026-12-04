@@ -1631,6 +1631,167 @@ verifier is a password-equivalent for an offline dictionary attack if the
 store leaks, as with any SRP deployment. TLS 1.3, DTLS and the RustCrypto
 provider have no SRP.
 
+### Supplemental data (RFC 4680)
+
+RFC 4680 defines the TLS 1.2 SupplementalData handshake message (type 23),
+which carries data for the application, not for TLS, in entries of types
+that the hello extensions of each type agreed on. TLS 1.3 has no such
+message: there the type stays unknown and is `unexpected_message`. The
+code lives in `crates/browntls-core/src/supplemental/`, with small hooks in
+the TLS 1.2 client and server state machines.
+
+Only full TLS 1.2 handshakes over a stream exchange it: never DTLS 1.2
+(RFC 4680 speaks of TLS, and the DTLS flight and retransmission logic
+would need its own care for no known user), never QUIC, and never an
+abbreviated handshake, which has no place for it. Nor with a suite whose
+server sends no Certificate, plain SRP (RFC 5054 §2.7), TLS-PWD (RFC 8492)
+or PSK (RFC 4279, RFC 5489): the client would have no state in which to
+check the server's SupplementalData, so neither side negotiates
+supplemental data for those suites, and a client refuses a ServerHello
+that selects one and answers a supplemental data extension with
+`unsupported_extension`, as it refuses certificate-related answers with a
+PSK suite. A side sends at most one
+message (RFC 4680 §3): the server's directly after its ServerHello, the
+client's directly after the server's ServerHelloDone and before its
+Certificate (or its ClientKeyExchange when no certificate was requested).
+An empty message is never sent. The first state after each place decodes
+the message only when the hello extensions agreed on a type; otherwise a
+SupplementalData message is `unexpected_message` without being decoded, as
+is a second one. The trust boundary is the decoder: the body is a
+handshake message, so at most 64 KiB; it must hold 1 to 16 entries (more
+is `decode_error`, as is any framing error), each of a type agreed on for
+this direction (another, known or unknown, is `unexpected_message`, since
+RFC 4680 §2 requires an explicit agreement for every type) and none twice
+(`illegal_parameter`). A session whose full handshake agreed on any type,
+in either direction, is not resumable: neither side caches it and the
+server issues no session ID or ticket. RFC 5878 §2 requires a resumed
+session to use the authorization data of the original one; refusing to
+resume such sessions meets that without storing the data in tickets.
+
+The message travels unencrypted, like the rest of the TLS 1.2 handshake.
+RFC 4680 §4 suggests a second handshake inside the first for data that
+needs protection; this crate does not renegotiate, so that option is not
+available.
+
+#### User mapping (RFC 4681)
+
+The `user_mapping` extension (type 6) lets a client hint which directory
+account a certificate belongs to. Its one data type, `upn_domain_hint`
+(64), carries a user principal name (`user@domain`), a domain name, or
+both. The client offers it only when `ClientConfig::user_mapping_hint` is
+set and it holds a client certificate; a server answers it only when
+`ServerConfig::accept_user_mapping` is set and it will ask for a client
+certificate (RFC 4681 §1 and §3 tie the hint to mapping the client
+certificate to an account).
+The client then sends its hint in a SupplementalData message only when
+it sends a non-empty Certificate, after it has verified the server's
+certificate; with an empty Certificate it sends none, since there is no
+certificate to map. The server expects the message but does not require
+it: RFC 4681 §4 lets the client decide not to send it.
+
+`UpnDomainHint::new` refuses a hint without either name, a user
+principal name that is not a non-empty UTF-8 user part, `@` and a domain
+name, and a domain name that is not ASCII labels of letters, digits and
+inner hyphens (RFC 4681 §6 asks for the ASCII form of international
+names, RFC 3490); both are bounded (1024 and 253 bytes). A server applies
+the same rules to a received hint: a framing error is `decode_error`,
+content that breaks them (including a list with two `upn_domain_hint`
+entries) is `illegal_parameter`. Entries of unknown `UserMappingType`s in
+a received list are skipped, at most 16 entries in all. A client that
+sees a server answer list a type it did not offer fails with
+`illegal_parameter`, and one that answers `user_mapping` with a PSK,
+plain SRP or TLS-PWD suite, which have no client Certificate here, with
+`unsupported_extension`; a server never sends user mapping data, and a
+client receiving any is `unexpected_message`. The hint is reported by
+`ServerConnection::user_mapping_hint` (and the unbuffered equivalent)
+only once the handshake is complete and the client authenticated with a
+certificate; a client sees whether it sent one through
+`user_mapping_hint_sent`. The hint is not authenticated: RFC 4681 §5
+requires the server to check that the account it names holds the
+certificate, which is the application's job. The hint may itself be
+sensitive (RFC 4681 §5), so the `Debug` output of `UpnDomainHint`, and
+thus of the client configuration, shows only the lengths of its names.
+
+Interoperability: no implementation in the end-to-end matrix sends or
+accepts the extension. GnuTLS 3.8 has a generic SupplementalData
+framework (`gnutls_supplemental_register`, with hello extensions
+registered by the application) but no user mapping type of its own;
+OpenSSL 3 defines the code points (extension 6, handshake type 23) but
+its state machine does not handle them. The tests are therefore
+browntls to browntls only, with wire vectors computed from the RFC.
+
+#### Authorization data (RFC 5878)
+
+`client_authz` (7) and `server_authz` (8) agree on the formats of
+authorization data each side sends: X.509 attribute certificates, SAML
+assertions, or the URL and hash of either. `AuthzConfig` holds the
+`AuthorizationData` entries one side provides and the formats it
+accepts, on `ClientConfig::authz` and `ServerConfig::authz`; the default
+holds neither and sends and answers no extension. A client offers the
+formats of its entries in `client_authz` and the formats it accepts in
+`server_authz`. A server that takes part answers each with the client's
+list less what it does not accept or provide, in the client's order, and
+leaves out an extension that would be empty (RFC 5878 §1.2, §2.1, §2.2).
+A server that does not take part never decodes the lists. A client that
+sees an answer list a format it did not offer fails with
+`illegal_parameter`; malformed lists are `decode_error`.
+
+For every agreed format the provider sends all its entries of that
+format (RFC 5878 Figure 1): the server directly after its ServerHello,
+before any authentication, and the client after the server's
+ServerHelloDone, once it has verified the server's certificate. The
+receiver then requires the
+data: a SupplementalData message without `authz_data`, or none at all,
+is `bad_certificate` (RFC 5878 §4). Our reading of §4 is that at least one
+entry must arrive, not one of every agreed format; a peer may well hold
+data of only some of the formats it named. The alerts for a received
+`AuthorizationData` follow RFC 5878 §4: one that does not parse (an empty
+list or object, a cut entry, a URL that is not printable ASCII, a hash
+algorithm outside §3.3 whose hash length is unknown) is
+`certificate_unknown`, and an entry of a format not agreed on, known or
+not, is `unsupported_certificate`. At most 16 entries are accepted.
+
+This crate never parses, validates or fetches the data. It does not
+check an attribute certificate against RFC 5755 or its holder against
+the peer's certificate (§3.3.1), does not parse SAML (§3.3.2), and never
+dereferences a URL (§3.3.3): fetching, the hash comparison and the
+`certificate_unobtainable` and `bad_certificate_hash_value` decisions are
+the application's, made after the handshake from
+`peer_authorization_data()`, which is empty until the handshake is
+complete. The URL formats keep the RFC's `URLandHash`, so a URL travels
+with the hash of its object. Received hashes may be MD5 or SHA-1: §3.3
+lists both and makes SHA-1 mandatory to support. This crate never builds
+or sends either. RFC 9155 deprecates both for TLS 1.2 signatures
+because collisions can be produced, and a colliding object behind a URL
+would match a hash just as well. `AuthorizationData` constructors and
+`AuthzConfig::new` refuse them, and outgoing data is bounded to 16 entries
+and 60,000 bytes so that the message, with a user mapping hint, fits one
+handshake message.
+
+The data is sent in the clear, and the server's goes out before the
+client is authenticated (RFC 5878 §6): configure only data that may be
+disclosed to any client that offers the format, and to any server whose
+certificate the client accepts. Sessions that exchanged authorization
+data are not resumable (see above), which satisfies the §2 requirement
+that a resumed session use the original authorization. The converse
+remains: a session from a full handshake that agreed on nothing (the
+peer did not take part then, or the configuration changed since) can
+still be resumed by a client and a server that would now agree, and the
+resumed connection carries no data. An empty `peer_authorization_data()`
+therefore means "not provided", never "provided and empty"; an
+application that needs the data must refuse the connection without it.
+An answer to either extension in a resumed ServerHello is ignored, as
+there is no SupplementalData to agree on (the same holds for
+`user_mapping`). The `Debug` output of `AuthorizationData` shows the
+lengths of objects and URLs, not their bytes: a bearer SAML assertion is
+a credential, and a URL can carry one (user information, a pre-signed
+query).
+
+Interoperability: as for user mapping, no peer in the end-to-end matrix
+implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its
+own; OpenSSL 3 defines the extension code points only. The tests are
+browntls to browntls, with the RFC 5878 §3.2 example as a codec vector.
+
 ### TLS-PWD authentication (RFC 8492)
 
 TLS 1.2 clients and servers can authenticate each other with a user name

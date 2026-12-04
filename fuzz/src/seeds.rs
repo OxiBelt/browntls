@@ -116,6 +116,11 @@ pub const TARGETS: &[Target] = &[
         crate::tls_heartbeat::run,
         crate::tls_heartbeat::seeds,
     ),
+    (
+        "tls_supplemental",
+        crate::tls_supplemental::run,
+        crate::tls_supplemental::seeds,
+    ),
     ("tls_quic", crate::tls_quic::run, crate::tls_quic::seeds),
     ("tls_dtls", crate::tls_dtls::run, crate::tls_dtls::seeds),
     (

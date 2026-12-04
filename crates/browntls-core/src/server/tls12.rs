@@ -237,6 +237,21 @@ impl CompleteClientHelloHandling {
             );
         }
 
+        // RFC 4680 §3: supplemental data, in a full handshake over a
+        // stream only, and never with a plain SRP suite, whose flight has
+        // no Certificate (RFC 5054 §2.7) and so no place for the client's
+        // check. A session that carried some is not resumable: an
+        // abbreviated handshake carries none (RFC 5878 §2).
+        if !cx.common.is_dtls() && server_key.is_some() {
+            cx.data.supplemental = crate::supplemental::server::negotiate(
+                cx.common,
+                &self.config,
+                &client_hello.extensions,
+                self.config.verifier.offer_client_auth(),
+            )?;
+        }
+        let resumable = resumable && cx.data.supplemental.allows_resumption();
+
         // A session created without client authentication would also
         // bypass a verifier that requires fresh authentication later.
         self.send_ticket = resumable
@@ -315,6 +330,9 @@ impl CompleteClientHelloHandling {
             false,
             cached.extension(),
         );
+        // RFC 4680 §3: our SupplementalData directly follows the ServerHello.
+        let entries = crate::supplemental::server::entries(&self.config, &cx.data.supplemental);
+        crate::supplemental::handshake::emit(cx.common, &mut self.transcript, entries);
         if server_key.is_some() {
             emit_handshake(&mut self.transcript, cx.common, cached.certificate);
         }
@@ -541,6 +559,11 @@ impl CompleteClientHelloHandling {
             cached_info,
             ..Default::default()
         };
+        // RFC 4680: the supplemental data types agreed on, never when
+        // resuming.
+        if !resuming {
+            crate::supplemental::server::answer(&cx.data.supplemental, &mut extensions);
+        }
         // RFC 8844 §3.2, §4.3: answered in the TLS 1.2 ServerHello.
         crate::external_binding::handshake::server_answer(
             self.config.external_binding.as_ref(),
@@ -703,7 +726,16 @@ struct ExpectClientKx {
 }
 
 impl State<ServerConnectionData> for ExpectClientKx {
-    fn handle(self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
+    fn handle(mut self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
+        // RFC 4680 §3: the client's SupplementalData comes first.
+        if crate::supplemental::handshake::intercept(
+            cx.common,
+            &mut cx.data.supplemental,
+            &m,
+            &mut self.transcript,
+        )? {
+            return Ok(self);
+        }
         let mut st = *self;
         let client_kx = require_handshake_msg!(
             m,

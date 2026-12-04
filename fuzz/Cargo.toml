@@ -267,6 +267,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tls_supplemental"
+path = "fuzz_targets/tls_supplemental.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tls_pwd"
 path = "fuzz_targets/tls_pwd.rs"
 test = false

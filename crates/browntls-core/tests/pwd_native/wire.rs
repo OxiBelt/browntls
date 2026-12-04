@@ -451,3 +451,69 @@ fn server_selects_pwd_past_tls13_only_signature_schemes() {
     let types: Vec<u8> = messages.iter().map(|m| m[0]).collect();
     assert_eq!(types, [2, 12, 14]);
 }
+
+/// Supplemental data (RFC 4680) needs the server's Certificate as the
+/// point where the client checks the server's SupplementalData. A TLS-PWD
+/// server sends none, so neither side negotiates it, and a client refuses
+/// an answer that comes with a TLS-PWD suite.
+#[test]
+fn supplemental_data_never_with_pwd() {
+    use crate::common::hello_wire::hello_extension_types;
+    use browntls_core::supplemental::{AuthorizationData, AuthzConfig, AuthzDataFormat};
+    let saml = AuthorizationData::saml_assertion(b"<Assertion/>").unwrap();
+    let ac = AuthorizationData::x509_attr_cert(&[0x30, 0x00]).unwrap();
+    let configs = || {
+        let mut client_config = client(
+            &pwd_suites(),
+            &[Curve::P256],
+            Some(credentials(USER, PASSWORD)),
+        );
+        client_config.authz =
+            AuthzConfig::new(vec![saml.clone()], &[AuthzDataFormat::X509AttrCert]).unwrap();
+        let mut server_config = server(&pwd_suites(), Some(pwd_config()), Some(chain()));
+        server_config.authz =
+            AuthzConfig::new(vec![ac.clone()], &[AuthzDataFormat::SamlAssertion]).unwrap();
+        (client_config, server_config)
+    };
+    for typ in [7, 8] {
+        let (client_config, server_config) = configs();
+        let (mut c, mut s) = connect(client_config, server_config);
+        give(&mut s, &take_flight(&mut c));
+        s.process_new_packets().unwrap();
+        let mut flight = take_flight(&mut s);
+        add_hello_extension(&mut flight, false, typ, &[1, 1]);
+        give(&mut c, &flight);
+        assert_eq!(
+            c.process_new_packets().unwrap_err(),
+            Error::PeerMisbehaved(PeerMisbehaved::UnsolicitedServerHelloExtension)
+        );
+        assert_eq!(
+            fatal_alert(&take_flight(&mut c)),
+            Some(u8::from(AlertDescription::UnsupportedExtension))
+        );
+    }
+    let (client_config, server_config) = configs();
+    let (mut c, mut s) = connect(client_config, server_config);
+    let offered = take_flight(&mut c);
+    let types = hello_extension_types(&offered, true);
+    assert!(types.contains(&7) && types.contains(&8));
+    give(&mut s, &offered);
+    s.process_new_packets().unwrap();
+    let flight = take_flight(&mut s);
+    assert!(
+        !hello_extension_types(&flight, false)
+            .iter()
+            .any(|t| [7, 8].contains(t))
+    );
+    // ServerHello, ServerKeyExchange, ServerHelloDone: no SupplementalData.
+    let (messages, _) = split(&flight);
+    assert_eq!(
+        messages.iter().map(|m| m[0]).collect::<Vec<_>>(),
+        [2, 12, 14]
+    );
+    give(&mut c, &flight);
+    do_handshake(&mut c, &mut s).unwrap();
+    assert_eq!(s.pwd_username(), Some(USER));
+    assert!(c.peer_authorization_data().is_empty());
+    assert!(s.peer_authorization_data().is_empty());
+}

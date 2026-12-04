@@ -111,6 +111,7 @@ pub mod srp;
 #[cfg(feature = "std")]
 mod stream;
 mod suites;
+pub mod supplemental;
 pub mod svcb;
 #[cfg(feature = "std")]
 pub mod ticketer;

@@ -78,6 +78,15 @@ struct ExpectCertificate {
 
 impl State<ClientConnectionData> for ExpectCertificate {
     fn handle(mut self: Box<Self>, cx: &mut ClientContext<'_>, m: Message<'_>) -> NextStateOrError {
+        // RFC 4680 §3: the server's SupplementalData comes first.
+        if crate::supplemental::handshake::intercept(
+            cx.common,
+            &mut cx.data.supplemental,
+            &m,
+            &mut self.transcript,
+        )? {
+            return Ok(self);
+        }
         // RFC 7924 §4.1: the chain may be restored from the cached_info
         // store; the transcript has the message as sent.
         let server_cert_chain =
@@ -690,8 +699,12 @@ impl ExpectFinished {
         {
             return;
         }
-        // RFC 8492: TLS-PWD sessions are not resumed (see crate::pwd).
-        if self.secrets.suite().kx == KeyExchangeAlgorithm::ECCPWD {
+        // RFC 5878 §2: an abbreviated handshake cannot carry supplemental
+        // data, so a session that had some is not resumed. RFC 8492:
+        // TLS-PWD sessions are not resumed either (see crate::pwd).
+        if !cx.data.supplemental.allows_resumption()
+            || self.secrets.suite().kx == KeyExchangeAlgorithm::ECCPWD
+        {
             return;
         }
         // Without a replacement, keep the original ticket and its expiry.

@@ -366,6 +366,12 @@ pub(super) fn emit_client_hello_for_retry(
         exts.status_request_v2 = Some(super::super::tls12::status_request_v2::offer());
     }
 
+    // RFC 4680: supplemental data, TLS 1.2 over a stream only.
+    #[cfg(feature = "tls12")]
+    if supports_tls12 && !dtls {
+        crate::supplemental::client::offer(config, &mut exts);
+    }
+
     #[cfg(feature = "tls12")]
     if supports_tls12
         && !config.revocation_enabled()

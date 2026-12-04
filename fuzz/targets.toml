@@ -114,6 +114,10 @@ sources = ["crates/browntls-core/src/pwd.rs", "crates/browntls-core/src/pwd/**",
 topic = "tls-extensions"
 sources = ["crates/browntls-core/src/external_binding.rs", "crates/browntls-core/src/external_binding/**", "crates/browntls-core/src/msgs/handshake/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
 
+[targets.tls_supplemental]
+topic = "tls-extensions"
+sources = ["crates/browntls-core/src/supplemental.rs", "crates/browntls-core/src/supplemental/**", "crates/browntls-core/src/msgs/handshake/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
+
 [targets.tls_quic]
 topic = "tls-extensions"
 sources = [

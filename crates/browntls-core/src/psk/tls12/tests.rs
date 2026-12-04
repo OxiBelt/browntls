@@ -1,7 +1,9 @@
 use alloc::vec;
 
 use super::*;
+#[cfg(feature = "native")]
 use crate::enums::CipherSuite;
+#[cfg(feature = "native")]
 use crate::suites::SupportedCipherSuite;
 
 fn dns(name: &str) -> DnsName<'static> {

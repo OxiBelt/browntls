@@ -3674,7 +3674,32 @@ back-end servers without the cookie exchange refused, the back-end
 checks, the key log, connection IDs), and the `tls_ech` (client-facing
 server) and `tls_dtls` (back-end server) fuzz targets.
 
-Not implemented: split mode over QUIC, migration (RFC 9146, RFC 9853) through a
+Over QUIC (RFC 9001), `ech::split::QuicClientFacing` makes the same
+decisions on the CRYPTO data of Initial packets: it frames each handshake
+message into plaintext records for the TCP engine and unframes what that
+returns, so the inner ClientHello goes to the back-end server as Initial
+CRYPTO data, the back-end server's ServerHello or HelloRetryRequest comes
+back the same way, and a protocol error leaves its alert in `alert` for a
+CRYPTO_ERROR instead of an alert record. The back-end server is a QUIC
+server with `ServerConfig::ech_backend`; after `Local`,
+`into_server_connection` hands back a QUIC server connection and the
+CRYPTO bytes it has yet to read. The client-facing server is a QUIC proxy:
+it opens the client's Initial packets (their keys derive from the
+Destination Connection ID), sends each side's bytes in Initial packets of
+its own with its own CRYPTO offsets (the inner and outer ClientHellos
+differ in length) and packet numbers, and relays Handshake and 1-RTT
+packets unchanged. It keeps every connection ID as it is, since the
+transport parameters that authenticate them (RFC 9000 §7.3) travel
+encrypted end to end, and so cannot send a Retry of its own. That packet
+work is QUIC transport (RFC 9000), which
+browntls does not implement. Tests:
+`crates/browntls-core/tests/cases/quic_ech_split.rs`
+(accepted with and without a HelloRetryRequest, GREASE, no offer, a stale
+configuration completed locally and its retry configurations then
+forwarded, byte-by-byte input, a handshake message too long, a message
+that is no ClientHello) and the `tls_quic` fuzz target.
+
+Not implemented: migration (RFC 9146, RFC 9853) through a
 client-facing server over DTLS, and a client-facing server that inspects
 anything after the back-end server's ServerHello (by design: it relays the
 encrypted handshake unmodified).
@@ -3759,9 +3784,12 @@ supported.
   verifies, before producing its own flight, so it never has 1-RTT keys;
   `alert` is then `ech_required`, sent as CRYPTO_ERROR `0x0179` at the
   Handshake level. `quic::ClientConnection::ech_status` and
-  `quic::ServerConnection::ech_status` report the outcome. A split-mode
-  back-end server (`ServerConfig::ech_backend`) is refused on QUIC
-  connections. Tests: `crates/browntls-core/tests/cases/quic_ech.rs`
+  `quic::ServerConnection::ech_status` report the outcome. In split mode
+  the back-end server is a QUIC server with `ServerConfig::ech_backend`
+  and the client-facing server a QUIC proxy driving
+  `ech::split::QuicClientFacing` (see
+  [Encrypted Client Hello](#encrypted-client-hello-rfc-9849)). Tests:
+  `crates/browntls-core/tests/cases/quic_ech.rs`
   (accepted, rejected with working retry configurations, GREASE, after a
   HelloRetryRequest accepting or rejecting ECH, resumption inside the inner
   hello) and the `tls_quic` fuzz target.

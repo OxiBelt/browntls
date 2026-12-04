@@ -11,8 +11,10 @@
 //! Client Hello (RFC 9849) over QUIC runs on the native provider: a real
 //! offer the server accepts, a stale one it rejects with retry
 //! configurations, GREASE and no offer, against a server with or without
-//! ECH keys, with or without a HelloRetryRequest. Fuzzed bytes are also
-//! fed to fresh connections and to connections after their handshake.
+//! ECH keys, with or without a HelloRetryRequest, and in split mode through
+//! `ech::split::QuicClientFacing` to a back-end or a local server. Fuzzed
+//! bytes are also fed to fresh connections and to connections after their
+//! handshake.
 //!
 //! Checked properties: what one side's keys protect, the other side's keys
 //! open, and a damaged packet or tag is refused; header protection round
@@ -26,10 +28,12 @@
 //! most once, only when TLS would accept 0-RTT, sees the session's
 //! resumption data and the client's transport parameters, and decides; an
 //! accepted ECH offer reaches the hidden name with both sides reporting it
-//! accepted; a rejected one fails the client with `RejectedEch`, the
-//! server's retry configurations and an `ech_required` alert (CRYPTO_ERROR
-//! 0x179) before the client derives 1-RTT keys or sends a Handshake flight;
-//! GREASE completes as an ordinary handshake; and every failure is an
+//! accepted (in split mode: forwarded to the back-end server, which never
+//! sees an outer ClientHello); a rejected one fails the client with
+//! `RejectedEch`, the server's retry configurations and an `ech_required`
+//! alert (CRYPTO_ERROR 0x179) before the client derives 1-RTT keys or
+//! sends a Handshake flight; GREASE completes as an ordinary handshake; a
+//! client-facing server that fails holds an alert; and every failure is an
 //! error, not a panic.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its

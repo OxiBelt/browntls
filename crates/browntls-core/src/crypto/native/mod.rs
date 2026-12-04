@@ -285,6 +285,8 @@ mod sign_mldsa;
 pub(crate) mod tls12;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12_cbc;
+#[cfg(feature = "tls12")]
+pub(crate) mod tls12_srp;
 pub(crate) mod tls13;
 mod verify_mldsa;
 
@@ -406,6 +408,11 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 /// every TLS 1.2 AEAD suite: HMAC-SHA256/SHA384 suites first, then the
 /// HMAC-SHA1 suites (SHA-1 is used as an HMAC only, never for signatures;
 /// RFC 9155).
+///
+/// The RFC 5054 SRP suites are deliberately absent, as from
+/// [`DEFAULT_CIPHER_SUITES`]: they authenticate with a password and need
+/// configuration of their own ([`crate::srp`]), so an application adds
+/// them explicitly from [`cipher_suite::ALL_SRP_CIPHER_SUITES`].
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
     tls13::TLS13_AES_128_GCM_SHA256,
@@ -456,6 +463,13 @@ pub mod cipher_suite {
         TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA, TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384,
         TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256,
         TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA, TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384,
+    };
+    /// The RFC 5054 SRP suites, in no default list (see [`crate::srp`]).
+    #[cfg(feature = "tls12")]
+    pub use super::tls12_srp::{
+        ALL_SRP_CIPHER_SUITES, TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA,
+        TLS_SRP_SHA_RSA_WITH_AES_256_CBC_SHA, TLS_SRP_SHA_WITH_AES_128_CBC_SHA,
+        TLS_SRP_SHA_WITH_AES_256_CBC_SHA,
     };
     pub use super::tls13::{
         TLS13_AES_128_CCM_8_SHA256, TLS13_AES_128_CCM_SHA256, TLS13_AES_128_GCM_SHA256,

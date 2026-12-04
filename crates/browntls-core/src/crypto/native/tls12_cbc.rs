@@ -44,7 +44,7 @@ const BLOCK_LEN: usize = 16;
 /// Records under one AES-CBC key before the connection must end: with
 /// 2^14-byte records this stays well below the 2^34.5-block birthday bound
 /// at which 128-bit block collisions leak plaintext (2^-32 probability).
-const CBC_CONFIDENTIALITY_LIMIT: u64 = 1 << 24;
+pub(super) const CBC_CONFIDENTIALITY_LIMIT: u64 = 1 << 24;
 
 macro_rules! cbc_suite {
     ($(#[$m:meta])* $name:ident, $hash:ident, $prf:ident, $sign:ident, $alg:ident) => {

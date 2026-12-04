@@ -133,6 +133,10 @@ enum_builder! {
         TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA => 0xc00a,
         TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA => 0xc013,
         TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA => 0xc014,
+        TLS_SRP_SHA_WITH_AES_128_CBC_SHA => 0xc01d,
+        TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA => 0xc01e,
+        TLS_SRP_SHA_WITH_AES_256_CBC_SHA => 0xc020,
+        TLS_SRP_SHA_RSA_WITH_AES_256_CBC_SHA => 0xc021,
         TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256 => 0xc023,
         TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384 => 0xc024,
         TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256 => 0xc027,
@@ -150,8 +154,8 @@ impl CipherSuite {
     /// Whether the suite belongs to the non-preferred tier: the TLS 1.3
     /// suites RFC 9846 defines beyond those §9.1 makes mandatory or
     /// recommended, i.e. AES-128-CCM and AES-128-CCM-8, and the TLS 1.2
-    /// ECDHE AES-CBC suites. A server ranks them after every other mutually
-    /// supported suite, whatever the client's order.
+    /// ECDHE and SRP (RFC 5054) AES-CBC suites. A server ranks them after
+    /// every other mutually supported suite, whatever the client's order.
     pub fn is_non_preferred(self) -> bool {
         matches!(
             self,
@@ -165,6 +169,10 @@ impl CipherSuite {
                 | Self::TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384
                 | Self::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA256
                 | Self::TLS_ECDHE_RSA_WITH_AES_256_CBC_SHA384
+                | Self::TLS_SRP_SHA_WITH_AES_128_CBC_SHA
+                | Self::TLS_SRP_SHA_RSA_WITH_AES_128_CBC_SHA
+                | Self::TLS_SRP_SHA_WITH_AES_256_CBC_SHA
+                | Self::TLS_SRP_SHA_RSA_WITH_AES_256_CBC_SHA
         )
     }
 }

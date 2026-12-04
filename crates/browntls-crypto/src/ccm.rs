@@ -453,6 +453,53 @@ impl core::fmt::Debug for Aes128Ccm {
     }
 }
 
+/// AEAD_AES_256_CCM (RFC 5116 §5.4): AES-256, 12-byte nonce, 16-byte tag,
+/// messages of at most 2^24 - 1 bytes. TLS uses it in the TLS 1.2 suites
+/// of RFC 8492 (TLS-PWD), with the nonce of RFC 6655 §3.
+pub struct Aes256Ccm {
+    inner: Ccm,
+}
+
+impl Aead for Aes256Ccm {
+    const KEY_LEN: usize = 32;
+
+    fn new(key: &[u8]) -> Result<Self, Error> {
+        if key.len() != Self::KEY_LEN {
+            return Err(Error::InvalidKey);
+        }
+        Ccm::new(key, aes::Backend::select()).map(|inner| Self { inner })
+    }
+
+    fn seal_in_place(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<[u8; TAG_LEN], Error> {
+        let mut tag = [0u8; TAG_LEN];
+        self.inner.seal(nonce, aad, in_out, &mut tag)?;
+        Ok(tag)
+    }
+
+    fn open_in_place(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8; TAG_LEN],
+    ) -> Result<(), Error> {
+        self.inner.open(nonce, aad, in_out, tag)
+    }
+}
+
+impl core::fmt::Debug for Aes256Ccm {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Aes256Ccm")
+            .field("aes", &self.inner.aes.backend())
+            .finish_non_exhaustive()
+    }
+}
+
 /// AEAD_AES_128_CCM_8 (RFC 6655 §6.1): AES-128, 12-byte nonce, 8-byte tag,
 /// messages of at most 2^24 - 1 bytes.
 ///

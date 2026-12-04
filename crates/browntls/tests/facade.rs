@@ -636,3 +636,56 @@ fn srp_through_the_root() {
         browntls::CipherSuite::TLS_SRP_SHA_WITH_AES_256_CBC_SHA
     );
 }
+
+/// TLS-PWD (RFC 8492), named through `browntls` only: a TLS-PWD server
+/// authenticates the client's user name and password.
+#[cfg(all(feature = "tls12", feature = "native"))]
+#[test]
+fn pwd_through_the_root() {
+    use browntls::pwd::{PwdCredentials, PwdRecord, PwdServerConfig, PwdStore};
+    use browntls::{ClientConfig, RootCertStore, ServerConfig};
+
+    #[derive(Debug)]
+    struct Store(PwdRecord);
+    impl PwdStore for Store {
+        fn lookup(&self, username: &str) -> Option<PwdRecord> {
+            (username == "fred").then(|| self.0.clone())
+        }
+    }
+
+    let provider = Arc::new(browntls::crypto::CryptoProvider {
+        cipher_suites: browntls::crypto::native::cipher_suite::ALL_PWD_CIPHER_SUITES.to_vec(),
+        ..browntls::crypto::native::default_provider()
+    });
+    let record = PwdRecord::generate("fred", "barney").unwrap();
+    let pwd = PwdServerConfig::new(Arc::new(Store(record))).unwrap();
+    let server_config = ServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&browntls::version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_pwd_only(pwd);
+    let mut client_config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&browntls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    client_config.pwd = Some(PwdCredentials::new("fred", "barney").unwrap());
+
+    let mut client = ClientConnection::new(Arc::new(client_config), localhost()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut buf = Vec::new();
+        client.write_tls(&mut buf).unwrap();
+        server.read_tls(&mut &buf[..]).unwrap();
+        server.process_new_packets().unwrap();
+        buf.clear();
+        server.write_tls(&mut buf).unwrap();
+        client.read_tls(&mut &buf[..]).unwrap();
+        client.process_new_packets().unwrap();
+    }
+    assert_eq!(server.pwd_username(), Some("fred"));
+    assert_eq!(
+        client.negotiated_cipher_suite().unwrap().suite(),
+        browntls::CipherSuite::TLS_ECCPWD_WITH_AES_256_GCM_SHA384
+    );
+}

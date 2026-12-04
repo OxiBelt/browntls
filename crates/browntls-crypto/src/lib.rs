@@ -31,6 +31,10 @@
 //! [`hpke`] implements Hybrid Public Key Encryption (RFC 9180, base mode)
 //! from the primitives above.
 //!
+//! [`pwd`] implements the dragonfly password-authenticated key exchange of
+//! TLS-PWD (RFC 8492) on P-256, P-384 and P-521, and its username
+//! protection with AES-SIV ([`siv`], RFC 5297, on the AES backends).
+//!
 //! The crate is `no_std`, and allocation-free without its default features;
 //! `alloc` adds the allocating APIs (HPKE `seal`/`open`) and `std` (the
 //! default) adds runtime feature detection on aarch64 and load-aware
@@ -85,7 +89,9 @@ pub mod ffdhe;
 pub mod mldsa;
 pub mod mlkem;
 pub mod nist;
+pub mod pwd;
 pub mod rsa;
+pub mod siv;
 pub mod srp;
 
 pub use error::Error;

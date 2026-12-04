@@ -15,3 +15,6 @@ include!("cases/openpgp.rs");
 
 #[path = "openpgp_native/srp.rs"]
 mod srp;
+
+#[path = "openpgp_native/pwd.rs"]
+mod pwd;

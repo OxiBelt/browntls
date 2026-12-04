@@ -20,7 +20,7 @@ use alloc::boxed::Box;
 use core::fmt;
 use core::marker::PhantomData;
 
-use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8};
+use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm};
 
 use super::ccm::{CONFIDENTIALITY_LIMIT, Variant};
 use super::tls12::{GCM_EXPLICIT_NONCE_LEN, GCM_FIXED_IV_LEN, gcm_iv, padded};
@@ -46,6 +46,8 @@ pub(crate) struct Tls12Ccm<V>(PhantomData<V>);
 
 pub(crate) static AES_128_CCM: Tls12Ccm<Aes128Ccm> = Tls12Ccm(PhantomData);
 pub(crate) static AES_128_CCM_8: Tls12Ccm<Aes128Ccm8> = Tls12Ccm(PhantomData);
+/// AES-256-CCM, for the TLS-PWD suites (RFC 8492 §5).
+pub(crate) static AES_256_CCM: Tls12Ccm<Aes256Ccm> = Tls12Ccm(PhantomData);
 
 impl<V: Variant> Tls12AeadAlgorithm for Tls12Ccm<V> {
     fn dtls12_cid_support(&self) -> (bool, bool) {
@@ -79,7 +81,7 @@ impl<V: Variant> Tls12AeadAlgorithm for Tls12Ccm<V> {
     fn key_block_shape(&self) -> KeyBlockShape {
         KeyBlockShape {
             mac_key_len: 0,
-            enc_key_len: 16,
+            enc_key_len: V::KEY_LEN,
             fixed_iv_len: GCM_FIXED_IV_LEN,
             explicit_nonce_len: GCM_EXPLICIT_NONCE_LEN,
         }

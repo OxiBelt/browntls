@@ -579,9 +579,18 @@ pub(super) fn emit_client_hello_for_retry(
         // RFC 5054: SRP suites only with credentials.
         .filter(|cs| srp::permits(config, cs))
         .filter(|cs| super::may_offer_suite(config, &input.server_name, cs))
+        // RFC 8492: TLS-PWD suites only with credentials, never in DTLS.
+        .filter(|cs| pwd::permits(config, cs, dtls))
         .map(|cs| cs.suite())
         .collect();
     srp::offer(config, &cipher_suites, &mut exts);
+    pwd::offer(
+        config,
+        &cipher_suites,
+        &mut exts,
+        &mut input.hello,
+        retryreq.is_some(),
+    )?;
     if retryreq.is_some() {
         input.check_cert_with_extern_psk_retry(cx.common, cert_with_extern_psk)?;
     }
@@ -784,6 +793,7 @@ pub(super) fn emit_client_hello_for_retry(
 
 mod grease;
 mod padding;
+mod pwd;
 mod resume;
 mod srp;
 #[cfg(test)]

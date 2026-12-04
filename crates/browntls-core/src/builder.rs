@@ -116,12 +116,12 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
             .filter(|cs| versions.contains(&cs.version()))
         {
             let cs_kx = cs.key_exchange_algorithms();
-            // SRP (RFC 5054) suites carry their own group in the
-            // ServerKeyExchange and need none of `kx_groups`.
-            if !cs_kx
-                .iter()
-                .any(|kx| *kx == KeyExchangeAlgorithm::SRP || supported_kx_algos.contains(kx))
-            {
+            // SRP (RFC 5054) and TLS-PWD (RFC 8492) suites carry their own
+            // group in the ServerKeyExchange and need none of `kx_groups`.
+            if !cs_kx.iter().any(|kx| {
+                matches!(kx, KeyExchangeAlgorithm::SRP | KeyExchangeAlgorithm::ECCPWD)
+                    || supported_kx_algos.contains(kx)
+            }) {
                 return Err(Error::General(format!(
                     "cipher suite {:?} requires {cs_kx:?} key exchange, but no compatible \
                      key exchange groups were present in the provider's `kx_groups`",

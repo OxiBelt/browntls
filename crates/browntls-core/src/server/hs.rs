@@ -31,6 +31,7 @@ use crate::suites::SupportedCipherSuite;
 use crate::sync::Arc;
 
 mod cert_with_extern_psk;
+mod pwd;
 mod retry;
 mod srp;
 mod tls12_psk;
@@ -363,9 +364,17 @@ impl ExpectClientHello {
             version,
             !cx.common.is_dtls() && !cx.common.is_quic(),
         );
+        // RFC 8492: so does a TLS-PWD suite, with any certificate.
+        let pwd_possible = pwd::possible(
+            &self.config,
+            client_hello,
+            version,
+            !cx.common.is_dtls() && !cx.common.is_quic(),
+        );
+        let password_possible = srp_possible || pwd_possible;
         if version == ProtocolVersion::TLSv1_2 && sig_schemes.iter().any(|s| s.is_tls13_only()) {
             sig_schemes.retain(|scheme| !scheme.is_tls13_only());
-            if sig_schemes.is_empty() && !tls12_psk && !srp_possible {
+            if sig_schemes.is_empty() && !tls12_psk && !password_possible {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::HandshakeFailure,
                     PeerIncompatible::NoSignatureSchemesInCommon,
@@ -394,7 +403,7 @@ impl ExpectClientHello {
             cx.common,
             certkey,
         )?;
-        if sig_schemes.is_empty() && !psk_may_authenticate && !tls12_psk && !srp_possible {
+        if sig_schemes.is_empty() && !psk_may_authenticate && !tls12_psk && !password_possible {
             return Err(cx.common.send_fatal_alert(
                 match version {
                     ProtocolVersion::TLSv1_3 => AlertDescription::MissingExtension,
@@ -403,7 +412,7 @@ impl ExpectClientHello {
                 PeerIncompatible::SignatureAlgorithmsExtensionRequired,
             ));
         }
-        if certkey.is_none() && !psk_may_authenticate && !tls12_psk && !srp_possible {
+        if certkey.is_none() && !psk_may_authenticate && !tls12_psk && !password_possible {
             return Err(no_server_certificate(cx));
         }
         let certkey = certkey
@@ -462,11 +471,11 @@ impl ExpectClientHello {
         // Key exchange groups (RFC 8446 §4.2.7, RFC 8422 §5.1.1).
         // RFC 8422 §5.1: without the extension no ECC suite may be
         // negotiated, and ECC suites are all there is (missing_extension is
-        // a TLS 1.3 alert). The `PSK` and SRP suites need no group.
+        // a TLS 1.3 alert). The `PSK`, SRP and TLS-PWD suites need no group.
         let no_groups: &[NamedGroup] = &[];
         let client_groups = client_hello
             .named_groups()
-            .or((tls12_psk || srp_possible).then_some(no_groups))
+            .or((tls12_psk || password_possible).then_some(no_groups))
             .ok_or_else(|| {
                 cx.common.send_fatal_alert(
                     if version == ProtocolVersion::TLSv1_3 {
@@ -530,8 +539,8 @@ impl ExpectClientHello {
                 cx.common.kx_state = KxState::Started(group);
                 Some(group)
             }
-            // A `PSK` or an SRP suite may still be chosen.
-            None if tls12_psk || srp_possible => None,
+            // A `PSK`, SRP or TLS-PWD suite may still be chosen.
+            None if tls12_psk || password_possible => None,
             None => return Err(no_kx_groups_in_common(cx)),
         };
 
@@ -565,10 +574,10 @@ impl ExpectClientHello {
             .filter(|suite| suite.version().version == version)
             // A PSK suite (RFC 4279, RFC 5489) depends on the keys and, for
             // `ECDHE_PSK`, an ECDHE group; any other on the certificate
-            // (except plain SRP, RFC 5054 §2.7), and in TLS 1.2 on
+            // (except plain SRP, RFC 5054 §2.7, and TLS-PWD), and in TLS 1.2 on
             // `require_external_psk` being off, so that a certificate suite
             // the client ranks first cannot displace the PSK suite that
-            // requirement accepts. An SRP suite needs no group.
+            // requirement accepts. SRP and TLS-PWD suites need no group.
             .filter(|suite| match suite.is_tls12_psk() {
                 true => {
                     tls12_psk
@@ -577,11 +586,13 @@ impl ExpectClientHello {
                 false => {
                     (certkey.is_some()
                         || version == ProtocolVersion::TLSv1_3
-                        || srp::is_plain(suite))
+                        || srp::is_plain(suite)
+                        || pwd::is_pwd(suite))
                         && (version == ProtocolVersion::TLSv1_3
                             || !self.config.require_external_psk)
                         && (sigalg.is_none_or(|alg| suite.usable_for_signature_algorithm(alg))
-                            || srp::is_plain(suite))
+                            || srp::is_plain(suite)
+                            || pwd::is_pwd(suite))
                         && (ecdsa_cert_usable
                             || !suite.usable_for_signature_algorithm(SignatureAlgorithm::ECDSA))
                         && match kx_algo {
@@ -589,16 +600,26 @@ impl ExpectClientHello {
                                 suite.usable_for_kx_algorithm(kxa)
                                     || kxa != KeyExchangeAlgorithm::ECDHE
                                     || srp::is_srp(suite)
+                                    || pwd::is_pwd(suite)
                             }
-                            None => srp::is_srp(suite),
+                            None => srp::is_srp(suite) || pwd::is_pwd(suite),
                         }
-                        && srp::suite_allowed(&self.config, suite, srp_possible, certkey.is_some())
+                        && match pwd::is_pwd(suite) {
+                            true => pwd::suite_allowed(&self.config, pwd_possible),
+                            false => srp::suite_allowed(
+                                &self.config,
+                                suite,
+                                srp_possible,
+                                certkey.is_some(),
+                            ),
+                        }
                 }
             })
             .filter(|suite| block_ciphers_usable || !suite.is_tls12_block_cipher())
             // RFC 6091: an OpenPGP certificate needs a suite that sends it.
             .filter(|suite| {
-                cx.common.openpgp.is_none() || !(suite.is_tls12_psk() || srp::is_srp(suite))
+                cx.common.openpgp.is_none()
+                    || !(suite.is_tls12_psk() || srp::is_srp(suite) || pwd::is_pwd(suite))
             })
             // RFC 9001 §5.3: QUIC needs a header protection scheme.
             .filter(|suite| !cx.common.is_quic() || suite.usable_for_quic())
@@ -781,15 +802,21 @@ impl ExpectClientHello {
                         tls13_enabled,
                     );
                 }
-                // Only TLS 1.3, PSK and plain SRP (RFC 5054 §2.7) handshakes
-                // may go without a certificate; plain SRP sends none.
-                let certkey = if srp::is_plain(&SupportedCipherSuite::Tls12(suite)) {
+                // Only TLS 1.3, PSK, plain SRP (RFC 5054 §2.7) and TLS-PWD
+                // handshakes may go without a certificate; the last two
+                // send none.
+                let any = SupportedCipherSuite::Tls12(suite);
+                let certkey = if srp::is_plain(&any) || pwd::is_pwd(&any) {
                     None
                 } else {
                     Some(certkey.ok_or_else(|| no_server_certificate(cx))?)
                 };
-                // An SRP suite uses no key exchange group.
-                let selected_kxg = if suite.kx == KeyExchangeAlgorithm::SRP {
+                // An SRP or TLS-PWD suite uses no key exchange group of
+                // the provider.
+                let selected_kxg = if matches!(
+                    suite.kx,
+                    KeyExchangeAlgorithm::SRP | KeyExchangeAlgorithm::ECCPWD
+                ) {
                     cx.common.kx_state = KxState::Start;
                     None
                 } else {

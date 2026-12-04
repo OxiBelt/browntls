@@ -69,12 +69,13 @@
 //! arithmetic is portable code on every backend.
 
 mod api;
-mod arith;
-mod curve;
+pub(crate) mod arith;
+pub(crate) mod curve;
+pub(crate) mod dragonfly;
 mod ecdsa;
 mod jacobian;
 mod keys;
-mod mont;
+pub(crate) mod mont;
 mod p256_field;
 mod p384_field;
 mod p521_field;

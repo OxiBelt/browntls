@@ -59,9 +59,11 @@ fn considered(
 }
 
 /// Whether `suite` authenticates the server without a certificate: a PSK
-/// suite (RFC 4279) or plain SRP (RFC 5054 §2.7).
+/// suite (RFC 4279), plain SRP (RFC 5054 §2.7) or TLS-PWD (RFC 8492).
 fn sends_no_certificate(suite: &Tls12CipherSuite) -> bool {
-    suite.psk.is_some() || (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty())
+    suite.psk.is_some()
+        || (suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty())
+        || suite.kx == KeyExchangeAlgorithm::ECCPWD
 }
 
 /// Whether the client offers a TLS 1.2 suite of ours that sends a

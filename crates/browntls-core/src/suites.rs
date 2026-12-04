@@ -149,9 +149,10 @@ impl SupportedCipherSuite {
     }
 
     /// Whether the suite counts as using a key exchange group: every suite
-    /// but the TLS 1.2 `PSK` ones. An SRP suite (RFC 5054) uses none, but
-    /// counts here: it has forward secrecy, and the server's dispatch sets
-    /// its key exchange state itself.
+    /// but the TLS 1.2 `PSK` ones. An SRP (RFC 5054) or TLS-PWD (RFC 8492)
+    /// suite uses none of the provider's, but counts here: it has forward
+    /// secrecy, and the server's dispatch sets its key exchange state
+    /// itself.
     pub(crate) fn uses_kx_group(&self) -> bool {
         match self {
             #[cfg(feature = "tls12")]
@@ -165,7 +166,7 @@ impl SupportedCipherSuite {
     /// (RFC 9325 §4.1), each split the same way.
     pub(crate) fn preference_tier(&self) -> u8 {
         // A suite without a key exchange group has no forward secrecy (SRP
-        // counts as having one, see `uses_kx_group`).
+        // and TLS-PWD count as having one, see `uses_kx_group`).
         2 * u8::from(!self.uses_kx_group()) + u8::from(self.suite().is_non_preferred())
     }
 

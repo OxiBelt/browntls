@@ -244,7 +244,7 @@ impl CompleteServerHelloHandling {
             .start_encryption_tls12(&secrets, Side::Client, mac_order(self.using_etm));
         // A plain SRP session has no certificate (RFC 5054 §2.7).
         cx.common.peer_certificates =
-            (!is_plain_srp(suite)).then(|| resuming.server_cert_chain().clone());
+            (!is_certless(suite)).then(|| resuming.server_cert_chain().clone());
         cx.common.matched_service_identity = resuming.matched_service_identity.clone();
         cx.common.handshake_kind = Some(HandshakeKind::Resumed);
         if let Some(dtls) = &mut cx.common.dtls {
@@ -312,18 +312,19 @@ impl CompleteServerHelloHandling {
             &server_hello.extensions,
         )?;
         // RFC 4680 §3: supplemental data, in a full handshake only. Never
-        // with a plain SRP suite: its flight has no Certificate, so no
-        // place to check the server's SupplementalData; an answer is
-        // refused below.
-        if !cx.common.is_dtls() && !is_plain_srp(suite) {
+        // with a plain SRP or TLS-PWD suite: its flight has no
+        // Certificate, so no place to check the server's
+        // SupplementalData; an answer is refused below.
+        if !cx.common.is_dtls() && !is_certless(suite) {
             cx.data.supplemental = crate::supplemental::client::negotiate(
                 cx.common,
                 &self.config,
                 &server_hello.extensions,
             )?;
         }
-        // RFC 5054 §2.7: a plain SRP server sends no Certificate.
-        if is_plain_srp(suite) {
+        // RFC 5054 §2.7: a plain SRP server sends no Certificate, and
+        // nor does a TLS-PWD server (RFC 8492 §4).
+        if is_certless(suite) {
             // Nor does it agree on supplemental data, which would have no
             // place to be checked: an answer is refused as unsolicited.
             if server_hello

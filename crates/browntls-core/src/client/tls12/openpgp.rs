@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 
 use super::{
     ClientAuthDetails, ClientConfig, ClientContext, ClientHelloDetails, ExpectServerDone,
-    NextStateOrError, is_plain_srp,
+    NextStateOrError, is_certless,
 };
 use crate::common_state::CommonState;
 use crate::crypto::KeyExchangeAlgorithm;
@@ -80,7 +80,10 @@ pub(super) fn process_server_hello(
     };
     match answer {
         Some(CertificateType::OpenPgp)
-            if !resuming && suite.psk.is_none() && suite.kx != KeyExchangeAlgorithm::SRP =>
+            if !resuming
+                && suite.psk.is_none()
+                && suite.kx != KeyExchangeAlgorithm::SRP
+                && suite.kx != KeyExchangeAlgorithm::ECCPWD =>
         {
             // RFC 7924 replaces X.509 messages; a server selecting
             // OpenPGP has no cached information to use.
@@ -94,7 +97,7 @@ pub(super) fn process_server_hello(
             common.openpgp = OpenPgpState::negotiated();
             Ok(())
         }
-        None if suite.psk.is_some() || is_plain_srp(suite) => Ok(()),
+        None if suite.psk.is_some() || is_certless(suite) => Ok(()),
         Some(CertificateType::X509) | None if ours.offer_x509 || resuming => Ok(()),
         Some(CertificateType::X509) | None => Err(common.send_fatal_alert(
             AlertDescription::UnsupportedCertificate,

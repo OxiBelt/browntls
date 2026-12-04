@@ -290,6 +290,8 @@ mod tls12_ccm;
 #[cfg(feature = "tls12")]
 mod tls12_psk;
 #[cfg(feature = "tls12")]
+pub(crate) mod tls12_pwd;
+#[cfg(feature = "tls12")]
 pub(crate) mod tls12_srp;
 pub(crate) mod tls13;
 mod verify_mldsa;
@@ -433,7 +435,9 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = ALL_CIPHER_SUITES;
 /// The RFC 5054 SRP suites are deliberately absent, as from
 /// [`DEFAULT_CIPHER_SUITES`]: they authenticate with a password and need
 /// configuration of their own ([`crate::srp`]), so an application adds
-/// them explicitly from [`cipher_suite::ALL_SRP_CIPHER_SUITES`].
+/// them explicitly from [`cipher_suite::ALL_SRP_CIPHER_SUITES`]. So are the
+/// RFC 8492 TLS-PWD suites ([`crate::pwd`],
+/// [`cipher_suite::ALL_PWD_CIPHER_SUITES`]).
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
     tls13::TLS13_AES_128_GCM_SHA256,
@@ -525,6 +529,13 @@ pub mod cipher_suite {
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384, TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
         TLS_PSK_WITH_AES_128_CBC_SHA256, TLS_PSK_WITH_AES_128_GCM_SHA256,
         TLS_PSK_WITH_AES_256_CBC_SHA384, TLS_PSK_WITH_AES_256_GCM_SHA384,
+    };
+    /// The RFC 8492 TLS-PWD suites, in no default list (see [`crate::pwd`]).
+    #[cfg(feature = "tls12")]
+    pub use super::tls12_pwd::{
+        ALL_PWD_CIPHER_SUITES, TLS_ECCPWD_WITH_AES_128_CCM_SHA256,
+        TLS_ECCPWD_WITH_AES_128_GCM_SHA256, TLS_ECCPWD_WITH_AES_256_CCM_SHA384,
+        TLS_ECCPWD_WITH_AES_256_GCM_SHA384,
     };
     /// The RFC 5054 SRP suites, in no default list (see [`crate::srp`]).
     #[cfg(feature = "tls12")]

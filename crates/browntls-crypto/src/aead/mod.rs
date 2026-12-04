@@ -2,8 +2,8 @@
 //!
 //! [`Aead`] fixes 96-bit nonces and 128-bit tags, as TLS 1.2 (RFC 5288,
 //! RFC 7905) and TLS 1.3 (RFC 9846 §5.3) use them; it is implemented by
-//! AES-GCM, ChaCha20-Poly1305 and AES-128-CCM. AES-128-CCM-8, with its 64-bit
-//! tag, has its own API in [`crate::ccm`].
+//! AES-GCM, ChaCha20-Poly1305, AES-128-CCM and AES-256-CCM. AES-128-CCM-8,
+//! with its 64-bit tag, has its own API in [`crate::ccm`].
 
 use crate::Error;
 

@@ -9,7 +9,7 @@ use super::{
     ContentType, Error, ExpectCcs, ExpectNewTicket, ExpectServerDone, HandshakeMessagePayload,
     HandshakePayload, HandshakeSignatureValid, HandshakeType, KxState, Message, MessagePayload,
     NextStateOrError, PeerMisbehaved, ProtocolVersion, ServerCertVerified, ServerKxParams, Side,
-    State, emit_certverify, emit_client_kx, emit_finished, is_plain_srp, mac_order, tls13,
+    State, emit_certverify, emit_client_kx, emit_finished, is_certless, mac_order, tls13,
 };
 use crate::revocation::finish_or_pause;
 
@@ -34,9 +34,10 @@ impl State<ClientConnectionData> for ExpectServerDone {
             return super::openpgp::verify_server(st, cx);
         }
 
-        // Plain SRP (RFC 5054 §2.7): the verifier authenticates the server,
-        // which sent no Certificate and an unsigned ServerKeyExchange.
-        if is_plain_srp(st.suite) {
+        // Plain SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492): the password
+        // authenticates the server, which sent no Certificate and an
+        // unsigned ServerKeyExchange.
+        if is_certless(st.suite) {
             return st.finish_client_flight(cx, HandshakeSignatureValid::assertion());
         }
 
@@ -116,7 +117,7 @@ impl ExpectServerDone {
         // OpenPGP one no X.509 chain (`CommonState::peer_openpgp` names it).
         let openpgp = cx.common.openpgp.is_some();
         let chain = core::mem::take(&mut st.server_cert.cert_chain);
-        cx.common.peer_certificates = (!is_plain_srp(st.suite) && !openpgp).then_some(chain);
+        cx.common.peer_certificates = (!is_certless(st.suite) && !openpgp).then_some(chain);
 
         // 3. Our SupplementalData (RFC 4680 §3), then our certificate (or
         //    the URLs of RFC 6066 §5, or an OpenPGP certificate of RFC
@@ -152,6 +153,19 @@ impl ExpectServerDone {
             #[cfg(feature = "native")]
             ServerKxParams::Srp(params) => {
                 let secrets = super::srp::key_exchange(
+                    cx,
+                    &st.config,
+                    params,
+                    &mut st.transcript,
+                    st.using_ems,
+                    st.randoms,
+                    st.suite,
+                )?;
+                return st.finish_after_key_exchange(cx, secrets, cert_verified, sig_verified);
+            }
+            #[cfg(feature = "native")]
+            ServerKxParams::Pwd(params) => {
+                let secrets = super::pwd::key_exchange(
                     cx,
                     &st.config,
                     params,

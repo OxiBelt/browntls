@@ -1644,12 +1644,13 @@ Only full TLS 1.2 handshakes over a stream exchange it: never DTLS 1.2
 (RFC 4680 speaks of TLS, and the DTLS flight and retransmission logic
 would need its own care for no known user), never QUIC, and never an
 abbreviated handshake, which has no place for it. Nor with a suite whose
-server sends no Certificate, plain SRP (RFC 5054 §2.7) or PSK (RFC 4279,
-RFC 5489): the client would have no state in which to check the server's
-SupplementalData, so neither side negotiates supplemental data for those
-suites, and a client refuses a ServerHello that selects one and answers a
-supplemental data extension with `unsupported_extension`, as it refuses
-certificate-related answers with a PSK suite. A side sends at most one
+server sends no Certificate, plain SRP (RFC 5054 §2.7), TLS-PWD (RFC 8492)
+or PSK (RFC 4279, RFC 5489): the client would have no state in which to
+check the server's SupplementalData, so neither side negotiates
+supplemental data for those suites, and a client refuses a ServerHello
+that selects one and answers a supplemental data extension with
+`unsupported_extension`, as it refuses certificate-related answers with a
+PSK suite. A side sends at most one
 message (RFC 4680 §3): the server's directly after its ServerHello, the
 client's directly after the server's ServerHelloDone and before its
 Certificate (or its ClientKeyExchange when no certificate was requested).
@@ -1700,8 +1701,8 @@ content that breaks them (including a list with two `upn_domain_hint`
 entries) is `illegal_parameter`. Entries of unknown `UserMappingType`s in
 a received list are skipped, at most 16 entries in all. A client that
 sees a server answer list a type it did not offer fails with
-`illegal_parameter`, and one that answers `user_mapping` with a PSK or
-plain SRP suite, which have no client Certificate here, with
+`illegal_parameter`, and one that answers `user_mapping` with a PSK,
+plain SRP or TLS-PWD suite, which have no client Certificate here, with
 `unsupported_extension`; a server never sends user mapping data, and a
 client receiving any is `unexpected_message`. The hint is reported by
 `ServerConnection::user_mapping_hint` (and the unbuffered equivalent)
@@ -1792,6 +1793,164 @@ Interoperability: as for user mapping, no peer in the end-to-end matrix
 implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its
 own; OpenSSL 3 defines the extension code points only. The tests are
 browntls to browntls, with the RFC 5878 §3.2 example as a codec vector.
+
+### TLS-PWD authentication (RFC 8492)
+
+TLS 1.2 clients and servers can authenticate each other with a user name
+and password through the dragonfly key exchange of RFC 8492. As with SRP,
+TLS-PWD is off by default and exists only in the native provider: an
+application adds suites from
+`crypto::native::cipher_suite::ALL_PWD_CIPHER_SUITES` to its provider
+(never in `ALL_CIPHER_SUITES` or the defaults) and sets `ClientConfig::pwd`
+or `ServerConfig::pwd`. Without both, nothing on the wire changes: a
+client without credentials offers no TLS-PWD suite and neither
+`pwd_clear` nor `pwd_protect`, and a server without `pwd` never selects a
+TLS-PWD suite and ignores the extensions. The code is in
+`browntls_core::pwd`, the hooks in the client and server handshakes, and
+the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
+
+- **Suites.** `TLS_ECCPWD_WITH_AES_128_GCM_SHA256` (`0xC0B0`),
+  `_256_GCM_SHA384` (`0xC0B1`), `_128_CCM_SHA256` (`0xC0B2`) and
+  `_256_CCM_SHA384` (`0xC0B3`). The GCM records are those of RFC 5288;
+  the CCM ones (RFC 6655, 16-byte tag) use the same nonce and record
+  layout and the TLS 1.2 AES-CCM record protection of the RFC 8442
+  suites, with `browntls_crypto::ccm::Aes128Ccm` and `Aes256Ccm`; kernel
+  TLS takes the AES-128-CCM keys but has no AES-256-CCM. The CCM
+  suites are in the non-preferred tier, as RFC 9846 places AES-CCM; the
+  GCM ones follow the client's order. A TLS-PWD server has no
+  certificate (`ConfigBuilder::with_pwd_only`), sends no Certificate,
+  an unsigned ServerKeyExchange and no CertificateRequest, and a client
+  reports no peer certificates. A configuration that requires client
+  certificates never selects a TLS-PWD suite. `Tls12CipherSuite::fips`
+  is false for a TLS-PWD suite (and for an SRP one), whatever its
+  components claim: no FIPS-approved scheme covers either key exchange.
+- **Versions and transports.** TLS 1.2 over TLS only: never DTLS (the
+  client does not offer the suites, the server does not select them),
+  QUIC or an Encrypted Client Hello. `with_pwd_only` enables TLS 1.2
+  alone, as `with_srp_only` does. RFC 8492 §4.2 sketches TLS-PWD for
+  TLS 1.3, which browntls does not implement: no TLS 1.3 cipher suite
+  is defined for it and its hash `H` depends on the suite the server has
+  not chosen when the ClientHello is built; the "TLS 1.3 PRF" that
+  derives the password element is not defined to give the
+  `len(p) + 64` bits hunting and pecking needs; the key shares reuse the
+  ECDHE group code points with another structure, and how a server
+  answers an ECDHE share with a PWD one, the `password_salt` exchange
+  through a HelloRetryRequest and the interplay with PSK resumption are
+  left open; and no implementation exists to test against. The
+  `pwd_protect`, `pwd_clear` and `password_salt` code points (29 to 31)
+  are known to the TLS 1.3 extension table (ClientHello, and for the
+  salt also ServerHello and HelloRetryRequest), so a TLS 1.3 peer that
+  sends them is checked like any other. This is a deliberate change to
+  TLS 1.3 that holds whether or not TLS-PWD is enabled: before, these
+  code points were unknown, so in a CertificateRequest or
+  NewSessionTicket they were ignored, in EncryptedExtensions or (for
+  the two name extensions) a HelloRetryRequest they were
+  `unsupported_extension`, and in a CertificateEntry
+  `UnknownCertificateExtension`. Now they are `illegal_parameter` (in a
+  CertificateEntry, `DisallowedCertificateExtension`), as RFC 9846 §4.3
+  requires for a recognised extension in a message not specified for
+  it: stricter, never more permissive.
+- **Groups.** P-256, P-384 and P-521. The server takes the first of
+  `PwdServerConfig::with_curves` (P-256, P-384, P-521 by default) that
+  the client lists in `supported_groups`, or P-256 for a client that
+  lists none; without a shared curve it does not select TLS-PWD. The
+  client accepts only a group whose ECDHE group its provider has, which
+  is the list it sent; P-521 is not in the default groups, so a client
+  that wants it adds `SECP521R1` to its provider's `kx_groups`. Elements
+  are uncompressed only (`ec_point_formats` is not consulted). The
+  finite-field groups of §3.2.2 and the brainpool curves are not
+  implemented.
+- **Password element.** Hunting and pecking (§4.4.1) with the suite's
+  hash: `base = HMAC-SHA256(salt, username | password)`, then for
+  `counter` from 1, `seed = HMAC-H(0, base | counter)` and `pwd-value`
+  from the TLS 1.2 PRF with the label "TLS-PWD Hunting And Pecking" over
+  both randoms, `len(p) + 64` bits reduced to `[1, p - 1]`. It runs at
+  least 40 rounds whatever round succeeds, keeps the first candidate
+  with constant-time selection, tests quadratic residuosity on a blinded
+  value (multiplied by a random residue or non-residue squared, RFC 8492
+  §4.4.2.1), and replaces the base with a random value once the element
+  is found, so the number of HMAC, PRF and exponentiation calls and the
+  branches do not depend on the password. The `y` coordinate whose
+  parity matches the seed's is chosen without branching. The rare
+  password that needs more than 40 rounds (about one in 2^40) costs more
+  rounds, which RFC 8492 accepts. The RFC's loop condition
+  (`counter <= m`) runs `m + 1` rounds at least; browntls runs `m` = 40,
+  which gives the same element (only the first candidate counts). For
+  P-521 the PRF yields 7 bits more than `len(p) + 64`; browntls keeps the
+  top 585 bits, the literal reading of "the first n bits" (as FIPS 186-4
+  B.5.1 and hostap's EAP-pwd take bits), which no other TLS-PWD
+  implementation can confirm.
+- **Commit and secret.** `scalar = (private + mask) mod q` with
+  `private` and `mask` uniform in `[1, q - 1]` (redrawn while the scalar
+  is 0 or 1) and `Element = -(mask * PE)`. A peer scalar must be 1 to
+  `len(q)` bytes with `1 < scalar < q`, an element an uncompressed point
+  on the curve; a commit whose scalar or element equals ours is a
+  reflection (§4.5.1.2, §4.5.1.3). Either side aborts with
+  `illegal_parameter` (`PeerMisbehaved::InvalidPwdCommit`) before using
+  it, the client before it sends its own commit. `z = x(private *
+  (s_peer * PE + E_peer))`, and the premaster secret is `z` without its
+  leading zero bytes (§4.6), so its length can leak; with fresh
+  `private` and `mask` on every connection this gives no foothold for a
+  Raccoon-style attack, as for SRP and TLS 1.2 DHE. A wrong password
+  fails at the client's Finished (`bad_record_mac`).
+- **Salts.** TLS 1.2 passwords are salted (§3.4): a `PwdRecord` holds
+  the salt and the base, never the password (`PwdRecord::new`,
+  `generate` with a 32-byte salt, `from_parts` for stored ones), and the
+  ServerKeyExchange carries the salt. The base is password-equivalent.
+- **User names.** `pwd_clear` carries the name; with
+  `PwdCredentials::with_username_protection` the client sends
+  `pwd_protect` instead (§4.3): an ephemeral `c` with `1 < c < q - 1`,
+  `k = HKDF(NULL, x(c * S), "")` (SHA-256 and a 32-byte AES-SIV key on
+  P-256, SHA-512 and 64 bytes on P-521) and `x(cG) | AES-SIV(k, name
+  padded with zero bytes to 128 bytes)`. A second ClientHello repeats
+  the first one's protection. The server lifts `x(cG)` to a point,
+  checks it, and treats a name it cannot recover (no key, a wrong key,
+  a failed tag) as an unknown user. P-384 protection keys are refused:
+  §4.3.1 pairs P-384 with AES-SIV-CMAC-384, which needs AES-192.
+  AES-SIV and CMAC (RFC 5297, RFC 4493, SP 800-38B) are in
+  `browntls_crypto::siv`, checked against the RFC vectors. Both
+  extensions in one ClientHello are `illegal_parameter`. Protection
+  stops a passive observer from reading the name, nothing more: the
+  ServerKeyExchange carries the user's salt in the clear and the salt is
+  stable (a simulated user's too is fixed per name), so a passive
+  observer can link one user's handshakes, and an active attacker can
+  learn a protected name by probing `pwd_clear` names and comparing the
+  salts. This is inherent to RFC 8492 over TLS 1.2.
+- **Text.** User names and passwords get the table-free part of the
+  OpaqueString profile (RFC 8265): non-ASCII spaces become U+0020;
+  control characters, default-ignorable code points and empty strings
+  are refused. NFC normalisation and the unassigned code point checks
+  are not applied: ASCII credentials are unaffected, others should be
+  given in NFC.
+- **Unknown users.** By default simulated (§4.5.1.1): the salt and base
+  come from HMAC-SHA256 of a server seed and the name, so the salt is
+  stable per name; the handshake derives the password element and
+  commits as for a known user and fails at the client's Finished as for
+  a wrong password. Deriving the salt and base costs 2 to 9 HMAC-SHA256
+  blocks (by salt length) in place of the store lookup.
+  `UnknownUsers::Reject` answers `unknown_psk_identity`
+  (`PeerIncompatible::PwdUnknownUser`) instead, which reveals that the
+  name has no record. Keep one seed across restarts with
+  `SimulatedUsers::new`. `ServerConnection::pwd_username` (also on the
+  unbuffered connection) reports the authenticated name once the
+  handshake is complete.
+- **Resumption.** None: the server issues no session ID or ticket for a
+  TLS-PWD handshake and the client stores no session, so every
+  connection proves the password again. RFC 8492 does not define what a
+  resumed TLS-PWD session would authenticate.
+
+Evidence. A standard-library Python model written from the RFC
+(`crates/browntls-crypto/tests/data/rfc8492/generate.py`, AES through
+`openssl enc`) reproduces RFC 8492 Appendix A as corrected by verified
+erratum 5727 (the published element came from an earlier draft) and
+RFC 5297 Appendix A.1, and generates the P-256, P-384 and P-521 vectors
+and username-protection vectors that the crypto tests check. Handshakes
+are tested between browntls peers only: none of the Docker E2E peers
+implements RFC 8492 (GitHub code search finds no `ECCPWD` in the
+OpenSSL, wolfSSL or Go repositories, and the GnuTLS cipher suite table
+has no TLS-PWD suite), so there is no external interoperability
+evidence and no Docker scenario. Nothing slows down online guessing; an
+application should count failed authentications.
 
 ### TLS 1.3 protocol rules (RFC 9846)
 
@@ -2760,16 +2919,18 @@ Negotiation (RFC 6091 §3.1, §3.2):
   is then ignored as an X.509-only server may).
 - §3.2 asks for a type only with a suite that sends a certificate. When
   the client offers none of the server's (only TLS 1.2 PSK suites, RFC
-  4279, or plain SRP suites, RFC 5054 §2.7, or `require_external_psk` is
-  on), the server ignores `cert_type`: no selection, no answer. SRP_RSA
-  suites do send a certificate, so they keep the question open.
-- OpenPGP is never combined with a PSK or SRP suite. The server selects
-  OpenPGP only when the client offers one of its suites that is neither
-  and that signs with the OpenPGP key's algorithm, and then leaves PSK
-  and SRP suites out of the suite choice; otherwise it passes OpenPGP
-  over in the client's list as a type it cannot serve (an RSA OpenPGP key
-  with only ECDSA suites falls back to X.509). The client refuses OpenPGP
-  selected with a PSK or SRP suite (`illegal_parameter`).
+  4279, plain SRP suites, RFC 5054 §2.7, or TLS-PWD suites, RFC 8492, or
+  `require_external_psk` is on), the server ignores `cert_type`: no
+  selection, no answer. SRP_RSA suites do send a certificate, so they
+  keep the question open.
+- OpenPGP is never combined with a PSK, SRP or TLS-PWD suite. The server
+  selects OpenPGP only when the client offers one of its suites that is
+  none of these and that signs with the OpenPGP key's algorithm, and then
+  leaves PSK, SRP and TLS-PWD suites out of the suite choice; otherwise
+  it passes OpenPGP over in the client's list as a type it cannot serve
+  (an RSA OpenPGP key with only ECDSA suites falls back to X.509). The
+  client refuses OpenPGP selected with a PSK, SRP or TLS-PWD suite
+  (`illegal_parameter`).
 - Both suite checks (`certificate_suite_offered`) run before the suite
   choice and look only at the suites offered and their signature
   algorithm, not at the filters the choice applies afterwards (a common
@@ -2777,7 +2938,8 @@ Negotiation (RFC 6091 §3.1, §3.2):
   the rare case that every suite they counted is then filtered out,
   OpenPGP is already selected and the handshake ends in
   `handshake_failure` where a PSK suite would have worked. This fails
-  closed: OpenPGP is still never combined with a PSK or SRP suite.
+  closed: OpenPGP is still never combined with a PSK, SRP or TLS-PWD
+  suite.
 - With a suite that sends a certificate offered, the question stays open
   even when a PSK suite is offered too: a client listing only OpenPGP,
   with only SRP_RSA and PSK suites to choose from, gets
@@ -2786,8 +2948,8 @@ Negotiation (RFC 6091 §3.1, §3.2):
 - The client refuses an answer it did not ask for
   (`unsupported_extension`), a type it did not offer or OpenPGP on a
   resumption (`illegal_parameter`), and X.509, or no answer, when it did
-  not offer X.509 (`unsupported_certificate`); no answer with a PSK or
-  plain SRP suite is accepted either way. An RFC 7924 `cached_info`
+  not offer X.509 (`unsupported_certificate`); no answer with a PSK,
+  plain SRP or TLS-PWD suite is accepted either way. An RFC 7924 `cached_info`
   answer beside OpenPGP is `illegal_parameter`: the server side never
   offers cached information under OpenPGP.
 - TLS 1.3 never uses the type (RFC 9846 §4.4.2 reserves it): a TLS 1.3

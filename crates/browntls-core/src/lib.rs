@@ -101,6 +101,8 @@ mod key_log_file;
 mod limited_cache;
 pub mod openpgp;
 pub mod psk;
+#[cfg(all(feature = "tls12", feature = "native"))]
+pub mod pwd;
 pub mod quic;
 mod rand;
 mod record_layer;

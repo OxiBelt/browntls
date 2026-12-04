@@ -33,7 +33,7 @@ Each CI job pairs one architecture with one peer suite.
 | `openssl-ubuntu-26.04` | OpenSSL 3.5 from Ubuntu 26.04 LTS ([`peer/ubuntu-26.04.Dockerfile`](peer/ubuntu-26.04.Dockerfile)), with the three RFC 10024 hybrids; not on `riscv64`, whose runner lacks the RVA23 profile Ubuntu 26.04's riscv64 image requires |
 | `gnutls` | GnuTLS 3.8 from Alpine 3.24 |
 | `browntls` | browntls client and server in separate containers |
-| `go` | Go 1.27 `crypto/tls` ([`peer/go.Dockerfile`](peer/go.Dockerfile), the program in [`peer/go/`](peer/go/main.go)): Encrypted Client Hello scenarios only |
+| `go` | Go 1.27 `crypto/tls` ([`peer/go.Dockerfile`](peer/go.Dockerfile), the program in [`peer/go/`](peer/go/main.go)): Encrypted Client Hello and QUIC-TLS scenarios only |
 
 Peer containers run natively on the runner; only the browntls containers use
 the target platform, so in the emulated job the peers are not slowed down.
@@ -167,7 +167,14 @@ allows it, with browntls as server against the peer's client:
   report `"io":"async"` or `"io":"tokio-unbuffered"`, and each forwarded
   connection must end with a `relayed` event: bytes both ways, or a reset
   (the Go client closes its socket with the back-end server's
-  `close_notify` unread, which the blocking relay also takes as the end).
+  `close_notify` unread, which the blocking relay also takes as the end);
+- QUIC-TLS (RFC 9001, suites `browntls` and `go`; see
+  [QUIC-TLS interoperability](#quic-tls-interoperability)): `quic-tls`,
+  `quic-tls-aes256`, `quic-tls-hello-retry-request`,
+  `quic-tls-resumption`, `quic-tls-0rtt`, `quic-tls-0rtt-refused`,
+  `quic-tls-alpn-mismatch`,
+  `quic-tls-ech`, `quic-tls-ech-resumption`, `quic-tls-ech-retry-configs`
+  and `quic-tls-ech-grease` (browntls client only: Go sends no GREASE ECH).
 
 For every connection the harness checks the protocol version, cipher suite,
 key exchange group and handshake kind the browntls side reports, the
@@ -239,6 +246,68 @@ python3 -B tests/e2e/boringssl_dc.py --image browntls-e2e:amd64 --build-peer
 This fixture covers TLS 1.3 server authentication. The in-process tests
 cover client credentials, DTLS 1.3 and QUIC-TLS.
 
+## QUIC-TLS interoperability
+
+browntls implements the TLS half of QUIC (RFC 9001), not QUIC transport
+(RFC 9000), so the `quic-tls*` scenarios of the `go` and `browntls` suites
+carry what QUIC would carry over one TCP connection instead of QUIC packets.
+`browntls-e2e quic-client` and `quic-server`
+([`quic_peer.rs`](../../crates/browntls-e2e/src/quic_peer.rs)) and the Go
+peer's `quic-client` and `quic-server` ([`peer/go/quic.go`](peer/go/quic.go),
+`tls.QUICClient` and `tls.QUICServer`, standard library only) exchange
+frames of a type byte, a big-endian 32-bit length and a body
+([`quic_wire.rs`](../../crates/browntls-e2e/src/quic_wire.rs)):
+
+- CRYPTO data at the Initial (0), Handshake (1) and 1-RTT (2) levels. A
+  side feeds data at a level only while it holds that level's read keys:
+  it drops the Initial keys once it has the Handshake keys and the
+  Handshake keys once the handshake is complete, and closes with
+  PROTOCOL_VIOLATION (0x0a) otherwise;
+- a test packet under the Handshake keys (0x13), each way as soon as a
+  side has them, under the 1-RTT keys (0x12), each way (the server reads
+  it only once its handshake is complete, RFC 9001 §5.7), and under the
+  0-RTT keys (0x11) from a client resuming with early data: a
+  short-header packet with a 4-byte, non-zero packet number (0x0102,
+  0x1a2b and 7), so that the nonce is the IV XORed with it, sealed with
+  the packet key and then header protected (RFC 9001 §5.1, §5.3, §5.4),
+  which the receiver unprotects and opens. A server that did not accept
+  0-RTT drops the 0-RTT packet, as QUIC does;
+- a close (0xff) with the 64-bit QUIC error code, sent by the side whose
+  handshake failed: CRYPTO_ERROR `0x0100 + alert` (RFC 9001 §4.8).
+
+Both sides send fixed, distinct transport parameters and use ALPN
+`e2e-quic`. For each connection the harness requires the same exporter
+value (32 bytes, label `EXPORTER-browntls-e2e-quic`) on both sides, the
+negotiated version, suite and ALPN protocol, the other side's transport
+parameters, the CRYPTO levels each side received data at (the client
+Initial, Handshake and 1-RTT, where the tickets come; the server Initial
+and Handshake), the key exchange group of a full handshake (Go reports it
+from `ConnectionState.CurveID`) and the opened test packets. browntls
+derives the packet and header protection of each test packet with
+`browntls::quic`; the Go peer derives it with its own RFC 9001 §5 code
+([`peer/go/quicprot.go`](peer/go/quicprot.go)) from the secrets
+`crypto/tls` hands out, and checks that code against RFC 9001 Appendix A
+(`go-peer selftest`, run when its image is built). The scenarios add a
+HelloRetryRequest (the server accepts only P-256), resumption, 0-RTT (the
+browntls server's `set_zero_rtt_check` and the Go server's
+`QUICResumeSession` event both check the resumption data and the client
+transport parameters stored with the session, and the 0-RTT packet must
+open), 0-RTT refused by the server (`--refuse-early-data`; the check runs,
+then refuses: the client reports `rejected`, the server does not open the
+0-RTT packet, and the connection still resumes), a client offering an ALPN
+protocol the server lacks (both sides must report the server's close with
+`no_application_protocol`, `0x0178`), and ECH over QUIC: accepted, accepted
+on a resumed connection, rejected (the client offers a stale configuration,
+closes with `ech_required`, `0x0179`, reports retry configurations equal to
+the list the server announced, and its retry is accepted), and GREASE. Every
+scenario pins an AES-GCM suite on the browntls side: Go cannot restrict its
+TLS 1.3 suites and has no public ChaCha20-Poly1305 for the packet check, so
+ChaCha20-Poly1305 QUIC packet protection is covered by the in-process
+tests against rustls only.
+
+Run them alone with, for example,
+`python3 -B tests/e2e/e2e.py run --arch amd64 --suite go --scenario quic-tls`.
+
 ## TLS 1.3 Zstandard certificate compression with OpenSSL
 
 Build the BrownTLS peer with its Zstandard feature and run the standalone
@@ -296,6 +365,15 @@ certificates in the run volume and a run-owned Docker network.
   Go's server is shared mode only, and it neither sends GREASE ECH nor
   randomizes configuration identifiers, so those scenarios have a browntls
   client.
+- QUIC-TLS runs over the harness's test transport, not over QUIC: it shows
+  that browntls and Go crypto/tls agree on the handshake, the encryption
+  level of every CRYPTO message, the exporter and the CRYPTO_ERROR codes,
+  and that browntls's Handshake, 0-RTT and 1-RTT packet and header
+  protection matches the Go peer's own RFC 9001 §5 derivation from Go's
+  secrets (one packet each way per level, not Go's QUIC stack), not
+  that a QUIC stack built on browntls interoperates (no packet number
+  spaces, loss, key updates or Retry). ECH split mode over QUIC is covered
+  in process only.
 
 <a id="dtls-13-interoperability"></a>
 

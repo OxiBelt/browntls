@@ -13,6 +13,12 @@ mode, or two in split mode: a browntls client-facing server, which decrypts
 the ClientHello and relays the connection, and a browntls back-end server,
 which terminates it.
 
+The QUIC-TLS scenarios (RFC 9001) run `quic-client` and `quic-server` over a
+test transport on TCP that carries CRYPTO data by encryption level, test
+packets and closes, but no QUIC (see crates/browntls-e2e/src/quic_wire.rs);
+both sides print exporter values, transport parameters and the outcome of
+opening each other's test packets, which the harness compares.
+
 Commands (run from the repository root; see tests/e2e/README.md):
 
     python3 tests/e2e/e2e.py matrix images|e2e     GitHub Actions matrix JSON
@@ -155,7 +161,9 @@ class Suite:
     # the peer image) and TLS 1.3 ML-DSA authentication (mldsa44/65/87,
     # draft-ietf-tls-mldsa-06) in the peer;
     # "early-data": a peer client that resumes and sends TLS 1.3 0-RTT data
-    # (`s_client -sess_in -early_data`).
+    # (`s_client -sess_in -early_data`);
+    # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
+    # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
     features: frozenset[str]
     # Architectures (`Arch.name`) whose runner cannot run the peer image.
     skip_arches: frozenset[str] = frozenset()
@@ -203,16 +211,17 @@ SUITES: dict[str, Suite] = {
             "browntls client and server in separate containers",
             "browntls",
             "alpine",
-            frozenset({"mlkem", "ech", "browntls-ech-client", "mldsa"}),
+            frozenset({"mlkem", "ech", "browntls-ech-client", "mldsa", "quic"}),
         ),
         # Go implements ECH as a client and as a shared-mode server; its
-        # client also drives the browntls split-mode servers.
+        # client also drives the browntls split-mode servers. Its QUIC API
+        # (tls.QUICClient, tls.QUICServer) is the external QUIC-TLS peer.
         Suite(
             "go",
-            "Go crypto/tls ECH client and shared-mode server",
+            "Go crypto/tls ECH and QUIC-TLS client and server",
             "go",
             "go",
-            frozenset({"ech", "ech-only"}),
+            frozenset({"ech", "ech-only", "quic"}),
         ),
     )
 }
@@ -320,6 +329,41 @@ class Ech:
 
 
 @dataclasses.dataclass(frozen=True)
+class Quic:
+    """A QUIC-TLS (RFC 9001) exchange over the test transport.
+
+    `ech` is the client's Encrypted Client Hello offer: the current
+    configuration ("enable"), one no server holds ("stale": the client
+    closes with ech_required, then retries once with the retry
+    configurations) or GREASE ("grease"). `resumption` adds a second
+    connection that resumes the first; `zero_rtt` makes it send a test
+    packet under 0-RTT keys, which the server must accept and open, or,
+    with `refuse_zero_rtt`, refuse after its 0-RTT check and drop, the
+    resumption going on without 0-RTT. `hrr`
+    restricts the server to P-256, for a HelloRetryRequest. With
+    `alpn_mismatch` the client offers another protocol and the server must
+    close with no_application_protocol (CRYPTO_ERROR 0x0178).
+    """
+
+    ech: str | None = None
+    resumption: bool = False
+    zero_rtt: bool = False
+    refuse_zero_rtt: bool = False
+    hrr: bool = False
+    alpn_mismatch: bool = False
+
+    @property
+    def connections(self) -> int:
+        """Connections that complete."""
+        return 2 if self.resumption or self.zero_rtt else 1
+
+    @property
+    def accept(self) -> int:
+        """Connections the server accepts: one more after a rejection."""
+        return self.connections + (1 if self.ech == "stale" else 0)
+
+
+@dataclasses.dataclass(frozen=True)
 class Scenario:
     """One handshake configuration.
 
@@ -355,6 +399,7 @@ class Scenario:
     expect_group: str | None = None
     expect_handshake: str | None = "Full"
     ech: Ech | None = None
+    quic: Quic | None = None
     # The browntls side runs its connections through browntls-tokio
     # (`--async`), which its output must confirm (`"io":"async"`).
     async_io: bool = False
@@ -396,7 +441,10 @@ class Scenario:
         return ("EncryptThenMacExtensionRequired", "NoCipherSuitesInCommon")
 
     def applies_to(self, suite: Suite) -> bool:
-        if (self.ech is None and "ech-only" in suite.features) or (
+        if self.quic is not None:
+            if "quic" not in suite.features:
+                return False
+        elif (self.ech is None and "ech-only" in suite.features) or (
             self.ech is not None and "ech" not in suite.features
         ):
             return False
@@ -450,6 +498,32 @@ def _ech(name: str, ech: Ech, **kw) -> Scenario:
         ech=ech,
         expect_version="TLSv1_3",
         expect_handshake="FullWithHelloRetryRequest" if ech.hrr else "Full",
+        **kw,
+    )
+
+
+QUIC_SUITE = "TLS13_AES_128_GCM_SHA256"
+
+
+def _quic(name: str, quic: Quic, suite: str = QUIC_SUITE, **kw) -> Scenario:
+    # Both sides are pinned to an AES-GCM suite: Go cannot restrict its
+    # TLS 1.3 suites and has no public ChaCha20-Poly1305 for the packet
+    # check.
+    if quic.hrr:
+        handshake = "FullWithHelloRetryRequest"
+    else:
+        handshake = "Full"
+    return Scenario(
+        name,
+        "ecdsa-p256",
+        tls="1.3",
+        suite=suite,
+        connections=quic.connections,
+        quic=quic,
+        expect_version="TLSv1_3",
+        expect_suite=suite,
+        expect_group="secp256r1" if quic.hrr else None,
+        expect_handshake=handshake,
         **kw,
     )
 
@@ -787,6 +861,23 @@ SCENARIOS: tuple[Scenario, ...] = (
             ),
         )
     ),
+    # QUIC-TLS (RFC 9001) over the test transport: both suites with a
+    # SHA-256 and a SHA-384 key schedule, a HelloRetryRequest, resumption,
+    # 0-RTT through the server's 0-RTT check, the CRYPTO_ERROR of a failed
+    # ALPN negotiation, and ECH over QUIC (accepted, with resumption,
+    # rejected with retry configurations then retried, and GREASE, which
+    # only browntls sends).
+    _quic("quic-tls", Quic()),
+    _quic("quic-tls-aes256", Quic(), suite="TLS13_AES_256_GCM_SHA384"),
+    _quic("quic-tls-hello-retry-request", Quic(hrr=True)),
+    _quic("quic-tls-resumption", Quic(resumption=True)),
+    _quic("quic-tls-0rtt", Quic(zero_rtt=True)),
+    _quic("quic-tls-0rtt-refused", Quic(zero_rtt=True, refuse_zero_rtt=True)),
+    _quic("quic-tls-alpn-mismatch", Quic(alpn_mismatch=True)),
+    _quic("quic-tls-ech", Quic(ech="enable")),
+    _quic("quic-tls-ech-resumption", Quic(ech="enable", resumption=True)),
+    _quic("quic-tls-ech-retry-configs", Quic(ech="stale")),
+    _quic("quic-tls-ech-grease", Quic(ech="grease"), roles=("client",)),
 )
 
 
@@ -1384,7 +1475,10 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
     env = peer_env(sc, impl)
     problems: list[str] = []
 
-    if sc.ech is not None:
+    if sc.quic is not None:
+        problems, containers = run_quic_scenario(run, sc, role)
+        negotiated = summarize_quic(containers, role)
+    elif sc.ech is not None:
         problems, containers = run_ech_scenario(run, sc, role)
         negotiated = summarize_ech(containers)
     elif role == "client":
@@ -1434,7 +1528,7 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
             if client.exit_code != 0:
                 problems.append(f"{impl} client exit status {client.exit_code}")
         negotiated = summarize(server, "server")
-    if sc.ech is None:
+    if sc.ech is None and sc.quic is None:
         containers = {"server": server, "client": client}
 
     seconds = time.monotonic() - start
@@ -1725,6 +1819,261 @@ def summarize_ech(containers: dict[str, Container]) -> str:
     return f"{e.get('version')} {e.get('handshake')} ECH {ech}"
 
 
+# ---------------------------------------------------------------- QUIC-TLS
+
+# What both QUIC-TLS peers send and expect (crates/browntls-e2e/src/
+# quic_wire.rs, tests/e2e/peer/go/quic.go): the ALPN protocol, a protocol no
+# server offers, and the fixed transport parameters of each side.
+QUIC_ALPN = "e2e-quic"
+QUIC_OTHER_ALPN = "e2e-other"
+QUIC_CLIENT_PARAMS = b"browntls-e2e client transport parameters".hex()
+QUIC_SERVER_PARAMS = b"browntls-e2e server transport parameters".hex()
+# CRYPTO_ERROR 0x0100 + alert (RFC 9001 §4.8).
+QUIC_ECH_REQUIRED = "0x0179"
+QUIC_NO_APPLICATION_PROTOCOL = "0x0178"
+# The levels CRYPTO data reaches each side at: the server's tickets come at
+# 1-RTT, nothing else does.
+QUIC_LEVELS = {"client": "Initial,Handshake,OneRtt", "server": "Initial,Handshake"}
+
+
+def quic_server_command(sc: Scenario, impl: str) -> list[str]:
+    """The QUIC-TLS server of `sc`: browntls or the Go peer."""
+    q = sc.quic
+    assert q is not None
+    certs = [("server.pem", "server.key")]
+    if q.ech:
+        certs.append(("public.pem", "public.key"))
+    if impl == "browntls":
+        cmd = ["quic-server", "--listen", f"0.0.0.0:{PORT}", "--accept", str(q.accept)]
+        cmd += ["--cert", pki(sc.key, "server.pem"), "--key", pki(sc.key, "server.key")]
+        cmd += ["--alpn", QUIC_ALPN, "--tls", "1.3", "--suite", sc.suite or QUIC_SUITE]
+        if q.ech:
+            public = f"{pki(sc.key, 'public.pem')},{pki(sc.key, 'public.key')}"
+            cmd += ["--sni-cert", f"{ECH_PUBLIC_NAME},{public}"]
+            cmd += ["--ech-config", ech_file("current", "ech-config")]
+            cmd += ["--ech-key", ech_file("current", "ech-key")]
+        if q.zero_rtt:
+            cmd.append("--early-data")
+        if q.refuse_zero_rtt:
+            cmd.append("--refuse-early-data")
+        if q.hrr:
+            cmd += ["--group", "secp256r1"]
+        return cmd
+    cmd = ["go-peer", "quic-server", "-listen", f":{PORT}", "-accept", str(q.accept)]
+    for cert, key in certs:
+        cmd += ["-cert", pki(sc.key, cert), "-key", pki(sc.key, key)]
+    cmd += ["-alpn", QUIC_ALPN]
+    if q.ech:
+        cmd += ["-ech-config", ech_file("current", "ech-config")]
+        cmd += ["-ech-key", ech_file("current", "ech-key")]
+    if q.zero_rtt:
+        cmd.append("-early-data")
+    if q.refuse_zero_rtt:
+        cmd.append("-refuse-early-data")
+    if q.hrr:
+        cmd.append("-p256-only")
+    return cmd
+
+
+def quic_client_command(sc: Scenario, impl: str) -> list[str]:
+    """The QUIC-TLS client of `sc`: browntls or the Go peer."""
+    q = sc.quic
+    assert q is not None
+    alpn = QUIC_OTHER_ALPN if q.alpn_mismatch else QUIC_ALPN
+    ech_list = ech_file("stale" if q.ech == "stale" else "current", "ech-config-list")
+    if impl == "browntls":
+        cmd = ["quic-client", "--connect", f"{SERVER_ALIAS}:{PORT}"]
+        cmd += ["--server-name", SERVER_ALIAS, "--ca", pki(sc.key, "ca.pem")]
+        cmd += ["--alpn", alpn, "--tls", "1.3", "--suite", sc.suite or QUIC_SUITE]
+        cmd += ["--connections", str(q.connections), "--wait", str(CONNECT_WAIT)]
+        if q.ech == "grease":
+            cmd.append("--ech-grease")
+        elif q.ech:
+            cmd += ["--ech-config-list", ech_list]
+        if q.ech == "stale":
+            cmd.append("--ech-retry")
+        if q.zero_rtt:
+            cmd.append("--early-data")
+        return cmd
+    if q.ech == "grease":
+        raise ValueError(f"{impl} sends no ECH GREASE")
+    cmd = ["go-peer", "quic-client", "-connect", f"{SERVER_ALIAS}:{PORT}"]
+    cmd += ["-server-name", SERVER_ALIAS, "-ca", pki(sc.key, "ca.pem"), "-alpn", alpn]
+    cmd += ["-connections", str(q.connections), "-wait", str(CONNECT_WAIT)]
+    if q.ech:
+        cmd += ["-ech-config-list", ech_list]
+    if q.ech == "stale":
+        cmd.append("-retry")
+    if q.zero_rtt:
+        cmd.append("-early-data")
+    return cmd
+
+
+def quic_ech_problems(q: Quic, impl: str, role: str, e: dict) -> list[str]:
+    """The ECH outcome one side of a completed QUIC-TLS connection reports."""
+    accepted = q.ech in ("enable", "stale")
+    if impl != "browntls":
+        if e.get("ech_accepted") is not accepted:
+            return [f"{impl} {role}: ech_accepted={e.get('ech_accepted')!r}, expected {accepted!r}"]
+        return []
+    if accepted:
+        want = "Accepted"
+    elif q.ech == "grease":
+        # A server holding ECH keys rejects a GREASE offer it cannot decrypt.
+        want = "Grease" if role == "client" else "Rejected"
+    else:
+        want = "NotOffered"
+    if e.get("ech") != want:
+        return [f"browntls {role}: ech={e.get('ech')!r}, expected {want!r}"]
+    return []
+
+
+def check_quic(
+    sc: Scenario, client_impl: str, client: Container, server_impl: str, server: Container
+) -> list[str]:
+    """Problems with a QUIC-TLS exchange, from both sides' events."""
+    q = sc.quic
+    assert q is not None
+    evs = {"client": events(client.stdout), "server": events(server.stdout)}
+    impls = {"client": client_impl, "server": server_impl}
+    exits = {"client": client.exit_code, "server": server.exit_code}
+    problems = []
+
+    def closed(role: str) -> list[tuple[str, str]]:
+        return [(e.get("by"), e.get("code")) for e in evs[role] if e.get("event") == "closed"]
+
+    if q.alpn_mismatch:
+        # The server refuses; both sides fail and agree on the code.
+        for role, by in (("server", "local"), ("client", "peer")):
+            if closed(role) != [(by, QUIC_NO_APPLICATION_PROTOCOL)]:
+                problems.append(
+                    f"{impls[role]} {role} closes {closed(role)}, "
+                    f"expected [({by!r}, {QUIC_NO_APPLICATION_PROTOCOL!r})]"
+                )
+            if any(e.get("event") == "connection" for e in evs[role]):
+                problems.append(f"{impls[role]} {role} completed a refused handshake")
+            # A server killed on timeout has no exit status: it must fail
+            # on its own.
+            if exits[role] is None or exits[role] == 0:
+                problems.append(f"{impls[role]} {role} exit status {exits[role]}, expected a failure")
+        return problems
+
+    for role in ("client", "server"):
+        problems += [
+            f"{impls[role]} {role} error: {e.get('message')}"
+            for e in evs[role]
+            if e.get("event") == "error"
+        ]
+        if exits[role] != 0:
+            problems.append(f"{impls[role]} {role} exit status {exits[role]}")
+    conns = {
+        role: [e for e in evs[role] if e.get("event") == "connection" and e.get("role") == role]
+        for role in ("client", "server")
+    }
+    for role, cs in conns.items():
+        if len(cs) != q.connections:
+            problems.append(
+                f"{impls[role]} {role}: {len(cs)} connections, expected {q.connections}"
+            )
+
+    # A rejection: the client closes with ech_required and reports the
+    # server's retry configurations, then its retry completes.
+    rejected = [e for e in evs["client"] if e.get("event") == "ech-rejected"]
+    if q.ech == "stale":
+        listening = [e for e in evs["server"] if e.get("event") == "listening"]
+        retry = listening[0].get("ech_config_list") if listening else None
+        if len(rejected) != 1:
+            problems.append(f"{client_impl} client: {len(rejected)} ECH rejections, expected 1")
+        for e in rejected:
+            if e.get("code") != QUIC_ECH_REQUIRED:
+                problems.append(f"{client_impl} client closed with {e.get('code')!r} after rejection")
+            if not retry or e.get("retry_config_list") != retry:
+                problems.append(f"{client_impl} client: retry configurations differ from the server's")
+        for role, by in (("client", "local"), ("server", "peer")):
+            if closed(role) != [(by, QUIC_ECH_REQUIRED)]:
+                problems.append(
+                    f"{impls[role]} {role} closes {closed(role)}, "
+                    f"expected [({by!r}, {QUIC_ECH_REQUIRED!r})]"
+                )
+    else:
+        if rejected:
+            problems.append(f"{client_impl} client: unexpected ECH rejection")
+        for role in ("client", "server"):
+            if closed(role):
+                problems.append(f"{impls[role]} {role} closes {closed(role)}")
+
+    peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
+    for i, (c, s) in enumerate(zip(conns["client"], conns["server"])):
+        resumed = i > 0
+        handshake = "Resumed" if resumed else sc.expect_handshake
+        early = q.zero_rtt and resumed
+        if early:
+            zero_rtt = "rejected" if q.refuse_zero_rtt else "accepted"
+        else:
+            zero_rtt = "none"
+        for role, e in (("client", c), ("server", s)):
+            who = f"{impls[role]} {role} #{i}"
+            want = {
+                "transport": "quic-tls",
+                "version": sc.expect_version,
+                "suite": sc.expect_suite,
+                "handshake": handshake,
+                "alpn": QUIC_ALPN,
+                "peer_transport_parameters": peer_params[role],
+                "crypto_levels": QUIC_LEVELS[role],
+                "packet_opened": True,
+                "handshake_packet_opened": True,
+                "zero_rtt": zero_rtt,
+            }
+            if not resumed:
+                want["group"] = sc.expect_group
+            if role == "server":
+                want["server_name"] = SERVER_ALIAS
+                want["zero_rtt_opened"] = early and not q.refuse_zero_rtt
+                # The check runs (and passes) also when it then refuses.
+                want["zero_rtt_check"] = "passed" if early else "not-run"
+            for k, v in want.items():
+                if v is not None and e.get(k) != v:
+                    problems.append(f"{who}: {k}={e.get(k)!r}, expected {v!r}")
+            problems += quic_ech_problems(q, impls[role], role, e)
+        for k in ("index", "group"):
+            if c.get(k) != s.get(k):
+                problems.append(f"#{i}: {k} {c.get(k)!r} on the client, {s.get(k)!r} on the server")
+        exporter = c.get("exporter")
+        if not exporter or len(exporter) != 64 or exporter != s.get("exporter"):
+            problems.append(f"#{i}: exporters differ: {exporter!r}, {s.get('exporter')!r}")
+    return problems
+
+
+def run_quic_scenario(run: Run, sc: Scenario, role: str) -> tuple[list[str], dict[str, Container]]:
+    """Runs QUIC-TLS scenario `sc` with browntls as `role` (against itself,
+    as both)."""
+    impl = run.suite.implementation
+    client_impl = "browntls" if impl == "browntls" or role == "client" else impl
+    server_impl = "browntls" if impl == "browntls" or role == "server" else impl
+    # Against itself both sides are the browntls image.
+    image = {impl: run.peer, "browntls": run.image}
+    problems: list[str] = []
+    server = run.start_server(image[server_impl], quic_server_command(sc, server_impl), {})
+    if not run.wait_for_log(server, '"event":"listening"', CONNECT_WAIT):
+        problems.append(f"{server_impl} server did not start listening")
+    client = run.run_client(image[client_impl], quic_client_command(sc, client_impl), {})
+    server = run.finish_server(server, wait=20)
+    problems += check_quic(sc, client_impl, client, server_impl, server)
+    return problems, {"client": client, "server": server}
+
+
+def summarize_quic(containers: dict[str, Container], role: str) -> str:
+    """The last connection the browntls side (`role`) reports."""
+    evs = events(containers[role].stdout)
+    conns = [e for e in evs if e.get("event") == "connection" and e.get("role") == role]
+    if not conns:
+        return "-"
+    e = conns[-1]
+    ech = e.get("ech", "Accepted" if e.get("ech_accepted") else "not accepted")
+    return f"QUIC-TLS {e.get('suite')} {e.get('handshake')} 0-RTT {e.get('zero_rtt')} ECH {ech}"
+
+
 # ----------------------------------------------------------------- commands
 
 
@@ -1915,7 +2264,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     with Run(arch, suite, image) as run:
         print(f"run {run.id}: generating certificates")
         run.generate_pki()
-        if any(sc.ech is not None for sc in chosen):
+        if any(sc.ech is not None or (sc.quic and sc.quic.ech) for sc in chosen):
             print(f"run {run.id}: generating ECH keys")
             run.generate_ech_keys()
         for sc in chosen:

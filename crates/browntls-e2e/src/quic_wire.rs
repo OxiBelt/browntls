@@ -1,0 +1,242 @@
+//! The test transport of the QUIC-TLS commands (`quic-client`,
+//! `quic-server`): what QUIC would carry, over one TCP connection, without
+//! QUIC itself (RFC 9000 is out of scope for browntls).
+//!
+//! Every frame is a type byte, a big-endian `u32` length and that many
+//! bytes:
+//!
+//! * types 0, 1 and 2: CRYPTO data at the Initial, Handshake and 1-RTT
+//!   encryption levels (0-RTT carries no CRYPTO data, RFC 9001 §4.1.4);
+//! * type 0x11: one test packet protected with the 0-RTT keys, client to
+//!   server;
+//! * type 0x12: one test packet protected with the 1-RTT keys, each way;
+//! * type 0x13: one test packet protected with the Handshake keys, each way,
+//!   sent as soon as a side has them;
+//! * type 0xff: a close, whose body is the `u64` QUIC error code (a
+//!   CRYPTO_ERROR `0x0100 + alert`, RFC 9001 §4.8, or PROTOCOL_VIOLATION
+//!   0x0a), sent by the side whose handshake failed.
+//!
+//! A test packet is a short-header packet with a 4-byte packet number
+//! ([`header`]; a different non-zero number for each level, so the nonce is
+//! the IV XORed with it): its payload is sealed with the packet key and the
+//! header as associated data, then the header protection of RFC 9001 §5.4
+//! is applied. The receiver removes the header protection, checks the header
+//! and opens the payload. browntls derives these keys with `browntls::quic`;
+//! the Go peer of the matrix (`tests/e2e/peer/go/quic.go`) derives them
+//! with its own RFC 9001 §5 code from the secrets crypto/tls hands out, so
+//! an opened packet shows that both derivations agree on the secrets of that
+//! level (the Go code checks itself against RFC 9001 Appendix A when its
+//! image is built).
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::time::Duration;
+
+use browntls::quic::DirectionalKeys;
+
+use super::Result;
+
+/// CRYPTO data levels, as the frame types that carry them.
+pub(super) const INITIAL: u8 = 0;
+pub(super) const HANDSHAKE: u8 = 1;
+pub(super) const ONE_RTT: u8 = 2;
+/// A test packet under the 0-RTT keys.
+pub(super) const ZERO_RTT_PACKET: u8 = 0x11;
+/// A test packet under the 1-RTT keys.
+pub(super) const ONE_RTT_PACKET: u8 = 0x12;
+/// A test packet under the Handshake keys.
+pub(super) const HANDSHAKE_PACKET: u8 = 0x13;
+/// A close with a QUIC error code.
+const CLOSE: u8 = 0xff;
+
+/// QUIC PROTOCOL_VIOLATION (RFC 9000 §20.1): what a side sends when the
+/// peer broke a transport rule, such as CRYPTO data at a level it holds no
+/// keys for.
+pub(super) const PROTOCOL_VIOLATION: u64 = 0x0a;
+
+/// The transport parameters each side sends: opaque to TLS, so any fixed
+/// bytes do, as long as the two differ.
+pub(super) const CLIENT_PARAMS: &[u8] = b"browntls-e2e client transport parameters";
+pub(super) const SERVER_PARAMS: &[u8] = b"browntls-e2e server transport parameters";
+
+/// The exporter both sides print (RFC 8446 §7.5 as RFC 9846 §7.5 keeps it).
+pub(super) const EXPORTER_LABEL: &[u8] = b"EXPORTER-browntls-e2e-quic";
+pub(super) const EXPORTER_CONTEXT: &[u8] = b"quic-tls";
+pub(super) const EXPORTER_LEN: usize = 32;
+
+/// The payload of each side's test packet.
+pub(super) const CLIENT_PAYLOAD: &[u8] = b"quic-tls e2e 1-RTT payload from the client";
+pub(super) const SERVER_PAYLOAD: &[u8] = b"quic-tls e2e 1-RTT payload from the server";
+pub(super) const EARLY_PAYLOAD: &[u8] = b"quic-tls e2e 0-RTT payload from the client";
+pub(super) const CLIENT_HANDSHAKE_PAYLOAD: &[u8] =
+    b"quic-tls e2e Handshake payload from the client";
+pub(super) const SERVER_HANDSHAKE_PAYLOAD: &[u8] =
+    b"quic-tls e2e Handshake payload from the server";
+
+/// The packet number of the test packet at each level.
+pub(super) const ZERO_RTT_PN: u32 = 7;
+pub(super) const HANDSHAKE_PN: u32 = 0x0102;
+pub(super) const ONE_RTT_PN: u32 = 0x1a2b;
+
+/// The unprotected header of a test packet: short header with a 4-byte
+/// packet number (0x43), an 8-byte connection ID, then the packet number.
+fn header(pn: u32) -> [u8; SAMPLE_OFFSET] {
+    let mut header = *b"\x43quic-e2e\x00\x00\x00\x00";
+    header[PN_OFFSET..].copy_from_slice(&pn.to_be_bytes());
+    header
+}
+
+/// Where the packet number starts in [`header`].
+const PN_OFFSET: usize = 9;
+/// RFC 9001 §5.4.2: the sample starts four bytes after the packet number
+/// offset, here at the first byte after the header.
+const SAMPLE_OFFSET: usize = PN_OFFSET + 4;
+
+/// The largest frame either side accepts.
+const MAX_FRAME: usize = 1 << 16;
+
+/// A frame of the test transport.
+#[derive(Debug)]
+pub(super) enum Frame {
+    /// CRYPTO data at a level.
+    Crypto(u8, Vec<u8>),
+    /// A protected test packet ([`ZERO_RTT_PACKET`], [`ONE_RTT_PACKET`] or
+    /// [`HANDSHAKE_PACKET`]).
+    Packet(u8, Vec<u8>),
+    /// The peer closed with this error code.
+    Close(u64),
+}
+
+/// One TCP connection carrying frames.
+#[derive(Debug)]
+pub(super) struct Wire {
+    sock: TcpStream,
+}
+
+impl Wire {
+    pub(super) fn new(sock: TcpStream) -> Self {
+        Self { sock }
+    }
+
+    pub(super) fn send(&mut self, kind: u8, body: &[u8]) -> Result<()> {
+        let len = u32::try_from(body.len()).map_err(|_| "frame too long".to_owned())?;
+        let mut frame = Vec::with_capacity(5 + body.len());
+        frame.push(kind);
+        frame.extend_from_slice(&len.to_be_bytes());
+        frame.extend_from_slice(body);
+        self.sock
+            .write_all(&frame)
+            .and_then(|()| self.sock.flush())
+            .map_err(|e| format!("send: {e}"))
+    }
+
+    /// Sends a close with `code`; a failure to do so is not reported, as
+    /// the connection is ending anyway.
+    pub(super) fn close(&mut self, code: u64) {
+        let _ = self.send(CLOSE, &code.to_be_bytes());
+    }
+
+    pub(super) fn recv(&mut self) -> Result<Frame> {
+        let mut head = [0u8; 5];
+        self.sock
+            .read_exact(&mut head)
+            .map_err(|e| format!("receive: {e}"))?;
+        let [kind, len @ ..] = head;
+        let len = u32::from_be_bytes(len) as usize;
+        if len > MAX_FRAME {
+            return Err(format!("frame of {len} bytes"));
+        }
+        let mut body = vec![0u8; len];
+        self.sock
+            .read_exact(&mut body)
+            .map_err(|e| format!("receive: {e}"))?;
+        match kind {
+            INITIAL | HANDSHAKE | ONE_RTT => Ok(Frame::Crypto(kind, body)),
+            ZERO_RTT_PACKET | ONE_RTT_PACKET | HANDSHAKE_PACKET => Ok(Frame::Packet(kind, body)),
+            CLOSE => {
+                let code: [u8; 8] = body
+                    .try_into()
+                    .map_err(|_| "close frame without a 64-bit code".to_owned())?;
+                Ok(Frame::Close(u64::from_be_bytes(code)))
+            }
+            _ => Err(format!("unknown frame type {kind:#04x}")),
+        }
+    }
+
+    /// Ends the connection: half-closes it and drains what the peer still
+    /// sends, so that its last frames are not lost to a reset.
+    pub(super) fn finish(mut self) {
+        let _ = self.sock.shutdown(Shutdown::Write);
+        let _ = self.sock.set_read_timeout(Some(Duration::from_secs(2)));
+        let mut sink = [0u8; 4096];
+        while matches!(self.sock.read(&mut sink), Ok(n) if n > 0) {}
+    }
+}
+
+/// Protects `payload` as test packet `pn` with `keys`.
+pub(super) fn seal(keys: &DirectionalKeys, pn: u32, payload: &[u8]) -> Result<Vec<u8>> {
+    let header = header(pn);
+    let mut packet = header.to_vec();
+    let mut body = payload.to_vec();
+    let tag = keys
+        .packet
+        .encrypt_in_place(u64::from(pn), &header, &mut body)
+        .map_err(|e| format!("packet protection: {e}"))?;
+    body.extend_from_slice(tag.as_ref());
+    packet.extend_from_slice(&body);
+    let (header, rest) = packet.split_at_mut(SAMPLE_OFFSET);
+    let sample = rest
+        .get(..keys.header.sample_len())
+        .ok_or("test packet too short to sample")?;
+    let (first, pn_bytes) = header.split_at_mut(PN_OFFSET);
+    keys.header
+        .encrypt_in_place(sample, &mut first[0], pn_bytes)
+        .map_err(|e| format!("header protection: {e}"))?;
+    Ok(packet)
+}
+
+/// Removes the protection of test packet `pn` with `keys`: checks the
+/// header and returns the payload.
+pub(super) fn open(keys: &DirectionalKeys, pn: u32, packet: &[u8]) -> Result<Vec<u8>> {
+    let mut packet = packet.to_vec();
+    if packet.len() < SAMPLE_OFFSET {
+        return Err("test packet shorter than its header".into());
+    }
+    let (header, rest) = packet.split_at_mut(SAMPLE_OFFSET);
+    let sample = rest
+        .get(..keys.header.sample_len())
+        .ok_or("test packet too short to sample")?;
+    let (first, pn_bytes) = header.split_at_mut(PN_OFFSET);
+    keys.header
+        .decrypt_in_place(sample, &mut first[0], pn_bytes)
+        .map_err(|e| format!("header protection: {e}"))?;
+    if *header != self::header(pn) {
+        return Err(format!(
+            "test packet header {} after removing header protection",
+            hex(header)
+        ));
+    }
+    let (header, body) = packet.split_at_mut(SAMPLE_OFFSET);
+    keys.packet
+        .decrypt_in_place(u64::from(pn), header, body)
+        .map(<[u8]>::to_vec)
+        .map_err(|e| format!("test packet does not open: {e}"))
+}
+
+/// Lower-case hexadecimal.
+pub(super) fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// The name of a CRYPTO level, as both peers report it.
+pub(super) fn level_name(level: u8) -> &'static str {
+    match level {
+        INITIAL => "Initial",
+        HANDSHAKE => "Handshake",
+        _ => "OneRtt",
+    }
+}

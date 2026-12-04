@@ -517,7 +517,9 @@ class EchTest(unittest.TestCase):
 
     def test_suites_and_roles(self):
         go = e2e.SUITES["go"]
-        self.assertTrue(all(s.ech is not None for s in e2e.scenarios_for(go)))
+        self.assertTrue(
+            all(s.ech is not None or s.quic is not None for s in e2e.scenarios_for(go))
+        )
         for suite in ("openssl", "openssl-3.0", "openssl-ubuntu-26.04", "gnutls"):
             self.assertFalse(any(n.startswith("ech-") for n in self.names(suite)), suite)
         browntls = self.names("browntls")
@@ -687,6 +689,252 @@ for arg in "$@"; do
 done
 exit 0
 """
+
+
+def quic_events(role, index=0, **fields):
+    """One side's `connection` event of a QUIC-TLS exchange."""
+    event = {
+        "event": "connection",
+        "role": role,
+        "index": index,
+        "transport": "quic-tls",
+        "version": "TLSv1_3",
+        "suite": e2e.QUIC_SUITE,
+        "handshake": "Full",
+        "alpn": e2e.QUIC_ALPN,
+        "exporter": "ab" * 32,
+        "peer_transport_parameters": (
+            e2e.QUIC_SERVER_PARAMS if role == "client" else e2e.QUIC_CLIENT_PARAMS
+        ),
+        "crypto_levels": e2e.QUIC_LEVELS[role],
+        "group": "X25519",
+        "packet_opened": True,
+        "handshake_packet_opened": True,
+        "zero_rtt": "none",
+        "ech": "NotOffered",
+    }
+    if role == "server":
+        event.update(server_name=e2e.SERVER_ALIAS, zero_rtt_opened=False)
+        event["zero_rtt_check"] = "not-run"
+    event.update(fields)
+    return json.dumps(event)
+
+
+class QuicTest(unittest.TestCase):
+    def scenario(self, name):
+        return next(s for s in e2e.SCENARIOS if s.name == name)
+
+    def check(self, name, client, server, impls=("browntls", "browntls"), exits=(0, 0)):
+        return e2e.check_quic(
+            self.scenario(name),
+            impls[0],
+            e2e.Container("c", exits[0], "\n".join(client)),
+            impls[1],
+            e2e.Container("s", exits[1], "\n".join(server)),
+        )
+
+    def test_scenarios_run_against_go_and_browntls_only(self):
+        quic = {s.name for s in e2e.SCENARIOS if s.quic is not None}
+        self.assertIn("quic-tls-ech-retry-configs", quic)
+        for suite in e2e.SUITES.values():
+            names = {s.name for s in e2e.scenarios_for(suite)}
+            if "quic" in suite.features:
+                self.assertEqual(names & quic, quic, suite.name)
+            else:
+                self.assertFalse(names & quic, suite.name)
+        go = e2e.SUITES["go"]
+        self.assertEqual(self.scenario("quic-tls-ech").roles_for(go), ("client", "server"))
+        # Only browntls sends ECH GREASE.
+        self.assertEqual(self.scenario("quic-tls-ech-grease").roles_for(go), ("client",))
+        with self.assertRaises(ValueError):
+            e2e.quic_client_command(self.scenario("quic-tls-ech-grease"), "go")
+        # Go cannot pin TLS 1.3 suites, nor use ChaCha20-Poly1305 for the
+        # packet check: every scenario pins an AES-GCM suite.
+        for s in e2e.SCENARIOS:
+            if s.quic is not None:
+                self.assertIn("_AES_", s.suite)
+                self.assertIn(s.suite, e2e.quic_server_command(s, "browntls"))
+                self.assertIn(s.suite, e2e.quic_client_command(s, "browntls"))
+
+    def test_commands(self):
+        stale = self.scenario("quic-tls-ech-retry-configs")
+        self.assertEqual((stale.quic.connections, stale.quic.accept), (1, 2))
+        server = e2e.quic_server_command(stale, "browntls")
+        self.assertEqual(server[0], "quic-server")
+        self.assertEqual(server[server.index("--accept") + 1], "2")
+        self.assertIn(e2e.ech_file("current", "ech-key"), server)
+        self.assertTrue(any(a.startswith(e2e.ECH_PUBLIC_NAME + ",") for a in server))
+        client = e2e.quic_client_command(stale, "browntls")
+        self.assertIn(e2e.ech_file("stale", "ech-config-list"), client)
+        self.assertIn("--ech-retry", client)
+        go = e2e.quic_client_command(stale, "go")
+        self.assertEqual(go[:2], ["go-peer", "quic-client"])
+        self.assertIn("-retry", go)
+        self.assertEqual(e2e.quic_server_command(stale, "go").count("-cert"), 2)
+
+        zero = self.scenario("quic-tls-0rtt")
+        self.assertEqual(zero.quic.connections, 2)
+        self.assertIn("--early-data", e2e.quic_server_command(zero, "browntls"))
+        self.assertIn("-early-data", e2e.quic_client_command(zero, "go"))
+        hrr = self.scenario("quic-tls-hello-retry-request")
+        self.assertIn("-p256-only", e2e.quic_server_command(hrr, "go"))
+        self.assertIn("secp256r1", e2e.quic_server_command(hrr, "browntls"))
+        mismatch = self.scenario("quic-tls-alpn-mismatch")
+        self.assertIn(e2e.QUIC_OTHER_ALPN, e2e.quic_client_command(mismatch, "browntls"))
+        self.assertIn(e2e.QUIC_ALPN, e2e.quic_server_command(mismatch, "go"))
+
+    def test_images_of_each_side(self):
+        class FakeRun:
+            def __init__(self, suite):
+                self.suite = e2e.SUITES[suite]
+                self.image, self.peer = "browntls-image", "peer-image"
+                self.started = []
+
+            def start_server(self, image, cmd, env):
+                self.started.append(("server", image, cmd[0]))
+                return e2e.Container("s")
+
+            def wait_for_log(self, c, needle, timeout):
+                return True
+
+            def run_client(self, image, cmd, env):
+                self.started.append(("client", image, cmd[0]))
+                return e2e.Container("c")
+
+            def finish_server(self, c, wait):
+                return c
+
+        sc = self.scenario("quic-tls")
+        for suite, role, want in (
+            ("browntls", "client", [("browntls-image", "quic-server"), ("browntls-image", "quic-client")]),
+            ("go", "client", [("peer-image", "go-peer"), ("browntls-image", "quic-client")]),
+            ("go", "server", [("browntls-image", "quic-server"), ("peer-image", "go-peer")]),
+        ):
+            run = FakeRun(suite)
+            e2e.run_quic_scenario(run, sc, role)
+            self.assertEqual([s[1:] for s in run.started], want, (suite, role))
+
+    def test_matching_sides_pass(self):
+        self.assertEqual(self.check("quic-tls", [quic_events("client")], [quic_events("server")]), [])
+        go_client = quic_events("client", ech_accepted=False)
+        self.assertEqual(
+            self.check("quic-tls", [go_client], [quic_events("server")], ("go", "browntls")), []
+        )
+
+    def test_key_agreement_evidence_must_match(self):
+        server = quic_events("server", exporter="cd" * 32)
+        problems = self.check("quic-tls", [quic_events("client")], [server])
+        self.assertEqual(len(problems), 1)
+        self.assertIn("exporters differ", problems[0])
+        client = quic_events("client", packet_opened=False, peer_transport_parameters="00")
+        problems = self.check("quic-tls", [client], [quic_events("server")])
+        self.assertEqual(len(problems), 2)
+        # Each side must open the other's Handshake packet and agree on the
+        # group.
+        server = quic_events("server", handshake_packet_opened=False, group="secp256r1")
+        problems = self.check("quic-tls", [quic_events("client")], [server])
+        self.assertEqual(
+            problems,
+            [
+                "browntls server #0: handshake_packet_opened=False, expected True",
+                "#0: group 'X25519' on the client, 'secp256r1' on the server",
+            ],
+        )
+        # CRYPTO data at 1-RTT on the server would be a level the client
+        # never sends at.
+        server = quic_events("server", crypto_levels="Initial,Handshake,OneRtt")
+        self.assertEqual(len(self.check("quic-tls", [quic_events("client")], [server])), 1)
+        # A missing side fails.
+        problems = self.check("quic-tls", [quic_events("client")], [], exits=(0, 1))
+        self.assertEqual(len(problems), 2)
+
+    def test_zero_rtt_must_be_accepted_and_opened(self):
+        client = [
+            quic_events("client"),
+            quic_events("client", 1, handshake="Resumed", zero_rtt="accepted"),
+        ]
+        resumed = {"handshake": "Resumed", "zero_rtt": "accepted", "zero_rtt_opened": True}
+        server = [
+            quic_events("server"),
+            quic_events("server", 1, zero_rtt_check="passed", **resumed),
+        ]
+        self.assertEqual(self.check("quic-tls-0rtt", client, server), [])
+        server[1] = quic_events("server", 1, **resumed)
+        self.assertEqual(
+            self.check("quic-tls-0rtt", client, server),
+            ["browntls server #1: zero_rtt_check='not-run', expected 'passed'"],
+        )
+
+    def test_zero_rtt_refusal_still_resumes(self):
+        sc = self.scenario("quic-tls-0rtt-refused")
+        self.assertTrue(sc.quic.zero_rtt and sc.quic.refuse_zero_rtt)
+        self.assertIn("--refuse-early-data", e2e.quic_server_command(sc, "browntls"))
+        self.assertIn("-refuse-early-data", e2e.quic_server_command(sc, "go"))
+        client = [
+            quic_events("client"),
+            quic_events("client", 1, handshake="Resumed", zero_rtt="rejected"),
+        ]
+        refused = {"handshake": "Resumed", "zero_rtt": "rejected", "zero_rtt_check": "passed"}
+        server = [quic_events("server"), quic_events("server", 1, **refused)]
+        self.assertEqual(self.check("quic-tls-0rtt-refused", client, server), [])
+        # A refusing server must not open the 0-RTT packet.
+        server[1] = quic_events("server", 1, zero_rtt_opened=True, **refused)
+        self.assertEqual(
+            self.check("quic-tls-0rtt-refused", client, server),
+            ["browntls server #1: zero_rtt_opened=True, expected False"],
+        )
+        # Nor may a refusal end resumption.
+        client[1] = quic_events("client", 1, zero_rtt="rejected")
+        server[1] = quic_events("server", 1, **{**refused, "handshake": "Full"})
+        self.assertEqual(len(self.check("quic-tls-0rtt-refused", client, server)), 2)
+
+    def test_ech_rejection_needs_the_servers_retry_configs(self):
+        listening = '{"event":"listening","ech_config_list":"0102"}'
+        server_closed = '{"event":"closed","role":"server","by":"peer","code":"0x0179"}'
+        client_closed = '{"event":"closed","role":"client","by":"local","code":"0x0179"}'
+        rejected = (
+            '{"event":"ech-rejected","code":"0x0179","retry_configs":true,'
+            '"retry_config_list":"0102"}'
+        )
+        # Both sides number the retry as the second attempt.
+        client = [client_closed, rejected, quic_events("client", 1, ech="Accepted")]
+        server = [listening, server_closed, quic_events("server", 1, ech="Accepted")]
+        self.assertEqual(self.check("quic-tls-ech-retry-configs", client, server), [])
+        client[1] = rejected.replace('"0102"', '"0103"')
+        problems = self.check("quic-tls-ech-retry-configs", client, server)
+        self.assertEqual(problems, ["browntls client: retry configurations differ from the server's"])
+        # A client closing with another code than ech_required fails for
+        # its rejection event and for its close.
+        client = [c.replace("0x0179", "0x0150") for c in (client_closed, rejected)]
+        client.append(quic_events("client", 1, ech="Accepted"))
+        problems = self.check("quic-tls-ech-retry-configs", client, server)
+        self.assertEqual(len(problems), 2)
+        # A client numbering its retry as the first attempt disagrees with
+        # the server.
+        client = [client_closed, rejected, quic_events("client", ech="Accepted")]
+        problems = self.check("quic-tls-ech-retry-configs", client, server)
+        self.assertEqual(problems, ["#0: index 0 on the client, 1 on the server"])
+
+    def test_grease_outcomes(self):
+        client = quic_events("client", ech="Grease")
+        server = quic_events("server", ech="Rejected")
+        self.assertEqual(self.check("quic-tls-ech-grease", [client], [server]), [])
+        go = quic_events("server", ech_accepted=False)
+        self.assertEqual(
+            self.check("quic-tls-ech-grease", [client], [go], ("browntls", "go")), []
+        )
+
+    def test_alpn_mismatch_closes_with_no_application_protocol(self):
+        server = ['{"event":"closed","role":"server","by":"local","code":"0x0178"}']
+        client = ['{"event":"closed","role":"client","by":"peer","code":"0x0178"}']
+        self.assertEqual(self.check("quic-tls-alpn-mismatch", client, server, exits=(1, 1)), [])
+        problems = self.check("quic-tls-alpn-mismatch", client, server, exits=(1, 0))
+        self.assertEqual(problems, ["browntls server exit status 0, expected a failure"])
+        # A server killed on timeout has no exit status and fails too.
+        problems = self.check("quic-tls-alpn-mismatch", client, server, exits=(1, None))
+        self.assertEqual(problems, ["browntls server exit status None, expected a failure"])
+        problems = self.check("quic-tls-alpn-mismatch", [], server, exits=(1, 1))
+        self.assertEqual(len(problems), 1)
 
 
 class GenPkiTest(unittest.TestCase):

@@ -109,6 +109,14 @@ pub(super) fn negotiated(common: &CommonState) -> Vec<(&'static str, Value)> {
             "revocation",
             show(common.peer_revocation_status().map(|s| format!("{s:?}"))),
         ),
+        (
+            "external_psk_identity",
+            show(
+                common
+                    .external_psk_identity()
+                    .map(|id| String::from_utf8_lossy(id).into_owned()),
+            ),
+        ),
     ]
 }
 

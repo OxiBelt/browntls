@@ -5,7 +5,7 @@
 //! browntls-e2e info
 //! browntls-e2e ech-keygen --out DIR --public-name NAME [--config-id N]
 //!                        [--ech-pem [--ech-kem KEM]]
-//! browntls-e2e server --listen ADDR --cert FILE --key FILE [--client-ca FILE]
+//! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]
 //!                     [--accept N] [--sni-cert NAME,CERT,KEY]...
 //!                     [--early-data] [ECH-SERVER...] [COMMON...]
 //! browntls-e2e client-facing --listen ADDR --cert FILE --key FILE
@@ -25,7 +25,8 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa, --key-update
+//!         --ml-dsa, --key-update,
+//!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`)
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //!         --revocation-full-chain
@@ -172,6 +173,7 @@ mod output;
 mod quic_peer;
 mod quic_wire;
 mod svcb_client;
+mod tls12_psk;
 mod tls_client;
 mod unbuffered_io;
 
@@ -408,6 +410,7 @@ where
 /// the common options and the ECH keys of `ech`.
 fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<ServerConfig>> {
     let srp = o.srp_server()?;
+    let chain = o.chain()?;
     let provider = o.provider();
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(o.versions())
@@ -420,14 +423,17 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         ),
         None => builder.with_no_client_auth(),
     };
-    let Some((chain, key)) = o.chain()? else {
+    if chain.is_none() && o.tls12_psk_file.is_none() {
         // SRP without a certificate (RFC 5054 §2.7).
         let srp = srp.ok_or("--cert and --key are required")?;
         let mut config = builder.with_srp_only(srp);
         config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
         return Ok(Arc::new(config));
-    };
-    let mut config = if o.sni_certs.is_empty() {
+    }
+    let mut config = if let Some(psks) = tls12_psk::psk_only(o, chain.is_none())? {
+        builder.with_tls12_psks_only(psks)
+    } else if o.sni_certs.is_empty() {
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
         if o.delegated_credentials {
             let certified =
                 certified_key_with_credential(browntls::Side::Server, chain, key, &provider)?;
@@ -449,6 +455,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
             };
             Ok::<Arc<CertifiedKey>, String>(Arc::new(certified))
         };
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
         let mut by_name = Vec::new();
         for (name, cert, key) in &o.sni_certs {
             let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{key}: {e:?}"))?;
@@ -483,6 +490,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    tls12_psk::server(o, &mut config)?;
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;

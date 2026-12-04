@@ -32,7 +32,8 @@ pub use hello::{ClientHelloPayload, HandshakeMessagePayload};
 pub(crate) use kx::ServerKeyExchangePayload;
 #[cfg(feature = "tls12")]
 pub(crate) use kx::{
-    ClientEcdhParams, ServerEcdhParams, ServerKeyExchange, ServerKeyExchangeParams,
+    ClientEcdhParams, PskClientKeyExchange, PskServerKeyExchange, ServerEcdhParams,
+    ServerKeyExchange, ServerKeyExchangeParams,
 };
 #[cfg(feature = "tls12")]
 pub(crate) use status_request_v2::CertificateStatusRequestListV2;

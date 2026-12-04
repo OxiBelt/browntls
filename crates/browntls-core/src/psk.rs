@@ -1,5 +1,6 @@
 //! TLS 1.3 external pre-shared keys (RFC 9846 §4.3.11) and the external
-//! PSK importer (RFC 9258).
+//! PSK importer (RFC 9258); the keys of the TLS 1.2 PSK cipher suites are
+//! in [`tls12`].
 //!
 //! An external PSK (EPSK) is a key both peers obtained outside TLS, with an
 //! identity that names it in the `pre_shared_key` extension. A client lists
@@ -34,6 +35,10 @@ use browntls_pki::{DnsName, ServerName, UnixTime};
 
 mod replay;
 pub use replay::{ExternalPskReplayDecision, ExternalPskReplayKey, ExternalPskReplayPolicy};
+#[cfg(feature = "tls12")]
+pub mod tls12;
+#[cfg(feature = "tls12")]
+pub use tls12::{ResolvesServerTls12Psk, Tls12Psk};
 
 use crate::crypto::hash::HashAlgorithm;
 use crate::ct::constant_time_eq;

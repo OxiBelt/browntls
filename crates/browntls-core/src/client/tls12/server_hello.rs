@@ -146,7 +146,9 @@ impl CompleteServerHelloHandling {
         // means an abbreviated handshake. A dual-version DTLS client
         // cannot invent a compatibility ID (RFC 9147 section 5.3).
         // The returned session ID is irrelevant to this decision.
+        // A PSK suite resumes nothing, whatever follows.
         if cx.common.is_dtls()
+            && suite.psk.is_none()
             && self.config.resumption.tls12_resumption
                 == super::super::Tls12Resumption::SessionIdOrTickets
             && self
@@ -262,6 +264,9 @@ impl CompleteServerHelloHandling {
         server_hello: &ServerHelloPayload,
         must_issue_new_ticket: bool,
     ) -> NextStateOrError {
+        if suite.psk.is_some() {
+            return self.full_psk(cx, suite, server_hello, must_issue_new_ticket);
+        }
         if cx.common.handshake_kind.is_none() {
             cx.common.handshake_kind = Some(HandshakeKind::Full);
         }

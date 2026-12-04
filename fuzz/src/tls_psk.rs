@@ -6,7 +6,8 @@
 //! context) and accessors, [`ImportedIdentity`] encoding and decoding, and
 //! TLS 1.3 handshakes between a client and a server in the same process
 //! that hold a fuzz-chosen PSK, with the importer, a pinned suite, 0-RTT
-//! and certificate authentication on top of the PSK (RFC 8773).
+//! and certificate authentication on top of the PSK (RFC 8773); and the
+//! TLS 1.2 PSK cipher suites with `Tls12Psk` keys (`tls_psk/tls12.rs`).
 //!
 //! Checked properties: `new` and `imported` accept exactly the documented
 //! ranges; the accessors return what was set; `ImportedIdentity` decoding
@@ -39,6 +40,8 @@ use browntls_core::{
 
 use crate::input::{Input, put_field, put_short_field};
 
+mod tls12;
+
 /// Operations per input.
 const MAX_OPS: usize = 32;
 
@@ -69,7 +72,7 @@ const SUITES: &[(CipherSuite, HashAlgorithm)] = &[
 
 /// The `tls_psk` fuzz target.
 ///
-/// Operations (first byte modulo 4):
+/// Operations (first byte modulo 5):
 ///
 /// 0. construct: identity, key and hash selectors, then up to 8 builder
 ///    calls (see [`construct`]);
@@ -77,7 +80,9 @@ const SUITES: &[(CipherSuite, HashAlgorithm)] = &[
 /// 2. encode: external identity and context (8-bit-prefixed), target
 ///    protocol and KDF (16 bits each);
 /// 3. handshake: the shared PSK, the client's deviation from it and the
-///    server's configuration (see [`handshake`]).
+///    server's configuration (see [`handshake`]);
+/// 4. TLS 1.2 PSK suites, then (modulo 2) a `Tls12Psk` construction or a
+///    handshake (see [`tls12`]).
 pub fn run(data: &[u8]) {
     crate::init();
     let mut input = Input::new(data);
@@ -86,16 +91,24 @@ pub fn run(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        match input.choose(4) {
+        match input.choose(5) {
             0 => construct(&mut input),
             1 => decode(&mut input),
             2 => encode(&mut input),
-            _ => {
+            3 => {
                 if handshakes < MAX_HANDSHAKES {
                     handshakes += 1;
                     handshake(&mut input);
                 }
             }
+            _ => match input.choose(2) {
+                0 => tls12::construct(&mut input),
+                _ if handshakes < MAX_HANDSHAKES => {
+                    handshakes += 1;
+                    tls12::handshake(&mut input);
+                }
+                _ => {}
+            },
         }
     }
 }
@@ -826,5 +839,6 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.push(seed.clone());
     seed.push(1); // omit replay policy
     seeds.push(seed);
+    seeds.extend(tls12::seeds(4));
     seeds
 }

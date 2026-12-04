@@ -235,8 +235,11 @@ pub struct CommonState {
     /// The external PSK the handshake uses: the one selected, or the one a
     /// resumed session was established with.
     pub(crate) external_psk: Option<Arc<crate::psk::ExternalPsk>>,
+    /// The key of a TLS 1.2 PSK suite, once the peer has named it.
+    #[cfg(feature = "tls12")]
+    pub(crate) tls12_psk: Option<Arc<crate::psk::Tls12Psk>>,
     /// Whether the peer's Finished has verified, which authenticates the
-    /// peer's knowledge of [`Self::external_psk`].
+    /// peer's knowledge of [`Self::external_psk`] (or the TLS 1.2 PSK).
     pub(crate) external_psk_confirmed: bool,
     pub(crate) cert_with_extern_psk: bool,
     /// Present once the connection is handed to the kernel: records go to
@@ -295,6 +298,8 @@ impl CommonState {
             unbuffered: false,
             app_data_in_place: false,
             external_psk: None,
+            #[cfg(feature = "tls12")]
+            tls12_psk: None,
             external_psk_confirmed: false,
             cert_with_extern_psk: false,
             kernel: None,
@@ -380,11 +385,14 @@ impl CommonState {
     /// that used none): unless `require_external_psk` is set in the
     /// [`ClientConfig`](crate::ClientConfig) or
     /// [`ServerConfig`](crate::ServerConfig), check this after the handshake.
+    ///
+    /// A TLS 1.2 handshake with a PSK suite reports its key's identity
+    /// (see [`crate::psk::tls12`]); such sessions are never resumed.
     pub fn external_psk_identity(&self) -> Option<&[u8]> {
-        self.external_psk
-            .as_ref()
-            .filter(|_| self.external_psk_confirmed)
-            .map(|psk| psk.identity())
+        let identity = self.external_psk.as_ref().map(|psk| psk.identity());
+        #[cfg(feature = "tls12")]
+        let identity = identity.or(self.tls12_psk.as_ref().map(|psk| psk.identity()));
+        identity.filter(|_| self.external_psk_confirmed)
     }
 
     /// Whether this completed handshake negotiated RFC 9973 with a fresh

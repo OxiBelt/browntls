@@ -31,6 +31,7 @@ macro_rules! srp_suite {
             sign: $sign,
             prf_provider: &prf::PRF_SHA256_IMPL,
             record: Tls12RecordProtection::BlockCipher(&$alg),
+            psk: None,
         });
     };
 }

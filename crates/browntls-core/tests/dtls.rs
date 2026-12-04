@@ -23,6 +23,7 @@ include!("cases/dtls_attacks.rs");
 include!("cases/dtls_cookie.rs");
 
 include!("cases/dtls12.rs");
+include!("cases/dtls12_psk.rs");
 include!("cases/dtls_exported_authenticators.rs");
 include!("cases/dtls_cid.rs");
 

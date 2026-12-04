@@ -94,6 +94,18 @@ allows it, with browntls as server against the peer's client:
 - focused GnuTLS record-size-limit exchanges in TLS 1.2 and 1.3, in both
   browntls roles, with asymmetric 1024-byte and 512-byte endpoint limits and
   4096 bytes of application data in each direction;
+- TLS 1.2 PSK suites (RFC 4279; suites `openssl`, `openssl-3.0`,
+  `openssl-ubuntu-26.04` and `browntls`): `ECDHE_PSK` with AES-CBC (RFC
+  5489) and `PSK` with AES-GCM and AES-CBC (RFC 5487), in both roles, the
+  browntls server without a certificate (`browntls-e2e --tls12-psk-file`,
+  `--tls12-psk-identity`; OpenSSL with `-psk`, `-psk_identity` and, as a
+  server, `-nocert`), also through the buffered and unbuffered streams of
+  `browntls-tokio`. The key is a fixed test key that `generate_pki` writes
+  next to the certificates. browntls must report the key's identity
+  (`external_psk_identity`) and no peer certificate. The `ECDHE_PSK`
+  AES-GCM and AES-CCM suites of RFC 8442 (`tls12-psk-rfc8442-*`) run
+  between two browntls peers only: OpenSSL and GnuTLS do not implement
+  them;
 - the asynchronous streams of `browntls-tokio`, reached as `browntls::tokio`
   (`browntls-e2e --async`, a single-threaded Tokio runtime, confirmed by
   `"io":"async"` in the output):

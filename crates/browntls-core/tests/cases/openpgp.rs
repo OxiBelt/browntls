@@ -368,6 +368,13 @@ fn client_requiring_openpgp_refuses_an_x509_server() {
 /// The ServerHello's answer to a ClientHello whose `cert_type` list is
 /// replaced by `list`: the `cert_type` body, or the alert sent.
 fn answer_to(server_config: ServerConfig, list: &[u8]) -> Result<Option<Vec<u8>>, u8> {
+    let mut body = vec![u8::try_from(list.len()).unwrap()];
+    body.extend_from_slice(list);
+    answer_to_body(server_config, &body)
+}
+
+/// Like [`answer_to`], with `body` as the whole `cert_type` body.
+fn answer_to_body(server_config: ServerConfig, body: &[u8]) -> Result<Option<Vec<u8>>, u8> {
     let setup = Setup::new(KeyType::EcdsaP256);
     let mut client = ClientConnection::new(
         Arc::new(setup.client(&TLS12, Some(setup.client_openpgp()))),
@@ -377,9 +384,7 @@ fn answer_to(server_config: ServerConfig, list: &[u8]) -> Result<Option<Vec<u8>>
     let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
     let mut hello = take_flight(&mut client);
     assert!(remove_hello_extension(&mut hello, true, EXT_CERT_TYPE));
-    let mut body = vec![u8::try_from(list.len()).unwrap()];
-    body.extend_from_slice(list);
-    add_hello_extension(&mut hello, true, EXT_CERT_TYPE, &body);
+    add_hello_extension(&mut hello, true, EXT_CERT_TYPE, body);
     give(&mut server, &hello);
     let processed = server.process_new_packets();
     let flight = take_flight(&mut server);
@@ -409,6 +414,34 @@ fn server_selects_by_the_clients_preference() {
     );
     // A server without OpenPGP settings ignores the extension.
     assert_eq!(answer_to(setup.server(&TLS12, None, None), &[1]), Ok(None));
+}
+
+/// Malformed `cert_type` bodies: empty, an empty list, a list shorter
+/// than its length, trailing bytes.
+const MALFORMED_OFFERS: [&[u8]; 5] = [&[], &[0], &[1], &[2, 0], &[1, 1, 0]];
+
+#[test]
+fn malformed_cert_type_offers() {
+    init_logging();
+    let setup = Setup::new(KeyType::EcdsaP256);
+    for body in MALFORMED_OFFERS {
+        // Without OpenPGP settings the server ignores the extension, as it
+        // did before RFC 6091 support: no answer, no error.
+        assert_eq!(
+            answer_to_body(setup.server(&TLS12, None, None), body),
+            Ok(None),
+            "{body:?}"
+        );
+        // With them, it reads it: decode_error.
+        assert_eq!(
+            answer_to_body(
+                setup.server(&TLS12, None, Some(setup.server_openpgp())),
+                body
+            ),
+            Err(50),
+            "{body:?}"
+        );
+    }
 }
 
 #[test]
@@ -469,13 +502,15 @@ fn mandatory_x509_client_authentication_stays_mandatory() {
 fn unsolicited_cert_type_is_refused() {
     init_logging();
     let setup = Setup::new(KeyType::EcdsaP256);
-    for answer in [0u8, 1] {
+    // Whatever the body, well-formed or not: unsupported_extension, as
+    // for any extension the client did not offer.
+    for answer in [&[0u8][..], &[1], &[], &[0, 1], &[7]] {
         let (mut client, mut server) =
             connect(setup.client(&TLS12, None), setup.server(&TLS12, None, None));
         transfer(&mut client, &mut server);
         server.process_new_packets().unwrap();
         let mut flight = take_flight(&mut server);
-        add_hello_extension(&mut flight, false, EXT_CERT_TYPE, &[answer]);
+        add_hello_extension(&mut flight, false, EXT_CERT_TYPE, answer);
         give(&mut client, &flight);
         assert!(client.process_new_packets().is_err());
         assert_eq!(
@@ -489,20 +524,24 @@ fn unsolicited_cert_type_is_refused() {
 fn unoffered_certificate_type_is_refused() {
     init_logging();
     let setup = Setup::new(KeyType::EcdsaP256);
-    let (mut client, mut server) = connect(
-        setup.client(&TLS12, Some(setup.client_openpgp())),
-        setup.server(&TLS12, None, None),
-    );
-    transfer(&mut client, &mut server);
-    server.process_new_packets().unwrap();
-    let mut flight = take_flight(&mut server);
-    add_hello_extension(&mut flight, false, EXT_CERT_TYPE, &[2]);
-    give(&mut client, &flight);
-    assert!(client.process_new_packets().is_err());
-    assert_eq!(
-        fatal_alert(&take_flight(&mut client)),
-        Some(ALERT_ILLEGAL_PARAMETER)
-    );
+    // A type not offered, then malformed answers.
+    for (answer, alert) in [
+        (&[2u8][..], ALERT_ILLEGAL_PARAMETER),
+        (&[], 50),
+        (&[1, 1], 50),
+    ] {
+        let (mut client, mut server) = connect(
+            setup.client(&TLS12, Some(setup.client_openpgp())),
+            setup.server(&TLS12, None, None),
+        );
+        transfer(&mut client, &mut server);
+        server.process_new_packets().unwrap();
+        let mut flight = take_flight(&mut server);
+        add_hello_extension(&mut flight, false, EXT_CERT_TYPE, answer);
+        give(&mut client, &flight);
+        assert!(client.process_new_packets().is_err());
+        assert_eq!(fatal_alert(&take_flight(&mut client)), Some(alert));
+    }
 }
 
 #[test]

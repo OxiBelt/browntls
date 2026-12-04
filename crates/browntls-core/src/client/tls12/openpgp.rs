@@ -2,7 +2,6 @@
 //! server's answer, the server's certificate and signature, and our own
 //! certificate.
 
-use alloc::vec;
 use alloc::vec::Vec;
 
 use super::{
@@ -15,6 +14,7 @@ use crate::enums::{AlertDescription, CertificateType, SignatureAlgorithm, Signat
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::log::debug;
+use crate::msgs::base::Payload;
 use crate::msgs::enums::{ClientCertificateType, ExtensionType};
 use crate::msgs::handshake::{CertificateRequestPayload, ServerHelloPayload};
 use crate::msgs::message::Message;
@@ -30,7 +30,7 @@ pub(in crate::client) fn offer(
     config: &ClientConfig,
     offers_tls12: bool,
     stream_tls: bool,
-) -> Option<Vec<CertificateType>> {
+) -> Option<Payload<'static>> {
     let ours = config.openpgp.as_ref()?;
     if !offers_tls12
         || !stream_tls
@@ -39,10 +39,10 @@ pub(in crate::client) fn offer(
     {
         return None;
     }
-    Some(match ours.offer_x509 {
-        true => vec![CertificateType::OpenPgp, CertificateType::X509],
-        false => vec![CertificateType::OpenPgp],
-    })
+    Some(wire::encode_offer(match ours.offer_x509 {
+        true => &[CertificateType::OpenPgp, CertificateType::X509],
+        false => &[CertificateType::OpenPgp],
+    }))
 }
 
 /// Checks the server's `cert_type` answer (§3.2). OpenPGP selected starts
@@ -69,7 +69,14 @@ pub(super) fn process_server_hello(
     {
         return Ok(());
     }
-    match server_hello.extensions.cert_type {
+    let answer = match server_hello.extensions.cert_type.as_ref() {
+        Some(body) => Some(
+            wire::read_answer(body.bytes())
+                .map_err(|err| common.send_fatal_alert(AlertDescription::DecodeError, err))?,
+        ),
+        None => None,
+    };
+    match answer {
         Some(CertificateType::OpenPgp)
             if !resuming && suite.psk.is_none() && suite.kx != KeyExchangeAlgorithm::SRP =>
         {

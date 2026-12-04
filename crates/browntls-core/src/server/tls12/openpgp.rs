@@ -74,9 +74,13 @@ pub(in crate::server) fn select(
     if !considered(config, client_hello, version, common) {
         return Ok(certkey);
     }
+    // Read only now: without OpenPGP settings the extension is ignored,
+    // malformed or not, as any unknown one.
+    let offered = wire::read_offer(offered.bytes())
+        .map_err(|err| common.send_fatal_alert(AlertDescription::DecodeError, err))?;
     let openpgp_usable =
         signs && (!config.verifier.offer_client_auth() || ours.client_verifier.is_some());
-    for typ in offered {
+    for typ in &offered {
         match typ {
             CertificateType::OpenPgp if openpgp_usable => {
                 debug!("Selected OpenPGP certificates");
@@ -101,14 +105,15 @@ pub(super) fn server_hello_answer(
     client_hello: &ClientHelloPayload,
     common: &CommonState,
     resuming: bool,
-) -> Option<CertificateType> {
+) -> Option<Payload<'static>> {
     if resuming || !considered(config, client_hello, ProtocolVersion::TLSv1_2, common) {
         return None;
     }
-    Some(match common.openpgp {
+    let selected = match common.openpgp {
         Some(_) => CertificateType::OpenPgp,
         None => CertificateType::X509,
-    })
+    };
+    Some(Payload::new(vec![u8::from(selected)]))
 }
 
 /// The server's Certificate message (RFC 6091 §3.3, `subkey_cert`).

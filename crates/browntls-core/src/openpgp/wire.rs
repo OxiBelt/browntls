@@ -9,15 +9,42 @@ use browntls_pki::{ServerName, UnixTime};
 use super::config::{OpenPgpCredential, OpenPgpVerifier, ResolvesOpenPgpFingerprint};
 use super::{Fingerprint, KeyId, OpenPgpCertificate, OpenPgpError, OpenPgpHashes, OpenPgpPeer};
 use crate::common_state::CommonState;
-use crate::enums::{AlertDescription, HandshakeType, ProtocolVersion};
+use crate::enums::{AlertDescription, CertificateType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage};
 use crate::hash_hs::HandshakeHash;
 use crate::log::debug;
 use crate::msgs::base::Payload;
-use crate::msgs::codec::{Codec, LengthPrefixedBuffer, ListLength, Reader, u24};
+use crate::msgs::codec::{
+    Codec, LengthPrefixedBuffer, ListLength, Reader, encode_vec_u8, read_nonempty_vec_u8, u24,
+};
 use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
 use crate::msgs::message::{Message, MessagePayload};
 use crate::webpki::WebPkiSupportedAlgorithms;
+
+/// The body of a ClientHello `cert_type` (RFC 6091 §3.1) offering `types`.
+pub(crate) fn encode_offer(types: &[CertificateType]) -> Payload<'static> {
+    let mut body = Vec::new();
+    encode_vec_u8(&mut body, types);
+    Payload::new(body)
+}
+
+/// The certificate types a ClientHello `cert_type` body offers:
+/// `CertificateType certificate_types<1..2^8-1>`, nothing after it.
+pub(crate) fn read_offer(body: &[u8]) -> Result<Vec<CertificateType>, InvalidMessage> {
+    let mut r = Reader::init(body);
+    let types = read_nonempty_vec_u8(&mut r, "CertificateTypes")?;
+    r.expect_empty("CertificateTypes")?;
+    Ok(types)
+}
+
+/// The certificate type a ServerHello `cert_type` body selects: one
+/// `CertificateType`, nothing after it.
+pub(crate) fn read_answer(body: &[u8]) -> Result<CertificateType, InvalidMessage> {
+    let mut r = Reader::init(body);
+    let typ = CertificateType::read(&mut r)?;
+    r.expect_empty("CertificateType")?;
+    Ok(typ)
+}
 
 /// `OpenPGPCertDescriptorType` (RFC 6091 §3.3).
 const EMPTY_CERT: u8 = 1;

@@ -1,0 +1,349 @@
+//! The command-line options of every subcommand, and the files they name.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use browntls::client::TicketRequest;
+use browntls::crypto::hash::HashAlgorithm;
+use browntls::crypto::hpke::HpkeKem;
+use browntls::crypto::{CryptoProvider, SupportedKxGroup, native};
+use browntls::pki_types::pem::PemObject;
+use browntls::pki_types::{CertificateDer, PrivateKeyDer};
+use browntls::psk::ExternalPsk;
+use browntls::{RootCertStore, SupportedCipherSuite, SupportedProtocolVersion, version};
+
+use crate::{Result, ech_options};
+
+#[derive(Debug, Default)]
+pub(crate) struct Options {
+    pub(crate) listen: Option<String>,
+    pub(crate) connect: Option<String>,
+    pub(crate) server_name: Option<String>,
+    /// ALPN protocols of `quic-client` and `quic-server` (`--alpn`).
+    pub(crate) alpn: Vec<String>,
+    pub(crate) reference_ids: Vec<String>,
+    pub(crate) ca: Option<String>,
+    pub(crate) client_ca: Option<String>,
+    pub(crate) cert: Option<String>,
+    pub(crate) key: Option<String>,
+    pub(crate) message: Option<String>,
+    pub(crate) dtls_rebind: Option<String>,
+    pub(crate) expect_reply: Option<String>,
+    pub(crate) accept: usize,
+    pub(crate) connections: usize,
+    pub(crate) dtls12_resumption: Option<String>,
+    pub(crate) wait: Duration,
+    pub(crate) versions: Vec<&'static SupportedProtocolVersion>,
+    pub(crate) suites: Vec<SupportedCipherSuite>,
+    pub(crate) groups: Vec<&'static dyn SupportedKxGroup>,
+    pub(crate) allow_mac_then_encrypt: bool,
+    /// `None`: the library default; `Some(None)`: no extension.
+    pub(crate) record_size_limit: Option<Option<u16>>,
+    pub(crate) grease: bool,
+    pub(crate) delegated_credentials: bool,
+    pub(crate) ticket_request: Option<TicketRequest>,
+    pub(crate) padding: Option<u16>,
+    /// Certificates for particular server names: (name, chain, key).
+    pub(crate) sni_certs: Vec<(String, String, String)>,
+    pub(crate) out: Option<String>,
+    pub(crate) public_name: Option<String>,
+    pub(crate) config_id: u8,
+    pub(crate) ech_config: Option<String>,
+    pub(crate) ech_key: Option<String>,
+    pub(crate) ech_config_list: Option<String>,
+    pub(crate) ech_pems: Vec<String>,
+    pub(crate) ech_retry_pems: Vec<String>,
+    pub(crate) ech_keygen_pem: bool,
+    pub(crate) ech_kem: Option<HpkeKem>,
+    pub(crate) ech_backend: bool,
+    pub(crate) ech_grease: bool,
+    pub(crate) ech_random_config_id: bool,
+    pub(crate) ech_retry: bool,
+    pub(crate) ech_trial_decryption: bool,
+    pub(crate) ech_public_name_check: bool,
+    /// Back-end servers of the client-facing server: (inner server name,
+    /// address).
+    pub(crate) backends: Vec<(String, String)>,
+    /// Client and server I/O through `browntls-tokio` (`--async`).
+    pub(crate) async_io: bool,
+    /// Client and server I/O through `browntls-tokio::unbuffered`.
+    pub(crate) unbuffered_io: bool,
+    pub(crate) dtls_cid: bool,
+    pub(crate) post_handshake_auth: bool,
+    pub(crate) early_data: bool,
+    /// `quic-server`: the 0-RTT check refuses (`--refuse-early-data`).
+    pub(crate) refuse_early_data: bool,
+    /// A KeyUpdate before this side's application data (`--key-update`).
+    pub(crate) key_update: bool,
+    pub(crate) external_psk_file: Option<String>,
+    pub(crate) external_psk_identity: Option<String>,
+    pub(crate) zstd_cert_compression: bool,
+    pub(crate) key_log: bool,
+    /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
+    pub(crate) ml_dsa: bool,
+}
+
+impl Options {
+    pub(crate) fn parse(args: &[String], command: &str) -> Result<Self> {
+        let mut o = Self {
+            accept: 1,
+            connections: 1,
+            wait: Duration::from_secs(30),
+            ..Self::default()
+        };
+        let mut it = args.iter();
+        while let Some(flag) = it.next() {
+            if flag == "--allow-mac-then-encrypt" {
+                o.allow_mac_then_encrypt = true;
+                continue;
+            }
+            let switch = match flag.as_str() {
+                "--grease" => Some(&mut o.grease),
+                "--delegated-credentials" => Some(&mut o.delegated_credentials),
+                "--ech-backend" => Some(&mut o.ech_backend),
+                "--ech-grease" => Some(&mut o.ech_grease),
+                "--ech-random-config-id" => Some(&mut o.ech_random_config_id),
+                "--ech-retry" => Some(&mut o.ech_retry),
+                "--ech-pem" if command == "ech-keygen" => Some(&mut o.ech_keygen_pem),
+                "--ech-trial-decryption" => Some(&mut o.ech_trial_decryption),
+                "--ech-public-name-check" => Some(&mut o.ech_public_name_check),
+                "--async" => Some(&mut o.async_io),
+                "--unbuffered" => Some(&mut o.unbuffered_io),
+                "--dtls-cid" => Some(&mut o.dtls_cid),
+                "--post-handshake-auth" if command.starts_with("dtls-") => {
+                    Some(&mut o.post_handshake_auth)
+                }
+                "--early-data"
+                    if command.starts_with("dtls-")
+                        || command.starts_with("quic-")
+                        || command == "server" =>
+                {
+                    Some(&mut o.early_data)
+                }
+                "--key-update"
+                    if matches!(command, "client" | "server") || command.starts_with("dtls-") =>
+                {
+                    Some(&mut o.key_update)
+                }
+                "--refuse-early-data" if command == "quic-server" => Some(&mut o.refuse_early_data),
+                "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
+                "--key-log" => Some(&mut o.key_log),
+                "--ml-dsa" => Some(&mut o.ml_dsa),
+                _ => None,
+            };
+            if let Some(switch) = switch {
+                *switch = true;
+                continue;
+            }
+            let value = it
+                .next()
+                .ok_or_else(|| format!("{flag} needs a value"))?
+                .clone();
+            match flag.as_str() {
+                "--listen" => o.listen = Some(value),
+                "--connect" => o.connect = Some(value),
+                "--server-name" => o.server_name = Some(value),
+                "--alpn" => o.alpn.push(value),
+                "--reference-id" => o.reference_ids.push(value),
+                "--ca" => o.ca = Some(value),
+                "--client-ca" => o.client_ca = Some(value),
+                "--cert" => o.cert = Some(value),
+                "--key" => o.key = Some(value),
+                "--external-psk-file" => o.external_psk_file = Some(value),
+                "--external-psk-identity" => o.external_psk_identity = Some(value),
+                "--message" => o.message = Some(value),
+                "--dtls-rebind" => {
+                    if !matches!(value.as_str(), "basic" | "enhanced") {
+                        return Err(format!("unknown DTLS rebind mode {value:?}"));
+                    }
+                    o.dtls_rebind = Some(value);
+                }
+                "--expect-reply" => o.expect_reply = Some(value),
+                "--accept" => o.accept = parse_count(flag, &value)?,
+                "--connections" => o.connections = parse_count(flag, &value)?,
+                "--dtls12-resumption" => o.dtls12_resumption = Some(value),
+                "--wait" => o.wait = Duration::from_secs(parse_count(flag, &value)? as u64),
+                "--tls" => o.versions.push(match value.as_str() {
+                    "1.2" => &version::TLS12,
+                    "1.3" => &version::TLS13,
+                    _ => return Err(format!("unknown TLS version {value:?}")),
+                }),
+                "--suite" => o.suites.push(
+                    *native::ALL_CIPHER_SUITES
+                        .iter()
+                        .find(|s| format!("{:?}", s.suite()) == value)
+                        .ok_or_else(|| format!("unknown cipher suite {value:?}"))?,
+                ),
+                "--group" => o.groups.push(
+                    *native::ALL_KX_GROUPS
+                        .iter()
+                        .find(|g| format!("{:?}", g.name()) == value)
+                        .ok_or_else(|| format!("unknown key exchange group {value:?}"))?,
+                ),
+                "--record-size-limit" => {
+                    o.record_size_limit = Some(match value.as_str() {
+                        "none" => None,
+                        n => Some(n.parse().map_err(|_| format!("{flag}: {value:?}"))?),
+                    });
+                }
+                "--ticket-request" => {
+                    let (new, resumption) = value
+                        .split_once(',')
+                        .ok_or_else(|| format!("{flag} needs NEW,RESUMPTION"))?;
+                    let count = |v: &str| v.parse::<u8>().map_err(|_| format!("{flag}: {value:?}"));
+                    o.ticket_request = Some(TicketRequest {
+                        new_session_count: count(new)?,
+                        resumption_count: count(resumption)?,
+                    });
+                }
+                "--padding" => {
+                    o.padding = Some(value.parse().map_err(|_| format!("{flag}: {value:?}"))?);
+                }
+                "--sni-cert" => {
+                    let mut parts = value.splitn(3, ',');
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(name), Some(cert), Some(key)) => {
+                            o.sni_certs.push((name.into(), cert.into(), key.into()));
+                        }
+                        _ => return Err(format!("{flag} needs NAME,CERT,KEY")),
+                    }
+                }
+                "--out" => o.out = Some(value),
+                "--public-name" => o.public_name = Some(value),
+                "--config-id" => {
+                    o.config_id = value.parse().map_err(|_| format!("{flag}: {value:?}"))?;
+                }
+                "--ech-config" => o.ech_config = Some(value),
+                "--ech-key" => o.ech_key = Some(value),
+                "--ech-config-list" => o.ech_config_list = Some(value),
+                "--ech-pem" => o.ech_pems.push(value),
+                "--ech-retry-pem" => o.ech_retry_pems.push(value),
+                "--ech-kem" => o.ech_kem = Some(ech_options::parse_kem(&value)?),
+                "--backend" => {
+                    let (name, addr) = value
+                        .split_once('=')
+                        .ok_or_else(|| format!("{flag} needs NAME=HOST:PORT"))?;
+                    o.backends.push((name.into(), addr.into()));
+                }
+                _ => return Err(format!("unknown option {flag}")),
+            }
+        }
+        o.validate_ech_options(command)?;
+        if o.zstd_cert_compression && !cfg!(feature = "zstd") {
+            return Err("--zstd-cert-compression requires a build with the zstd feature".into());
+        }
+        Ok(o)
+    }
+
+    /// The native provider restricted to the requested suites and groups,
+    /// with the ML-DSA opt-in when requested.
+    pub(crate) fn provider(&self) -> Arc<CryptoProvider> {
+        let mut provider = native::default_provider();
+        if self.ml_dsa {
+            provider.signature_verification_algorithms =
+                native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+            provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
+        }
+        if !self.suites.is_empty() {
+            provider.cipher_suites.clone_from(&self.suites);
+        }
+        if !self.groups.is_empty() {
+            provider.kx_groups.clone_from(&self.groups);
+        }
+        Arc::new(provider)
+    }
+
+    pub(crate) fn versions(&self) -> &[&'static SupportedProtocolVersion] {
+        if self.versions.is_empty() {
+            browntls::DEFAULT_VERSIONS
+        } else {
+            &self.versions
+        }
+    }
+
+    pub(crate) fn dtls_versions(&self) -> browntls::dtls::Versions {
+        use browntls::dtls::Versions;
+
+        let tls12 = self
+            .versions
+            .iter()
+            .any(|v| v.version == version::TLS12.version);
+        let tls13 = self
+            .versions
+            .iter()
+            .any(|v| v.version == version::TLS13.version);
+        match (tls12, tls13) {
+            (true, true) => Versions::V1_2And1_3,
+            (true, false) => Versions::V1_2,
+            _ => Versions::V1_3,
+        }
+    }
+
+    pub(crate) fn chain(
+        &self,
+    ) -> Result<Option<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>)>> {
+        match (&self.cert, &self.key) {
+            (Some(cert), Some(key)) => {
+                let chain = certs(cert)?;
+                let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{key}: {e:?}"))?;
+                Ok(Some((chain, key)))
+            }
+            (None, None) => Ok(None),
+            _ => Err("--cert and --key go together".into()),
+        }
+    }
+
+    /// Loads the per-run PSK from a file. Its bytes are never accepted on the
+    /// command line or included in peer output.
+    pub(crate) fn external_psk(&self) -> Result<Option<Arc<ExternalPsk>>> {
+        match (&self.external_psk_file, &self.external_psk_identity) {
+            (Some(path), Some(identity)) => ExternalPsk::new(
+                identity.as_bytes().to_vec(),
+                read_file(path)?,
+                HashAlgorithm::SHA256,
+            )
+            .map(Arc::new)
+            .map(Some)
+            .map_err(|error| error.to_string()),
+            (None, None) => Ok(None),
+            _ => Err("--external-psk-file and --external-psk-identity go together".into()),
+        }
+    }
+}
+
+fn parse_count(flag: &str, value: &str) -> Result<usize> {
+    match value.parse::<usize>() {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(format!("{flag} needs a positive integer, not {value:?}")),
+    }
+}
+
+pub(crate) fn required<'a>(value: Option<&'a String>, flag: &str) -> Result<&'a str> {
+    value
+        .map(String::as_str)
+        .ok_or_else(|| format!("{flag} is required"))
+}
+
+/// Every certificate in a PEM file.
+pub(crate) fn certs(path: &str) -> Result<Vec<CertificateDer<'static>>> {
+    let pem = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let certs = CertificateDer::pem_slice_iter(&pem)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("{path}: {e:?}"))?;
+    if certs.is_empty() {
+        return Err(format!("{path}: no certificate"));
+    }
+    Ok(certs)
+}
+
+pub(crate) fn roots(path: &str) -> Result<Arc<RootCertStore>> {
+    let mut roots = RootCertStore::empty();
+    for cert in certs(path)? {
+        roots.add(cert).map_err(|e| format!("{path}: {e}"))?;
+    }
+    Ok(Arc::new(roots))
+}
+
+pub(crate) fn read_file(path: &str) -> Result<Vec<u8>> {
+    std::fs::read(path).map_err(|e| format!("{path}: {e}"))
+}

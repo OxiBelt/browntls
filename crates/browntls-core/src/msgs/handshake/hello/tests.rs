@@ -1,6 +1,8 @@
 //! Tests of the hello message codecs.
 
 use super::*;
+use crate::msgs::enums::PskKeyExchangeMode;
+use crate::msgs::handshake::{ClientTicketRequest, PresharedKeyOffer};
 
 fn sample_client_hello() -> ClientHelloPayload {
     ClientHelloPayload {

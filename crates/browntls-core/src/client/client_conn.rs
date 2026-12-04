@@ -15,13 +15,12 @@ pub use buffered::{ClientConnection, WriteEarlyData};
 use super::handy::NoClientSessionStorage;
 use crate::builder::{ConfigBuilder, WantsVersions};
 use crate::compress;
-use crate::conn::{ConnectionCore, SideData};
+use crate::conn::SideData;
 use crate::crypto::{CryptoProvider, SupportedKxGroup};
 use crate::delegated_credential::DelegatedCredential;
 use crate::enums::{CipherSuite, ProtocolVersion, SignatureScheme};
 use crate::error::Error;
 use crate::key_log::KeyLog;
-use crate::log::trace;
 use crate::msgs::enums::NamedGroup;
 use crate::msgs::persist::ClientConfigBinding;
 use crate::sign::CertifiedKey;
@@ -35,6 +34,11 @@ mod session;
 pub use session::ClientSessionStore;
 
 mod construct;
+mod early_data;
+mod unbuffered;
+
+use early_data::EarlyData;
+pub use unbuffered::UnbufferedClientConnection;
 
 /// Chooses the client certificate to present.
 pub trait ResolvesClientCert: fmt::Debug + Send + Sync {
@@ -582,91 +586,6 @@ pub(crate) mod danger {
     }
 }
 
-/// Where 0-RTT stands on a client connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EarlyDataState {
-    /// Not offered (no ticket allowing it, or disabled by configuration).
-    Disabled,
-    /// Offered in the ClientHello; the server has not answered yet.
-    Ready,
-    /// The server accepted it; EndOfEarlyData is still to be sent.
-    Accepted,
-    /// Accepted, and EndOfEarlyData has been sent.
-    AcceptedFinished,
-    /// The server declined it (or a HelloRetryRequest made it moot).
-    Rejected,
-}
-
-/// The client's 0-RTT bookkeeping.
-#[derive(Debug)]
-pub(super) struct EarlyData {
-    state: EarlyDataState,
-    /// How many more bytes the server's `max_early_data_size` allows.
-    left: usize,
-    alpn: Option<Vec<u8>>,
-}
-
-impl EarlyData {
-    fn new() -> Self {
-        Self {
-            state: EarlyDataState::Disabled,
-            left: 0,
-            alpn: None,
-        }
-    }
-
-    /// Whether early data is being, or may still be, sent.
-    pub(super) fn is_enabled(&self) -> bool {
-        matches!(self.state, EarlyDataState::Ready | EarlyDataState::Accepted)
-    }
-
-    pub(super) fn is_accepted(&self) -> bool {
-        matches!(
-            self.state,
-            EarlyDataState::Accepted | EarlyDataState::AcceptedFinished
-        )
-    }
-
-    pub(super) fn enable(&mut self, max_data: usize, alpn: Option<&[u8]>) {
-        debug_assert_eq!(self.state, EarlyDataState::Disabled);
-        self.state = EarlyDataState::Ready;
-        self.left = max_data;
-        self.alpn = alpn.map(<[u8]>::to_vec);
-    }
-
-    pub(super) fn rejected(&mut self) {
-        trace!("EarlyData rejected");
-        self.state = EarlyDataState::Rejected;
-    }
-
-    pub(super) fn accepted(&mut self) {
-        trace!("EarlyData accepted");
-        debug_assert_eq!(self.state, EarlyDataState::Ready);
-        self.state = EarlyDataState::Accepted;
-    }
-
-    pub(super) fn finished(&mut self) {
-        trace!("EarlyData finished");
-        debug_assert_eq!(self.state, EarlyDataState::Accepted);
-        self.state = EarlyDataState::AcceptedFinished;
-    }
-
-    /// How many of `sz` bytes may still be sent as early data, or `None`
-    /// once no more may be sent at all.
-    fn check_write(&mut self, sz: usize) -> Option<usize> {
-        match self.state {
-            EarlyDataState::Ready | EarlyDataState::Accepted => {
-                let take = sz.min(self.left);
-                self.left -= take;
-                Some(take)
-            }
-            EarlyDataState::Disabled
-            | EarlyDataState::Rejected
-            | EarlyDataState::AcceptedFinished => None,
-        }
-    }
-}
-
 /// Per-connection client data.
 #[derive(Debug)]
 pub struct ClientConnectionData {
@@ -766,186 +685,5 @@ impl ClientConnectionData {
     /// Whether the server accepted 0-RTT.
     pub(crate) fn early_data_accepted(&self) -> bool {
         self.early_data.is_accepted()
-    }
-}
-
-/// A client-side TLS connection driven by the caller's buffers; see
-/// [`crate::unbuffered`].
-///
-/// Available without `std`. The ClientHello is queued by [`Self::new`], so
-/// the first `process_tls_records` (with no input) offers it for encoding.
-pub struct UnbufferedClientConnection {
-    inner: crate::unbuffered::UnbufferedConnectionCommon<ClientConnectionData>,
-}
-
-impl UnbufferedClientConnection {
-    /// Starts a connection to `name` with `config`.
-    pub fn new(config: Arc<ClientConfig>, name: ServerName<'static>) -> Result<Self, Error> {
-        let alpn = config.alpn_protocols.clone();
-        Self::new_with_alpn(config, name, alpn)
-    }
-
-    /// Like [`Self::new`] with ALPN protocols overriding the configuration's.
-    pub fn new_with_alpn(
-        config: Arc<ClientConfig>,
-        name: ServerName<'static>,
-        alpn_protocols: Vec<Vec<u8>>,
-    ) -> Result<Self, Error> {
-        Ok(Self {
-            inner: crate::unbuffered::UnbufferedConnectionCommon::new(ConnectionCore::for_client(
-                config,
-                name,
-                None,
-                alpn_protocols,
-            )?),
-        })
-    }
-
-    /// Starts a connection for an explicit service identity.
-    pub fn new_with_identity(
-        config: Arc<ClientConfig>,
-        identity: super::ClientServerIdentity,
-    ) -> Result<Self, Error> {
-        let alpn = config.alpn_protocols.clone();
-        Self::new_with_identity_and_alpn(config, identity, alpn)
-    }
-
-    /// Starts a connection for an explicit identity and per-connection ALPN.
-    pub fn new_with_identity_and_alpn(
-        config: Arc<ClientConfig>,
-        identity: super::ClientServerIdentity,
-        alpn_protocols: Vec<Vec<u8>>,
-    ) -> Result<Self, Error> {
-        let (name, identity) = identity.into_parts();
-        Ok(Self {
-            inner: crate::unbuffered::UnbufferedConnectionCommon::new(ConnectionCore::for_client(
-                config,
-                name,
-                Some(identity),
-                alpn_protocols,
-            )?),
-        })
-    }
-
-    /// How many valid TLS 1.3 tickets this connection accepted for storage.
-    pub fn tls13_tickets_received(&self) -> u32 {
-        self.inner.core.data.tls13_tickets_received
-    }
-
-    /// The `extension_data` of the server's `transparency_info` extension
-    /// (RFC 9162 §6.5) from a full handshake: a `TransItemList`, or empty
-    /// or an empty list, which §6.5 allows. It is well formed but **not
-    /// verified**; see [`Self::peer_transparency_status`].
-    pub fn peer_transparency_info(&self) -> Option<&[u8]> {
-        self.inner.core.data.transparency.info.as_deref()
-    }
-
-    /// What the certificate verifier established about the server
-    /// certificate's Certificate Transparency 2.0 evidence, once the
-    /// certificate is verified; `None` when the verifier reports nothing,
-    /// and after resumption. See [`crate::transparency`].
-    pub fn peer_transparency_status(&self) -> Option<crate::transparency::TransparencyStatus> {
-        self.inner.core.data.transparency.status
-    }
-
-    /// The delegated credential (RFC 9345) the server authenticated with,
-    /// once its CertificateVerify has been verified with the credential's
-    /// key; `None` when the server signed with its certificate key.
-    pub fn delegated_credential(&self) -> Option<&DelegatedCredential> {
-        self.inner.core.data.delegated_credential.as_ref()
-    }
-
-    /// How many post-handshake CertificateRequests (RFC 9846 §4.7.2) this
-    /// connection has answered, with or without a certificate.
-    ///
-    /// The answers are queued while the request is processed and offered
-    /// through
-    /// [`ConnectionState::EncodeTlsData`](crate::unbuffered::ConnectionState::EncodeTlsData)
-    /// like any other handshake message.
-    pub fn post_handshake_auth_responses(&self) -> u32 {
-        self.inner.core.data.post_handshake_auth_responses
-    }
-
-    /// Whether the server accepted the 0-RTT data offered.
-    ///
-    /// Meaningful once the handshake has finished.
-    pub fn is_early_data_accepted(&self) -> bool {
-        self.inner.core.data.early_data.is_accepted()
-    }
-
-    /// The ALPN protocol from the ticket-issuing handshake or provisioned
-    /// external PSK, if known. Available even after early data is declined.
-    pub fn early_data_alpn(&self) -> Option<&[u8]> {
-        self.inner.core.data.early_data.alpn.as_deref()
-    }
-
-    /// How much 0-RTT plaintext the connection can still encrypt.
-    pub fn early_data_bytes_left(&self) -> usize {
-        let data = &self.inner.core.data;
-        if data.early_data_writable() {
-            data.early_data_left()
-        } else {
-            0
-        }
-    }
-
-    /// Whether the connection only uses FIPS-validated components.
-    pub fn fips(&self) -> bool {
-        self.inner.core.common_state.fips()
-    }
-
-    /// Where Encrypted Client Hello stands. A rejection also ends the
-    /// handshake with [`Error::RejectedEch`].
-    pub fn ech_status(&self) -> crate::ech::EchStatus {
-        self.inner.core.data.ech_status
-    }
-
-    /// Whether the server acknowledged our `trusted_ca_keys` (RFC 6066 §6):
-    /// it negotiated TLS 1.2 in a full handshake and says the list guided
-    /// its choice of certificate chain. Always false in TLS 1.3, and after
-    /// resuming a session. Meaningful once the ServerHello is processed.
-    pub fn trusted_ca_keys_acknowledged(&self) -> bool {
-        self.inner.core.data.trusted_ca_keys_acknowledged
-    }
-
-    /// See
-    /// [`crate::unbuffered::UnbufferedConnectionCommon::dangerous_extract_secrets`].
-    pub fn dangerous_extract_secrets(self) -> Result<crate::suites::ExtractedSecrets, Error> {
-        self.inner.dangerous_extract_secrets()
-    }
-
-    /// See
-    /// [`crate::unbuffered::UnbufferedConnectionCommon::dangerous_into_kernel_connection`].
-    pub fn dangerous_into_kernel_connection(
-        self,
-    ) -> Result<
-        (
-            crate::suites::ExtractedSecrets,
-            crate::kernel::KernelConnection<ClientConnectionData>,
-        ),
-        Error,
-    > {
-        self.inner.dangerous_into_kernel_connection()
-    }
-}
-
-impl fmt::Debug for UnbufferedClientConnection {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("UnbufferedClientConnection")
-            .finish_non_exhaustive()
-    }
-}
-
-impl core::ops::Deref for UnbufferedClientConnection {
-    type Target = crate::unbuffered::UnbufferedConnectionCommon<ClientConnectionData>;
-
-    fn deref(&self) -> &Self::Target {
-        &self.inner
-    }
-}
-
-impl core::ops::DerefMut for UnbufferedClientConnection {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.inner
     }
 }

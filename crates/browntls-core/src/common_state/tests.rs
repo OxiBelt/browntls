@@ -1,6 +1,8 @@
 //! Unit tests of [`super::CommonState`].
 
 use super::*;
+use crate::msgs::alert::AlertMessagePayload;
+use crate::msgs::enums::AlertLevel;
 
 fn tls13_state() -> CommonState {
     let mut common = CommonState::new(Side::Client);

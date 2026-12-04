@@ -10,21 +10,28 @@
 //! to be written before they take more input, and the answers to the
 //! connection's certificate status queries.
 
-use std::io::{self, BufRead as _, IoSlice, Read, Write};
+use std::io::{self, IoSlice, Write};
 use std::ops::{Deref, DerefMut};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
 use browntls_core::{ConnectionCommon, SideData};
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 
+mod adapter;
 mod certificate_url;
 mod coalesce;
 pub(crate) mod coop;
 mod handshake;
+mod poll;
 mod revocation;
+pub(crate) use adapter::{SyncReadAdapter, SyncWriteAdapter};
 pub(crate) use handshake::{HandshakeFailure, IoSession, MidHandshake};
+pub(crate) use poll::{
+    empty_write, poll_fill_buf, poll_flush, poll_read, poll_send_alert, poll_shutdown, poll_write,
+    poll_write_vectored,
+};
 pub(crate) use revocation::{PeerRevocation, RevocationSource};
 
 /// Which directions of a stream are still open.
@@ -652,248 +659,6 @@ fn no_progress(pos: usize) -> io::Result<usize> {
             io::ErrorKind::WriteZero,
             "TLS connection accepted no plaintext",
         ))
-    }
-}
-
-/// `AsyncBufRead::poll_fill_buf` for a stream in `st`.
-pub(crate) fn poll_fill_buf<'a, IO, C, SD>(
-    io: &'a mut IO,
-    session: &'a mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-) -> Poll<io::Result<&'a [u8]>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData + 'a,
-{
-    if !st.state.readable() {
-        return Poll::Ready(Ok(&[]));
-    }
-    let stream = Stream::new(io, session).set_read_before(st.read_before);
-    match stream.poll_fill_buf(cx, st) {
-        Poll::Ready(Ok(chunk)) => {
-            if chunk.is_empty() {
-                st.state.shutdown_read();
-            }
-            Poll::Ready(Ok(chunk))
-        }
-        other => other,
-    }
-}
-
-/// `AsyncRead::poll_read`: copies plaintext into `buf`, then keeps filling
-/// while more is ready without waiting. An error met after some bytes were
-/// copied is kept and returned by the next read.
-pub(crate) fn poll_read<IO, C, SD>(
-    io: &mut IO,
-    session: &mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-    buf: &mut ReadBuf<'_>,
-) -> Poll<io::Result<()>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData,
-{
-    if let Some(err) = st.deferred_error.take() {
-        return Poll::Ready(Err(err));
-    }
-    let mut copied = false;
-    while buf.remaining() > 0 {
-        match poll_fill_buf(io, session, st, cx) {
-            Poll::Ready(Ok(chunk)) => {
-                if chunk.is_empty() {
-                    break;
-                }
-                let len = chunk.len().min(buf.remaining());
-                buf.put_slice(&chunk[..len]);
-                session.reader().consume(len);
-                copied = true;
-            }
-            Poll::Ready(Err(err)) if copied => {
-                st.deferred_error = Some(err);
-                break;
-            }
-            Poll::Ready(Err(err)) => return Poll::Ready(Err(err)),
-            Poll::Pending if copied => break,
-            Poll::Pending => return Poll::Pending,
-        }
-    }
-    Poll::Ready(Ok(()))
-}
-
-/// A write of nothing for a stream in `st`: no I/O, and `BrokenPipe` after
-/// `shutdown`. The stream checks a kept handshake failure first.
-pub(crate) fn empty_write(st: &StreamState) -> io::Result<usize> {
-    st.state
-        .writeable()
-        .then_some(0)
-        .ok_or_else(write_after_shutdown)
-}
-
-/// `AsyncWrite::poll_write` for a stream in `st`.
-pub(crate) fn poll_write<IO, C, SD>(
-    io: &mut IO,
-    session: &mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-    buf: &[u8],
-) -> Poll<io::Result<usize>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData,
-{
-    if !st.state.writeable() {
-        return Poll::Ready(Err(write_after_shutdown()));
-    }
-    let mut stream = Stream::new(io, session);
-    let poll = stream.as_mut_pin().poll_write(cx, buf);
-    let wrote = stream.wrote;
-    st.settle(cx, wrote, poll)
-}
-
-/// `AsyncWrite::poll_write_vectored` for a stream in `st`.
-pub(crate) fn poll_write_vectored<IO, C, SD>(
-    io: &mut IO,
-    session: &mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-    bufs: &[IoSlice<'_>],
-) -> Poll<io::Result<usize>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData,
-{
-    if !st.state.writeable() {
-        return Poll::Ready(Err(write_after_shutdown()));
-    }
-    let mut stream = Stream::new(io, session);
-    let poll = stream.as_mut_pin().poll_write_vectored(cx, bufs);
-    let wrote = stream.wrote;
-    st.settle(cx, wrote, poll)
-}
-
-/// `AsyncWrite::poll_flush`: writes every queued TLS byte and flushes the
-/// transport.
-pub(crate) fn poll_flush<IO, C, SD>(
-    io: &mut IO,
-    session: &mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-) -> Poll<io::Result<()>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData,
-{
-    let mut stream = Stream::new(io, session);
-    let poll = stream.as_mut_pin().poll_flush(cx);
-    let wrote = stream.wrote;
-    st.settle(cx, wrote, poll)
-}
-
-/// `AsyncWrite::poll_shutdown`: queues `close_notify` (once), writes it and
-/// anything queued before it, then shuts the transport's write side.
-pub(crate) fn poll_shutdown<IO, C, SD>(
-    io: &mut IO,
-    session: &mut C,
-    st: &mut StreamState,
-    cx: &mut Context<'_>,
-) -> Poll<io::Result<()>>
-where
-    IO: AsyncRead + AsyncWrite + Unpin,
-    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
-    SD: SideData,
-{
-    if st.state.writeable() {
-        session.send_close_notify();
-        st.state.shutdown_write();
-    }
-    let mut stream = Stream::new(io, session);
-    let poll = stream.as_mut_pin().poll_shutdown(cx);
-    let wrote = stream.wrote;
-    st.settle(cx, wrote, poll)
-}
-
-/// Writes `alert` to `io` and flushes it. `Ready` once it is out, or once
-/// the transport failed or took nothing: the caller then reports the error
-/// that caused the alert, not the transport's.
-pub(crate) fn poll_send_alert<IO: AsyncWrite + Unpin>(
-    io: &mut IO,
-    alert: &mut browntls_core::server::AcceptedAlert,
-    cx: &mut Context<'_>,
-) -> Poll<()> {
-    loop {
-        match alert.write(&mut SyncWriteAdapter { io, cx }) {
-            Ok(0) => break,
-            Ok(_) => {}
-            Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
-            Err(_) => return Poll::Ready(()),
-        }
-    }
-    Pin::new(io).poll_flush(cx).map(|_| ())
-}
-
-/// Gives `browntls-core`'s blocking `read_tls` an [`AsyncRead`], turning
-/// `Pending` into `WouldBlock`.
-pub(crate) struct SyncReadAdapter<'a, 'b, T> {
-    pub(crate) io: &'a mut T,
-    pub(crate) cx: &'a mut Context<'b>,
-}
-
-impl<T: AsyncRead + Unpin> Read for SyncReadAdapter<'_, '_, T> {
-    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let mut buf = ReadBuf::new(buf);
-        match Pin::new(&mut *self.io).poll_read(self.cx, &mut buf) {
-            Poll::Ready(Ok(())) => Ok(buf.filled().len()),
-            Poll::Ready(Err(err)) => Err(err),
-            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
-        }
-    }
-}
-
-/// Gives `browntls-core`'s blocking `write_tls` an [`AsyncWrite`], turning
-/// `Pending` into `WouldBlock`. The records `write_tls` offers go to a
-/// transport with a vectored write as they are, and to any other gathered
-/// into one write (see [`coalesce`]).
-pub(crate) struct SyncWriteAdapter<'a, 'b, T> {
-    pub(crate) io: &'a mut T,
-    pub(crate) cx: &'a mut Context<'b>,
-}
-
-impl<T: AsyncWrite + Unpin> SyncWriteAdapter<'_, '_, T> {
-    fn poll_with<U>(
-        &mut self,
-        f: impl FnOnce(Pin<&mut T>, &mut Context<'_>) -> Poll<io::Result<U>>,
-    ) -> io::Result<U> {
-        match f(Pin::new(&mut *self.io), self.cx) {
-            Poll::Ready(result) => result,
-            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
-        }
-    }
-}
-
-impl<T: AsyncWrite + Unpin> Write for SyncWriteAdapter<'_, '_, T> {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.poll_with(|io, cx| io.poll_write(cx, buf))
-    }
-
-    fn write_vectored(&mut self, bufs: &[IoSlice<'_>]) -> io::Result<usize> {
-        self.poll_with(|io, cx| {
-            if io.is_write_vectored() {
-                io.poll_write_vectored(cx, bufs)
-            } else {
-                coalesce::poll_write_coalesced(io, cx, bufs)
-            }
-        })
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.poll_with(|io, cx| io.poll_flush(cx))
     }
 }
 

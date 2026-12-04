@@ -11,6 +11,7 @@ use alloc::vec;
 
 use browntls_crypto::hash::Sha256;
 use browntls_crypto::hmac::Hmac;
+use browntls_crypto::zeroize::zeroize_bytes;
 
 use super::PwdRecord;
 
@@ -21,17 +22,23 @@ fn expand(seed: &[u8; 32], label: &[u8], name: &[u8], out: &mut [u8]) {
         mac.update(&[0]);
         mac.update(&(i as u32).to_be_bytes());
         mac.update(name);
-        let block = mac.finalize();
+        let mut block = mac.finalize();
         chunk.copy_from_slice(&block[..chunk.len()]);
+        zeroize_bytes(&mut block);
     }
 }
 
 pub(super) fn record(seed: &[u8; 32], salt_len: usize, name: &[u8]) -> PwdRecord {
     let mut salt = vec![0u8; salt_len];
     expand(seed, b"browntls pwd salt", name, &mut salt);
-    let mut base = [0u8; 32];
-    expand(seed, b"browntls pwd base", name, &mut base);
-    PwdRecord { salt, base }
+    // The base is written in place: the record wipes it on drop, and no
+    // copy is left behind.
+    let mut record = PwdRecord {
+        salt,
+        base: [0u8; 32],
+    };
+    expand(seed, b"browntls pwd base", name, &mut record.base);
+    record
 }
 
 #[cfg(test)]

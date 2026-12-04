@@ -20,7 +20,10 @@ fn credentials_are_prepared_and_checked() {
     assert!(PwdCredentials::new("a\u{0}b", "x").is_err());
     assert!(PwdCredentials::new(&"a".repeat(256), "x").is_err());
     assert!(PwdCredentials::new(&"a".repeat(255), "x").is_ok());
-    assert!(!alloc::format!("{creds:?}").contains("barney"));
+    let debug = alloc::format!("{creds:?}");
+    assert!(!debug.contains("barney"));
+    assert!(!debug.contains("fred"));
+    assert!(debug.contains("username_len: 6"));
 }
 
 #[test]
@@ -123,4 +126,15 @@ fn suites_rank_as_forward_secret() {
         cipher_suite::TLS_ECCPWD_WITH_AES_128_CCM_SHA256.preference_tier(),
         1
     );
+}
+
+#[test]
+fn password_suites_never_claim_fips() {
+    use crate::crypto::native::cipher_suite;
+    for suite in cipher_suite::ALL_PWD_CIPHER_SUITES
+        .iter()
+        .chain(cipher_suite::ALL_SRP_CIPHER_SUITES)
+    {
+        assert!(!suite.fips(), "{suite:?}");
+    }
 }

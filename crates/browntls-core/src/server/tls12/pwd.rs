@@ -65,9 +65,7 @@ pub(super) fn emit_server_kx(
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::Unknown(
-                start.params.server_kx(),
-            )),
+            HandshakePayload::ServerKeyExchange(ServerKeyExchangePayload::Unknown(start.server_kx)),
         )),
     };
     common.hash_tls12(transcript, &m);

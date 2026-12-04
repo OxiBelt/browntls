@@ -65,9 +65,16 @@ impl Tls12CipherSuite {
             .collect()
     }
 
-    /// Whether every component claims FIPS validation.
+    /// Whether every component claims FIPS validation. Never for an SRP
+    /// (RFC 5054) or TLS-PWD (RFC 8492) suite: no FIPS-approved scheme
+    /// covers either key exchange, whatever its components claim.
     pub fn fips(&self) -> bool {
-        self.common.fips() && self.prf_provider.fips() && self.record.fips()
+        !matches!(
+            self.kx,
+            KeyExchangeAlgorithm::SRP | KeyExchangeAlgorithm::ECCPWD
+        ) && self.common.fips()
+            && self.prf_provider.fips()
+            && self.record.fips()
     }
 
     /// Whether the suite counts as using a key exchange group: always but

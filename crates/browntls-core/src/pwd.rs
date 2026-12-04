@@ -38,7 +38,12 @@
 //! The server picks the group: the first of
 //! [`PwdServerConfig::with_curves`] (P-256, P-384, P-521 by default) that
 //! the client lists in `supported_groups` (P-256 for a client that sends
-//! none); the client accepts only a group it listed. The finite-field
+//! none); the client accepts only a group it listed, that is a group of
+//! its provider's `kx_groups`. P-521 (`SECP521R1`) is in no default list:
+//! a client that wants it must add it to its provider's `kx_groups`. The
+//! P-521 password element keeps the top 585 bits of the PRF output
+//! (`len(p) + 64` read literally); no other implementation exists to test
+//! that reading against. The finite-field
 //! groups of RFC 8492 §3.2.2 are not implemented (browntls implements no
 //! TLS 1.2 finite-field key exchange), nor are the brainpool curves of the
 //! RFC's example. Elements are sent and accepted uncompressed only.
@@ -79,6 +84,15 @@
 //! (mandatory in the RFC) and P-521 are supported, P-384 is not (it would
 //! need AES-192).
 //!
+//! Protection keeps the name from a passive observer's reading only. It
+//! does not hide the user from an active attacker, nor stop linking: the
+//! TLS 1.2 ServerKeyExchange carries the user's salt in the clear, and the
+//! salt is stable (a simulated unknown user's too is fixed per name). A
+//! passive observer can link one user's handshakes by their salt, and an
+//! active attacker can learn a protected name by sending `pwd_clear`
+//! guesses to the server and comparing the salts it answers with. This
+//! is inherent to RFC 8492 over TLS 1.2.
+//!
 //! # Unknown users
 //!
 //! A server without a record for the client's name (or one that cannot
@@ -87,8 +101,10 @@
 //! a salt and base derived from a secret seed, so that the same name
 //! always gets the same salt, and refuses the client's Finished with
 //! `bad_record_mac` as for a wrong password (RFC 8492 §4.5.1.1). The
-//! simulated handshake does the same work as a real one, password element
-//! included, so its timing gives nothing away. See [`UnknownUsers`]; as
+//! simulated handshake derives the password element and commits as a real
+//! one does; deriving the salt and base costs 2 to 9 more HMAC-SHA256
+//! blocks (depending on the salt length) in place of the store lookup,
+//! whose own cost the application controls. See [`UnknownUsers`]; as
 //! for SRP, keep the seed across restarts with [`SimulatedUsers::new`].
 //! Nothing slows down online guessing: an application should count failed
 //! authentications, per user and overall (RFC 8492 §7, §9).
@@ -141,8 +157,8 @@ pub const fn max_protected_username_len(curve: Curve) -> usize {
 }
 
 /// A client's TLS-PWD user name and password, and optionally the server's
-/// username-protection key. The password is zeroised on drop and never
-/// printed.
+/// username-protection key. The password is zeroised on drop; neither it
+/// nor the user name is printed (`Debug` shows the name's length).
 #[derive(Clone)]
 pub struct PwdCredentials {
     username: String,
@@ -216,8 +232,10 @@ impl Drop for PwdCredentials {
 
 impl fmt::Debug for PwdCredentials {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Neither the password nor the user name, which `pwd_protect` may
+        // be keeping private: only the name's length.
         f.debug_struct("PwdCredentials")
-            .field("username", &self.username)
+            .field("username_len", &self.username.len())
             .field("protected", &self.protection.is_some())
             .finish_non_exhaustive()
     }
@@ -408,10 +426,10 @@ impl PwdServerConfig {
     ///
     /// Fails if no random bytes are available.
     pub fn new(store: Arc<dyn PwdStore>) -> Result<Self, Error> {
-        let mut seed = [0u8; 32];
-        crate::crypto::native::SECURE_RANDOM.fill(&mut seed)?;
-        let simulated = SimulatedUsers::new(seed, SALT_LEN)?;
-        browntls_crypto::zeroize::zeroize_bytes(&mut seed);
+        // Wiped on every path, a failing `SimulatedUsers::new` included.
+        let mut seed = browntls_crypto::zeroize::Zeroizing([0u8; 32]);
+        crate::crypto::native::SECURE_RANDOM.fill(&mut *seed)?;
+        let simulated = SimulatedUsers::new(*seed, SALT_LEN)?;
         Ok(Self {
             store,
             unknown_users: UnknownUsers::Simulate(simulated),

@@ -253,9 +253,14 @@ impl ServerKxParams {
             Self::Ecdh(params) => params.encode(out),
             #[cfg(feature = "native")]
             Self::Srp(params) => out.extend_from_slice(params.encoded()),
-            // Never signed; for completeness.
+            // Never signed; for completeness. A decoded message's fields
+            // each fit their one-byte length, so encoding cannot fail.
             #[cfg(feature = "native")]
-            Self::Pwd(params) => out.extend_from_slice(params.server_kx().bytes()),
+            Self::Pwd(params) => {
+                if let Ok(body) = params.server_kx() {
+                    out.extend_from_slice(body.bytes());
+                }
+            }
         }
     }
 }

@@ -33,10 +33,14 @@ const NAMED_CURVE: u8 = 3;
 
 /// Appends `opaque value<0..2^8-1>`; every caller's value is shorter
 /// than 256 bytes by construction.
-fn put_u8(value: &[u8], out: &mut Vec<u8>) {
-    debug_assert!(value.len() <= 255);
-    out.push(value.len() as u8);
+/// Appends `value` with a one-byte length (`opaque<1..2^8-1>` and the
+/// like); fails for a value longer than 255 bytes.
+fn put_u8(value: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
+    let len = u8::try_from(value.len())
+        .map_err(|_| Error::General("a TLS-PWD field is longer than 255 bytes".into()))?;
+    out.push(len);
     out.extend_from_slice(value);
+    Ok(())
 }
 
 /// The curve of a named group, for the three TLS-PWD supports.
@@ -59,10 +63,15 @@ pub(crate) fn group_of(curve: Curve) -> NamedGroup {
 }
 
 /// The suite's hash, `H` of RFC 8492 §3.3 and the PRF of §4.4.1.
-fn suite_hash(suite: &Tls12CipherSuite) -> CryptoHash {
+fn suite_hash(suite: &Tls12CipherSuite) -> Result<CryptoHash, Error> {
     match suite.common.hash_provider.algorithm() {
-        HashAlgorithm::SHA384 => CryptoHash::Sha384,
-        _ => CryptoHash::Sha256,
+        HashAlgorithm::SHA256 => Ok(CryptoHash::Sha256),
+        HashAlgorithm::SHA384 => Ok(CryptoHash::Sha384),
+        // RFC 8492 §5 defines suites with SHA-256 and SHA-384 only; a
+        // custom suite with another hash is refused, not run with SHA-256.
+        _ => Err(Error::General(
+            "a TLS-PWD suite must use SHA-256 or SHA-384".into(),
+        )),
     }
 }
 
@@ -103,7 +112,7 @@ pub(super) fn protect(
     )
     .map_err(|err| Error::General(alloc::format!("TLS-PWD username protection: {err:?}")))?;
     let mut body = Vec::with_capacity(1 + protected.len());
-    put_u8(&protected, &mut body);
+    put_u8(&protected, &mut body)?;
     Ok(body)
 }
 
@@ -119,7 +128,7 @@ pub(crate) fn client_extension(
         ),
         None => {
             let mut body = Vec::new();
-            put_u8(credentials.username.as_bytes(), &mut body);
+            put_u8(credentials.username.as_bytes(), &mut body)?;
             (ExtensionType::PwdClear, Payload::new(body))
         }
     })
@@ -163,19 +172,24 @@ pub(crate) struct ServerPwdParams {
 }
 
 impl ServerPwdParams {
-    fn encode(&self, out: &mut Vec<u8>) {
-        put_u8(&self.salt, out);
+    fn encode(&self, out: &mut Vec<u8>) -> Result<(), Error> {
+        put_u8(&self.salt, out)?;
         out.push(NAMED_CURVE);
         group_of(self.curve).encode(out);
-        put_u8(&self.element, out);
-        put_u8(&self.scalar, out);
+        put_u8(&self.element, out)?;
+        put_u8(&self.scalar, out)
     }
 
     /// The ServerKeyExchange body (unsigned: TLS-PWD has no certificate).
-    pub(crate) fn server_kx(&self) -> Payload<'static> {
+    ///
+    /// # Errors
+    ///
+    /// Fails for a field longer than 255 bytes, which neither a decoded
+    /// message nor [`server_start`] produces.
+    pub(crate) fn server_kx(&self) -> Result<Payload<'static>, Error> {
         let mut body = Vec::new();
-        self.encode(&mut body);
-        Payload::new(body)
+        self.encode(&mut body)?;
+        Ok(Payload::new(body))
     }
 }
 
@@ -262,7 +276,7 @@ fn derive_element(
     base: &[u8; 32],
     randoms: &ConnectionRandoms,
 ) -> Result<Commit, Error> {
-    let pe = PasswordElement::derive(curve, suite_hash(suite), base, &context(randoms), &OsRng)
+    let pe = PasswordElement::derive(curve, suite_hash(suite)?, base, &context(randoms), &OsRng)
         .map_err(|_| Error::General("TLS-PWD password element derivation failed".into()))?;
     Commit::generate(&pe, &OsRng).map_err(|_| Error::General("TLS-PWD commit failed".into()))
 }
@@ -288,11 +302,11 @@ fn premaster(
     secret
 }
 
-fn encode_commit(commit: &Commit) -> Vec<u8> {
+fn encode_commit(commit: &Commit) -> Result<Vec<u8>, Error> {
     let mut out = Vec::new();
-    put_u8(commit.element(), &mut out);
-    put_u8(commit.scalar(), &mut out);
-    out
+    put_u8(commit.element(), &mut out)?;
+    put_u8(commit.scalar(), &mut out)?;
+    Ok(out)
 }
 
 /// The client's side: the commit and the premaster secret, which is
@@ -326,7 +340,7 @@ impl PwdClientKx {
         let secret = premaster(&commit, &params.scalar, &params.element)?;
         Ok(Box::new(Self {
             secret: Some(secret),
-            body: encode_commit(&commit),
+            body: encode_commit(&commit)?,
         }))
     }
 
@@ -397,7 +411,8 @@ impl ActiveKeyExchange for PwdServerKx {
 /// What a server starts a TLS-PWD handshake with.
 pub(crate) struct ServerStart {
     pub(crate) kx: Box<PwdServerKx>,
-    pub(crate) params: ServerPwdParams,
+    /// The ServerKeyExchange body.
+    pub(crate) server_kx: Payload<'static>,
     /// The user name, for a user the store knows; `None` for a simulated
     /// one, whose handshake cannot complete.
     pub(crate) username: Option<String>,
@@ -480,10 +495,14 @@ pub(crate) fn server_start(
         element: commit.element().to_vec(),
         scalar: commit.scalar().to_vec(),
     };
-    let body = encode_commit(&commit);
+    let encoded = params
+        .server_kx()
+        .and_then(|server_kx| Ok((server_kx, encode_commit(&commit)?)));
+    let (server_kx, body) =
+        encoded.map_err(|err| common.send_fatal_alert(AlertDescription::InternalError, err))?;
     Ok(ServerStart {
         kx: Box::new(PwdServerKx { commit, body }),
-        params,
+        server_kx,
         username,
     })
 }
@@ -491,6 +510,61 @@ pub(crate) fn server_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn unhex(hex: &str) -> Vec<u8> {
+        (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect()
+    }
+
+    /// RFC 8492 §4.6: the TLS 1.2 premaster secret is `z` without its
+    /// leading zero bytes. A P-521 known answer whose `z` starts with two
+    /// zero bytes, computed by the reference model
+    /// (`browntls-crypto/tests/data/rfc8492/generate.py`) from its
+    /// secp521r1/SHA-256 vector with the client's `private` 132 and
+    /// `mask` 3.
+    #[test]
+    fn premaster_strips_leading_zeros() {
+        let base: [u8; 32] =
+            unhex("3d0cc2c7f4c9fa72824b6fd7f8702805df4984f5185cbe2a9dd7942a16c44e1d")
+                .try_into()
+                .unwrap();
+        let context = unhex(
+            "4d38db1ea612fc48df26ba5f05ff454287606e81644852e0cc86a2b57ae8a62d\
+             4396ca85bc6b3846ca28691056bf84c3f81523a479f0acf9ebda9cf7d9639bb8",
+        );
+        let pe = PasswordElement::derive(Curve::P521, CryptoHash::Sha256, &base, &context, &OsRng)
+            .unwrap();
+        let server = Commit::from_private_and_mask(
+            &pe,
+            &unhex(
+                "00b7436e540e1326960649b11fe3a5a17fa878dd6e794949b19e9e030a21ff52\
+                 1286c95c34bbd57c1388c7adf7cbc75d9546291a1ce83a2e73dd5c727f88e41e\
+                 5562",
+            ),
+            &unhex(
+                "0013c2c4dd9003ba454faecd18cd01ca31f17ce4e60539e449d45f647ccfa7f7\
+                 e1d305114afa254c515e6c15f2dc63665f7102741eda16ad7351b1a8835cc025\
+                 b51f",
+            ),
+        )
+        .unwrap();
+        let mut private = [0u8; 66];
+        private[65] = 132;
+        let mut mask = [0u8; 66];
+        mask[65] = 3;
+        let client = Commit::from_private_and_mask(&pe, &private, &mask).unwrap();
+        let expected = unhex(
+            "104d30ba2806984d92deb1ace5e859e839c0579d25521176cc19437afa65d4a0\
+             1ccfc06a068a6427962b20e9aed07c29c36b6b7d44e15d6b8222a15e9eb566d0",
+        );
+        assert_eq!(expected.len(), 64);
+        let at_server = premaster(&server, client.scalar(), client.element()).unwrap();
+        let at_client = premaster(&client, server.scalar(), server.element()).unwrap();
+        assert_eq!(at_server.secret_bytes(), &expected[..]);
+        assert_eq!(at_client.secret_bytes(), &expected[..]);
+    }
 
     #[test]
     fn pwd_name_codec() {
@@ -527,7 +601,7 @@ mod tests {
             element: vec![4, 1, 2],
             scalar: vec![0, 5],
         };
-        let body = params.server_kx();
+        let body = params.server_kx().unwrap();
         assert_eq!(body.bytes(), &[3, 9, 9, 9, 3, 0, 0x18, 3, 4, 1, 2, 2, 0, 5]);
         let (salt, group, element, scalar) = read_server_params(body.bytes()).unwrap();
         assert_eq!(salt, params.salt);

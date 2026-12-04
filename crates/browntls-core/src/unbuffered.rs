@@ -56,6 +56,7 @@
 
 mod encrypt;
 mod error;
+mod heartbeat;
 
 use core::fmt;
 use core::ops::{Deref, Range};

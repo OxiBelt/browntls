@@ -38,7 +38,7 @@ pub(super) const MAX_BURST: usize = 10;
 
 /// How many consecutive timeouts without any acknowledgement end the
 /// connection: about five minutes with the default timers.
-const MAX_RETRANSMISSIONS: u32 = 9;
+pub(super) const MAX_RETRANSMISSIONS: u32 = 9;
 
 /// How many sent records are remembered for matching acknowledgements.
 const MAX_SENT_RECORDS: usize = 256;

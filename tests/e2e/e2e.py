@@ -60,6 +60,13 @@ ECH_PUBLIC_NAME = "ech-public.test"
 ECH_KEYS = {"current": 1, "stale": 2}
 PORT = 4433
 MESSAGE = "browntls end-to-end check"
+# The request of the heartbeat scenarios: `gnutls-serv` takes it as a
+# command, sends a HeartbeatRequest of its own, waits for the response, and
+# replies with GNUTLS_COMMAND_DONE (also when the extension was not
+# negotiated); it closes the connection instead when no response came.
+HEARTBEAT_COMMAND = "**HEARTBEAT**"
+GNUTLS_COMMAND_DONE = "Successfully executed command"
+
 # The TLS 1.2 PSK of the `tls12-psk` scenarios (RFC 4279): a fixed test key
 # for the isolated test network. `generate_pki` writes it to
 # TLS12_PSK_FILE for browntls; OpenSSL takes it in hex on its command line.
@@ -173,6 +180,12 @@ class Suite:
     # suites of RFC 8442, which only browntls implements;
     # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
     # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
+    # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
+    # 6520); "heartbeat": its library also negotiates the extension (the
+    # Alpine GnuTLS is built without `--enable-heartbeat-support`, so its
+    # `--heartbeat` sends and accepts nothing; the gnutls-heartbeat image
+    # builds GnuTLS with it); "heartbeat-only": nothing but the heartbeat
+    # scenarios.
     features: frozenset[str]
     # Architectures (`Arch.name`) whose runner cannot run the peer image.
     skip_arches: frozenset[str] = frozenset()
@@ -217,7 +230,19 @@ SUITES: dict[str, Suite] = {
             "GnuTLS 3.8 (Alpine 3.24)",
             "gnutls",
             "alpine",
-            frozenset({"etm-toggle", "rsl-gnutls"}),
+            frozenset({"etm-toggle", "rsl-gnutls", "heartbeat-option"}),
+        ),
+        # GnuTLS built from the upstream release with heartbeat support, for
+        # the heartbeat scenarios only. The source build is left to the
+        # native x86-64 and Arm runners: RFC 6520 handling has no
+        # architecture-specific code in either implementation.
+        Suite(
+            "gnutls-heartbeat",
+            "GnuTLS 3.8.12 with RFC 6520 heartbeats (source build)",
+            "gnutls",
+            "gnutls-heartbeat",
+            frozenset({"heartbeat-option", "heartbeat", "heartbeat-only"}),
+            skip_arches=frozenset({"riscv64", "riscv64-zvk"}),
         ),
         Suite(
             "browntls",
@@ -231,6 +256,8 @@ SUITES: dict[str, Suite] = {
                     "browntls-ech-client",
                     "mldsa",
                     "quic",
+                    "heartbeat-option",
+                    "heartbeat",
                     "tls12-psk",
                     "tls12-psk-rfc8442",
                 }
@@ -469,6 +496,14 @@ class Scenario:
     # opts in (`--ml-dsa`) and an OpenSSL peer is restricted to the key's
     # signature scheme (`-sigalgs`), so the scheme is the one under test.
     ml_dsa: bool = False
+    # RFC 6520 heartbeats (`--heartbeat` on both sides): browntls offers
+    # `peer_allowed_to_send`, and against a peer that negotiates the
+    # extension each side sends one request and must see it answered
+    # (`heartbeat_answered`); a `gnutls-serv` peer also sends one of its
+    # own, which browntls must answer for the reply to come (see
+    # HEARTBEAT_COMMAND). Against a peer that does not negotiate it, the
+    # extension must stay unnegotiated and the exchange unaffected.
+    heartbeat: bool = False
     # Focused qualification inputs for asymmetric RFC 8449 exchanges.
     message: str | None = None
     browntls_record_size_limit: int | None = None
@@ -491,6 +526,8 @@ class Scenario:
         return ("EncryptThenMacExtensionRequired", "NoCipherSuitesInCommon")
 
     def applies_to(self, suite: Suite) -> bool:
+        if "heartbeat-only" in suite.features and not self.heartbeat:
+            return False
         if self.quic is not None:
             if "quic" not in suite.features:
                 return False
@@ -907,6 +944,25 @@ SCENARIOS: tuple[Scenario, ...] = (
         )
         for prefix in ("", "async-", "unbuffered-")
     ),
+    # RFC 6520 heartbeats over TLS 1.2 and 1.3, against GnuTLS and browntls.
+    _tls12(
+        "tls12-heartbeat",
+        "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256",
+        ("X25519", "secp256r1"),
+        "ecdsa-p256",
+        heartbeat=True,
+        message=HEARTBEAT_COMMAND,
+        requires=frozenset({"heartbeat-option"}),
+    ),
+    _tls13(
+        "tls13-heartbeat",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        heartbeat=True,
+        message=HEARTBEAT_COMMAND,
+        requires=frozenset({"heartbeat-option"}),
+    ),
     # TLS 1.3 authentication with ML-DSA certificates
     # (draft-ietf-tls-mldsa-06): each parameter set with browntls as the
     # client, ML-DSA-65 in both roles, and mutual authentication.
@@ -1056,6 +1112,8 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args.append("--early-data")
     if sc.key_update:
         args.append("--key-update")
+    if sc.heartbeat:
+        args.append("--heartbeat")
     if sc.ml_dsa:
         args.append("--ml-dsa")
     if sc.tls12_psk:
@@ -1141,6 +1199,8 @@ def peer_server_command(sc: Scenario, implementation: str) -> list[str]:
             cmd += ["--recordsize", str(sc.peer_record_size_limit)]
         if sc.client_auth:
             cmd += ["--require-client-cert", "--verify-client-cert", "--x509cafile", ca]
+        if sc.heartbeat:
+            cmd.append("--heartbeat")
         return cmd
     raise ValueError(implementation)
 
@@ -1192,6 +1252,8 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
             cmd += ["--recordsize", str(sc.peer_record_size_limit)]
         if sc.client_auth:
             cmd += ["--x509certfile", cert, "--x509keyfile", key]
+        if sc.heartbeat:
+            cmd.append("--heartbeat")
         cmd.append(SERVER_ALIAS)
         if sc.peer_record_size_limit is not None:
             # gnutls-cli can consume more bytes from stdin in one read than
@@ -1215,7 +1277,9 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
 def expected_reply(server_impl: str, sc: Scenario) -> str:
     """What a client receives for this scenario's request."""
     message = sc.message or MESSAGE
-    return message if server_impl == "gnutls" else message[::-1]
+    if server_impl == "gnutls":
+        return GNUTLS_COMMAND_DONE if message == HEARTBEAT_COMMAND else message
+    return message[::-1]
 
 
 # `openssl -msg` lines of a TLS 1.3 KeyUpdate, each followed by its bytes:
@@ -1575,6 +1639,32 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
     return problems
 
 
+def check_heartbeat(sc: Scenario, role: str, c: Container, peer_negotiates: bool) -> list[str]:
+    """Problems with the heartbeat outcome of the browntls side.
+
+    Against a peer that negotiates RFC 6520 the peer allows requests and
+    answered ours; against one that does not, nothing was negotiated.
+    """
+    if not sc.heartbeat or sc.refused:
+        return []
+    want_mode = "peer_allowed_to_send" if peer_negotiates else "none"
+    problems = []
+    for e in events(c.stdout):
+        if e.get("event") != "connection" or e.get("role") != role:
+            continue
+        if e.get("heartbeat_peer_mode") != want_mode:
+            problems.append(
+                f"browntls {role} #{e.get('index')}: heartbeat_peer_mode="
+                f"{e.get('heartbeat_peer_mode')!r}, expected {want_mode!r}"
+            )
+        if e.get("heartbeat_answered") is not peer_negotiates:
+            problems.append(
+                f"browntls {role} #{e.get('index')}: heartbeat_answered="
+                f"{e.get('heartbeat_answered')!r}, expected {peer_negotiates!r}"
+            )
+    return problems
+
+
 def summarize(c: Container, role: str) -> str:
     conns = [e for e in events(c.stdout) if e.get("event") == "connection" and e.get("role") == role]
     if not conns:
@@ -1619,11 +1709,13 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
         # expected number of connections.
         server = run.finish_server(server, wait=1 if impl == "gnutls" else 20)
         problems += check_browntls(sc, "client", client, expected_reply(server_impl, sc))
+        problems += check_heartbeat(sc, "client", client, "heartbeat" in run.suite.features)
         if impl == "gnutls":
             problems += check_gnutls_record_size_limit(sc, server)
         problems += check_openssl_key_update(sc, impl, "server", server)
         if impl == "browntls":
             problems += check_browntls(sc, "server", server, None)
+            problems += check_heartbeat(sc, "server", server, True)
         negotiated = summarize(client, "client")
     else:
         server = run.start_server(run.image, browntls_args(sc, "server"), {})
@@ -1634,6 +1726,7 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
             client = run.run_client(run.peer, peer_client_command(sc, impl), env)
         server = run.finish_server(server, wait=20)
         problems += check_browntls(sc, "server", server, None)
+        problems += check_heartbeat(sc, "server", server, "heartbeat" in run.suite.features)
         if impl == "gnutls":
             problems += check_gnutls_record_size_limit(sc, client)
         problems += check_openssl_key_update(sc, impl, "client", client)

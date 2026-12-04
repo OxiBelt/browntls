@@ -143,6 +143,7 @@ use tokio::time::Instant;
 
 use super::{MAX_DATAGRAM, Recv, check_key_update, io_error};
 
+mod heartbeat;
 mod poll;
 mod transport;
 

@@ -166,6 +166,12 @@ impl CompleteClientHelloHandling {
             &client_hello.extensions,
             true,
         )?;
+        crate::heartbeat::handshake::server_check(
+            cx.common,
+            self.config.heartbeat,
+            self.config.provider.secure_random,
+            &client_hello.extensions,
+        )?;
 
         // Empty when the client sent no signature_algorithms, which it may
         // only do when offering a PSK (`hs::process_client_hello`); checked

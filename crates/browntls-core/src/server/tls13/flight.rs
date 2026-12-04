@@ -263,6 +263,7 @@ pub(super) fn emit_encrypted_extensions(
         &client_hello.extensions,
         &mut exts,
     );
+    crate::heartbeat::handshake::server_answer(cx.common, &mut exts);
     let parsed = HandshakeMessagePayload(HandshakePayload::EncryptedExtensions(exts));
     let encoded = parsed.get_encoding();
     // Check the complete body before hashing or sending it. The two-byte

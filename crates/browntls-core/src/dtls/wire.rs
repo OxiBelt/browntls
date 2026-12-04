@@ -87,6 +87,12 @@ pub(crate) struct Record {
 /// `None` means the bytes are not a record this endpoint can delimit, so
 /// nothing after them in the datagram can be trusted either.
 pub(crate) fn parse_record(input: &[u8], cid_len: usize) -> Option<Record> {
+    parse_record_with(input, cid_len, false)
+}
+
+/// [`parse_record`], also delimiting the DTLS 1.2 heartbeat records (RFC
+/// 6520) of a connection that negotiated the extension when `heartbeat`.
+pub(crate) fn parse_record_with(input: &[u8], cid_len: usize, heartbeat: bool) -> Option<Record> {
     let first = *input.first()?;
     if first & UNIFIED_FIXED_MASK == UNIFIED_FIXED_BITS {
         return parse_unified(input, first, cid_len);
@@ -101,13 +107,17 @@ pub(crate) fn parse_record(input: &[u8], cid_len: usize) -> Option<Record> {
         | ContentType::Tls12Cid
         | ContentType::ReturnRoutabilityCheck
         | ContentType::Ack) => typ,
+        ContentType::Heartbeat if heartbeat => ContentType::Heartbeat,
         _ => return None,
     };
     let header = input.get(..PLAINTEXT_HEADER_LEN)?;
     let version = ProtocolVersion::from(u16::from_be_bytes([header[1], header[2]]));
     let epoch = u16::from_be_bytes([header[3], header[4]]);
-    if typ == ContentType::ReturnRoutabilityCheck
-        && (epoch == 0 || version != ProtocolVersion::DTLSv1_2)
+    // A DTLS 1.2 heartbeat record (RFC 6520) is protected: never epoch 0.
+    if matches!(
+        typ,
+        ContentType::ReturnRoutabilityCheck | ContentType::Heartbeat
+    ) && (epoch == 0 || version != ProtocolVersion::DTLSv1_2)
     {
         return None;
     }

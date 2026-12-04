@@ -110,6 +110,12 @@ impl CompleteClientHelloHandling {
             &client_hello.extensions,
             false,
         )?;
+        crate::heartbeat::handshake::server_check(
+            cx.common,
+            self.config.heartbeat,
+            self.config.provider.secure_random,
+            &client_hello.extensions,
+        )?;
         if let Some(dtls) = cx.common.dtls.as_deref_mut() {
             let peer = client_hello.extensions.connection_id.as_ref();
             if dtls.cid.supports_v12_selection(peer, self.suite.record) {
@@ -532,6 +538,7 @@ impl CompleteClientHelloHandling {
             &client_hello.extensions,
             &mut extensions,
         );
+        crate::heartbeat::handshake::server_answer(cx.common, &mut extensions);
         let sh = Message {
             version: ProtocolVersion::TLSv1_2,
             payload: MessagePayload::handshake(HandshakeMessagePayload(

@@ -33,6 +33,7 @@ use super::buffers::Outgoing;
 use crate::common::{joint_waker, write_after_shutdown};
 
 mod early;
+mod heartbeat;
 mod key_update;
 mod server_early;
 pub(super) use early::ClientEarly;

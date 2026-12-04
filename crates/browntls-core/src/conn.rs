@@ -437,7 +437,12 @@ impl<Data: SideData> ConnectionCore<Data> {
                 let position = buffer.position();
                 let in_storage = position + plaintext.start..position + plaintext.end;
                 let payload = &buffer.filled()[plaintext];
-                let result =
+                // RFC 6520: heartbeat records, once negotiated.
+                let result = if typ == ContentType::Heartbeat
+                    && self.common_state.receive_heartbeat(payload)
+                {
+                    Ok(state)
+                } else {
                     match Message::try_from(InboundPlainMessage::new(typ, version, payload)) {
                         Ok(msg) => {
                             Self::process_msg(&mut self.common_state, &mut self.data, state, msg)
@@ -445,7 +450,8 @@ impl<Data: SideData> ConnectionCore<Data> {
                         Err(err) => Err(self
                             .common_state
                             .send_fatal_alert(AlertDescription::from(err), Error::from(err))),
-                    };
+                    }
+                };
                 // Unbuffered connections leave application data where it was
                 // decrypted; the state machine only flagged that it took it.
                 let app_data = mem::take(&mut self.common_state.app_data_in_place);

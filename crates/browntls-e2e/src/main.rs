@@ -25,7 +25,7 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa, --key-update,
+//!         --ml-dsa, --key-update, --heartbeat,
 //!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`)
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
@@ -86,6 +86,11 @@
 //! `--revocation-full-chain` gives the client a revocation policy covering
 //! every certificate of the chain; its `connection` event reports the
 //! result as `revocation` (`none` without a policy).
+//! `--heartbeat` (blocking `client` and `server`) advertises RFC 6520
+//! `peer_allowed_to_send`: each side answers the peer's requests and, when
+//! the peer allows them, sends one request and waits for the response: the
+//! client before its request, the server after reading the request and
+//! before its reply (see `heartbeat.rs`).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -166,6 +171,7 @@ mod dtls;
 mod dtls_srtp;
 mod early_data;
 mod ech_options;
+mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
 mod options;
@@ -474,6 +480,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     config.enable_grease = o.grease;
     config.enable_delegated_credentials = o.delegated_credentials;
     config.enable_status_request_v2 = o.status_request_v2;
+    config.heartbeat = heartbeat::mode(o);
     if o.key_log {
         config.key_log = Arc::new(browntls::KeyLogFile::new());
     }
@@ -521,6 +528,9 @@ fn server(o: &Options) -> Result<()> {
     }
     if o.early_data && o.key_update {
         return Err("server --early-data and --key-update are separate cases".into());
+    }
+    if o.heartbeat && (o.async_io || o.unbuffered_io) {
+        return Err("--heartbeat needs the blocking streams".into());
     }
     if o.unbuffered_io {
         return unbuffered_io::server(o, config);
@@ -578,6 +588,10 @@ fn serve(
             };
         }
     };
+    // After the request: `gnutls-cli` answers a request only while it
+    // waits for data, and then reads nothing from its input until data
+    // comes.
+    let heartbeat = heartbeat::exchange(o, &mut tls)?;
     if o.key_update {
         key_update(&mut tls)?;
     }
@@ -595,6 +609,7 @@ fn serve(
         fields.push(field);
     }
     fields.extend(key_update_field(o));
+    fields.extend(heartbeat);
     fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
     fields.push((
         "delegated_credential",

@@ -274,6 +274,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tls_heartbeat"
+path = "fuzz_targets/tls_heartbeat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tls_dtls_udp"
 path = "fuzz_targets/tls_dtls_udp.rs"
 test = false

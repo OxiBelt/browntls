@@ -235,6 +235,12 @@ pub struct ClientConfig {
     /// See [`crate::external_binding`].
     pub external_binding: Option<crate::external_binding::ExternalBinding>,
 
+    /// The Heartbeat extension (RFC 6520) to offer: the mode we advertise.
+    /// `None` (the default) sends no extension, and heartbeat records are
+    /// refused as before. Never offered over QUIC. See
+    /// [`crate::heartbeat`].
+    pub heartbeat: Option<crate::heartbeat::HeartbeatMode>,
+
     /// The most valid TLS 1.3 tickets accepted for storage on one
     /// connection, including after kernel handoff. Later tickets are
     /// ignored; zero accepts none. Defaults to 8, and values above 255

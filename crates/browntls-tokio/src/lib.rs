@@ -268,6 +268,7 @@ mod common;
 #[cfg(feature = "dtls")]
 pub mod dtls;
 pub mod ech_split;
+mod heartbeat;
 pub mod kernel;
 mod key_update;
 #[cfg(feature = "ocsp")]

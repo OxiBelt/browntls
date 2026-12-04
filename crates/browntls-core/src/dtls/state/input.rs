@@ -35,7 +35,11 @@ impl Dtls {
         let Some(rest) = datagram.get(base..) else {
             return Ok(Incoming::End);
         };
-        let Some(record) = wire::parse_record(rest, self.cid.receive_len()) else {
+        let Some(record) = wire::parse_record_with(
+            rest,
+            self.cid.receive_len(),
+            self.heartbeat && self.is_v12(),
+        ) else {
             *at = datagram.len();
             return Ok(Incoming::End);
         };
@@ -226,6 +230,13 @@ impl Dtls {
             ContentType::Handshake => {
                 self.read_handshake_fragments(&record[content], number, true)?;
                 Ok(Incoming::Handled)
+            }
+            ContentType::Heartbeat if self.heartbeat => {
+                Ok(if self.reads_heartbeat(number.epoch, latest_epoch) {
+                    Incoming::Heartbeat(base + content.start..base + content.end)
+                } else {
+                    Incoming::Handled
+                })
             }
             ContentType::Ack => {
                 let numbers =

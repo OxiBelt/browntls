@@ -940,6 +940,7 @@ impl fmt::Debug for UdpServer {
 
 mod admission;
 mod event;
+mod heartbeat;
 mod key_update;
 mod restart;
 mod split;

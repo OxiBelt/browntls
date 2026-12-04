@@ -88,6 +88,18 @@ impl Dtls {
         typ: ContentType,
         data: &[u8],
     ) -> Result<bool, Error> {
+        self.seal_application_record_within(out, typ, data, self.settings.mtu)
+    }
+
+    /// As [`Self::seal_application_record`], in a datagram of at most
+    /// `max_datagram` bytes (a heartbeat probe may exceed the MTU).
+    pub(super) fn seal_application_record_within(
+        &mut self,
+        out: &mut Vec<u8>,
+        typ: ContentType,
+        data: &[u8],
+        max_datagram: usize,
+    ) -> Result<bool, Error> {
         let epoch = self.write_epoch();
         #[cfg(feature = "tls12")]
         if self.is_v12() {
@@ -96,7 +108,7 @@ impl Dtls {
             }
             if self
                 .record_len(epoch, data.len())
-                .is_none_or(|len| len > self.settings.mtu)
+                .is_none_or(|len| len > max_datagram)
             {
                 return Err(Error::EncryptError);
             }
@@ -123,7 +135,7 @@ impl Dtls {
         }
         if self
             .record_len(epoch, data.len())
-            .is_none_or(|len| len > self.settings.mtu)
+            .is_none_or(|len| len > max_datagram)
         {
             let kind = if typ == ContentType::ApplicationData {
                 "application data"

@@ -314,6 +314,12 @@ pub struct ServerConfig {
     /// full one. [`Self::external_psks`] are still accepted. See
     /// [`crate::external_binding`].
     pub external_binding: Option<crate::external_binding::ExternalBinding>,
+
+    /// The Heartbeat extension (RFC 6520) to answer a client's with: the
+    /// mode we advertise. `None` (the default) ignores the client's
+    /// extension, and heartbeat records are refused as before. Never
+    /// answered over QUIC. See [`crate::heartbeat`].
+    pub heartbeat: Option<crate::heartbeat::HeartbeatMode>,
     /// Which TLS 1.2 messages are replaced by their fingerprint when the
     /// client offers it with RFC 7924 `cached_info`; none by default. See
     /// [`crate::cached_info`].

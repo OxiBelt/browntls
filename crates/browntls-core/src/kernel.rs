@@ -359,6 +359,8 @@ impl<Data: SideData> KernelConnection<Data> {
         }
         let state = match typ {
             ContentType::Handshake => self.handle_handshake(state, payload)?,
+            // RFC 6520: answered through the kernel queue, once negotiated.
+            ContentType::Heartbeat if self.core.common_state.receive_heartbeat(payload) => state,
             _ => {
                 let result = match Message::try_from(InboundPlainMessage::new(
                     typ,
@@ -677,6 +679,15 @@ impl<Data: SideData> KernelConnection<Data> {
     /// The connection's common state (read only).
     pub fn common_state(&self) -> &CommonState {
         &self.core.common_state
+    }
+
+    /// The payload of the response to the heartbeat request (RFC 6520)
+    /// that was in flight when the connection was handed to the kernel,
+    /// once [`Self::handle_record`] took it in; see
+    /// [`CommonState::take_heartbeat_response`]. A kernel connection sends
+    /// no requests of its own.
+    pub fn take_heartbeat_response(&mut self) -> Option<Vec<u8>> {
+        self.core.common_state.take_heartbeat_response()
     }
 }
 

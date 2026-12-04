@@ -2435,6 +2435,138 @@ and TLS 1.3; `browntls-tokio` has a test through both stream families
 (`tests/cached_info.rs`); the `tls_conn` and `tls_unbuffered` fuzz targets
 offer and answer the extension when the client's resumption is disabled.
 
+### Heartbeats (RFC 6520)
+
+The Heartbeat extension (module `browntls_core::heartbeat`) is opt-in on
+both sides: `ClientConfig::heartbeat` and `ServerConfig::heartbeat` are
+`Option<HeartbeatMode>`, `None` by default. With `None` nothing changes on
+the wire or in behaviour: the extension is neither sent nor answered, and
+a heartbeat record is an `unexpected_message` (TLS, DTLS 1.3) or ends the
+datagram (DTLS 1.2), as before. The module documentation is the reference;
+this is an overview.
+
+Negotiation (RFC 6520 §2):
+
+- TLS 1.2 and DTLS 1.2 in the ServerHello, TLS 1.3 and DTLS 1.3 in
+  EncryptedExtensions; never over QUIC (no record layer). A server
+  answers only a client that offered it, with its own mode.
+- A server extension the client did not offer is `unsupported_extension`;
+  a malformed body or an unknown mode is `illegal_parameter`
+  (`PeerMisbehaved::IllegalHeartbeatMode`). The codec keeps the raw body,
+  so an unconfigured endpoint parses exactly what it parsed before.
+- `HeartbeatMode::PeerAllowedToSend` makes the endpoint answer the peer's
+  requests; `PeerNotAllowedToSend` drops them silently. An endpoint sends
+  requests only when the peer advertised `PeerAllowedToSend`.
+
+Messages (RFC 6520 §§3-4): heartbeat records are content type 24 (inner
+type 24 under TLS 1.3 and DTLS 1.3 protection) and count towards the key
+usage limits. A received message is checked first and dropped silently
+when its `payload_length` leaves less than 16 bytes of padding (the
+Heartbleed check), its type is unknown, it arrives during the handshake,
+after our `close_notify`, or in an older DTLS 1.3 epoch, or it is a
+response that does not carry the payload of our request in flight. An
+answer copies the payload with exactly 16 random bytes of padding, so it
+is never larger than the request, and is not sent when it would exceed the
+peer's record limit.
+
+API, on every connection type: `CommonState::peer_heartbeat_mode`,
+`heartbeat_request_in_flight` and `take_heartbeat_response`;
+`send_heartbeat_request(payload, padding)` on the buffered connections
+(`ConnectionCommon`, `Connection`), the unbuffered `WriteTraffic` (with
+`UnbufferedConnectionCommon::take_heartbeat_response`), the DTLS
+connections, the blocking `UdpClient` and `UdpServer`, and in
+`browntls-tokio` the buffered client, server and `TlsStream` streams and
+their write halves, the unbuffered streams (and the client's write half),
+`UdpClient` (with `take_heartbeat_response`), `UdpServer`, `DtlsDriver`
+and `UdpSession` (with `take_heartbeat_response`). A request needs the
+handshake complete, the extension negotiated, the peer's permission, no
+request in flight (§3), at least 16 bytes of padding and room in one
+record; otherwise it fails with `Error::HandshakeNotComplete` or an
+`Error::Heartbeat` naming the reason, queueing nothing (`InvalidInput` on
+the I/O adapters); only an error of the TLS 1.3 key refresh the request's
+record calls for comes after the request was queued, which then stays in
+flight. A kernel-offloaded connection answers requests and has no send
+API; the response to a request in flight at the handover is matched there
+and taken with `KernelConnection::take_heartbeat_response`.
+
+Bounds: a buffered TLS connection stops reading while its queued control
+records exceed the send buffer limit (64 KiB), an unbuffered connection
+hands each answer to the caller before it reads the next record, and a
+DTLS connection keeps one pending answer, the latest. Over TLS a request
+stays in flight until answered; TCP retransmits, and an application that
+gets no answer ends the connection.
+
+DTLS (RFC 6520 §§3, 5.1): each heartbeat record leaves in a datagram of its
+own once other output has gone. A request is retransmitted on the DTLS
+timer, from the connection's current retransmission timeout doubling up to
+60 seconds; after ten transmissions without an answer (as many as a
+handshake flight) the connection fails with `HeartbeatError::Unanswered`.
+A request whose datagram exceeds the connection's `mtu()` is a path MTU
+probe (RFC 4821): sent at most three times (`MAX_PROBES`) and then
+abandoned without failing the connection, and abandoned at once when the
+transport refuses it as too big (`datagram_too_big`). Once the extension
+is negotiated, any datagram above `mtu()` that the transport refuses is
+taken as a heartbeat one: our probe, abandoned if it was the latest
+heartbeat datagram written, or our answer to the peer's probe (which copies
+its payload), simply lost. Either way the datagram size of other output is
+left alone. The application reads a probe's outcome from
+`heartbeat_request_in_flight` and `take_heartbeat_response` and raises
+`set_mtu` itself. Probing measures the path only over a transport that
+sets Don't Fragment (`IP_MTU_DISCOVER` with `IP_PMTUDISC_DO`,
+`IPV6_DONTFRAG`): otherwise the IP layer fragments an oversized datagram,
+which then usually arrives, and `EMSGSIZE` seldom comes. The UDP adapters
+of `browntls-core` and `browntls-tokio` set no such option; an application
+that probes sets it on the socket it hands them. A record from an older
+DTLS 1.3 epoch is dropped whether request or response; after the peer's
+KeyUpdate the request's retransmission recovers a lost response. DTLS 1.2
+records of type 24 are delimited only on a connection that negotiated the
+extension; unnegotiated, their plain header ends the reading of the
+datagram, as before.
+
+Security analysis:
+
+- Heartbleed (CVE-2014-0160) was a missing length check: the parser
+  (`heartbeat::Message::read`) refuses a `payload_length` beyond the
+  record minus 16 bytes of padding before it slices, and copies only the
+  checked payload; the TLS, DTLS and kernel paths all go through it.
+- No amplification: an answer is at most as large as the request, one
+  per request, bounded as above; a request is answered only after the
+  handshake, under the connection's keys.
+- Off by default, since the extension adds attack surface for a feature
+  most applications do not need; renegotiation, which RFC 6520 §3 asks to
+  stop retransmissions for, is refused by browntls.
+
+Testing and interoperability: in-process suites on both providers
+(`tests/heartbeat*.rs`, cases in `tests/cases/heartbeat*.rs`) cover the
+negotiation matrix (off, either mode, both modes; TLS 1.2 and 1.3, DTLS 1.2
+and 1.3), the malformed and unsolicited extensions, round trips on
+buffered, unbuffered, kernel-offloaded and DTLS connections, Heartbleed
+and short-padding messages, requests during the handshake, unsolicited
+responses, a second request, `peer_not_allowed_to_send`, DTLS loss and
+retransmission, unanswered requests and path MTU probes. In-crate tests
+(`heartbeat/conn_tests.rs`, `dtls/heartbeat/tests.rs`) seal records a
+well-behaved peer never sends: encrypted heartbeats without negotiation
+(TLS 1.2 and 1.3, DTLS 1.2 and 1.3), Heartbleed and short-padding messages
+and requests during the handshake on the DTLS wire, a TLS 1.3 request
+under the client's handshake keys, DTLS 1.3 requests from an epoch older
+than the peer's KeyUpdate, the buffered connection's bound on answers to a
+peer that reads nothing, refused answers to the peer's probes, and a
+closing connection's request in flight; `browntls-tokio`
+has `tests/heartbeat.rs`, the facade `tests/facade.rs`, and the
+`tls_heartbeat` fuzz target reaches every public function. The Docker
+end-to-end scenarios `tls12-heartbeat` and `tls13-heartbeat` run against
+GnuTLS and browntls. GnuTLS 3.8 implements RFC 6520 for TLS 1.2 (ServerHello)
+and TLS 1.3 (EncryptedExtensions) but only when configured with
+`--enable-heartbeat-support`, which is off by default and not used by the
+Alpine or Ubuntu packages: against the stock GnuTLS peer (suite `gnutls`)
+the scenarios show that the extension stays unnegotiated and the exchange
+works. The suite `gnutls-heartbeat` builds GnuTLS 3.8.12 from the upstream
+release with heartbeat support and runs the same scenarios over TLS 1.2
+and 1.3 in both roles: the extension must be negotiated, GnuTLS must answer
+browntls's requests, and browntls answers the request `gnutls-serv` sends
+for its `**HEARTBEAT**` command. OpenSSL removed heartbeat support in
+1.1.0, so no OpenSSL peer applies.
+
 ### Connection APIs
 
 Both APIs drive the same handshake state machines through

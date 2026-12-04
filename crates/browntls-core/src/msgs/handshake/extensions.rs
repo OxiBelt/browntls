@@ -387,6 +387,9 @@ pub(crate) struct ServerExtensions {
     /// RFC 7924 §3: the cached information types the TLS 1.2 ServerHello
     /// acknowledges.
     pub(crate) cached_info: Option<crate::cached_info::ServerHelloCachedInfo>,
+    /// RFC 6520 §2: TLS 1.2 ServerHello, TLS 1.3 EncryptedExtensions; the
+    /// body as received, checked only when configured.
+    pub(crate) heartbeat: Option<crate::heartbeat::handshake::HeartbeatExtension>,
     /// Extension types that were present but not understood, in order.
     pub(crate) unknown: Vec<ExtensionType>,
     /// RFC 9973 `tls_cert_with_extern_psk` (ServerHello): an empty extension.
@@ -485,6 +488,7 @@ impl ServerExtensions {
         );
         add(self.ticket_request.is_some(), ExtensionType::TicketRequest);
         add(self.cached_info.is_some(), ExtensionType::CachedInfo);
+        add(self.heartbeat.is_some(), ExtensionType::Heartbeat);
         add(
             self.external_id_hash.is_some(),
             ExtensionType::ExternalIdHash,
@@ -607,6 +611,11 @@ impl Codec<'_> for ServerExtensions {
         if let Some(cached) = &self.cached_info {
             encode_extension(ExtensionType::CachedInfo, out, |b| cached.encode(b));
         }
+        if let Some(heartbeat) = &self.heartbeat {
+            encode_extension(ExtensionType::Heartbeat, out, |b| {
+                b.extend_from_slice(&heartbeat.0);
+            });
+        }
         if self.cert_with_extern_psk.is_some() {
             encode_extension(ExtensionType::TlsCertWithExternPsk, out, |_| {});
         }
@@ -695,6 +704,11 @@ impl Codec<'_> for ServerExtensions {
                 }
                 ExtensionType::CachedInfo => {
                     out.cached_info = Some(crate::cached_info::ServerHelloCachedInfo::read(body)?);
+                }
+                ExtensionType::Heartbeat => {
+                    out.heartbeat = Some(crate::heartbeat::handshake::HeartbeatExtension(
+                        body.rest().to_vec(),
+                    ));
                 }
                 ExtensionType::TlsCertWithExternPsk => out.cert_with_extern_psk = Some(()),
                 other => {

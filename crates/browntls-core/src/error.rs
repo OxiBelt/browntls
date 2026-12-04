@@ -129,6 +129,10 @@ pub enum Error {
     /// The client certificate chain named by URL could not be used (RFC 6066
     /// §5).
     CertificateUrl(crate::certificate_url::CertificateUrlError),
+
+    /// A heartbeat request was refused, or a DTLS connection failed for
+    /// want of an answer to one (RFC 6520, see [`crate::heartbeat`]).
+    Heartbeat(crate::heartbeat::HeartbeatError),
 }
 
 /// Reasons a private key and certificate may not go together.
@@ -555,6 +559,7 @@ impl fmt::Display for Error {
             Self::General(err) => write!(f, "unexpected error: {err}"),
             Self::Other(err) => write!(f, "other error: {err}"),
             Self::CertificateUrl(e) => write!(f, "client certificate URL: {e}"),
+            Self::Heartbeat(e) => write!(f, "heartbeat: {e}"),
             Self::RejectedEch(r) => write!(
                 f,
                 "server rejected encrypted client hello ({})",

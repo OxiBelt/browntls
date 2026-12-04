@@ -92,6 +92,7 @@ pub mod external_binding;
 #[doc(hidden)]
 pub mod fuzzing;
 mod hash_hs;
+pub mod heartbeat;
 pub mod kernel;
 mod key_log;
 #[cfg(feature = "std")]

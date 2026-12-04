@@ -648,17 +648,25 @@ the application installs one explicitly.
 
 ### Algorithm tiers (native provider)
 
+The defaults are small: TLS 1.3 alone (`DEFAULT_VERSIONS`), its three AEAD
+suites `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256` and
+`TLS_CHACHA20_POLY1305_SHA256` (`DEFAULT_CIPHER_SUITES`) and the
+X25519MLKEM768 group alone (`DEFAULT_KX_GROUPS`, RFC 10024). They apply to
+TLS, DTLS (DTLS 1.3 alone) and QUIC, with or without client certificates.
+Every other version, suite and group is opt-in (see
+[Default versions, suites and groups](#default-versions-suites-and-groups)).
+
 Everything RFC 9846 §9.1 makes mandatory or recommended is preferred. The
 remaining TLS 1.3 algorithms that RFC 9846 defines form a non-preferred tier:
 they come after every other entry of each preference list, so they are only
 negotiated when a peer shares nothing earlier.
 
-| Kind | Preferred (default order) | Non-preferred tier (default) | Opt-in only (`ALL_*` lists) |
-|---|---|---|---|
-| TLS 1.3 suites | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
-| TLS 1.2 suites | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
-| Groups | X25519MLKEM768, X25519, P-256, P-384 | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the other ML-KEM groups and P-521 |
-| Signature schemes | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `mldsa44`, `mldsa65`, `mldsa87` after every default scheme (TLS 1.3 only, experimental: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-opt-in-experimental)); `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
+| Kind | Default | Preferred (opt-in order) | Non-preferred tier (opt-in) | `ALL_*` lists only |
+|---|---|---|---|---|
+| TLS 1.3 suites | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
+| TLS 1.2 suites | none (TLS 1.2 is not enabled) | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
+| Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the other ML-KEM groups and P-521 |
+| Signature schemes | the preferred and non-preferred schemes | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `mldsa44`, `mldsa65`, `mldsa87` after every default scheme (TLS 1.3 only, experimental: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-opt-in-experimental)); `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
 | Certificate and CRL signatures only (no TLS scheme) | the algorithms of the signature schemes above | | ML-DSA-44, -65, -87 (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider-opt-in)) |
 
 A browntls server applies the same ranking whatever the client's order:
@@ -673,7 +681,64 @@ With AES-128-CCM-8, a server that rejects 0-RTT fails the handshake once 2^7
 records have failed authentication under the client handshake key (RFC 9147
 Appendix B.3), including the client's own early-data records.
 
-The RustCrypto provider does not implement the non-preferred tier.
+The RustCrypto provider does not implement the non-preferred tier. Its
+defaults are the same three suites and X25519MLKEM768, and its
+`COMPAT_KX_GROUPS` holds X25519MLKEM768, X25519, P-256 and P-384.
+
+### Default versions, suites and groups
+
+`DEFAULT_VERSIONS` is `&[&TLS13]`, and each provider's `default_provider()`
+takes `DEFAULT_CIPHER_SUITES` (the three TLS 1.3 AEAD suites above) and
+`DEFAULT_KX_GROUPS` (X25519MLKEM768 alone). The `tls12` feature only
+decides whether TLS 1.2 can be enabled, and the `prefer-post-quantum`
+feature no longer changes any list (it is kept so that existing feature
+lists build). The signature schemes and certificate algorithms are not
+part of this change: ML-DSA (draft-ietf-tls-mldsa) has no RFC yet and
+stays opt-in, as below.
+
+The defaults hold for every API: buffered and unbuffered connections,
+`server::Acceptor`, QUIC, DTLS (whose `dtls::Versions` default is DTLS 1.3
+alone, and a configuration without TLS 1.2 never speaks DTLS 1.2), the
+Tokio streams and the kernel TLS handoff. Client authentication uses the
+same configuration and adds nothing of its own.
+
+With the defaults:
+
+- A client sends one key share, for X25519MLKEM768 (1216 bytes), and lists
+  that group alone in `supported_groups`. A server without it answers with
+  an alert (usually `handshake_failure`).
+- A server answers a ClientHello that does not list X25519MLKEM768 with
+  `PeerIncompatible::NoKxGroupsInCommon` and a `handshake_failure` alert,
+  and a ClientHello that lists it without a key share with a
+  HelloRetryRequest for it.
+- A DTLS 1.3 client whose hybrid share does not fit the datagram budget
+  offers the group with an empty key share list and sends the share after
+  the HelloRetryRequest, in a ClientHello fragmented across datagrams (see
+  [below](#post-quantum-hybrid-key-agreement-rfc-10024)).
+- Nothing of TLS 1.2 is offered or accepted (see
+  [Protocol version policy](#protocol-version-policy-rfc-9852-rfc-9851)).
+
+An application that must reach peers without X25519MLKEM768 or TLS 1.3
+opts in on the provider and the builder:
+
+```rust
+use browntls::crypto::native;
+use browntls::{ALL_VERSIONS, ClientConfig};
+
+let mut provider = native::default_provider();
+// Earlier defaults: X25519MLKEM768 first, then the classical groups.
+provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
+// Only with TLS 1.2: every certificate suite.
+provider.cipher_suites = native::ALL_CIPHER_SUITES.to_vec();
+let client = ClientConfig::builder_with_provider(provider.into())
+    .with_protocol_versions(ALL_VERSIONS)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+```
+
+TLS 1.2 needs both opt-ins: with TLS 1.2 suites but X25519MLKEM768 alone
+(a TLS 1.3 group), a configuration builds, offers TLS 1.2, and fails every
+TLS 1.2 handshake for want of a common group.
 
 ### ML-DSA certificate verification (native provider, opt-in)
 
@@ -1108,14 +1173,16 @@ a legacy client, and a real kernel offload.
 
 Both the native and RustCrypto providers implement the three
 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) groups. They work
-with TLS 1.3, DTLS 1.3, and TLS 1.3 over QUIC v1. The default lists include
-`X25519MLKEM768`, with its position controlled by the
-`prefer-post-quantum` feature. The P-256 and P-384 hybrids are opt-in
-through each provider's `kx_group` module or `ALL_KX_GROUPS`.
+with TLS 1.3, DTLS 1.3, and TLS 1.3 over QUIC v1. `X25519MLKEM768` is the
+only default group (`DEFAULT_KX_GROUPS`), whatever the
+`prefer-post-quantum` feature, and leads `COMPAT_KX_GROUPS`. The P-256 and
+P-384 hybrids are opt-in through each provider's `kx_group` module or
+`ALL_KX_GROUPS`.
 
 Set `CryptoProvider::kx_groups` before constructing the client and server
-configurations. A list containing only hybrid groups requires a hybrid
-exchange. Include a classical group if the endpoint may negotiate one.
+configurations. A list containing only hybrid groups, the default
+included, requires a hybrid exchange. Include a classical group
+(`COMPAT_KX_GROUPS`) if the endpoint may negotiate one.
 Buffered and unbuffered connections, QUIC, and Tokio use those same
 configurations. kTLS uses the traffic keys derived by the userspace
 handshake. The connection's `negotiated_key_exchange_group()` exposes the
@@ -1134,9 +1201,9 @@ fragment. This keeps the stateless acceptor's address-validation policy.
 
 A configuration enables a list of protocol versions, fixed when it is built.
 `ClientConfig::builder()`, `ServerConfig::builder()` and
-`with_safe_default_protocol_versions()` take `DEFAULT_VERSIONS`: every
-version of the build, which is TLS 1.3 and, with the `tls12` feature,
-TLS 1.2. `builder_with_protocol_versions(&[..])` and
+`with_safe_default_protocol_versions()` take `DEFAULT_VERSIONS`: TLS 1.3
+alone. `ALL_VERSIONS` is every version of the build, which is TLS 1.3 and,
+with the `tls12` feature, TLS 1.2. `builder_with_protocol_versions(&[..])` and
 `with_protocol_versions(&[..])` take exactly the versions they are given.
 The order of a list means nothing: two peers that both have TLS 1.3
 negotiate it.
@@ -1144,10 +1211,10 @@ negotiate it.
 RFC 9852 §4 requires a new protocol that uses TLS to specify TLS 1.3 as its
 default, and lets it name TLS 1.2 as an additional, non-default option. That
 is a requirement on the protocol and on the application that implements it.
-browntls is a general-purpose library and keeps its default list for the
-deployed protocols that still meet TLS 1.2 peers: TLS 1.3 is preferred and
-TLS 1.2 stays enabled where it is built. An application of a new protocol
-lists TLS 1.3 itself and does not rely on the default:
+The browntls default list holds TLS 1.3 alone, so the builders without a
+list already give that policy. An application of a new protocol can still
+list TLS 1.3 itself, so that its policy does not depend on a library
+default:
 
 ```rust
 use browntls::{ClientConfig, ProtocolVersion, ServerConfig, version};
@@ -1169,20 +1236,22 @@ what `&[&version::TLS13]` does and nothing more. `supports_version()` on
 either configuration reports whether its list holds a version, so that code
 which receives a configuration can check it against a policy
 (`!config.supports_version(ProtocolVersion::TLSv1_2)`). It reports the
-list, not what the provider can negotiate: a version of the default list is
+list, not what the provider can negotiate: a version of the list is
 reported even when the provider has no cipher suite for it.
 
 A protocol that keeps TLS 1.2 as its non-default option lists both versions
-(`&[&version::TLS13, &version::TLS12]`, which needs the `tls12` feature):
-TLS 1.3 is then used with every peer that has it.
+(`&[&version::TLS13, &version::TLS12]` or `ALL_VERSIONS`, which need the
+`tls12` feature) and gives its provider TLS 1.2 suites and a group TLS 1.2
+can use (see [above](#default-versions-suites-and-groups)): TLS 1.3 is
+then used with every peer that has it.
 
 The list is the policy; the `tls12` Cargo feature is not. It is a default
 feature, and Cargo builds one `browntls-core` with every feature that any
 crate of the application asked for, so a dependency can bring TLS 1.2 back
-into the `DEFAULT_VERSIONS` of an application that turned the feature off.
-Turning it off removes the TLS 1.2 code from a build that nothing else
-needs it in. What a connection may negotiate is decided by the list in
-either build.
+into the `ALL_VERSIONS` of an application that turned the feature off; it
+never enters `DEFAULT_VERSIONS`. Turning it off removes the TLS 1.2 code
+from a build that nothing else needs it in. What a connection may
+negotiate is decided by the list in either build.
 
 With TLS 1.3 alone in the list:
 
@@ -1236,11 +1305,14 @@ speaks DTLS 1.2 (see [DTLS 1.3](#dtls-13-rfc-9147)).
 
 #### TLS 1.2 compatibility
 
-Nothing changes for an application that uses TLS 1.2 today: the default
-list still enables it wherever the `tls12` feature is built, `tls12`
-remains a default feature, and a list of `&[&version::TLS12]` still makes a
-TLS 1.2-only configuration. With both versions enabled, TLS 1.2 is used
-only with a peer that does not have TLS 1.3.
+TLS 1.2 is no longer in the default list. `tls12` remains a default
+feature, and an application that uses TLS 1.2 opts in with `ALL_VERSIONS`
+(or `&[&version::TLS13, &version::TLS12]`), TLS 1.2 suites in its
+provider's `cipher_suites` (`ALL_CIPHER_SUITES`) and a group TLS 1.2 can
+use in its `kx_groups` (`COMPAT_KX_GROUPS`); a list of
+`&[&version::TLS12]` still makes a TLS 1.2-only configuration. With both
+versions enabled, TLS 1.2 is used only with a peer that does not have
+TLS 1.3.
 
 RFC 9851 freezes TLS 1.2 in the IETF: apart from urgent security fixes,
 new exporter labels and new ALPN protocol IDs, new work is specified and
@@ -1853,8 +1925,10 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   the client lists in `supported_groups`, or P-256 for a client that
   lists none; without a shared curve it does not select TLS-PWD. The
   client accepts only a group whose ECDHE group its provider has, which
-  is the list it sent; P-521 is not in the default groups, so a client
-  that wants it adds `SECP521R1` to its provider's `kx_groups`. Elements
+  is the list it sent. The default groups hold X25519MLKEM768 alone and
+  `COMPAT_KX_GROUPS` has no P-521, so a client adds the curves it wants
+  (`SECP256R1`, `SECP384R1`, `SECP521R1`) to its provider's `kx_groups`,
+  and enables TLS 1.2 in its versions. Elements
   are uncompressed only (`ec_point_formats` is not consulted). The
   finite-field groups of §3.2.2 and the brainpool curves are not
   implemented.
@@ -5368,7 +5442,7 @@ split against the RFC layout, not against another library's.
 | `tls12` | yes | TLS 1.2 support |
 | `logging` | yes | `log` crate diagnostics |
 | `key-log` | no | RFC 9850 key-log callbacks, including the ECH records, and, on Linux, the explicit-path file sink; enables `browntls-crypto`'s `key-log` |
-| `prefer-post-quantum` | yes | X25519MLKEM768 first in the default group list |
+| `prefer-post-quantum` | yes | No effect since X25519MLKEM768 became the only default group; kept so that existing feature lists build |
 | `zlib` | no | zlib certificate compression (RFC 8879), `miniz_oxide` |
 | `brotli` | no | Brotli certificate compression (RFC 8879), `brotli`; enables `std` |
 | `zstd` | no | Zstandard certificate compression (RFC 8879), `ruzstd` |

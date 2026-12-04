@@ -35,9 +35,13 @@ application that depends on `browntls`.
 ## TLS 1.3 only
 
 RFC 9852 requires a new protocol that uses TLS to make TLS 1.3 its default.
-The default version list of browntls prefers TLS 1.3 and also enables
-TLS 1.2, for the deployed protocols that still meet peers without TLS 1.3.
-An application of a new protocol lists the version itself:
+The browntls defaults are TLS 1.3 alone (DTLS 1.3 alone for DTLS), the
+three TLS 1.3 AEAD suites (`TLS_AES_256_GCM_SHA384`,
+`TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`) and the
+X25519MLKEM768 key exchange group alone (RFC 10024), with or without client
+certificates. `ClientConfig::builder()` already gives that policy; an
+application can also list the version itself, so that its policy does not
+depend on a library default:
 
 ```rust,no_run
 use browntls::pki_types::{CertificateDer, PrivateKeyDer};
@@ -72,7 +76,28 @@ handshake, `protocol_version()` on the connection is
 again through Cargo feature unification. The same configurations serve the
 Tokio streams and the handshake before a kTLS handoff. See
 [Protocol version policy][version-policy] for what a TLS 1.3-only hello
-holds, the errors of each refusal, and what stays the same for TLS 1.2.
+holds, the errors of each refusal, and how to enable TLS 1.2.
+
+A peer without X25519MLKEM768 shares no group with the defaults. To reach
+one, and for TLS 1.2, opt in on the provider:
+
+```rust,no_run
+use browntls::crypto::native;
+use browntls::{ALL_VERSIONS, ClientConfig, RootCertStore};
+
+# fn configure(roots: RootCertStore) -> Result<ClientConfig, browntls::Error> {
+let mut provider = native::default_provider();
+// X25519MLKEM768 first, then X25519, P-256, P-384 and the optional groups.
+provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
+// Every certificate suite, the TLS 1.2 ones included.
+provider.cipher_suites = native::ALL_CIPHER_SUITES.to_vec();
+let client = ClientConfig::builder_with_provider(provider.into())
+    .with_protocol_versions(ALL_VERSIONS)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+# Ok(client)
+# }
+```
 
 [version-policy]: ../../docs/Architecture.md#protocol-version-policy-rfc-9852-rfc-9851
 
@@ -326,7 +351,7 @@ this one that have it. The default set is `browntls-core`'s plus `coop`.
 | `tls12` | yes | TLS 1.2 |
 | `logging` | yes | Debug logging through the `log` crate |
 | `key-log` | no | Opt-in RFC 9850 traffic-secret and ECH callbacks and supported file sink |
-| `prefer-post-quantum` | yes | X25519MLKEM768 first in the default key exchange groups |
+| `prefer-post-quantum` | yes | No effect: X25519MLKEM768 is the only default group; kept so that existing feature lists build |
 | `zlib`, `brotli`, `zstd` | no | Built-in certificate compression (RFC 8879); `brotli` enables `std` |
 | `tokio` | no | `browntls::tokio`; enables `std` |
 | `coop` | yes | With `tokio`: take part in Tokio's cooperative scheduling. Without `tokio` it does nothing |

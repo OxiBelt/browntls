@@ -72,11 +72,13 @@
 //! # A TLS 1.3-only policy
 //!
 //! RFC 9852 requires a new protocol that uses TLS to make TLS 1.3 its
-//! default. The default version list ([`DEFAULT_VERSIONS`]) prefers TLS 1.3
-//! and also enables TLS 1.2 where the `tls12` feature is built, for the
-//! deployed protocols that still meet peers without TLS 1.3. An application
-//! of a new protocol lists the version itself, and can check what a
-//! connection negotiated:
+//! default. The default version list ([`DEFAULT_VERSIONS`]) is TLS 1.3
+//! alone, the default provider has the three TLS 1.3 AEAD suites and the
+//! X25519MLKEM768 group alone, and TLS 1.2 is opt-in ([`ALL_VERSIONS`] with
+//! TLS 1.2 suites and `COMPAT_KX_GROUPS` in the provider) where the `tls12`
+//! feature is built. An application can also list the version itself, so
+//! that its policy does not depend on a library default, and can check what
+//! a connection negotiated:
 //!
 #![cfg_attr(all(feature = "std", feature = "native"), doc = "```no_run")]
 #![cfg_attr(not(all(feature = "std", feature = "native")), doc = "```ignore")]
@@ -202,7 +204,7 @@
 //! | `tls12` | yes | TLS 1.2 |
 //! | `logging` | yes | Debug logging through the `log` crate |
 //! | `key-log` | no | RFC 9850 callbacks and a Linux diagnostic file sink |
-//! | `prefer-post-quantum` | yes | X25519MLKEM768 first in the default key exchange groups |
+//! | `prefer-post-quantum` | yes | No effect: X25519MLKEM768 is the only default group; kept so that existing feature lists build |
 //! | `zlib`, `brotli`, `zstd` | no | Built-in certificate compression (RFC 8879), one feature per algorithm; `brotli` enables `std` |
 //! | `tokio` | no | `browntls::tokio`; enables `std` |
 //! | `coop` | yes | With `tokio`: take part in Tokio's cooperative scheduling. Without `tokio` it does nothing |

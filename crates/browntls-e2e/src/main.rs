@@ -27,6 +27,9 @@
 //!         --ml-dsa, --key-update
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
+//!         --revocation-full-chain
+//! SERVER: --ocsp-staple FILE (repeatable, in chain order)
+//! RFC 6961: --status-request-v2 (client and server)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
 //! ECH-CLIENT: --ech-config-list FILE, --ech-grease, --ech-random-config-id,
@@ -74,6 +77,13 @@
 //! request or reply that follows is protected by the new keys. Both report
 //! `"key_update":true` once `refresh_traffic_keys` succeeded (not with
 //! `server --early-data`).
+//!
+//! `--status-request-v2` turns on RFC 6961 (TLS 1.2): a server staples the
+//! DER OCSP responses of `--ocsp-staple`, one per certificate of its chain,
+//! as an `ocsp_multi` list, and a client asks for that list.
+//! `--revocation-full-chain` gives the client a revocation policy covering
+//! every certificate of the chain; its `connection` event reports the
+//! result as `revocation` (`none` without a policy).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -405,6 +415,9 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
             let certified =
                 certified_key_with_credential(browntls::Side::Server, chain, key, &provider)?;
             builder.with_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(certified)))
+        } else if !o.ocsp_staples.is_empty() {
+            let certified = o.stapled_key(chain, key, &provider)?;
+            builder.with_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(certified)))
         } else {
             builder
                 .with_single_cert(chain, key)
@@ -435,6 +448,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     }
     config.enable_grease = o.grease;
     config.enable_delegated_credentials = o.delegated_credentials;
+    config.enable_status_request_v2 = o.status_request_v2;
     if o.key_log {
         config.key_log = Arc::new(browntls::KeyLogFile::new());
     }

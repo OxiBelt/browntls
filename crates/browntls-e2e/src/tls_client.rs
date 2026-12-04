@@ -24,8 +24,12 @@ pub(super) fn client(o: &Options) -> Result<()> {
     let message = o.message.as_deref().unwrap_or("hello from browntls");
     let builder = ClientConfig::builder_with_provider(o.provider())
         .with_protocol_versions(o.versions())
-        .map_err(|e| e.to_string())?
-        .with_root_certificates(roots(ca)?);
+        .map_err(|e| e.to_string())?;
+    let builder = if o.revocation_full_chain {
+        builder.with_webpki_verifier(o.revocation_verifier(ca)?)
+    } else {
+        builder.with_root_certificates(roots(ca)?)
+    };
     let mut config = match o.chain()? {
         Some((chain, key)) if o.delegated_credentials => {
             let provider = o.provider();
@@ -66,6 +70,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    config.enable_status_request_v2 = o.status_request_v2;
     config.tls13_ticket_request = o.ticket_request;
     if let Some(n) = o.padding {
         config.client_hello_padding = ClientHelloPadding::AtLeast(n);

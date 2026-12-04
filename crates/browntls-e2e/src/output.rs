@@ -105,6 +105,10 @@ pub(super) fn negotiated(common: &CommonState) -> Vec<(&'static str, Value)> {
             "cert_with_extern_psk",
             Value::Bool(common.negotiated_cert_with_extern_psk()),
         ),
+        (
+            "revocation",
+            show(common.peer_revocation_status().map(|s| format!("{s:?}"))),
+        ),
     ]
 }
 

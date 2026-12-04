@@ -4,12 +4,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use browntls::client::TicketRequest;
+use browntls::client::WebPkiServerVerifier;
 use browntls::crypto::hash::HashAlgorithm;
 use browntls::crypto::hpke::HpkeKem;
 use browntls::crypto::{CryptoProvider, SupportedKxGroup, native};
 use browntls::pki_types::pem::PemObject;
 use browntls::pki_types::{CertificateDer, PrivateKeyDer};
 use browntls::psk::ExternalPsk;
+use browntls::revocation::{RevocationDigests, RevocationPolicy};
+use browntls::sign::CertifiedKey;
 use browntls::{RootCertStore, SupportedCipherSuite, SupportedProtocolVersion, version};
 
 use crate::{Result, ech_options};
@@ -83,6 +86,14 @@ pub(crate) struct Options {
     pub(crate) key_log: bool,
     /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
     pub(crate) ml_dsa: bool,
+    /// RFC 6961 on either side (`--status-request-v2`).
+    pub(crate) status_request_v2: bool,
+    /// Server: DER OCSP responses for the chain, in chain order
+    /// (`--ocsp-staple`, repeatable).
+    pub(crate) ocsp_staples: Vec<String>,
+    /// Client: a revocation policy covering the whole chain
+    /// (`--revocation-full-chain`).
+    pub(crate) revocation_full_chain: bool,
 }
 
 impl Options {
@@ -131,6 +142,8 @@ impl Options {
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
                 "--ml-dsa" => Some(&mut o.ml_dsa),
+                "--status-request-v2" => Some(&mut o.status_request_v2),
+                "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -153,6 +166,7 @@ impl Options {
                 "--key" => o.key = Some(value),
                 "--external-psk-file" => o.external_psk_file = Some(value),
                 "--external-psk-identity" => o.external_psk_identity = Some(value),
+                "--ocsp-staple" => o.ocsp_staples.push(value),
                 "--message" => o.message = Some(value),
                 "--dtls-rebind" => {
                     if !matches!(value.as_str(), "basic" | "enhanced") {
@@ -294,6 +308,33 @@ impl Options {
             (None, None) => Ok(None),
             _ => Err("--cert and --key go together".into()),
         }
+    }
+
+    /// The server credential with the `--ocsp-staple` responses.
+    pub(crate) fn stapled_key(
+        &self,
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+        provider: &CryptoProvider,
+    ) -> Result<Arc<CertifiedKey>> {
+        let mut certified =
+            CertifiedKey::from_der(chain, key, provider).map_err(|e| e.to_string())?;
+        for (index, path) in self.ocsp_staples.iter().enumerate() {
+            certified
+                .set_ocsp_for(index, Some(read_file(path)?))
+                .map_err(|e| format!("{path}: {e}"))?;
+        }
+        Ok(Arc::new(certified))
+    }
+
+    /// The client's verifier for `--revocation-full-chain`: the roots in
+    /// `ca` and a revocation policy covering the whole chain.
+    pub(crate) fn revocation_verifier(&self, ca: &str) -> Result<Arc<WebPkiServerVerifier>> {
+        let policy = RevocationPolicy::new(RevocationDigests::native()).check_full_chain();
+        WebPkiServerVerifier::builder_with_provider(roots(ca)?, self.provider())
+            .with_revocation_policy(policy)
+            .build()
+            .map_err(|e| e.to_string())
     }
 
     /// Loads the per-run PSK from a file. Its bytes are never accepted on the

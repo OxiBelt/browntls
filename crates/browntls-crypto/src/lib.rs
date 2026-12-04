@@ -17,6 +17,7 @@
 //! | P-256 / P-384 / P-521 | 64-bit Montgomery, BMI2/ADX (P-256) | 64-bit Montgomery | 64-bit Montgomery |
 //! | RSA | 64-bit Montgomery, BMI2/ADX | 64-bit Montgomery | 64-bit Montgomery |
 //! | FFDHE | 64-bit Montgomery, BMI2/ADX (RSA kernels) | 64-bit Montgomery | 64-bit Montgomery |
+//! | SRP-6a ([`srp`], RFC 5054) | 64-bit Montgomery, BMI2/ADX (RSA kernels) | 64-bit Montgomery | 64-bit Montgomery |
 //! | ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
 //! | ML-DSA | portable scalar | portable scalar | portable scalar |
 //!

@@ -162,6 +162,7 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             require_external_psk: false,
             enable_client_certificate_url: false,
             enable_status_request_v2: false,
+            openpgp: None,
             record_size_limit: Some(crate::common_state::max_record_size_limit(true)),
             tls13_ticket_request: None,
             external_binding: None,

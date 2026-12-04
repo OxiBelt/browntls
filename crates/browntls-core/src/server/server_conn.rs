@@ -424,6 +424,11 @@ pub struct ServerConfig {
     /// off. A malformed `status_request_v2` is refused with `decode_error`.
     /// Resumed handshakes send no certificate and answer neither.
     pub enable_status_request_v2: bool,
+
+    /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
+    /// (the default) ignores the extension, as an X.509-only server may
+    /// (§3.2). See [`crate::openpgp`].
+    pub openpgp: Option<Arc<crate::openpgp::OpenPgpServerConfig>>,
 }
 
 impl ServerConfig {

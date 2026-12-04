@@ -1,0 +1,262 @@
+//! The TLS 1.2 Certificate message of RFC 6091 §3.3, and the steps both
+//! sides share: sending ours, and turning the peer's into an accepted
+//! [`OpenPgpPeer`].
+
+use alloc::vec::Vec;
+
+use browntls_pki::{ServerName, UnixTime};
+
+use super::config::{OpenPgpCredential, OpenPgpVerifier, ResolvesOpenPgpFingerprint};
+use super::{Fingerprint, KeyId, OpenPgpCertificate, OpenPgpError, OpenPgpHashes, OpenPgpPeer};
+use crate::common_state::CommonState;
+use crate::enums::{AlertDescription, HandshakeType, ProtocolVersion};
+use crate::error::{Error, InvalidMessage};
+use crate::hash_hs::HandshakeHash;
+use crate::log::debug;
+use crate::msgs::base::Payload;
+use crate::msgs::codec::{Codec, LengthPrefixedBuffer, ListLength, Reader, u24};
+use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
+use crate::msgs::message::{Message, MessagePayload};
+use crate::webpki::WebPkiSupportedAlgorithms;
+
+/// `OpenPGPCertDescriptorType` (RFC 6091 §3.3).
+const EMPTY_CERT: u8 = 1;
+const SUBKEY_CERT: u8 = 2;
+const SUBKEY_CERT_FINGERPRINT: u8 = 3;
+
+/// The body of a Certificate message carrying an OpenPGP certificate.
+///
+/// The `Certificate` structure of §3.3 travels inside a 24-bit length, as
+/// the X.509 `certificate_list` does and as GnuTLS sent it; an empty body
+/// (length 0) is read as `empty_cert` too.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum OpenPgpCertificatePayload {
+    /// `empty_cert`: a client without a certificate (§3.5).
+    Empty,
+    /// `subkey_cert`: `OpenPGPKeyID<8..255>`, `OpenPGPCert<0..2^24-1>`.
+    SubkeyCert { key_id: Vec<u8>, cert: Vec<u8> },
+    /// `subkey_cert_fingerprint`: `OpenPGPKeyID<8..255>`,
+    /// `OpenPGPCertFingerprint<20..255>`.
+    SubkeyCertFingerprint {
+        key_id: Vec<u8>,
+        fingerprint: Vec<u8>,
+    },
+}
+
+impl Codec<'_> for OpenPgpCertificatePayload {
+    fn encode(&self, bytes: &mut Vec<u8>) {
+        let outer = LengthPrefixedBuffer::new(
+            ListLength::U24 {
+                max: usize::MAX,
+                error: InvalidMessage::CertificatePayloadTooLarge,
+            },
+            bytes,
+        );
+        let out = &mut *outer.buf;
+        match self {
+            Self::Empty => {
+                out.push(EMPTY_CERT);
+                u24(0).encode(out);
+            }
+            Self::SubkeyCert { key_id, cert } => {
+                out.push(SUBKEY_CERT);
+                out.push(u8::try_from(key_id.len()).unwrap_or(u8::MAX));
+                out.extend_from_slice(key_id);
+                u24(u32::try_from(cert.len()).unwrap_or(u32::MAX)).encode(out);
+                out.extend_from_slice(cert);
+            }
+            Self::SubkeyCertFingerprint {
+                key_id,
+                fingerprint,
+            } => {
+                out.push(SUBKEY_CERT_FINGERPRINT);
+                out.push(u8::try_from(key_id.len()).unwrap_or(u8::MAX));
+                out.extend_from_slice(key_id);
+                out.push(u8::try_from(fingerprint.len()).unwrap_or(u8::MAX));
+                out.extend_from_slice(fingerprint);
+            }
+        }
+    }
+
+    fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
+        let len = usize::from(u24::read(r)?);
+        let mut sub = r.sub(len)?;
+        if !sub.any_left() {
+            return Ok(Self::Empty);
+        }
+        let key_id = |sub: &mut Reader<'_>| -> Result<Vec<u8>, InvalidMessage> {
+            let len = usize::from(u8::read(sub)?);
+            if len < 8 {
+                return Err(InvalidMessage::MissingData("OpenPGPKeyID"));
+            }
+            Ok(sub
+                .take(len)
+                .ok_or(InvalidMessage::MissingData("OpenPGPKeyID"))?
+                .to_vec())
+        };
+        let out = match u8::read(&mut sub)? {
+            EMPTY_CERT => {
+                if u24::read(&mut sub)?.0 != 0 {
+                    return Err(InvalidMessage::TrailingData("OpenPGPEmptyCert"));
+                }
+                Self::Empty
+            }
+            SUBKEY_CERT => {
+                let key_id = key_id(&mut sub)?;
+                let len = usize::from(u24::read(&mut sub)?);
+                let cert = sub
+                    .take(len)
+                    .ok_or(InvalidMessage::MissingData("OpenPGPCert"))?
+                    .to_vec();
+                Self::SubkeyCert { key_id, cert }
+            }
+            SUBKEY_CERT_FINGERPRINT => {
+                let key_id = key_id(&mut sub)?;
+                let len = usize::from(u8::read(&mut sub)?);
+                if len < 20 {
+                    return Err(InvalidMessage::MissingData("OpenPGPCertFingerprint"));
+                }
+                let fingerprint = sub
+                    .take(len)
+                    .ok_or(InvalidMessage::MissingData("OpenPGPCertFingerprint"))?
+                    .to_vec();
+                Self::SubkeyCertFingerprint {
+                    key_id,
+                    fingerprint,
+                }
+            }
+            _ => {
+                return Err(InvalidMessage::UnexpectedMessage(
+                    "OpenPGPCertDescriptorType",
+                ));
+            }
+        };
+        sub.expect_empty("OpenPGP Certificate")?;
+        Ok(out)
+    }
+}
+
+/// Sends our Certificate message: `credential` as `subkey_cert`, or
+/// `empty_cert` without one.
+pub(crate) fn emit_certificate(
+    transcript: &mut HandshakeHash,
+    common: &mut CommonState,
+    credential: Option<&OpenPgpCredential>,
+) {
+    let payload = match credential {
+        Some(c) => OpenPgpCertificatePayload::SubkeyCert {
+            key_id: c.key_id().0.to_vec(),
+            cert: c.certificate().to_vec(),
+        },
+        None => OpenPgpCertificatePayload::Empty,
+    };
+    let m = Message {
+        version: ProtocolVersion::TLSv1_2,
+        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Unknown((
+            HandshakeType::Certificate,
+            Payload::new(payload.get_encoding()),
+        )))),
+    };
+    common.hash_tls12(transcript, &m);
+    common.send_msg(m, false);
+}
+
+/// Reads the peer's Certificate message (kept opaque by
+/// [`super::state::read_handshake`]); a malformed one is decode_error.
+pub(crate) fn read_certificate(
+    common: &mut CommonState,
+    m: &Message<'_>,
+) -> Result<OpenPgpCertificatePayload, Error> {
+    match &m.payload {
+        MessagePayload::Handshake {
+            parsed:
+                HandshakeMessagePayload(HandshakePayload::Unknown((HandshakeType::Certificate, body))),
+            ..
+        } => {
+            // The body starts with the `Certificate` structure's own
+            // 24-bit length.
+            let framed = body.bytes();
+            OpenPgpCertificatePayload::read_bytes(framed)
+                .map_err(|e| common.send_fatal_alert(AlertDescription::DecodeError, e))
+        }
+        payload => Err(crate::check::inappropriate_handshake_message(
+            payload,
+            &[crate::enums::ContentType::Handshake],
+            &[HandshakeType::Certificate],
+        )),
+    }
+}
+
+/// What a side needs to accept the peer's certificate.
+pub(crate) struct Acceptance<'a> {
+    pub(crate) verifier: &'a dyn OpenPgpVerifier,
+    pub(crate) resolver: Option<&'a dyn ResolvesOpenPgpFingerprint>,
+    pub(crate) hashes: &'a OpenPgpHashes,
+    pub(crate) algorithms: &'a WebPkiSupportedAlgorithms,
+    pub(crate) server_name: Option<&'a ServerName<'static>>,
+    pub(crate) now: UnixTime,
+}
+
+/// Turns a `subkey_cert` or `subkey_cert_fingerprint` into a peer the
+/// verifier accepted, sending the alert for a failure: decode_error for a
+/// key ID or fingerprint of a size RFC 4880 does not give them,
+/// certificate_unobtainable for a fingerprint nothing resolves (RFC 6091
+/// §3.3), unsupported_certificate for a key ID the certificate does not
+/// hold, and the certificate error's alert otherwise.
+pub(crate) fn accept(
+    common: &mut CommonState,
+    payload: OpenPgpCertificatePayload,
+    with: &Acceptance<'_>,
+) -> Result<OpenPgpPeer, Error> {
+    let (key_id, cert, expected) = match payload {
+        OpenPgpCertificatePayload::Empty => return Err(Error::NoCertificatesPresented),
+        OpenPgpCertificatePayload::SubkeyCert { key_id, cert } => (key_id, cert, None),
+        OpenPgpCertificatePayload::SubkeyCertFingerprint {
+            key_id,
+            fingerprint,
+        } => {
+            let fingerprint = Fingerprint::from_slice(&fingerprint).ok_or_else(|| {
+                common.send_fatal_alert(
+                    AlertDescription::DecodeError,
+                    InvalidMessage::MissingData("OpenPGPCertFingerprint"),
+                )
+            })?;
+            let cert = with
+                .resolver
+                .and_then(|r| r.resolve(&fingerprint))
+                .ok_or_else(|| {
+                    common.send_fatal_alert(
+                        AlertDescription::CertificateUnobtainable,
+                        Error::General("OpenPGP certificate fingerprint not resolved".into()),
+                    )
+                })?;
+            (key_id, cert, Some(fingerprint))
+        }
+    };
+    let key_id = <[u8; 8]>::try_from(key_id.as_slice())
+        .map(KeyId)
+        .map_err(|_| {
+            common.send_fatal_alert(
+                AlertDescription::DecodeError,
+                InvalidMessage::MissingData("OpenPGPKeyID"),
+            )
+        })?;
+    let validated = OpenPgpCertificate::parse(&cert, with.hashes).and_then(|parsed| {
+        if expected.is_some_and(|f| f != parsed.fingerprint()) {
+            return Err(OpenPgpError::Malformed("resolved certificate fingerprint"));
+        }
+        parsed.validate(key_id, with.algorithms, with.hashes, Some(with.now))
+    });
+    let peer = validated.map_err(|e| {
+        debug!("OpenPGP certificate refused: {e}");
+        crate::client::tls13::send_cert_path_error_alert(common, e.into())
+    })?;
+    with.verifier
+        .verify_peer(
+            &peer,
+            with.server_name.map(|n| n as &ServerName<'_>),
+            with.now,
+        )
+        .map_err(|e| crate::client::tls13::send_cert_path_error_alert(common, e))?;
+    Ok(peer)
+}

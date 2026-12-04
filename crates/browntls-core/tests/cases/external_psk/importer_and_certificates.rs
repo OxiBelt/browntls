@@ -328,7 +328,8 @@ fn server_requiring_an_external_psk_refuses_certificate_clients() {
 fn requiring_an_external_psk_refuses_tls12() {
     init_logging();
     let chain = server_chain(KeyType::EcdsaP256);
-    // Client side: a TLS 1.2 server.
+    // Client side: a TLS 1.2 server. Without a TLS 1.2 PSK key the client
+    // offers no TLS 1.2 suite, so the server finds none in common.
     let mut client_config = client_config(&chain);
     client_config.external_psks = vec![Arc::new(psk(b"k", HashAlgorithm::SHA256))];
     client_config.require_external_psk = true;
@@ -339,10 +340,14 @@ fn requiring_an_external_psk_refuses_tls12() {
         .with_single_cert(chain.cert_chain(), chain.private_key())
         .unwrap();
     let (mut client, mut server) = connect(client_config, server_config);
-    let (client_res, _) = do_handshake_until_error(&mut client, &mut server);
+    let (client_res, server_res) = do_handshake_until_error(&mut client, &mut server);
     assert_eq!(
         client_res.unwrap_err(),
-        Error::PeerIncompatible(PeerIncompatible::ExternalPskRequired)
+        Error::AlertReceived(AlertDescription::HandshakeFailure)
+    );
+    assert_eq!(
+        server_res.unwrap_err(),
+        Error::PeerIncompatible(PeerIncompatible::NoCipherSuitesInCommon)
     );
 
     // Server side: a TLS 1.2 client.

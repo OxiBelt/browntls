@@ -371,7 +371,8 @@ pub struct ServerConfig {
     /// is selected, or a ticket issued on a connection that used one (and
     /// whose key [`Self::external_psks`] still resolves) is resumed. Other
     /// tickets are passed over, and TLS 1.2 is refused unless a PSK suite
-    /// is selected with [`Self::tls12_psks`]. Off by default.
+    /// is selected with [`Self::tls12_psks`]: the server then chooses
+    /// among the PSK suites alone. Off by default.
     ///
     /// Useful for a server that has a certificate as well as external PSKs
     /// but must serve only clients holding a PSK; without it, check

@@ -40,7 +40,8 @@
 //!   and terminates the connection ([`ServerConfig::ech`]).
 //! - Split mode: a client-facing server holds the keys and decrypts
 //!   ([`split::ClientFacing`], over DTLS 1.3
-//!   [`split::DtlsClientFacingAcceptor`] and [`split::DtlsClientFacing`]),
+//!   [`split::DtlsClientFacingAcceptor`] and [`split::DtlsClientFacing`],
+//!   over QUIC [`split::QuicClientFacing`]),
 //!   then forwards the inner ClientHello to a back-end server, which
 //!   terminates the connection ([`ServerConfig::ech_backend`]); the
 //!   client-facing server relays the rest of the connection without seeing

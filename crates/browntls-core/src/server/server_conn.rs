@@ -263,6 +263,11 @@ pub struct ServerConfig {
     /// server's forwards, and keep the back-end server reachable from the
     /// client-facing server only.
     ///
+    /// Over QUIC the client-facing server is a QUIC proxy driving a
+    /// [`QuicClientFacing`](crate::ech::split::QuicClientFacing); this
+    /// server receives the inner ClientHello in Initial packets, and its
+    /// HelloRetryRequest for one stays stateful.
+    ///
     /// [`UdpServer::set_max_ech_retries`]: crate::dtls::UdpServer::set_max_ech_retries
     pub ech_backend: bool,
     /// The largest `uncompressed_length` accepted in a peer's
@@ -753,13 +758,6 @@ impl ConnectionCore<ServerConnectionData> {
         if config.max_early_data_size != 0 && config.max_early_data_size != u32::MAX {
             return Err(Error::General(
                 "QUIC servers must set max_early_data_size to 0 or u32::MAX".into(),
-            ));
-        }
-        // A split-mode back-end server needs a client-facing server that
-        // forwards the inner ClientHello in Initial packets.
-        if config.ech_backend {
-            return Err(Error::General(
-                "an ECH split-mode back-end server is not supported over QUIC".into(),
             ));
         }
         Self::for_server_with(config, Some(quic), None)

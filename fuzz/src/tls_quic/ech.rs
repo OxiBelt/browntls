@@ -7,7 +7,7 @@
 //! whether the server has ECH keys, an optional single server key exchange
 //! group (a HelloRetryRequest when the client's first key share is not in
 //! it), the transport parameters, how the CRYPTO data travels and is
-//! damaged.
+//! damaged, and whether the server runs in split mode (see [`split`]).
 //!
 //! Checked for undamaged runs: an accepted offer completes with both sides
 //! reporting `Accepted` and the server answering the hidden name, with the
@@ -36,6 +36,8 @@ use browntls_core::{
 
 use super::{Delivery, End, HANDSHAKE, ONE_RTT, check_agreement, drive};
 use crate::input::{Input, put_field, put_short_field};
+
+mod split;
 
 /// The name the client hides, and the outer ClientHello's public name.
 const SECRET: &str = "secret.example";
@@ -180,6 +182,17 @@ pub(super) fn ech(input: &mut Input) -> Option<(EchStatus, bool)> {
         damage,
         damaged: false,
     };
+    if flags & 2 != 0 {
+        let split = split::Split::new(
+            client_config,
+            server_config(provider.clone(), group, false),
+            server_config(provider, group, true),
+            &client_params,
+            &server_params,
+            flags,
+        );
+        return split.run(mode, delivery, input);
+    }
     let client = quic::ClientConnection::new(
         client_config,
         Version::V1,
@@ -310,10 +323,11 @@ fn hrr_group() -> u8 {
 
 /// Seeds for the ECH operation (5): accepted, rejected, both after a
 /// HelloRetryRequest, a server without keys, GREASE, no offer, delivery in
-/// pieces and damage.
+/// pieces and damage, in shared and in split mode.
 pub(super) fn seeds() -> Vec<Vec<u8>> {
     let hrr = hrr_group();
-    // mode (offer, stale, GREASE, none), flags (1: server keys), group,
+    // mode (offer, stale, GREASE, none), flags (1: server keys, 2: split
+    // mode, 4: key log, 8: local server from `into_received`), group,
     // damage, one byte at a time
     let configs: &[(u8, u8, u8, u8, bool)] = &[
         (0, 1, 0, 0, false),
@@ -328,6 +342,14 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
         (1, 1, 0, 0, true),
         (0, 1, 0, 2, false),
         (1, 1, hrr, 3, false),
+        (0, 2, 0, 0, false),
+        (0, 2 | 4, hrr, 0, true),
+        (1, 2, 0, 0, false),
+        (1, 2 | 8, hrr, 0, false),
+        (2, 2, 0, 0, false),
+        (3, 2 | 8, 0, 0, true),
+        (0, 2, 0, 2, false),
+        (1, 2 | 4, 0, 1, false),
     ];
     let mut seeds = Vec::new();
     for &(mode, flags, group, damage, bytewise) in configs {
@@ -355,14 +377,23 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
 mod tests {
     use super::*;
 
-    /// The seeds reach every outcome the operation checks.
+    /// The seeds reach every outcome the operation checks, in shared and
+    /// in split mode.
     #[test]
     fn seeds_reach_each_outcome() {
         crate::init();
-        let outcomes: Vec<_> = seeds()
-            .iter()
-            .map(|seed| ech(&mut Input::new(&seed[1..])))
-            .collect();
+        let seeds = seeds();
+        for split in [false, true] {
+            let outcomes: Vec<_> = seeds
+                .iter()
+                .filter(|seed| (seed[2] & 2 != 0) == split)
+                .map(|seed| ech(&mut Input::new(&seed[1..])))
+                .collect();
+            check_outcomes(&outcomes);
+        }
+    }
+
+    fn check_outcomes(outcomes: &[Option<(EchStatus, bool)>]) {
         for wanted in [
             (EchStatus::Accepted, false),
             (EchStatus::Rejected, false),
@@ -380,12 +411,12 @@ mod tests {
     }
 
     /// Empty transport parameters, any group, every mode, with and without
-    /// server keys: undamaged runs check their outcome.
+    /// server keys, shared and split: undamaged runs check their outcome.
     #[test]
     fn every_mode_and_group() {
         crate::init();
         for mode in 0..4u8 {
-            for flags in 0..2u8 {
+            for flags in 0..4u8 {
                 for group in [0u8, 128, 129, 130, 131, 132, 133, 134, 135, 136] {
                     let data = [mode, flags, group, 0, 0, 0];
                     assert!(ech(&mut Input::new(&data)).is_some());

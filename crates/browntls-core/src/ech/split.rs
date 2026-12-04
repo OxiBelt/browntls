@@ -58,6 +58,11 @@
 //! module. With `std`, `dtls::UdpServer::set_ech_split` runs it over a
 //! blocking UDP socket, and `browntls-tokio` over a Tokio one; both bound
 //! their forwards with [`SplitLimits`].
+//!
+//! Over QUIC, [`QuicClientFacing`] makes the same decisions on the CRYPTO
+//! data of Initial packets, and the back-end server is a QUIC server with
+//! [`ServerConfig::ech_backend`]; opening and rewriting the Initial
+//! packets is the QUIC proxy's work.
 
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -67,9 +72,11 @@ use core::fmt;
 
 pub mod dtls;
 mod limits;
+mod quic;
 
 pub use dtls::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
 pub use limits::SplitLimits;
+pub use quic::QuicClientFacing;
 
 use super::server::{Accepted, Fatal, Opened, check_outer_extensions, client_hello};
 use super::{EchServerConfig, EchStatus};

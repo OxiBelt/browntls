@@ -16,3 +16,4 @@ mod common;
 
 include!("cases/quic.rs");
 include!("cases/quic_ech.rs");
+include!("cases/quic_ech_split.rs");

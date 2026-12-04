@@ -383,14 +383,6 @@ fn configurations_quic_cannot_use_are_refused() {
     let mut config = b_server_config(&chain);
     config.max_early_data_size = 16384;
     assert!(bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]).is_err());
-
-    // A split-mode back-end server is refused over QUIC.
-    let mut config = b_server_config(&chain);
-    config.ech_backend = true;
-    assert!(matches!(
-        bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]),
-        Err(Error::General(_))
-    ));
 }
 
 /// The ClientHello message `hello` in a record, as `common::hello_wire`

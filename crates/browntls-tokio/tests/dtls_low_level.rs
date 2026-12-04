@@ -2,7 +2,8 @@
 //! servers over connected loopback UDP sockets, a server behind a
 //! demultiplexer of the test's own built on `dtls::Acceptor`, and pairs on
 //! an in-memory network that loses, duplicates and reorders datagrams or
-//! holds sends back, or refuses datagrams over a size as too big.
+//! holds sends back, or refuses datagrams over a size as too big, and
+//! exported authenticators (RFC 9261) through `get_mut`.
 #![cfg(all(feature = "dtls", any(feature = "native", feature = "rustcrypto")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -13,6 +14,8 @@ mod common;
 mod demux;
 #[path = "dtls_low_level/early.rs"]
 mod early;
+#[path = "dtls_low_level/exported.rs"]
+mod exported;
 #[path = "dtls_low_level/net.rs"]
 mod net;
 #[path = "dtls_low_level/too_big.rs"]

@@ -62,6 +62,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
     }
     config.enable_grease = o.grease;
     config.enable_delegated_credentials = o.delegated_credentials;
+    config.heartbeat = super::heartbeat::mode(o);
     if o.key_log {
         config.key_log = Arc::new(browntls::KeyLogFile::new());
     }
@@ -90,6 +91,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
     if o.async_io && o.unbuffered_io {
         return Err("--async and --unbuffered are mutually exclusive".into());
     }
+    if o.heartbeat && (o.async_io || o.unbuffered_io) {
+        return Err("--heartbeat needs the blocking streams".into());
+    }
     if o.unbuffered_io {
         return unbuffered_io::client(o, config, server_name, identity, message);
     }
@@ -115,6 +119,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
         let mut tls = StreamOwned::new(conn, sock);
         // With --key-update, the request follows a KeyUpdate under the new
         // keys.
+        let heartbeat = super::heartbeat::exchange(o, &mut tls)
+            .map_err(|e| format!("connection {index}: {e}"))?;
         let key_update = if o.key_update {
             super::key_update(&mut tls)
         } else {
@@ -171,6 +177,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
             configured_record_size_limit(o),
         ));
         fields.extend(super::key_update_field(o));
+        fields.extend(heartbeat);
         fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));

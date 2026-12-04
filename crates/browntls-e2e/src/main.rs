@@ -25,7 +25,7 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa, --key-update
+//!         --ml-dsa, --key-update, --heartbeat
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //!         --revocation-full-chain
@@ -85,6 +85,10 @@
 //! `--revocation-full-chain` gives the client a revocation policy covering
 //! every certificate of the chain; its `connection` event reports the
 //! result as `revocation` (`none` without a policy).
+//! `--heartbeat` (blocking `client` and `server`) advertises RFC 6520
+//! `peer_allowed_to_send`: each side answers the peer's requests and, after
+//! the handshake and before its request or reply, sends one request when
+//! the peer allows it and waits for the response (see `heartbeat.rs`).
 //!
 //! `--record-size-limit` sets the RFC 8449 limit to announce (`none`: no
 //! extension); `--grease` sends RFC 8701 GREASE values (a client in its
@@ -165,6 +169,7 @@ mod dtls;
 mod dtls_srtp;
 mod early_data;
 mod ech_options;
+mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
 mod options;
@@ -467,6 +472,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     config.enable_grease = o.grease;
     config.enable_delegated_credentials = o.delegated_credentials;
     config.enable_status_request_v2 = o.status_request_v2;
+    config.heartbeat = heartbeat::mode(o);
     if o.key_log {
         config.key_log = Arc::new(browntls::KeyLogFile::new());
     }
@@ -514,6 +520,9 @@ fn server(o: &Options) -> Result<()> {
     if o.early_data && o.key_update {
         return Err("server --early-data and --key-update are separate cases".into());
     }
+    if o.heartbeat && (o.async_io || o.unbuffered_io) {
+        return Err("--heartbeat needs the blocking streams".into());
+    }
     if o.unbuffered_io {
         return unbuffered_io::server(o, config);
     }
@@ -552,6 +561,7 @@ fn serve(
 ) -> Result<()> {
     #[cfg(feature = "zstd")]
     observed_zstd::reset();
+    let heartbeat = heartbeat::exchange(o, &mut tls)?;
     let line = match read_line(&mut tls) {
         Ok(line) => line,
         Err(e) => {
@@ -587,6 +597,7 @@ fn serve(
         fields.push(field);
     }
     fields.extend(key_update_field(o));
+    fields.extend(heartbeat);
     fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
     fields.push((
         "delegated_credential",

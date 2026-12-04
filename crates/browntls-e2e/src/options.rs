@@ -103,6 +103,8 @@ pub(crate) struct Options {
     pub(crate) srp_password: Option<String>,
     /// The group of a server's SRP verifier (`--srp-group`, default 2048).
     pub(crate) srp_group: Option<Group>,
+    /// RFC 6520 heartbeats on a blocking TLS connection (`--heartbeat`).
+    pub(crate) heartbeat: bool,
 }
 
 impl Options {
@@ -148,6 +150,7 @@ impl Options {
                     Some(&mut o.key_update)
                 }
                 "--refuse-early-data" if command == "quic-server" => Some(&mut o.refuse_early_data),
+                "--heartbeat" if matches!(command, "client" | "server") => Some(&mut o.heartbeat),
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
                 "--ml-dsa" => Some(&mut o.ml_dsa),

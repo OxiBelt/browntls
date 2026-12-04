@@ -483,6 +483,49 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(check("", "client", scenario=plain), [])
         self.assertEqual(check("", "client", impl="gnutls"), [])
 
+    def test_heartbeat_scenarios_run_against_gnutls_and_browntls(self):
+        names = {"tls12-heartbeat", "tls13-heartbeat"}
+        for name in names:
+            sc = self.scenario(name)
+            self.assertIn("--heartbeat", e2e.browntls_args(sc, "client"))
+            self.assertIn("--heartbeat", e2e.browntls_args(sc, "server"))
+            self.assertIn("--heartbeat", e2e.peer_server_command(sc, "gnutls"))
+            self.assertIn("--heartbeat", e2e.peer_client_command(sc, "gnutls")[2])
+            suites = {n for n, suite in e2e.SUITES.items() if sc.applies_to(suite)}
+            self.assertEqual(suites, {"gnutls", "browntls"}, name)
+        plain = self.scenario("tls13-aes128gcm-x25519")
+        self.assertNotIn("--heartbeat", e2e.browntls_args(plain, "client"))
+        self.assertNotIn("--heartbeat", e2e.peer_server_command(plain, "gnutls"))
+        # Only the browntls suite negotiates the extension: the Alpine
+        # GnuTLS is built without heartbeat support.
+        self.assertIn("heartbeat", e2e.SUITES["browntls"].features)
+        self.assertNotIn("heartbeat", e2e.SUITES["gnutls"].features)
+
+    def test_heartbeat_outcome_must_match_the_peer(self):
+        sc = self.scenario("tls13-heartbeat")
+
+        def check(peer_negotiates, **fields):
+            out = e2e.Container("c", 0, connection("client", **fields))
+            return e2e.check_heartbeat(sc, "client", out, peer_negotiates)
+
+        answered = dict(heartbeat_peer_mode="peer_allowed_to_send", heartbeat_answered=True)
+        silent = dict(heartbeat_peer_mode="none", heartbeat_answered=False)
+        self.assertEqual(check(True, **answered), [])
+        self.assertEqual(check(False, **silent), [])
+        self.assertEqual(len(check(True, **silent)), 2)
+        self.assertEqual(len(check(False, **answered)), 2)
+        # A peer that negotiated but did not answer, or reported nothing.
+        self.assertEqual(
+            len(check(True, heartbeat_peer_mode="peer_allowed_to_send",
+                      heartbeat_answered=False)),
+            1,
+        )
+        self.assertEqual(len(check(True)), 2)
+        # Not checked without the scenario flag.
+        plain = self.scenario("tls13-aes128gcm-x25519")
+        out = e2e.Container("c", 0, connection("client"))
+        self.assertEqual(e2e.check_heartbeat(plain, "client", out, True), [])
+
     def test_refusal_must_fail_for_its_reason(self):
         sc = self.scenario("tls12-cbc-without-etm-refused")
         why = '{"event":"error","message":"peer is incompatible: EncryptThenMacExtensionRequired"}'

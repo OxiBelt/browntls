@@ -125,6 +125,18 @@ allows it, with browntls as server against the peer's client:
   the new keys. Against GnuTLS and between two browntls peers (both sending
   one) the scenarios show only that the exchange still works after the
   call;
+- RFC 6520 heartbeats over TLS 1.2 and 1.3 (`tls12-heartbeat`,
+  `tls13-heartbeat`; suites `gnutls` and `browntls`, both roles): both sides
+  run with `--heartbeat` (`browntls-e2e --heartbeat` advertises
+  `peer_allowed_to_send` and, when the peer allows requests, sends one after
+  the handshake and waits for its response). Between two browntls peers each
+  side must report `"heartbeat_peer_mode":"peer_allowed_to_send"` and
+  `"heartbeat_answered":true`. The Alpine GnuTLS is built without
+  `--enable-heartbeat-support` (GnuTLS disables heartbeats unless configured
+  with it), so its `--heartbeat` neither offers nor accepts the extension:
+  against it browntls must report `"none"` and an unanswered heartbeat, and
+  the exchange must still work. OpenSSL 1.1.0 removed heartbeat support, so
+  the OpenSSL suites do not run these scenarios;
 - TLS 1.3 authentication with ML-DSA certificates (`draft-ietf-tls-mldsa-06`,
   an Internet-Draft; suites `openssl`, `openssl-ubuntu-26.04` and
   `browntls`): `tls13-mldsa44`, `tls13-mldsa65` and `tls13-mldsa87` (CA and

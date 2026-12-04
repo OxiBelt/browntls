@@ -300,19 +300,18 @@ pub(super) fn path_op(input: &mut Input<'_>) {
     let policy_choice = input.choose(3);
     let policy_flags = input.byte();
     let private: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x86, 0x8d, 0x1f, 0x01];
-    let acceptable_policies: Vec<&[u8]> = match policy_flags >> 4 & 3 {
-        0 => Vec::new(),
-        1 => vec![ANY_POLICY],
+    // A set with `anyPolicy` means any policy, as the default does.
+    let acceptable_policies: Vec<&[u8]> = match policy_flags >> 3 & 3 {
+        0 => vec![ANY_POLICY],
+        1 => Vec::new(),
         2 => vec![private],
         _ => vec![private, ANY_POLICY],
     };
-    let mut policy_options = PolicyOptions::new()
+    let policy_options = PolicyOptions::new()
+        .with_acceptable_policies(&acceptable_policies)
         .require_explicit_policy(policy_flags & 1 != 0)
         .inhibit_policy_mapping(policy_flags & 2 != 0)
         .inhibit_any_policy(policy_flags & 4 != 0);
-    if policy_flags & 8 != 0 {
-        policy_options = policy_options.with_acceptable_policies(&acceptable_policies);
-    }
     let explicit_required = policy_choice == 2 && policy_flags & 1 != 0;
 
     let mut crls: Vec<CertRevocationList<'_>> = Vec::new();

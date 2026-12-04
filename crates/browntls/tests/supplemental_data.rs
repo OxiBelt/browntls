@@ -9,7 +9,10 @@ mod common;
 
 use std::sync::Arc;
 
-use browntls::supplemental::{SupplementalDataError, UpnDomainHint};
+use browntls::crypto::hash::HashAlgorithm;
+use browntls::supplemental::{
+    AuthorizationData, AuthzConfig, AuthzDataFormat, SupplementalDataError, UpnDomainHint,
+};
 use browntls::{ClientConfig, ClientConnection, ServerConfig, ServerConnection};
 use common::*;
 
@@ -65,4 +68,28 @@ fn user_mapping_through_the_root() {
         client.protocol_version(),
         Some(browntls::ProtocolVersion::TLSv1_2)
     );
+}
+
+/// RFC 5878: authorization data both ways, through the root.
+#[test]
+fn authorization_data_through_the_root() {
+    assert_eq!(
+        AuthorizationData::saml_assertion_url("http://a/", HashAlgorithm::SHA1, &[0; 20]),
+        Err(SupplementalDataError::WeakAuthzHash)
+    );
+    let ac = AuthorizationData::x509_attr_cert(&[0x30, 0x00]).unwrap();
+    let saml = AuthorizationData::saml_assertion(b"<Assertion/>").unwrap();
+    let pki = Pki::new();
+    let mut client_config = tls12_client(&pki);
+    client_config.authz =
+        AuthzConfig::new(vec![saml.clone()], &[AuthzDataFormat::X509AttrCert]).unwrap();
+    let mut server_config: ServerConfig = pki.server_config_with_client_auth();
+    server_config.authz =
+        AuthzConfig::new(vec![ac.clone()], &[AuthzDataFormat::SamlAssertion]).unwrap();
+
+    let mut client = ClientConnection::new(Arc::new(client_config), localhost()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+    handshake(&mut client, &mut server);
+    assert_eq!(client.peer_authorization_data(), [ac]);
+    assert_eq!(server.peer_authorization_data(), [saml]);
 }

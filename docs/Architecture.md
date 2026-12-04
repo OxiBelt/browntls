@@ -1709,6 +1709,66 @@ OpenSSL 3 defines the code points (extension 6, handshake type 23) but
 its state machine does not handle them. The tests are therefore
 browntls to browntls only, with wire vectors computed from the RFC.
 
+#### Authorization data (RFC 5878)
+
+`client_authz` (7) and `server_authz` (8) agree on the formats of
+authorization data each side sends: X.509 attribute certificates, SAML
+assertions, or the URL and hash of either. `AuthzConfig` holds the
+`AuthorizationData` entries one side provides and the formats it
+accepts, on `ClientConfig::authz` and `ServerConfig::authz`; the default
+holds neither and sends and answers no extension. A client offers the
+formats of its entries in `client_authz` and the formats it accepts in
+`server_authz`. A server that takes part answers each with the client's
+list less what it does not accept or provide, in the client's order, and
+leaves out an extension that would be empty (RFC 5878 §1.2, §2.1, §2.2).
+A server that does not take part never decodes the lists. A client that
+sees an answer list a format it did not offer fails with
+`illegal_parameter`; malformed lists are `decode_error`.
+
+For every agreed format the provider sends all its entries of that
+format (RFC 5878 Figure 1): the server directly after its ServerHello,
+before any authentication, and the client after the server's
+ServerHelloDone, once it has verified the server's certificate. The
+receiver then requires the
+data: a SupplementalData message without `authz_data`, or none at all,
+is `bad_certificate` (RFC 5878 §4). Our reading of §4 is that at least one
+entry must arrive, not one of every agreed format; a peer may well hold
+data of only some of the formats it named. The alerts for a received
+`AuthorizationData` follow RFC 5878 §4: one that does not parse (an empty
+list or object, a cut entry, a URL that is not printable ASCII, a hash
+algorithm outside §3.3 whose hash length is unknown) is
+`certificate_unknown`, and an entry of a format not agreed on, known or
+not, is `unsupported_certificate`. At most 16 entries are accepted.
+
+This crate never parses, validates or fetches the data. It does not
+check an attribute certificate against RFC 5755 or its holder against
+the peer's certificate (§3.3.1), does not parse SAML (§3.3.2), and never
+dereferences a URL (§3.3.3): fetching, the hash comparison and the
+`certificate_unobtainable` and `bad_certificate_hash_value` decisions are
+the application's, made after the handshake from
+`peer_authorization_data()`, which is empty until the handshake is
+complete. The URL formats keep the RFC's `URLandHash`, so a URL travels
+with the hash of its object. Received hashes may be MD5 or SHA-1: §3.3
+lists both and makes SHA-1 mandatory to support. This crate never builds
+or sends either. RFC 9155 deprecates both for TLS 1.2 signatures
+because collisions can be produced, and a colliding object behind a URL
+would match a hash just as well. `AuthorizationData` constructors and
+`AuthzConfig::new` refuse them, and outgoing data is bounded to 16 entries
+and 60,000 bytes so that the message, with a user mapping hint, fits one
+handshake message.
+
+The data is sent in the clear, and the server's goes out before the
+client is authenticated (RFC 5878 §6): configure only data that may be
+disclosed to any client that offers the format, and to any server whose
+certificate the client accepts. Sessions that exchanged authorization
+data are not resumable (see above), which satisfies the §2 requirement
+that a resumed session use the original authorization.
+
+Interoperability: as for user mapping, no peer in the end-to-end matrix
+implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its
+own; OpenSSL 3 defines the extension code points only. The tests are
+browntls to browntls, with the RFC 5878 §3.2 example as a codec vector.
+
 ### TLS 1.3 protocol rules (RFC 9846)
 
 TLS 1.3 follows RFC 9846, which obsoletes RFC 8446; RFC 6066 supplies

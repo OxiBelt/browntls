@@ -514,7 +514,9 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
                 ExtensionType::SRP => out.srp = Some(Payload::read(body).into_owned()),
-                ExtensionType::UserMapping => out.supplemental.read(typ, body)?,
+                ExtensionType::UserMapping
+                | ExtensionType::ClientAuthz
+                | ExtensionType::ServerAuthz => out.supplemental.read(typ, body)?,
                 ExtensionType::SessionTicket => {
                     out.session_ticket = Some(if body.any_left() {
                         ClientSessionTicket::Offer(Payload::read(body).into_owned())

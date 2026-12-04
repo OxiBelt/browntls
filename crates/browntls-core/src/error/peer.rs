@@ -169,6 +169,18 @@ pub enum PeerMisbehaved {
     /// 4681: a type the client did not offer, an invalid or a second UPN
     /// domain hint.
     InvalidUserMappingData,
+    /// A server's `client_authz` or `server_authz` listed a format the
+    /// client did not offer (RFC 5878 §2.1, §2.2).
+    SelectedUnofferedAuthzDataFormat,
+    /// An `AuthorizationDataEntry` of a format the hello extensions did
+    /// not agree on (RFC 5878 §3.3).
+    UnnegotiatedAuthzDataFormat,
+    /// The hello extensions agreed on authorization data, and none arrived
+    /// (RFC 5878 §4, `bad_certificate`).
+    MissingAuthorizationData,
+    /// `AuthorizationData` that could not be parsed (RFC 5878 §4,
+    /// `certificate_unknown`).
+    InvalidAuthorizationData,
     UnsolicitedServerHelloExtension,
     WrongGroupForKeyShare,
     /// The server accepted 0-RTT although it did not select the first PSK

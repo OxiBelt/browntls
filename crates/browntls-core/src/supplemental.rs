@@ -33,15 +33,35 @@
 //! The hint is a claim of the client, not an identity: the server must
 //! authenticate the user by the certificate alone (RFC 4681 §5).
 //!
+//! # Authorization data (RFC 5878)
+//!
+//! [`ClientConfig::authz`] and [`ServerConfig::authz`] hold an
+//! [`AuthzConfig`]: the [`AuthorizationData`] one side provides and the
+//! [`AuthzDataFormat`]s it accepts. The client offers both lists in
+//! `client_authz` and `server_authz`; the server keeps the formats it
+//! accepts and provides. Each side then sends its entries of the agreed
+//! formats, and the other requires at least one (`bad_certificate`
+//! otherwise) and reports them with `peer_authorization_data` once the
+//! handshake is complete. Nothing is parsed, validated or fetched: the
+//! application decides what the data proves, and fetches and checks the
+//! objects behind URLs itself.
+//!
 //! [`ClientConfig::user_mapping_hint`]: crate::ClientConfig::user_mapping_hint
+//! [`ClientConfig::authz`]: crate::ClientConfig::authz
+//! [`ServerConfig::authz`]: crate::ServerConfig::authz
 //! [`ServerConfig::accept_user_mapping`]: crate::ServerConfig::accept_user_mapping
 
 use core::fmt;
 
+mod authz;
 mod connection;
 pub(crate) mod extensions;
 mod user_mapping;
 
+pub use authz::{
+    AuthorizationData, AuthzConfig, AuthzDataFormat, MAX_AUTHORIZATION_DATA_ENTRIES,
+    MAX_AUTHORIZATION_DATA_LEN,
+};
 pub use user_mapping::{MAX_DOMAIN_NAME_LEN, MAX_USER_PRINCIPAL_NAME_LEN, UpnDomainHint};
 
 #[cfg(feature = "tls12")]
@@ -79,6 +99,25 @@ pub enum SupplementalDataError {
     /// A server's `user_mapping` listed a type the client did not offer
     /// (RFC 4681 §2).
     UnofferedUserMappingType,
+    /// [`AuthorizationData`] without an object (RFC 5878 §3.3: at least
+    /// one byte).
+    EmptyAuthorizationData,
+    /// [`AuthorizationData`] or an [`AuthzConfig`] larger than
+    /// [`MAX_AUTHORIZATION_DATA_LEN`] bytes or
+    /// [`MAX_AUTHORIZATION_DATA_ENTRIES`] entries.
+    AuthorizationDataTooLarge,
+    /// An authorization data URL that is empty or not printable ASCII.
+    InvalidAuthzUrl,
+    /// A hash algorithm RFC 5878 §3.3 does not list for `URLandHash`
+    /// (`none` or an unknown one).
+    UnsupportedAuthzHash,
+    /// An MD5 or SHA-1 hash in authorization data to send.
+    WeakAuthzHash,
+    /// A hash whose length is not that of its algorithm.
+    InvalidAuthzHashLength,
+    /// A server's `client_authz` or `server_authz` listed a format the
+    /// client did not offer (RFC 5878 §2.1, §2.2).
+    UnofferedAuthzDataFormat,
 }
 
 impl fmt::Display for SupplementalDataError {
@@ -89,6 +128,13 @@ impl fmt::Display for SupplementalDataError {
             Self::InvalidDomainName => "invalid domain name",
             Self::DuplicateUpnDomainHint => "two UPN domain hints",
             Self::UnofferedUserMappingType => "a user mapping type that was not offered",
+            Self::EmptyAuthorizationData => "empty authorization data",
+            Self::AuthorizationDataTooLarge => "authorization data too large",
+            Self::InvalidAuthzUrl => "invalid authorization data URL",
+            Self::UnsupportedAuthzHash => "unsupported authorization data hash algorithm",
+            Self::WeakAuthzHash => "MD5 or SHA-1 hash in authorization data to send",
+            Self::InvalidAuthzHashLength => "authorization data hash of the wrong length",
+            Self::UnofferedAuthzDataFormat => "an authorization data format that was not offered",
         })
     }
 }

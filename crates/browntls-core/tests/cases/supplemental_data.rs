@@ -35,3 +35,4 @@ static BOTH: [&SupportedProtocolVersion; 2] = [&version::TLS13, &version::TLS12]
 include!("supplemental_data/wire.rs");
 include!("supplemental_data/plumbing.rs");
 include!("supplemental_data/user_mapping.rs");
+include!("supplemental_data/authz.rs");

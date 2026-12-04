@@ -435,6 +435,20 @@ pub struct ServerConfig {
     /// Such a session is not resumable. The hint is unauthenticated (RFC
     /// 4681 §5): authenticate the user by the certificate alone.
     pub accept_user_mapping: bool,
+
+    /// Authorization data to send TLS 1.2 clients and formats to take from
+    /// them (RFC 5878, `client_authz` and `server_authz`). The default
+    /// sends and takes nothing, and answers neither extension.
+    ///
+    /// In a full TLS 1.2 handshake over a stream, the server answers the
+    /// formats of a client's `client_authz` it accepts, and then requires
+    /// authorization data of them from the client (`bad_certificate`
+    /// without any, RFC 5878 §4), reported by
+    /// [`ServerConnection::peer_authorization_data`](crate::ServerConnection::peer_authorization_data);
+    /// and the formats of its `server_authz` it provides, whose entries it
+    /// sends directly after its ServerHello, before any authentication
+    /// (RFC 5878 §6). Such a session is not resumable.
+    pub authz: crate::supplemental::AuthzConfig,
 }
 
 impl ServerConfig {

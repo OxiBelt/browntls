@@ -375,6 +375,24 @@ pub struct ClientConfig {
     /// Privacy (RFC 4681 §5): the hint travels in the clear, to any server
     /// that asks for it and has a certificate this client accepts.
     pub user_mapping_hint: Option<crate::supplemental::UpnDomainHint>,
+
+    /// Authorization data to send a TLS 1.2 server and formats to take from
+    /// it (RFC 5878, `client_authz` and `server_authz`). The default sends
+    /// and takes nothing, and offers neither extension.
+    ///
+    /// A ClientHello that offers TLS 1.2 over a stream (not DTLS, QUIC or
+    /// an ECH offer) lists the formats of the data provided in
+    /// `client_authz` and the formats accepted in `server_authz`. If the
+    /// server takes a format in a full handshake, the entries of that
+    /// format go out in a SupplementalData message after the server's
+    /// certificate verified; if it promises data, it must send some (RFC
+    /// 5878 §4), and
+    /// [`ClientConnection::peer_authorization_data`](crate::ClientConnection::peer_authorization_data)
+    /// reports it. Such a session is not resumed.
+    ///
+    /// Privacy (RFC 5878 §6): the data travels in the clear, to any server
+    /// that asks for its format and has a certificate this client accepts.
+    pub authz: crate::supplemental::AuthzConfig,
 }
 
 impl ClientConfig {

@@ -37,6 +37,8 @@ pub(crate) struct SupplementalState {
     pub(crate) negotiated: bool,
     /// RFC 4681.
     pub(crate) user_mapping: super::user_mapping::UserMappingState,
+    /// RFC 5878.
+    pub(crate) authz: super::authz::AuthzState,
 }
 
 impl SupplementalState {
@@ -126,8 +128,14 @@ fn receive_entry(
                 super::user_mapping::read_list(&entry.data).map_err(user_mapping_failure)?;
             Ok(())
         }
+        // RFC 5878 §3: the formats agreed for the peer's direction.
+        SupplementalDataType::AuthzData => {
+            state.authz.received = super::authz::read_data(&entry.data, &state.authz.receive)
+                .map_err(authz_failure)?;
+            Ok(())
+        }
         // Never agreed on, so `receive` never gets here.
-        SupplementalDataType::AuthzData | SupplementalDataType::Unknown(_) => Err((
+        SupplementalDataType::Unknown(_) => Err((
             AlertDescription::UnexpectedMessage,
             PeerMisbehaved::UnnegotiatedSupplementalDataType.into(),
         )),
@@ -148,6 +156,41 @@ pub(crate) fn user_mapping_failure(err: super::user_mapping::ReceiveError) -> Fa
     }
 }
 
+/// The alert for RFC 5878 data (RFC 5878 §4): `certificate_unknown` for
+/// an `AuthorizationData` that does not parse, `unsupported_certificate`
+/// for an entry of a format not agreed on. In a ServerHello answer, a
+/// malformed list is `decode_error` and an unoffered format
+/// `illegal_parameter`: see [`authz_answer_failure`].
+pub(crate) fn authz_failure(err: super::authz::AuthzReceiveError) -> Failure {
+    use super::authz::AuthzReceiveError;
+    match err {
+        AuthzReceiveError::Decode(_) | AuthzReceiveError::Illegal(_) => (
+            AlertDescription::CertificateUnknown,
+            PeerMisbehaved::InvalidAuthorizationData.into(),
+        ),
+        AuthzReceiveError::Unnegotiated(_) => (
+            AlertDescription::UnsupportedCertificate,
+            PeerMisbehaved::UnnegotiatedAuthzDataFormat.into(),
+        ),
+    }
+}
+
+/// The alert for an `authz_format_list` in a hello message: `decode_error`
+/// for its framing, `illegal_parameter` for a format the client did not
+/// offer.
+pub(crate) fn authz_answer_failure(err: super::authz::AuthzReceiveError) -> Failure {
+    use super::authz::AuthzReceiveError;
+    match err {
+        AuthzReceiveError::Decode(err) => {
+            (AlertDescription::DecodeError, Error::InvalidMessage(err))
+        }
+        AuthzReceiveError::Illegal(_) | AuthzReceiveError::Unnegotiated(_) => (
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::SelectedUnofferedAuthzDataFormat.into(),
+        ),
+    }
+}
+
 /// Checks that every required type is among `received`.
 fn check_complete(expected: &[Expected], received: &[SupplementalDataType]) -> Result<(), Failure> {
     match expected
@@ -161,11 +204,18 @@ fn check_complete(expected: &[Expected], received: &[SupplementalDataType]) -> R
 
 /// The alert for a required type the peer did not send.
 fn missing_failure(typ: SupplementalDataType) -> Failure {
-    // No type is required yet.
-    (
-        AlertDescription::HandshakeFailure,
-        Error::General(alloc::format!("missing supplemental data {typ:?}")),
-    )
+    match typ {
+        // RFC 5878 §4: agreed on, but no AuthorizationData provided.
+        SupplementalDataType::AuthzData => (
+            AlertDescription::BadCertificate,
+            PeerMisbehaved::MissingAuthorizationData.into(),
+        ),
+        // Never required.
+        SupplementalDataType::UserMappingData | SupplementalDataType::Unknown(_) => (
+            AlertDescription::HandshakeFailure,
+            Error::General(alloc::format!("missing supplemental data {typ:?}")),
+        ),
+    }
 }
 
 /// Sends a SupplementalData message with `entries`, unless there are none

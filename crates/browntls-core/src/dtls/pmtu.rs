@@ -66,14 +66,16 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// connection; [`Self::mtu`] and [`Self::max_application_data`] keep the
     /// configured size.
     ///
+    /// A datagram larger than [`Self::mtu`] while a heartbeat path MTU
+    /// probe is in flight is that probe (RFC 6520 §5.1): it is abandoned,
+    /// the size is left alone, and this returns `true` (see
+    /// [`crate::heartbeat`]).
+    ///
     /// Returns `false` when nothing smaller is possible: the size is
     /// already 256 bytes, or a selected peer CID needs more. The datagram
     /// is then lost, as is any ACK or alert it carried.
     pub fn datagram_too_big(&mut self, len: usize) -> bool {
-        if len > self.mtu() {
-            // Only a heartbeat record exceeds the datagram size: a path
-            // MTU probe, which is abandoned (see `crate::heartbeat`).
-            self.heartbeat_datagram_too_big();
+        if len > self.mtu() && self.heartbeat_datagram_too_big() {
             return true;
         }
         let dtls = self.dtls_mut();

@@ -227,14 +227,17 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Ok(())
     }
 
-    /// The transport refused a datagram larger than [`Self::mtu`]: only a
-    /// heartbeat record is, and a probe in flight is abandoned.
-    pub(super) fn heartbeat_datagram_too_big(&mut self) {
-        if let Some(heartbeat) = self.core.common_state.heartbeat.as_deref_mut()
-            && heartbeat.dtls.probe
-        {
-            heartbeat.dtls.stop();
-            heartbeat.in_flight = None;
+    /// The transport refused a datagram larger than [`Self::mtu`]: a probe
+    /// in flight, the only record that is, is abandoned. `false` without
+    /// one.
+    pub(super) fn heartbeat_datagram_too_big(&mut self) -> bool {
+        match self.core.common_state.heartbeat.as_deref_mut() {
+            Some(heartbeat) if heartbeat.dtls.probe => {
+                heartbeat.dtls.stop();
+                heartbeat.in_flight = None;
+                true
+            }
+            _ => false,
         }
     }
 }

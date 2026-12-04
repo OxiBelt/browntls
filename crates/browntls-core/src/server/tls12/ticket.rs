@@ -41,6 +41,10 @@ pub(super) fn make_session_value(
     if using_ems {
         value.set_extended_ms_used();
     }
+    // RFC 5054 §2.5.1.1: a resumption re-binds the SRP identity.
+    if !cx.common.is_dtls() {
+        value.srp_username = cx.data.srp_username.clone();
+    }
     Ok(value)
 }
 

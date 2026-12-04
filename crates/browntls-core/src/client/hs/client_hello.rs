@@ -257,7 +257,7 @@ pub(super) fn emit_client_hello_for_retry(
             .provider
             .cipher_suites
             .iter()
-            .any(|cs| cs.is_tls12_block_cipher());
+            .any(|cs| cs.is_tls12_block_cipher() && srp::permits(config, cs));
 
     // RFC 9846 §4.3.8: key shares appear in the order of their groups in
     // supported_groups.
@@ -564,8 +564,11 @@ pub(super) fn emit_client_hello_for_retry(
         // RFC 9147 §4.2.3, §4.5.3: only suites that encrypt DTLS record
         // numbers, and no CCM_8.
         .filter(|cs| !dtls || cs.usable_for_dtls())
+        // RFC 5054: SRP suites only with credentials.
+        .filter(|cs| srp::permits(config, cs))
         .map(|cs| cs.suite())
         .collect();
+    srp::offer(config, &cipher_suites, &mut exts);
     if retryreq.is_some() {
         input.check_cert_with_extern_psk_retry(cx.common, cert_with_extern_psk)?;
     }
@@ -767,5 +770,6 @@ pub(super) fn emit_client_hello_for_retry(
 mod grease;
 mod padding;
 mod resume;
+mod srp;
 #[cfg(test)]
 mod tests;

@@ -32,6 +32,7 @@ use crate::sync::Arc;
 
 mod cert_with_extern_psk;
 mod retry;
+mod srp;
 pub(super) use select::{
     NegotiatedCertTypes, kx_groups_by_preference, record_size_limit_ack, tls13_tickets_to_send,
 };
@@ -348,6 +349,14 @@ impl ExpectClientHello {
                 ));
             }
         }
+        // RFC 5054: an SRP suite authenticates without signature_algorithms
+        // or (plain SRP) a certificate, and needs no key exchange group.
+        let srp_possible = srp::possible(
+            &self.config,
+            client_hello,
+            version,
+            !cx.common.is_dtls() && !cx.common.is_quic(),
+        );
         let trusted_ca_keys_ack = core::sync::atomic::AtomicBool::new(false);
         let certkey = if sig_schemes.is_empty() {
             None
@@ -357,13 +366,13 @@ impl ExpectClientHello {
                     .with_trusted_ca_keys_ack(&trusted_ca_keys_ack),
             )
         };
-        if sig_schemes.is_empty() && !psk_may_authenticate {
+        if sig_schemes.is_empty() && !psk_may_authenticate && !srp_possible {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::MissingExtension,
                 PeerIncompatible::SignatureAlgorithmsExtensionRequired,
             ));
         }
-        if certkey.is_none() && !psk_may_authenticate {
+        if certkey.is_none() && !psk_may_authenticate && !srp_possible {
             return Err(no_server_certificate(cx));
         }
         let certkey = certkey
@@ -423,7 +432,11 @@ impl ExpectClientHello {
         // RFC 8422 §5.1: without the extension no ECC suite may be
         // negotiated, and ECC suites are all there is (missing_extension is
         // a TLS 1.3 alert).
-        let client_groups = client_hello.named_groups().ok_or_else(|| {
+        let client_groups = match client_hello.named_groups() {
+            None if srp_possible => Some(&[][..]),
+            groups => groups,
+        };
+        let client_groups = client_groups.ok_or_else(|| {
             cx.common.send_fatal_alert(
                 if version == ProtocolVersion::TLSv1_3 {
                     AlertDescription::MissingExtension
@@ -480,20 +493,23 @@ impl ExpectClientHello {
                 client_hello,
                 version,
             ),
-        }
-        .ok_or_else(|| {
-            cx.common.send_fatal_alert(
+        };
+        // Without a shared group only an SRP suite remains.
+        if selected_kxg.is_none() && !srp_possible {
+            return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
                 PeerIncompatible::NoKxGroupsInCommon,
-            )
-        })?;
-        cx.common.kx_state = KxState::Started(selected_kxg);
+            ));
+        }
+        if let Some(group) = selected_kxg {
+            cx.common.kx_state = KxState::Started(group);
+        }
 
         // Cipher suite: suitable for the version, the certificate's key type
         // and the key exchange algorithms available. Without a certificate
         // only TLS 1.3, whose suites are independent of it, gets here.
         let sigalg = certkey.as_ref().map(|k| k.get_key().algorithm());
-        let kx_algo = selected_kxg.name().key_exchange_algorithm();
+        let kx_algo = selected_kxg.map(|g| g.name().key_exchange_algorithm());
         // RFC 8422 §5.3: in TLS 1.2 the server must respect the client's
         // curves for the certificate too; an ECDSA certificate on a curve
         // the client did not list rules out every ECDSA suite. (TLS 1.3
@@ -516,14 +532,23 @@ impl ExpectClientHello {
             .iter()
             .copied()
             .filter(|suite| suite.version().version == version)
-            .filter(|suite| sigalg.is_none_or(|alg| suite.usable_for_signature_algorithm(alg)))
+            .filter(|suite| {
+                sigalg.is_none_or(|alg| suite.usable_for_signature_algorithm(alg))
+                    || srp::is_plain(suite)
+            })
             .filter(|suite| {
                 ecdsa_cert_usable
                     || !suite.usable_for_signature_algorithm(SignatureAlgorithm::ECDSA)
             })
-            .filter(|suite| {
-                suite.usable_for_kx_algorithm(kx_algo) || kx_algo != KeyExchangeAlgorithm::ECDHE
+            .filter(|suite| match kx_algo {
+                Some(kx_algo) => {
+                    suite.usable_for_kx_algorithm(kx_algo)
+                        || kx_algo != KeyExchangeAlgorithm::ECDHE
+                        || srp::is_srp(suite)
+                }
+                None => srp::is_srp(suite),
             })
+            .filter(|suite| srp::suite_allowed(suite, srp_possible, certkey.is_some()))
             .filter(|suite| block_ciphers_usable || !suite.is_tls12_block_cipher())
             // RFC 9001 §5.3: QUIC needs a header protection scheme.
             .filter(|suite| !cx.common.is_quic() || suite.usable_for_quic())
@@ -635,25 +660,34 @@ impl ExpectClientHello {
             Random::new(self.config.provider.secure_random)?,
         );
 
+        let no_group = |cx: &mut ServerContext<'_>| {
+            cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                PeerIncompatible::NoKxGroupsInCommon,
+            )
+        };
         match suite {
-            SupportedCipherSuite::Tls13(suite) => tls13::CompleteClientHelloHandling {
-                config: self.config,
-                transcript,
-                suite,
-                randoms,
-                done_retry: self.done_retry,
-                send_tickets: self.send_tickets,
-                cert_types,
-                external_psks,
+            SupportedCipherSuite::Tls13(suite) => {
+                let selected_kxg = selected_kxg.ok_or_else(|| no_group(cx))?;
+                tls13::CompleteClientHelloHandling {
+                    config: self.config,
+                    transcript,
+                    suite,
+                    randoms,
+                    done_retry: self.done_retry,
+                    send_tickets: self.send_tickets,
+                    cert_types,
+                    external_psks,
+                }
+                .handle_client_hello(
+                    cx,
+                    certkey,
+                    m,
+                    client_hello,
+                    selected_kxg,
+                    sig_schemes,
+                )
             }
-            .handle_client_hello(
-                cx,
-                certkey,
-                m,
-                client_hello,
-                selected_kxg,
-                sig_schemes,
-            ),
             #[cfg(feature = "tls12")]
             SupportedCipherSuite::Tls12(suite) => {
                 // External PSKs exist only in TLS 1.3.
@@ -663,9 +697,19 @@ impl ExpectClientHello {
                         PeerIncompatible::ExternalPskRequired,
                     ));
                 }
-                // Only a TLS 1.3 handshake may go without a certificate.
-                let Some(certkey) = certkey else {
-                    return Err(no_server_certificate(cx));
+                // Only a TLS 1.3 or a plain SRP (RFC 5054 §2.7) handshake
+                // may go without a certificate; plain SRP sends none.
+                let certkey = if srp::is_plain(&SupportedCipherSuite::Tls12(suite)) {
+                    None
+                } else {
+                    Some(certkey.ok_or_else(|| no_server_certificate(cx))?)
+                };
+                // An SRP suite uses no key exchange group.
+                let selected_kxg = if suite.kx == KeyExchangeAlgorithm::SRP {
+                    cx.common.kx_state = KxState::Start;
+                    None
+                } else {
+                    Some(selected_kxg.ok_or_else(|| no_group(cx))?)
                 };
                 let using_ems = client_hello.ems_support_offered();
                 if (self.config.require_ems || cx.common.is_dtls()) && !using_ems {

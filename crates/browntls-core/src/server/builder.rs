@@ -134,6 +134,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             ech: None,
             ech_backend: false,
             cached_info: Default::default(),
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            srp: None,
         }
     }
 

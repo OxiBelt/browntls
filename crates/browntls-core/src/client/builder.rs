@@ -168,6 +168,8 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             client_hello_padding: super::ClientHelloPadding::default(),
             ech_mode: None,
             cached_info: None,
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            srp: None,
         }
     }
 }

@@ -24,6 +24,7 @@ impl CompleteServerHelloHandling {
         tls13_supported: bool,
     ) -> NextStateOrError {
         let _ = tls13_supported;
+        check_srp_selected(cx, &self.config, suite)?;
 
         if let Some(dtls) = cx.common.dtls.as_deref()
             && !dtls.cid.supports_v12_selection(
@@ -285,6 +286,27 @@ impl CompleteServerHelloHandling {
             &mut self.hello,
             &server_hello.extensions,
         )?;
+        // RFC 5054 §2.7: a plain SRP server sends no Certificate.
+        if is_plain_srp(suite) {
+            return Ok(Box::new(ExpectServerKx {
+                config: self.config,
+                session_id: server_hello.session_id,
+                server_name: self.server_name,
+                randoms: self.randoms,
+                using_ems: self.using_ems,
+                using_etm: self.using_etm,
+                transcript: self.transcript,
+                suite,
+                server_cert: ServerCertDetails {
+                    cert_chain: CertificateChain::default(),
+                    ocsp: Vec::new(),
+                    scts: Vec::new(),
+                    transparency_info: None,
+                },
+                must_issue_new_ticket,
+                hello: self.hello,
+            }));
+        }
         Ok(Box::new(ExpectCertificate {
             config: self.config,
             session_id: server_hello.session_id,

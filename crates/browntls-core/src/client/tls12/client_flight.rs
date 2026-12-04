@@ -8,10 +8,9 @@ use super::{
     AlertDescription, ClientAuthDetails, ClientConnectionData, ClientContext, ConnectionSecrets,
     ContentType, Error, ExpectCcs, ExpectNewTicket, ExpectServerDone, HandshakeMessagePayload,
     HandshakePayload, HandshakeSignatureValid, HandshakeType, KxState, Message, MessagePayload,
-    NextStateOrError, PeerMisbehaved, ProtocolVersion, ServerCertVerified, Side, State,
-    emit_certverify, emit_client_kx, emit_finished, mac_order, tls13,
+    NextStateOrError, PeerMisbehaved, ProtocolVersion, ServerCertVerified, ServerKxParams, Side,
+    State, emit_certverify, emit_client_kx, emit_finished, is_plain_srp, mac_order, tls13,
 };
-use crate::msgs::codec::Codec;
 use crate::revocation::finish_or_pause;
 
 impl State<ClientConnectionData> for ExpectServerDone {
@@ -31,6 +30,12 @@ impl State<ClientConnectionData> for ExpectServerDone {
             }
         }
         st.transcript.add_message(&m);
+
+        // Plain SRP (RFC 5054 §2.7): the verifier authenticates the server,
+        // which sent no Certificate and an unsigned ServerKeyExchange.
+        if is_plain_srp(st.suite) {
+            return st.finish_client_flight(cx, HandshakeSignatureValid::assertion());
+        }
 
         // 1. Verify the server's certificate chain.
         let (end_entity, intermediates) =
@@ -64,7 +69,9 @@ impl State<ClientConnectionData> for ExpectServerDone {
         //    The ML-DSA schemes, which a hello that also offered TLS 1.3
         //    may have listed, are not for TLS 1.2 whatever the suite says;
         //    nor are the legacy schemes of RFC 9963, which no hello lists.
-        let sig = &st.server_kx.sig;
+        let Some(sig) = &st.server_kx.sig else {
+            return Err(Error::General("unsigned ServerKeyExchange".into()));
+        };
         if !st.hello.offered_sigschemes.contains(&sig.scheme)
             || !st.suite.sign.contains(&sig.scheme)
             || sig.scheme.is_tls13_only()
@@ -102,7 +109,7 @@ impl ExpectServerDone {
     ) -> NextStateOrError {
         let mut st = self;
         let cert_verified = ServerCertVerified::assertion();
-        cx.common.peer_certificates = Some(st.server_cert.cert_chain);
+        cx.common.peer_certificates = Some(core::mem::take(&mut st.server_cert.cert_chain));
 
         // 3. Client certificate (or the URLs of RFC 6066 §5), if requested.
         if let Some(client_auth) = st.client_auth.take() {
@@ -115,12 +122,25 @@ impl ExpectServerDone {
         }
 
         // 4. Our key exchange, and the master secret.
+        let params = match &st.server_kx.params {
+            ServerKxParams::Ecdh(params) => params,
+            #[cfg(feature = "native")]
+            ServerKxParams::Srp(params) => {
+                let secrets = super::srp::key_exchange(
+                    cx,
+                    &st.config,
+                    params,
+                    &mut st.transcript,
+                    st.using_ems,
+                    st.randoms,
+                    st.suite,
+                )?;
+                return st.finish_after_key_exchange(cx, secrets, cert_verified, sig_verified);
+            }
+        };
         let group = st
             .config
-            .find_kx_group(
-                st.server_kx.params.curve_params.named_group,
-                ProtocolVersion::TLSv1_2,
-            )
+            .find_kx_group(params.curve_params.named_group, ProtocolVersion::TLSv1_2)
             .ok_or_else(|| {
                 cx.common.send_fatal_alert(
                     AlertDescription::IllegalParameter,
@@ -136,7 +156,7 @@ impl ExpectServerDone {
         let ems_seed = st.using_ems.then(|| st.transcript.current_hash());
         let secrets = ConnectionSecrets::from_key_exchange(
             kx,
-            &st.server_kx.params.public.0,
+            &params.public.0,
             ems_seed,
             st.randoms,
             st.suite,
@@ -148,7 +168,18 @@ impl ExpectServerDone {
             other => other,
         })?;
         cx.common.kx_state.complete();
+        st.finish_after_key_exchange(cx, secrets, cert_verified, sig_verified)
+    }
 
+    /// Starts encryption with `secrets` and sends the rest of our flight.
+    fn finish_after_key_exchange(
+        self,
+        cx: &mut ClientContext<'_>,
+        secrets: ConnectionSecrets,
+        cert_verified: ServerCertVerified,
+        sig_verified: HandshakeSignatureValid,
+    ) -> NextStateOrError {
+        let mut st = self;
         #[cfg(feature = "key-log")]
         crate::key_log::emit(
             &*st.config.key_log,

@@ -5,6 +5,8 @@ mod certificate_url;
 mod client_auth;
 pub(crate) mod resumption;
 mod status_request_v2;
+#[cfg(feature = "native")]
+mod srp;
 mod ticket;
 mod traffic;
 
@@ -78,10 +80,12 @@ impl CompleteClientHelloHandling {
     pub(super) fn handle_client_hello(
         mut self,
         cx: &mut ServerContext<'_>,
-        server_key: ActiveCertifiedKey<'_>,
+        // `None` for plain SRP only (RFC 5054 §2.7).
+        server_key: Option<ActiveCertifiedKey<'_>>,
         chm: &Message<'_>,
         client_hello: &ClientHelloPayload,
-        selected_kxg: &'static dyn SupportedKxGroup,
+        // `None` for SRP suites only.
+        selected_kxg: Option<&'static dyn SupportedKxGroup>,
         sigschemes_ext: Vec<SignatureScheme>,
         tls13_enabled: bool,
     ) -> NextStateOrError {
@@ -121,7 +125,8 @@ impl CompleteClientHelloHandling {
             || client_hello.extensions.renegotiation_info.is_some();
 
         let sigschemes = self.suite.resolve_sig_schemes(&sigschemes_ext);
-        if sigschemes.is_empty() {
+        // Plain SRP signs nothing (RFC 5054 §2.7).
+        if sigschemes.is_empty() && server_key.is_some() {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
                 PeerIncompatible::NoSignatureSchemesInCommon,
@@ -142,14 +147,11 @@ impl CompleteClientHelloHandling {
         let ticket_requested = client_hello.extensions.session_ticket.is_some();
 
         // RFC 8844 §5: a bound connection neither resumes nor is resumed.
-        let resumable = resumption::bind(
-            cx,
-            &self.config,
-            self.suite,
-            server_key.get_cert(),
-            &self.cert_types,
-        ) && !client_revocation_enabled(&self.config)
-            && self.config.external_binding.is_none();
+        let server_certs = server_key.as_ref().map_or(&[][..], |k| k.get_cert());
+        let resumable =
+            resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
+                && !client_revocation_enabled(&self.config)
+                && self.config.external_binding.is_none();
         // RFC 5077 §3.4: a ticket takes precedence over a session ID.
         if resumable
             && let Some(ClientSessionTicket::Offer(ticket)) =
@@ -221,26 +223,34 @@ impl CompleteClientHelloHandling {
             };
         cx.common.handshake_kind = Some(HandshakeKind::Full);
 
-        // RFC 6066 §8 or RFC 6961 §2.2.
-        let status = CertStatusAnswer::choose(
-            cx.common,
-            &self.config,
-            client_hello,
-            server_key.certified_key(),
-            self.cert_types.server,
-        )?;
+        // RFC 5054 §2.5.1: look the SRP user up before answering, so that
+        // a refusal (unknown_psk_identity) comes right after the
+        // ClientHello.
+        #[cfg(feature = "native")]
+        let srp_start = srp::start(cx, &self.config, self.suite, client_hello)?;
+
+        // RFC 6066 §8 or RFC 6961 §2.2; plain SRP has no certificate whose
+        // status could be sent.
+        let status = match server_key.as_ref() {
+            Some(key) => CertStatusAnswer::choose(
+                cx.common,
+                &self.config,
+                client_hello,
+                key.certified_key(),
+                self.cert_types.server,
+            )?,
+            None => CertStatusAnswer::None,
+        };
         // RFC 6962 §3.3.1: the SCT list only answers a client's request.
         let sct_list = client_hello
             .extensions
             .sct_request
-            .and_then(|()| server_key.get_sct_list());
+            .and_then(|()| server_key.as_ref()?.get_sct_list());
         let evidence = (
             sct_list,
-            transparency_info_for(
-                server_key.certified_key(),
-                client_hello,
-                self.cert_types.server,
-            ),
+            server_key.as_ref().and_then(|key| {
+                transparency_info_for(key.certified_key(), client_hello, self.cert_types.server)
+            }),
         );
 
         // RFC 7924 §4.1, §4.2: the Certificate and CertificateRequest, each
@@ -248,12 +258,13 @@ impl CompleteClientHelloHandling {
         let cached = ServerCachedInfo::new(
             &self.config.cached_info,
             &self.config.provider,
-            if cx.common.is_dtls() {
+            // Plain SRP has no Certificate to replace.
+            if cx.common.is_dtls() || server_key.is_none() {
                 None
             } else {
                 client_hello.extensions.cached_info.as_ref()
             },
-            certificate_message(server_key.get_cert()),
+            certificate_message(server_certs),
             certificate_request(&self.config)?.map(|request| {
                 HandshakeMessagePayload(HandshakePayload::CertificateRequest(request))
             }),
@@ -269,16 +280,37 @@ impl CompleteClientHelloHandling {
             false,
             cached.extension(),
         );
-        emit_handshake(&mut self.transcript, cx.common, cached.certificate);
+        if server_key.is_some() {
+            emit_handshake(&mut self.transcript, cx.common, cached.certificate);
+        }
         status.emit(&mut self.transcript, cx.common);
-        let kx = emit_server_kx(
-            &mut self.transcript,
-            cx.common,
-            &sigschemes,
-            selected_kxg,
-            server_key.get_key(),
-            &self.randoms,
-        )?;
+        let signing_key = server_key.as_ref().map(|key| key.get_key());
+        #[cfg(feature = "native")]
+        let srp_kx = match srp_start {
+            Some(start) => Some(srp::emit_server_kx(
+                &mut self.transcript,
+                cx.common,
+                &sigschemes,
+                signing_key,
+                &self.randoms,
+                start,
+            )?),
+            None => None,
+        };
+        #[cfg(not(feature = "native"))]
+        let srp_kx: Option<Box<dyn ActiveKeyExchange>> = None;
+        let kx = match (srp_kx, selected_kxg, signing_key) {
+            (Some(kx), _, _) => kx,
+            (None, Some(group), Some(signing_key)) => emit_server_kx(
+                &mut self.transcript,
+                cx.common,
+                &sigschemes,
+                group,
+                signing_key,
+                &self.randoms,
+            )?,
+            _ => return Err(Error::General("no key exchange for the suite".into())),
+        };
         let doing_client_auth = cached.certificate_request.is_some();
         if let Some(request) = cached.certificate_request {
             trace!("Sending CertificateRequest {:?}", request);
@@ -370,6 +402,9 @@ impl CompleteClientHelloHandling {
             .start_encryption_tls12(&secrets, Side::Server, mac_order(self.using_etm));
         cx.common.peer_certificates = resumedata.client_cert_chain.clone();
         cx.data.received_resumption_data = Some(resumedata.application_data.0.clone());
+        // RFC 5054 §2.5.1.1: the session's SRP identity, whatever the `srp`
+        // extension of this ClientHello says.
+        cx.data.srp_username = resumedata.srp_username.clone();
         cx.common.handshake_kind = Some(HandshakeKind::Resumed);
         if let Some(dtls) = &mut cx.common.dtls {
             dtls.set_v12_resuming();
@@ -637,7 +672,14 @@ impl State<ServerConnectionData> for ExpectClientKx {
         )?;
         st.transcript.add_message(&m);
 
-        let peer = ClientEcdhParams::read_bytes(client_kx.bytes()).map_err(|err| {
+        // RFC 5054 §2.8.3: an SRP `A` has a two-byte length.
+        let peer = match st.suite.kx {
+            crate::crypto::KeyExchangeAlgorithm::SRP => {
+                srp_client_public(client_kx.bytes()).map(PayloadU8::new)
+            }
+            _ => ClientEcdhParams::read_bytes(client_kx.bytes()).map(|p| p.public),
+        }
+        .map_err(|err| {
             cx.common
                 .send_fatal_alert(AlertDescription::DecodeError, err)
         })?;
@@ -647,7 +689,7 @@ impl State<ServerConnectionData> for ExpectClientKx {
         let ems_seed = st.using_ems.then(|| st.transcript.current_hash());
         let secrets = ConnectionSecrets::from_key_exchange(
             st.server_kx,
-            &peer.public.0,
+            &peer.0,
             ems_seed,
             st.randoms,
             st.suite,
@@ -690,5 +732,23 @@ impl State<ServerConnectionData> for ExpectClientKx {
                 send_ticket: st.send_ticket,
             })),
         }
+    }
+}
+
+/// `ClientSRPPublic` (RFC 5054 §2.8.3); an error in a build without SRP,
+/// which never selects an SRP suite.
+fn srp_client_public(body: &[u8]) -> Result<Vec<u8>, crate::error::InvalidMessage> {
+    #[cfg(feature = "native")]
+    {
+        crate::srp::read_client_public(body)
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = body;
+        Err(
+            crate::error::InvalidMessage::UnsupportedKeyExchangeAlgorithm(
+                crate::crypto::KeyExchangeAlgorithm::SRP,
+            ),
+        )
     }
 }

@@ -58,6 +58,16 @@ impl ServerConnection {
         self.inner.core.data.sni.as_ref().map(|n| n.as_ref())
     }
 
+    /// The user name the client authenticated as with SRP (RFC 5054), once
+    /// the handshake has completed, or that of the SRP session it resumed;
+    /// `None` without SRP. See [`crate::srp`].
+    pub fn srp_username(&self) -> Option<&str> {
+        self.inner
+            .core
+            .data
+            .srp_username(&self.inner.core.common_state)
+    }
+
     /// Application data stored with a resumed session, once resumed.
     pub fn received_resumption_data(&self) -> Option<&[u8]> {
         self.inner.core.data.received_resumption_data.as_deref()

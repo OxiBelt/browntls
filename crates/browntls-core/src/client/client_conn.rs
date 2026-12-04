@@ -262,6 +262,13 @@ pub struct ClientConfig {
     /// [`crate::cached_info`].
     pub cached_info: Option<Arc<dyn crate::cached_info::ClientCachedInfoStore>>,
 
+    /// SRP credentials (RFC 5054); `None` (the default) offers no SRP.
+    /// With credentials, a TLS 1.2 ClientHello offers the provider's SRP
+    /// cipher suites, which no default list holds, and carries the user
+    /// name in the `srp` extension, in the clear. See [`crate::srp`].
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub srp: Option<crate::srp::SrpCredentials>,
+
     pub(super) versions: EnabledVersions,
     pub(super) verifier: Arc<dyn ServerCertVerifier>,
     pub(super) provider: Arc<CryptoProvider>,

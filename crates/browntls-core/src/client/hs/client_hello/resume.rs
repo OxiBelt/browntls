@@ -110,6 +110,16 @@ pub(super) fn find_session(
         debug!("Not resuming session: authentication policy differs");
         return None;
     }
+    // RFC 5054 §2.5.1.1: an SRP session resumes only for the user name it
+    // was established with.
+    #[cfg(feature = "tls12")]
+    if let ClientSessionValue::Tls12(inner) = &found.value
+        && inner.suite().kx == crate::crypto::KeyExchangeAlgorithm::SRP
+        && inner.srp_username.as_deref() != srp_username(config)
+    {
+        debug!("Not resuming SRP session: other credentials");
+        return None;
+    }
 
     // A session authenticated with a delegated credential (RFC 9345) keeps
     // that authentication; only a configuration that accepts delegated
@@ -215,4 +225,18 @@ pub(super) fn initial_key_share(
         .ok_or_else(|| Error::general("no key exchange group is usable for TLS 1.3"))?;
     *kx_state = KxState::Started(group);
     group.start()
+}
+
+/// The configured SRP user name, if any.
+#[cfg(feature = "tls12")]
+fn srp_username(config: &ClientConfig) -> Option<&str> {
+    #[cfg(feature = "native")]
+    {
+        config.srp.as_ref().map(|c| c.username())
+    }
+    #[cfg(not(feature = "native"))]
+    {
+        let _ = config;
+        None
+    }
 }

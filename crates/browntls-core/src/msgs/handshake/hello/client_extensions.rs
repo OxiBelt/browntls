@@ -58,6 +58,10 @@ pub(crate) struct ClientExtensions {
     /// malformed one is refused; never sent and never acknowledged
     /// (RFC 9325 §4.6).
     pub(crate) truncated_hmac: Option<()>,
+    /// RFC 5054 §2.8.1: the `srp` extension body (`srp_I<1..2^8-1>`), kept
+    /// raw so that a server without SRP ignores it as before; a server
+    /// with SRP decodes it when it selects an SRP suite.
+    pub(crate) srp: Option<Payload<'static>>,
     pub(crate) session_ticket: Option<ClientSessionTicket>,
     pub(crate) supported_versions: Option<Vec<ProtocolVersion>>,
     pub(crate) key_shares: Option<Vec<KeyShareEntry>>,
@@ -168,6 +172,7 @@ impl ClientExtensions {
             ExtensionType::ClientCertificateUrl,
         );
         add(self.trusted_ca_keys.is_some(), ExtensionType::TrustedCAKeys);
+        add(self.srp.is_some(), ExtensionType::SRP);
         add(self.truncated_hmac.is_some(), ExtensionType::TruncatedHMAC);
         add(self.session_ticket.is_some(), ExtensionType::SessionTicket);
         add(
@@ -324,6 +329,9 @@ impl ClientExtensions {
         }
         if self.truncated_hmac.is_some() {
             encode_extension(ExtensionType::TruncatedHMAC, out, |_| {});
+        }
+        if let Some(srp) = &self.srp {
+            encode_extension(ExtensionType::SRP, out, |b| srp.encode(b));
         }
         if let Some(ticket) = &self.session_ticket {
             encode_extension(ExtensionType::SessionTicket, out, |b| match ticket {
@@ -490,6 +498,7 @@ impl Codec<'_> for ClientExtensions {
                     out.trusted_ca_keys = Some(read_trusted_authorities(body)?);
                 }
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
+                ExtensionType::SRP => out.srp = Some(Payload::read(body).into_owned()),
                 ExtensionType::SessionTicket => {
                     out.session_ticket = Some(if body.any_left() {
                         ClientSessionTicket::Offer(Payload::read(body).into_owned())

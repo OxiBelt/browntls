@@ -96,7 +96,7 @@ use core::fmt;
 
 pub use browntls_crypto::srp::Group;
 pub(crate) use exchange::{
-    ServerSrpParams, SrpClientKx, client_offers, decode_server_kx, encode_server_kx,
+    ServerSrpParams, ServerStart, SrpClientKx, client_offers, decode_server_kx, encode_server_kx,
     read_client_public, server_start,
 };
 

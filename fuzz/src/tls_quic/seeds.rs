@@ -76,6 +76,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
         (1, 0x10, 0, 1, 1, 0, 0, 0),
         (1, 0xff, 0, 1, 1, 0, 0, 2),
         (0, 0xff, 0, 1, 1, 0x82, 3, 4),
+        // 0-RTT checks that accept and refuse
+        (1, 0xff, 0, 1, 1, 0x82, 1 | 8 | 16, 0),
+        (0, 0xff, 0, 1, 1, 0x82, 1 | 8, 0),
     ];
     for &(native, suites, group, calpn, salpn, early, flags, damage) in configs {
         let mut seed = vec![4, native, suites, group, calpn, salpn];

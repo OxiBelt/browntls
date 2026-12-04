@@ -21,6 +21,9 @@
 //!   to a QUIC CRYPTO_ERROR code with [`crypto_error_code`] (§4.8).
 //! * The `quic_transport_parameters` extension (§8.2) carries opaque bytes
 //!   supplied by, and returned to, the QUIC implementation.
+//! * 0-RTT (§4.6). A server announces it in tickets with the sentinel size,
+//!   and lets the QUIC layer refuse it with what it remembered with the
+//!   session ([`ServerConnection::set_zero_rtt_check`]).
 //!
 //! The QUIC implementation remains responsible for everything RFC 9001
 //! assigns to QUIC: which packets carry which encryption level, discarding
@@ -42,9 +45,12 @@ use crate::tls13::key_schedule::{hkdf_expand_label, hkdf_expand_label_block};
 mod connection;
 mod state;
 pub(crate) mod tls;
+mod zero_rtt;
 
 pub use connection::{ClientConnection, Connection, ConnectionCommon, ServerConnection};
 pub(crate) use state::Quic;
+pub use zero_rtt::ZeroRttAttempt;
+pub(crate) use zero_rtt::ZeroRttCheck;
 
 /// The QUIC versions whose use of TLS this module implements.
 #[non_exhaustive]

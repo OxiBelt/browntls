@@ -74,7 +74,24 @@ pub(super) fn decide_if_early_data_allowed(
             || resume.early_data_record_size_limit.is_some())
         && resume.alpn.as_ref().map(|p| p.0.as_slice()) == cx.common.alpn_protocol.as_deref();
 
-    if early_data_configured && early_data_possible && !cx.data.early_data.was_rejected() {
+    if !early_data_configured || !early_data_possible || cx.data.early_data.was_rejected() {
+        return rejected_or_disabled;
+    }
+    // RFC 9001 §4.6.3: the QUIC layer may still refuse what it remembered
+    // with the session.
+    let attempt = crate::quic::ZeroRttAttempt {
+        resumption_data: &resume.application_data.0,
+        transport_parameters: cx
+            .common
+            .quic
+            .as_ref()
+            .and_then(|quic| quic.peer_params.as_deref())
+            .unwrap_or_default(),
+        alpn_protocol: cx.common.alpn_protocol.as_deref(),
+        server_name: cx.data.sni.as_ref().map(|name| name.as_ref()),
+    };
+    let mut check = core::mem::take(&mut cx.data.zero_rtt_check);
+    if check.allows(&attempt) {
         EarlyDataDecision::Accepted
     } else {
         rejected_or_disabled

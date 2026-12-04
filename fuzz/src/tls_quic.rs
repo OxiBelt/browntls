@@ -6,13 +6,13 @@
 //! the Retry Integrity Tag, CRYPTO_ERROR codes, and QUIC handshakes between
 //! a client and a server in the same process on either provider, with
 //! fuzz-chosen suites, groups (HelloRetryRequest), ALPN, transport
-//! parameters, resumption with 0-RTT, CRYPTO data split into fuzz-chosen
-//! pieces and damaged bytes. Encrypted Client Hello (RFC 9849) over QUIC
-//! runs on the native provider: a real offer the server accepts, a stale
-//! one it rejects with retry configurations, GREASE and no offer, against a
-//! server with or without ECH keys, with or without a HelloRetryRequest.
-//! Fuzzed bytes are also fed to fresh connections and to connections after
-//! their handshake.
+//! parameters, resumption with 0-RTT and the QUIC layer's 0-RTT check,
+//! CRYPTO data split into fuzz-chosen pieces and damaged bytes. Encrypted
+//! Client Hello (RFC 9849) over QUIC runs on the native provider: a real
+//! offer the server accepts, a stale one it rejects with retry
+//! configurations, GREASE and no offer, against a server with or without
+//! ECH keys, with or without a HelloRetryRequest. Fuzzed bytes are also
+//! fed to fresh connections and to connections after their handshake.
 //!
 //! Checked properties: what one side's keys protect, the other side's keys
 //! open, and a damaged packet or tag is refused; header protection round
@@ -22,19 +22,21 @@
 //! and needs TLS_AES_128_GCM_SHA256; CRYPTO_ERROR codes map back to their
 //! alert; an undamaged handshake whose ALPN can agree succeeds, delivers
 //! each side's transport parameters to the other and gives both sides the
-//! same keys at every level and the same exporter; an accepted ECH offer
-//! reaches the hidden name with both sides reporting it accepted; a
-//! rejected one fails the client with `RejectedEch`, the server's retry
-//! configurations and an `ech_required` alert (CRYPTO_ERROR 0x179) before
-//! the client derives 1-RTT keys or sends a Handshake flight; GREASE
-//! completes as an ordinary handshake; and every failure is an error, not a
-//! panic.
+//! same keys at every level and the same exporter; a 0-RTT check runs at
+//! most once, only when TLS would accept 0-RTT, sees the session's
+//! resumption data and the client's transport parameters, and decides; an
+//! accepted ECH offer reaches the hidden name with both sides reporting it
+//! accepted; a rejected one fails the client with `RejectedEch`, the
+//! server's retry configurations and an `ech_required` alert (CRYPTO_ERROR
+//! 0x179) before the client derives 1-RTT keys or sends a Handshake flight;
+//! GREASE completes as an ordinary handshake; and every failure is an
+//! error, not a panic.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its
 //! arguments (see [`run`]); at most four handshakes per input, ECH ones
 //! included.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use browntls_core::client::{ClientSessionMemoryCache, ClientSessionStore, Resumption};
 use browntls_core::crypto::{CryptoProvider, SupportedKxGroup};
@@ -469,6 +471,8 @@ struct Setup {
     early_data: u8,
     resume: bool,
     reject_early_data: bool,
+    /// The answer of a 0-RTT check on the resumed connection, if any.
+    zero_rtt_check: Option<bool>,
     resumption_data: Vec<u8>,
     override_alpn: bool,
     damage: Option<(usize, usize, u8)>,
@@ -510,6 +514,7 @@ fn setup(input: &mut Input) -> Setup {
         resume: flags & 1 != 0,
         reject_early_data: flags & 2 != 0,
         override_alpn: flags & 4 != 0,
+        zero_rtt_check: (flags & 8 != 0).then_some(flags & 16 != 0),
         resumption_data,
         damage,
         after,
@@ -594,6 +599,7 @@ fn handshake(input: &mut Input) {
         damaged: false,
     };
     let connections = if setup.resume { 2 } else { 1 };
+    let seen = Arc::new(Mutex::new(Vec::new()));
     for round in 0..connections {
         let client = if setup.override_alpn {
             quic::ClientConnection::new_with_alpn(
@@ -633,10 +639,25 @@ fn handshake(input: &mut Input) {
         };
         if round == 0 {
             server.set_resumption_data(&setup.resumption_data);
-        } else if setup.reject_early_data {
-            server.reject_early_data();
+        } else {
+            if setup.reject_early_data {
+                server.reject_early_data();
+            }
+            if let Some(answer) = setup.zero_rtt_check {
+                let seen = seen.clone();
+                server.set_zero_rtt_check(move |attempt| {
+                    seen.lock().unwrap().push(ZeroRttSeen {
+                        resumption_data: attempt.resumption_data().to_vec(),
+                        transport_parameters: attempt.transport_parameters().to_vec(),
+                        alpn_protocol: attempt.alpn_protocol().map(<[u8]>::to_vec),
+                        server_name: attempt.server_name().map(str::to_string),
+                    });
+                    answer
+                });
+            }
         }
         let zero_rtt = client.zero_rtt_keys();
+        let early_data_sent = zero_rtt.is_some();
         assert_eq!(
             zero_rtt.is_some(),
             client.quic_transport_parameters().is_some()
@@ -666,6 +687,8 @@ fn handshake(input: &mut Input) {
                 server.received_resumption_data(),
                 resumed.then_some(&setup.resumption_data[..])
             );
+            let seen = seen.lock().unwrap();
+            check_zero_rtt(&client, &server, &setup, early_data_sent, &seen);
         }
         // The ticket remembers the server's transport parameters (RFC 9000
         // §7.4.1) and its early data size.
@@ -766,6 +789,46 @@ fn check_agreement(
             .ok()
     );
     packet
+}
+
+/// What a 0-RTT check saw (RFC 9001 §4.6.3).
+struct ZeroRttSeen {
+    resumption_data: Vec<u8>,
+    transport_parameters: Vec<u8>,
+    alpn_protocol: Option<Vec<u8>>,
+    server_name: Option<String>,
+}
+
+/// A 0-RTT check runs at most once, only when TLS would accept 0-RTT, and
+/// sees the session's resumption data and the client's transport
+/// parameters; its answer decides, and a refusal leaves no 0-RTT keys.
+fn check_zero_rtt(
+    client: &quic::ClientConnection,
+    server: &quic::ServerConnection,
+    setup: &Setup,
+    early_data_sent: bool,
+    seen: &[ZeroRttSeen],
+) {
+    let Some(answer) = setup.zero_rtt_check else {
+        assert!(seen.is_empty(), "a 0-RTT check ran without being set");
+        return;
+    };
+    assert!(seen.len() <= 1, "the 0-RTT check ran twice");
+    let accepted = server.is_early_data_accepted();
+    if answer {
+        assert_eq!(seen.len() == 1, accepted, "0-RTT check and acceptance");
+    } else {
+        assert!(!accepted && !client.is_early_data_accepted());
+        assert!(server.zero_rtt_keys().is_none());
+    }
+    if let Some(attempt) = seen.first() {
+        assert!(early_data_sent && !setup.reject_early_data);
+        assert_eq!(server.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert_eq!(attempt.resumption_data, setup.resumption_data);
+        assert_eq!(attempt.transport_parameters, setup.client_params);
+        assert_eq!(attempt.alpn_protocol.as_deref(), server.alpn_protocol());
+        assert_eq!(attempt.server_name.as_deref(), Some("localhost"));
+    }
 }
 
 fn post_handshake(

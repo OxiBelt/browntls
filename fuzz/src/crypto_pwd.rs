@@ -192,7 +192,7 @@ fn oracle_cmac(key: &[u8], msg: &[u8]) -> Block {
     let k1 = dbl(&l);
     let k2 = dbl(&k1);
     let n = msg.len().div_ceil(16).max(1);
-    let complete = !msg.is_empty() && msg.len() % 16 == 0;
+    let complete = !msg.is_empty() && msg.len().is_multiple_of(16);
     let mut x = [0u8; 16];
     for i in 0..n - 1 {
         xor(&mut x, &msg[16 * i..16 * i + 16]);
@@ -580,12 +580,9 @@ fn derive_op(input: &mut Input<'_>) {
     let res = Commit::from_private_and_mask(&pe, &private, &mask);
     let sum = (&p + &m) % &q;
     let in_range = p < q && m < q && sum > BigUint::from(1u8);
-    if res.is_ok() {
+    if let Ok(commit) = res {
         assert!(in_range);
-        assert_eq!(
-            res.expect("commit").scalar(),
-            &pad(&sum, curve.field_len())[..]
-        );
+        assert_eq!(commit.scalar(), &pad(&sum, curve.field_len())[..]);
     } else if in_range {
         assert!(p == BigUint::ZERO || m == BigUint::ZERO);
     }

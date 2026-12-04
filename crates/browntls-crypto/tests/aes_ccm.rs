@@ -988,13 +988,10 @@ fn aes256_ccm_aead_matches_rustcrypto() {
         let tag = ccm.seal_in_place(&nonce, &aad, &mut buf).unwrap();
         assert_eq!(buf, expected);
         assert_eq!(tag.to_vec(), expected_tag);
-        let mut bad = tag;
+        let (mut bad, mut copy) = (tag, buf.clone());
         bad[0] ^= 1;
-        let mut copy = buf.clone();
-        assert_eq!(
-            ccm.open_in_place(&nonce, &aad, &mut copy, &bad),
-            Err(Error::DecryptFailed)
-        );
+        let refused = ccm.open_in_place(&nonce, &aad, &mut copy, &bad);
+        assert_eq!(refused, Err(Error::DecryptFailed));
         ccm.open_in_place(&nonce, &aad, &mut buf, &tag).unwrap();
         assert_eq!(buf, pt);
     }

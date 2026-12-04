@@ -1624,6 +1624,138 @@ verifier is a password-equivalent for an offline dictionary attack if the
 store leaks, as with any SRP deployment. TLS 1.3, DTLS and the RustCrypto
 provider have no SRP.
 
+### TLS-PWD authentication (RFC 8492)
+
+TLS 1.2 clients and servers can authenticate each other with a user name
+and password through the dragonfly key exchange of RFC 8492. As with SRP,
+TLS-PWD is off by default and exists only in the native provider: an
+application adds suites from
+`crypto::native::cipher_suite::ALL_PWD_CIPHER_SUITES` to its provider
+(never in `ALL_CIPHER_SUITES` or the defaults) and sets `ClientConfig::pwd`
+or `ServerConfig::pwd`. Without both, nothing on the wire changes: a
+client without credentials offers no TLS-PWD suite and neither
+`pwd_clear` nor `pwd_protect`, and a server without `pwd` never selects a
+TLS-PWD suite and ignores the extensions. The code is in
+`browntls_core::pwd`, the hooks in the client and server handshakes, and
+the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
+
+- **Suites.** `TLS_ECCPWD_WITH_AES_128_GCM_SHA256` (`0xC0B0`),
+  `_256_GCM_SHA384` (`0xC0B1`), `_128_CCM_SHA256` (`0xC0B2`) and
+  `_256_CCM_SHA384` (`0xC0B3`). The GCM records are those of RFC 5288;
+  the CCM ones (RFC 6655, 16-byte tag) use the same nonce and record
+  layout and the TLS 1.2 AES-CCM record protection of the RFC 8442
+  suites, with `browntls_crypto::ccm::Aes128Ccm` and `Aes256Ccm`; kernel
+  TLS takes the AES-128-CCM keys but has no AES-256-CCM. The CCM
+  suites are in the non-preferred tier, as RFC 9846 places AES-CCM; the
+  GCM ones follow the client's order. A TLS-PWD server has no
+  certificate (`ConfigBuilder::with_pwd_only`), sends no Certificate,
+  an unsigned ServerKeyExchange and no CertificateRequest, and a client
+  reports no peer certificates. A configuration that requires client
+  certificates never selects a TLS-PWD suite.
+- **Versions and transports.** TLS 1.2 over TLS only: never DTLS (the
+  client does not offer the suites, the server does not select them),
+  QUIC or an Encrypted Client Hello. `with_pwd_only` enables TLS 1.2
+  alone, as `with_srp_only` does. RFC 8492 §4.2 sketches TLS-PWD for
+  TLS 1.3, which browntls does not implement: no TLS 1.3 cipher suite
+  is defined for it and its hash `H` depends on the suite the server has
+  not chosen when the ClientHello is built; the "TLS 1.3 PRF" that
+  derives the password element is not defined to give the
+  `len(p) + 64` bits hunting and pecking needs; the key shares reuse the
+  ECDHE group code points with another structure, and how a server
+  answers an ECDHE share with a PWD one, the `password_salt` exchange
+  through a HelloRetryRequest and the interplay with PSK resumption are
+  left open; and no implementation exists to test against. The
+  `pwd_protect`, `pwd_clear` and `password_salt` code points (29 to 31)
+  are known to the TLS 1.3 extension table (ClientHello, and for the
+  salt also ServerHello and HelloRetryRequest), so a TLS 1.3 peer that
+  sends them is checked like any other.
+- **Groups.** P-256, P-384 and P-521. The server takes the first of
+  `PwdServerConfig::with_curves` (P-256, P-384, P-521 by default) that
+  the client lists in `supported_groups`, or P-256 for a client that
+  lists none; without a shared curve it does not select TLS-PWD. The
+  client accepts only a group whose ECDHE group its provider has, which
+  is the list it sent; P-521 is not in the default groups. Elements are
+  uncompressed only (`ec_point_formats` is not consulted). The
+  finite-field groups of §3.2.2 and the brainpool curves are not
+  implemented.
+- **Password element.** Hunting and pecking (§4.4.1) with the suite's
+  hash: `base = HMAC-SHA256(salt, username | password)`, then for
+  `counter` from 1, `seed = HMAC-H(0, base | counter)` and `pwd-value`
+  from the TLS 1.2 PRF with the label "TLS-PWD Hunting And Pecking" over
+  both randoms, `len(p) + 64` bits reduced to `[1, p - 1]`. It runs at
+  least 40 rounds whatever round succeeds, keeps the first candidate
+  with constant-time selection, tests quadratic residuosity on a blinded
+  value (multiplied by a random residue or non-residue squared, RFC 8492
+  §4.4.2.1), and replaces the base with a random value once the element
+  is found, so the number of HMAC, PRF and exponentiation calls and the
+  branches do not depend on the password. The `y` coordinate whose
+  parity matches the seed's is chosen without branching. The rare
+  password that needs more than 40 rounds (about one in 2^40) costs more
+  rounds, which RFC 8492 accepts.
+- **Commit and secret.** `scalar = (private + mask) mod q` with
+  `private` and `mask` uniform in `[1, q - 1]` (redrawn while the scalar
+  is 0 or 1) and `Element = -(mask * PE)`. A peer scalar must be 1 to
+  `len(q)` bytes with `1 < scalar < q`, an element an uncompressed point
+  on the curve; a commit whose scalar or element equals ours is a
+  reflection (§4.5.1.2, §4.5.1.3). Either side aborts with
+  `illegal_parameter` (`PeerMisbehaved::InvalidPwdCommit`) before using
+  it, the client before it sends its own commit. `z = x(private *
+  (s_peer * PE + E_peer))`, and the premaster secret is `z` without its
+  leading zero bytes (§4.6), so its length can leak; with fresh
+  `private` and `mask` on every connection this gives no foothold for a
+  Raccoon-style attack, as for SRP and TLS 1.2 DHE. A wrong password
+  fails at the client's Finished (`bad_record_mac`).
+- **Salts.** TLS 1.2 passwords are salted (§3.4): a `PwdRecord` holds
+  the salt and the base, never the password (`PwdRecord::new`,
+  `generate` with a 32-byte salt, `from_parts` for stored ones), and the
+  ServerKeyExchange carries the salt. The base is password-equivalent.
+- **User names.** `pwd_clear` carries the name; with
+  `PwdCredentials::with_username_protection` the client sends
+  `pwd_protect` instead (§4.3): an ephemeral `c` with `1 < c < q - 1`,
+  `k = HKDF(NULL, x(c * S), "")` (SHA-256 and a 32-byte AES-SIV key on
+  P-256, SHA-512 and 64 bytes on P-521) and `x(cG) | AES-SIV(k, name
+  padded with zero bytes to 128 bytes)`. A second ClientHello repeats
+  the first one's protection. The server lifts `x(cG)` to a point,
+  checks it, and treats a name it cannot recover (no key, a wrong key,
+  a failed tag) as an unknown user. P-384 protection keys are refused:
+  §4.3.1 pairs P-384 with AES-SIV-CMAC-384, which needs AES-192.
+  AES-SIV and CMAC (RFC 5297, RFC 4493, SP 800-38B) are in
+  `browntls_crypto::siv`, checked against the RFC vectors. Both
+  extensions in one ClientHello are `illegal_parameter`.
+- **Text.** User names and passwords get the table-free part of the
+  OpaqueString profile (RFC 8265): non-ASCII spaces become U+0020;
+  control characters, default-ignorable code points and empty strings
+  are refused. NFC normalisation and the unassigned code point checks
+  are not applied: ASCII credentials are unaffected, others should be
+  given in NFC.
+- **Unknown users.** By default simulated (§4.5.1.1): the salt and base
+  come from HMAC-SHA256 of a server seed and the name, so the salt is
+  stable per name and the handshake, password element included, does the
+  same work and fails at the client's Finished as for a wrong password.
+  `UnknownUsers::Reject` answers `unknown_psk_identity`
+  (`PeerIncompatible::PwdUnknownUser`) instead, which reveals that the
+  name has no record. Keep one seed across restarts with
+  `SimulatedUsers::new`. `ServerConnection::pwd_username` (also on the
+  unbuffered connection) reports the authenticated name once the
+  handshake is complete.
+- **Resumption.** None: the server issues no session ID or ticket for a
+  TLS-PWD handshake and the client stores no session, so every
+  connection proves the password again. RFC 8492 does not define what a
+  resumed TLS-PWD session would authenticate.
+
+Evidence. A standard-library Python model written from the RFC
+(`crates/browntls-crypto/tests/data/rfc8492/generate.py`, AES through
+`openssl enc`) reproduces RFC 8492 Appendix A as corrected by verified
+erratum 5727 (the published element came from an earlier draft) and
+RFC 5297 Appendix A.1, and generates the P-256, P-384 and P-521 vectors
+and username-protection vectors that the crypto tests check. Handshakes
+are tested between browntls peers only: none of the Docker E2E peers
+implements RFC 8492 (GitHub code search finds no `ECCPWD` in the
+OpenSSL, wolfSSL or Go repositories, and the GnuTLS cipher suite table
+has no TLS-PWD suite), so there is no external interoperability
+evidence and no Docker scenario. Nothing slows down online guessing; an
+application should count failed authentications.
+
 ### TLS 1.3 protocol rules (RFC 9846)
 
 TLS 1.3 follows RFC 9846, which obsoletes RFC 8446; RFC 6066 supplies

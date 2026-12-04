@@ -3,6 +3,7 @@
 
 mod client;
 mod server;
+mod srtp;
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;

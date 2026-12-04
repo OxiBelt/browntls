@@ -5,7 +5,10 @@ import argparse
 import dataclasses
 import ipaddress
 import sys
+from collections.abc import Callable
 from urllib.parse import urlsplit
+
+from dtls_srtp import BROWNTLS_SRTP, OPENSSL_MODES, SRTP_PROFILE, srtp_matches
 
 from e2e import (
     ARCHES,
@@ -53,6 +56,9 @@ class Feature:
     # connection without a "handshake" field must be a full handshake.
     records: dict[str, tuple[dict, ...]]
     marker: dict[str, str]  # wolfssl-dtls success line, by browntls role
+    # Checks the browntls connection records against the peer's output and
+    # role, beyond the fixed record fields.
+    peer_check: Callable[[list[dict], str, str], bool] | None = None
 
 
 def verified(what: str) -> str:
@@ -119,6 +125,17 @@ FEATURES = {
         )
     },
 }
+# RFC 5764 in DTLS 1.3 EncryptedExtensions: both sides export the same SRTP
+# keys (see dtls_srtp.py).
+FEATURES["srtp"] = Feature(
+    browntls={"client": ("--srtp", BROWNTLS_SRTP), "server": ("--srtp", BROWNTLS_SRTP)},
+    peer=("--srtp",),
+    records={"client": ({"srtp_profile": SRTP_PROFILE},),
+             "server": ({"srtp_profile": SRTP_PROFILE},)},
+    marker={"client": verified("DTLS-SRTP keys exported"),
+            "server": verified("DTLS-SRTP keys exported")},
+    peer_check=srtp_matches,
+)
 FEATURE_CASES = tuple((feature, role) for feature in FEATURES for role in ("client", "server"))
 
 
@@ -189,7 +206,14 @@ def migration_records(brown: dict, stdout: str, role: str, version: str, mode: s
 
 
 def exchange(run: Run, browntls_role: str, versions: tuple[str, ...],
-             mechanism: str | None = None, group: str | None = None, mode: str | None = None) -> bool:
+             mechanism: str | None = None, group: str | None = None, mode: str | None = None,
+             srtp: str | None = None) -> bool:
+    """One exchange; `srtp` names the single DTLS-SRTP profile of the
+    OpenSSL peer, which browntls's list also holds."""
+    if srtp is not None and (run.suite.implementation != "openssl" or versions != ("1.2",)
+                             or mechanism is not None or srtp not in OPENSSL_MODES):
+        raise ValueError("DTLS-SRTP requires OpenSSL, DTLS 1.2, no resumption "
+                         "and a profile of OPENSSL_MODES")
     if mechanism is not None and (
         run.suite.implementation != "openssl" or versions != ("1.2",)
         or mechanism not in ("session-id", "ticket")
@@ -237,16 +261,20 @@ def exchange(run: Run, browntls_role: str, versions: tuple[str, ...],
          "--ca", f"{PKI}/ca.pem", "--cert", f"{PKI}/client.pem", "--key", f"{PKI}/client.key",
          *browntls_args]
     )
+    brown_command, oracle_command = ((server_command, client_command) if browntls_server
+                                     else (client_command, server_command))
     if mechanism:
-        brown_command, oracle_command = ((server_command, client_command) if browntls_server
-                                         else (client_command, server_command))
         brown_command += ["--dtls12-resumption", mechanism,
                           "--accept" if browntls_server else "--connections", "2"]
         oracle_command.append(mechanism)
+    if srtp:
+        brown_command += ["--srtp", BROWNTLS_SRTP]
+        oracle_command.append(OPENSSL_MODES[srtp])
     print(f"{run.suite.description}, browntls {browntls_role} permitting {versions}"
           f"{', ' + group if group else ''}"
           f"{', ' + mode if mode else ''}"
-          f"{', resumption ' + mechanism if mechanism else ''}", flush=True)
+          f"{', resumption ' + mechanism if mechanism else ''}"
+          f"{', DTLS-SRTP ' + srtp if srtp else ''}", flush=True)
     server = run.start_server(server_image, server_command, {}, alias=SERVER_NAME)
     if not run.wait_for_log(server, "listening", 10):
         server = run.finish_server(server, 1)
@@ -286,6 +314,9 @@ def exchange(run: Run, browntls_role: str, versions: tuple[str, ...],
     )
     if pion and passed:
         passed = migration_records(records[0], peer.stdout, browntls_role, versions[0], mode)
+    if srtp and passed:
+        passed = srtp_matches(records, peer.stdout, "client" if browntls_server else "server",
+                              srtp)
     if mechanism:
         passed = (
             brown.exit_code == peer.exit_code == 0
@@ -354,6 +385,7 @@ def feature_exchange(run: Run, browntls_role: str, name: str) -> bool:
             and record.get("closed") is True
             and all(record.get(key) == value for key, value in fields.items())
             for record, fields in zip(records, expected))
+        and (feature.peer_check is None or feature.peer_check(records, peer.stdout, peer_role))
     )
     for role, container in (("server", server), ("client", client)):
         if passed:
@@ -373,6 +405,8 @@ def main() -> int:
                                             "wolfssl-features", "pion"], default="all")
     parser.add_argument("--resumption", action="store_true",
                         help="only four DTLS 1.2 ID/ticket resumption cases (requires --suite openssl)")
+    parser.add_argument("--srtp", action="store_true",
+                        help="only the four DTLS-SRTP cases (requires --suite openssl)")
     parser.add_argument("--skip-peer-build", action="store_true")
     parser.add_argument("--peer-image", help="use this local peer image with --skip-peer-build")
     args = parser.parse_args()
@@ -380,6 +414,8 @@ def main() -> int:
         parser.error("--peer-image requires --skip-peer-build and one --suite")
     if args.resumption and args.suite != "openssl":
         parser.error("--resumption requires --suite openssl")
+    if args.srtp and (args.suite != "openssl" or args.resumption):
+        parser.error("--srtp requires --suite openssl and no --resumption")
     image = args.image or image_tag(args.arch)
     suites = (list(SUITES.values()) if args.suite == "all" else
               [PION_SUITE if args.suite == "pion" else
@@ -400,7 +436,11 @@ def main() -> int:
                 raise DockerError(f"{suite.description} image {run.peer} is missing")
             with run:
                 run.generate_pki(SERVER_NAME)
-                if args.resumption:
+                if args.srtp:
+                    results.extend(exchange(run, role, ("1.2",), srtp=profile)
+                                   for profile in OPENSSL_MODES
+                                   for role in ("client", "server"))
+                elif args.resumption:
                     results.extend(exchange(run, role, ("1.2",), mechanism)
                                    for mechanism in ("session-id", "ticket")
                                    for role in ("client", "server"))

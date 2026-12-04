@@ -408,6 +408,15 @@ impl State<ClientConnectionData> for ExpectServerHello {
             cx.common,
             server_hello.extensions.return_routability_check.is_some(),
         )?;
+        // RFC 5764 §4.1.1: DTLS 1.2 answers in the ServerHello, DTLS 1.3
+        // in EncryptedExtensions.
+        if version == ProtocolVersion::TLSv1_2 {
+            crate::dtls::srtp::client_check(
+                cx.common,
+                server_hello.extensions.use_srtp.as_ref(),
+                PeerMisbehaved::UnsolicitedServerHelloExtension,
+            )?;
+        }
 
         let suite = config
             .find_cipher_suite(server_hello.cipher_suite)

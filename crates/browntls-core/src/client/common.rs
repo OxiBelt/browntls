@@ -236,3 +236,35 @@ impl ClientHelloDetails {
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::ClientHelloDetails;
+    use crate::msgs::base::Payload;
+    use crate::msgs::enums::ExtensionType;
+    use crate::msgs::handshake::ServerExtensions;
+    use crate::tls13::extensions::{Tls13Message, first_disallowed};
+
+    /// RFC 5764 `use_srtp` in DTLS 1.3 EncryptedExtensions: allowed there
+    /// (RFC 9846 §4.2), so a client that did not offer it refuses it as
+    /// unsolicited (`unsupported_extension`), before the DTLS-SRTP check.
+    /// EncryptedExtensions are encrypted under keys bound to the client's
+    /// own ClientHello, so no end-to-end test can forge one.
+    #[test]
+    fn use_srtp_in_encrypted_extensions_must_be_solicited() {
+        let exts = ServerExtensions {
+            use_srtp: Some(Payload::new(alloc::vec![0, 2, 0, 1, 0])),
+            ..ServerExtensions::default()
+        };
+        let received = exts.present_types();
+        assert_eq!(received, [ExtensionType::UseSRTP]);
+        assert_eq!(
+            first_disallowed(received.iter().copied(), Tls13Message::EncryptedExtensions),
+            None
+        );
+        let mut hello = ClientHelloDetails::new();
+        assert!(hello.server_sent_unsolicited_extensions(&received, &[]));
+        hello.sent_extensions.push(ExtensionType::UseSRTP);
+        assert!(!hello.server_sent_unsolicited_extensions(&received, &[]));
+    }
+}

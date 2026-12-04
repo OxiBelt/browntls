@@ -22,6 +22,7 @@ include!("cases/dtls_pha_combos.rs");
 include!("cases/dtls_ech_combos.rs");
 include!("cases/dtls_ech_key_log.rs");
 include!("cases/dtls_ech_split.rs");
+include!("cases/dtls_ech_srtp.rs");
 
 include!("cases/dtls_attacks.rs");
 include!("cases/dtls_cookie.rs");
@@ -32,3 +33,4 @@ include!("cases/dtls_exported_authenticators.rs");
 include!("cases/dtls_cid.rs");
 
 include!("cases/dtls_rrc.rs");
+include!("cases/dtls_srtp.rs");

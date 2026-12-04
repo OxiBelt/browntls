@@ -514,6 +514,7 @@ impl CompleteClientHelloHandling {
                 .select(client_hello.extensions.connection_id.as_ref(), true)?;
             dtls.select_rrc(client_hello.extensions.return_routability_check.is_some());
         }
+        crate::dtls::srtp::server_select(cx.common, client_hello.extensions.use_srtp.as_ref())?;
         let early_data = match &external {
             Some((candidate, _)) => decide_if_external_early_data_allowed(
                 cx,

@@ -193,6 +193,12 @@ pub enum PeerMisbehaved {
     /// A Certificate or CertificateRequest in hash form carried a hash we
     /// did not offer (RFC 7924 §4.1, §4.2).
     UnofferedCachedInfoFingerprint,
+    /// The server's `use_srtp` named no single profile we offered (RFC
+    /// 5764 §4.1.1).
+    SelectedUnofferedSrtpProfile,
+    /// The server's `use_srtp` carried an MKI other than ours (RFC 5764
+    /// §4.1.3).
+    SrtpMkiMismatch,
 }
 
 impl From<PeerMisbehaved> for Error {

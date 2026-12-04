@@ -492,6 +492,11 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                 ));
             }
         }
+        crate::dtls::srtp::client_check(
+            cx.common,
+            exts.use_srtp.as_ref(),
+            PeerMisbehaved::UnsolicitedEncryptedExtension,
+        )?;
         hs::process_cert_type_extensions(
             cx.common,
             &self.config,

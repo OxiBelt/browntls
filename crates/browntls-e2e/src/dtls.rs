@@ -24,6 +24,13 @@ pub(super) fn client(options: &Options) -> Result<()> {
     if options.async_io && options.dtls_rebind.is_some() {
         return Err("--async does not support --dtls-rebind".into());
     }
+    if options.srtp.is_some()
+        && (options.async_io || options.dtls_rebind.is_some() || !options.reference_ids.is_empty())
+    {
+        return Err(
+            "--srtp needs the blocking adapter, no --dtls-rebind and no --reference-id".into(),
+        );
+    }
     check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.connections)?;
     let address = required(options.connect.as_ref(), "--connect")?;
@@ -115,6 +122,7 @@ pub(super) fn client(options: &Options) -> Result<()> {
         client
             .complete_handshake()
             .map_err(|error| format!("handshake: {error}"))?;
+        let srtp = super::dtls_srtp::fields(client.connection(), options)?;
 
         if let Some(mode) = &options.dtls_rebind {
             return rebind_client(client, bind, peer, mode);
@@ -155,6 +163,7 @@ pub(super) fn client(options: &Options) -> Result<()> {
         check_handshake(conn, index, options)?;
         let mut fields = exchange_fields(conn, "client", &expected, message, index, options);
         fields.push(("ech", format!("{:?}", conn.ech_status()).into()));
+        fields.extend(srtp);
         if options.early_data {
             fields.extend([
                 (
@@ -271,6 +280,13 @@ pub(super) fn server(options: &Options) -> Result<()> {
     }
     if options.async_io && options.dtls_rebind.is_some() {
         return Err("--async does not support --dtls-rebind".into());
+    }
+    if options.srtp.is_some()
+        && (options.async_io || options.dtls_rebind.is_some() || !options.reference_ids.is_empty())
+    {
+        return Err(
+            "--srtp needs the blocking adapter, no --dtls-rebind and no --reference-id".into(),
+        );
     }
     check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.accept)?;
@@ -418,8 +434,10 @@ fn answer(
         .connection_mut(peer)
         .ok_or("missing DTLS connection")?;
     check_handshake(connection, index, options)?;
+    let srtp = super::dtls_srtp::fields(connection, options)?;
     connection.send_close_notify();
     let mut fields = exchange_fields(connection, "server", message, &reply, index, options);
+    fields.extend(srtp);
     fields.extend([
         ("ech", format!("{:?}", connection.ech_status()).into()),
         (
@@ -665,6 +683,9 @@ fn settings(options: &Options) -> Result<dtls::Settings> {
     }
     if options.early_data {
         settings = settings.with_early_data_without_cookie();
+    }
+    if let Some(srtp) = super::dtls_srtp::settings(options)? {
+        settings = settings.with_srtp(srtp);
     }
     if options.dtls_rebind.is_some() || options.dtls_cid {
         let policy = dtls::ConnectionIdPolicy::new(8, true).map_err(|e| e.to_string())?;

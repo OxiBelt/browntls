@@ -253,6 +253,8 @@ pub(super) fn emit_encrypted_extensions(
         ),
         // RFC 9149 §3: `expected_count`.
         ticket_request: expected_tickets,
+        // RFC 5764 §4.1.1, RFC 9147 §5.3: DTLS 1.3 answers here.
+        use_srtp: crate::dtls::srtp::server_answer(cx.common),
         ..Default::default()
     };
     // RFC 8844 §3.2, §4.3: answered in EncryptedExtensions.

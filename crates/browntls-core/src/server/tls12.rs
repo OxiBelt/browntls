@@ -113,6 +113,7 @@ impl CompleteClientHelloHandling {
             }
             dtls.select_rrc(client_hello.extensions.return_routability_check.is_some());
         }
+        crate::dtls::srtp::server_select(cx.common, client_hello.extensions.use_srtp.as_ref())?;
         // RFC 5746 §3.6: a client signals secure renegotiation support.
         let client_supports_secure_renegotiation = client_hello
             .cipher_suites
@@ -430,6 +431,7 @@ impl CompleteClientHelloHandling {
                 .dtls
                 .as_deref()
                 .and_then(|dtls| dtls.rrc_negotiated.then_some(())),
+            use_srtp: crate::dtls::srtp::server_answer(cx.common),
             // RFC 5746 §3.6: echo an empty renegotiation_info to a capable
             // client.
             renegotiation_info: secure_renegotiation.then(PayloadU8::empty),

@@ -44,6 +44,8 @@
 //! By default DTLS performs one full certificate handshake and a
 //! request/reversed reply exchange, then checks both close alerts.
 //! `--dtls-cid` opts into nonempty bidirectional connection IDs.
+//! `--srtp PROFILE[,PROFILE...]` (blocking adapter) enables DTLS-SRTP and
+//! reports the profile and SRTP keys (see `dtls_srtp.rs`).
 //! `--dtls12-resumption session-id|ticket` with `--tls 1.2` performs a full
 //! then a resumed exchange; use `--connections 2` or `--accept 2`.
 //! `--dtls-rebind basic|enhanced` selects the Kubernetes rebind scenario,
@@ -141,6 +143,7 @@ mod async_io;
 mod client_facing;
 mod client_facing_tokio;
 mod dtls;
+mod dtls_srtp;
 mod early_data;
 mod ech_options;
 #[cfg(feature = "zstd")]

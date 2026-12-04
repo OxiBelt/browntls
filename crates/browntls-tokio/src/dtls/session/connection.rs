@@ -6,7 +6,9 @@
 
 use std::io;
 
-use browntls_core::dtls::{ConnectionIdUsage, ServerConnection};
+use browntls_core::dtls::{
+    ConnectionIdUsage, ServerConnection, SrtpKeyingMaterial, SrtpProtectionProfile,
+};
 use browntls_core::pki_types::CertificateDer;
 use browntls_core::{HandshakeKind, ProtocolVersion, SupportedCipherSuite};
 use tokio::sync::oneshot;
@@ -40,6 +42,10 @@ pub struct SessionParameters {
     pub outbound_connection_id: Option<Vec<u8>>,
     /// How many spare client CIDs wait behind it.
     pub spare_outbound_connection_ids: usize,
+    /// The DTLS-SRTP profile negotiated (RFC 5764), if any.
+    pub srtp_protection_profile: Option<SrtpProtectionProfile>,
+    /// The SRTP MKI both sides agreed on, if any.
+    pub srtp_mki: Option<Vec<u8>>,
 }
 
 /// One call on the session's connection, with where its result goes.
@@ -65,6 +71,7 @@ pub(super) enum Call {
         result: oneshot::Sender<io::Result<()>>,
     },
     Rotate(oneshot::Sender<io::Result<bool>>),
+    SrtpKeys(oneshot::Sender<io::Result<SrtpKeyingMaterial>>),
 }
 
 impl Call {
@@ -84,6 +91,8 @@ impl Call {
                     max_application_data: conn.max_application_data(),
                     outbound_connection_id: conn.outbound_connection_id().map(<[u8]>::to_vec),
                     spare_outbound_connection_ids: conn.spare_outbound_connection_ids(),
+                    srtp_protection_profile: conn.srtp_protection_profile(),
+                    srtp_mki: conn.srtp_mki().map(<[u8]>::to_vec),
                 });
             }
             Self::Export {
@@ -115,6 +124,9 @@ impl Call {
             }
             Self::Rotate(result) => {
                 let _ = result.send(conn.rotate_outbound_connection_id().map_err(io_error));
+            }
+            Self::SrtpKeys(result) => {
+                let _ = result.send(conn.srtp_keying_material().map_err(io_error));
             }
         }
     }
@@ -203,6 +215,14 @@ impl UdpSession {
     /// the command queue like [`Self::parameters`].
     pub async fn rotate_outbound_connection_id(&self) -> io::Result<bool> {
         self.call(Call::Rotate).await?
+    }
+
+    /// The SRTP master keys and salts of both directions (RFC 5764 §4.2;
+    /// the connection's `srtp_keying_material`), through the command queue
+    /// like [`Self::parameters`]. Without DTLS-SRTP negotiated it is
+    /// `InvalidData`.
+    pub async fn srtp_keying_material(&self) -> io::Result<SrtpKeyingMaterial> {
+        self.call(Call::SrtpKeys).await?
     }
 
     async fn call<T>(&self, call: impl FnOnce(oneshot::Sender<T>) -> Call) -> io::Result<T> {

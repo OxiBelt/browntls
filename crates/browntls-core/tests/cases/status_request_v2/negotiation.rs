@@ -41,8 +41,12 @@ fn observe(client: &mut ClientConnection, server: &mut ServerConnection) -> Obse
     let messages = handshake_messages(&flight);
     let server_hello = hello_extensions(&flight_of(&messages[..1]), false);
     let status = messages.iter().find(|m| m[0] == 22).cloned();
-    give(client, &flight);
-    client.process_new_packets().unwrap();
+    // In pieces: a large CertificateStatus outgrows the receive buffer.
+    let mut rest = &flight[..];
+    while !rest.is_empty() {
+        client.read_tls(&mut rest).unwrap();
+        client.process_new_packets().unwrap();
+    }
     do_handshake(client, server).unwrap();
     Observed {
         client_hello,
@@ -357,4 +361,73 @@ fn a_raw_public_key_server_declines_status_request_v2() {
     assert_eq!(seen.server_acks(EXT_STATUS_REQUEST), Some(&[][..]));
     assert_eq!(seen.status.unwrap()[4], 1);
     assert_eq!(verifier.only(), [Some(LEAF.to_vec())]);
+}
+
+/// An `ocsp_multi` CertificateStatus longer than a handshake message may be
+/// (65535 bytes, which browntls peers enforce) is not sent: the server goes
+/// on to the client's `ocsp` item, then to `status_request`, and answers
+/// neither without an end-entity response.
+#[test]
+fn an_oversized_list_falls_back_to_the_end_entity_response() {
+    let pki = Pki::new();
+    // The CertificateStatus body: type, list length, two entries.
+    let fill = |body_len: usize| vec![0x30; body_len - 4 - 3 - 3 - LEAF.len()];
+    let staples =
+        |intermediate: Vec<u8>, leaf: bool| [leaf.then(|| LEAF.to_vec()), Some(intermediate)];
+
+    // At the limit the list is sent and read.
+    let verifier = Recording::new(pki.webpki(None));
+    let at_limit = staples(fill(0xffff), true);
+    let (mut c, mut s) = connect(
+        client(verifier.clone(), TLS12, true),
+        server(pki.key(&at_limit), TLS12, true),
+    );
+    let seen = observe(&mut c, &mut s);
+    assert_eq!(seen.status.unwrap()[4], 2);
+    assert_eq!(verifier.only(), at_limit);
+
+    // One byte more: `ocsp`, the client's second item, for the end entity.
+    let verifier = Recording::new(pki.webpki(None));
+    let (mut c, mut s) = connect(
+        client(verifier.clone(), TLS12, true),
+        server(pki.key(&staples(fill(0x1_0000), true)), TLS12, true),
+    );
+    let seen = observe(&mut c, &mut s);
+    assert_eq!(seen.server_acks(EXT_STATUS_REQUEST_V2), Some(&[][..]));
+    assert_eq!(seen.status.unwrap()[4], 1);
+    assert_eq!(verifier.only(), [Some(LEAF.to_vec())]);
+
+    // A client offering `ocsp_multi` alone gets `status_request` answered,
+    // and nothing without the end entity's response.
+    for (leaf, answered) in [(true, Some(EXT_STATUS_REQUEST)), (false, None)] {
+        let (mut c, mut s) = connect(
+            client(Recording::new(pki.webpki(None)), TLS12, true),
+            // Over the limit also without the end entity's entry.
+            server(
+                pki.key(&staples(fill(0x1_0000 + LEAF.len()), leaf)),
+                TLS12,
+                true,
+            ),
+        );
+        let mut hello = take_flight(&mut c);
+        assert!(remove_hello_extension(
+            &mut hello,
+            true,
+            EXT_STATUS_REQUEST_V2
+        ));
+        add_hello_extension(
+            &mut hello,
+            true,
+            EXT_STATUS_REQUEST_V2,
+            &[0, 7, 2, 0, 4, 0, 0, 0, 0],
+        );
+        give(&mut s, &hello);
+        s.process_new_packets().unwrap();
+        let messages = handshake_messages(&take_flight(&mut s));
+        let types = hello_extension_types(&flight_of(&messages[..1]), false);
+        assert!(!types.contains(&EXT_STATUS_REQUEST_V2));
+        assert_eq!(types.contains(&EXT_STATUS_REQUEST), answered.is_some());
+        let status = messages.iter().find(|m| m[0] == 22);
+        assert_eq!(status.map(|m| m[4]), answered.map(|_| 1));
+    }
 }

@@ -21,13 +21,10 @@ use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::CertificateStatusType;
 use crate::msgs::handshake::{
     CertificateStatus, CertificateStatusRequestListV2, ClientHelloPayload, HandshakeMessagePayload,
-    HandshakePayload, OcspResponseList,
+    HandshakePayload, MAX_HANDSHAKE_SIZE, OcspResponseList,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::sign::CertifiedKey;
-
-/// The largest handshake message body (a 24-bit length).
-const MAX_BODY_LEN: usize = 0x00ff_ffff;
 
 /// The certificate status this handshake sends, if any.
 pub(super) enum CertStatusAnswer<'a> {
@@ -135,11 +132,13 @@ fn v2<'a>(
 /// An `ocsp_multi` list for the chain of `key`: one entry per certificate
 /// up to the last one with a response, an empty entry for one without
 /// (§2.2 allows both). `None` without any response, or if the message
-/// would not fit its 24-bit length.
+/// would be longer than the handshake messages peers accept
+/// (`MAX_HANDSHAKE_SIZE`, which browntls also enforces): the server then
+/// goes on to the client's next status type, then to `status_request`.
 fn multi(key: &CertifiedKey) -> Option<OcspResponseList<'_>> {
     let last = (0..key.cert.len())
         .rev()
         .find(|index| key.ocsp_for(*index).is_some())?;
     let list = OcspResponseList::new((0..=last).map(|index| key.ocsp_for(index).unwrap_or(&[])));
-    (list.encoded_len() <= MAX_BODY_LEN).then_some(list)
+    (list.encoded_len() <= MAX_HANDSHAKE_SIZE as usize).then_some(list)
 }

@@ -160,6 +160,11 @@ pub enum PeerMisbehaved {
     /// A TLS 1.2 ServerHello resuming a session carried
     /// `transparency_info` (RFC 9162 §6.5, §8.1.1).
     TransparencyInfoOnResumption,
+    /// A SupplementalData entry of a type the hello extensions did not
+    /// agree on (RFC 4680 §2).
+    UnnegotiatedSupplementalDataType,
+    /// A SupplementalData message with two entries of one type.
+    DuplicateSupplementalDataType,
     UnsolicitedServerHelloExtension,
     WrongGroupForKeyShare,
     /// The server accepted 0-RTT although it did not select the first PSK

@@ -1624,6 +1624,44 @@ verifier is a password-equivalent for an offline dictionary attack if the
 store leaks, as with any SRP deployment. TLS 1.3, DTLS and the RustCrypto
 provider have no SRP.
 
+### Supplemental data (RFC 4680)
+
+RFC 4680 defines the TLS 1.2 SupplementalData handshake message (type 23),
+which carries data for the application, not for TLS, in entries of types
+that the hello extensions of each type agreed on. TLS 1.3 has no such
+message: there the type stays unknown and is `unexpected_message`. The
+code lives in `crates/browntls-core/src/supplemental/`, with small hooks in
+the TLS 1.2 client and server state machines.
+
+Only full TLS 1.2 handshakes over a stream exchange it: never DTLS 1.2
+(RFC 4680 speaks of TLS, and the DTLS flight and retransmission logic
+would need its own care for no known user), never QUIC, and never an
+abbreviated handshake, which has no place for it. Nor with a plain SRP
+suite (RFC 5054 §2.7): its server sends no Certificate, so the client
+would have no state in which to check the server's SupplementalData;
+neither side negotiates supplemental data for those suites. A side sends
+at most one message (RFC 4680 §3): the server's directly after its
+ServerHello, the client's directly after the server's ServerHelloDone and
+before its Certificate (or its ClientKeyExchange when no certificate was
+requested). An empty message is never sent. The first state after each
+place decodes the message only when the hello extensions agreed on a type;
+otherwise a SupplementalData message is `unexpected_message` without being
+decoded, as is a second one. The trust boundary is the decoder: the body
+is a handshake message, so at most 64 KiB; it must hold 1 to 16 entries
+(more is `decode_error`, as is any framing error), each of a type agreed
+on for this direction (another, known or unknown, is `unexpected_message`,
+since RFC 4680 §2 requires an explicit agreement for every type) and none
+twice (`illegal_parameter`). A session whose full handshake agreed on any
+type, in either direction, is not resumable: neither side caches it and
+the server issues no session ID or ticket. RFC 5878 §2 requires a resumed
+session to use the authorization data of the original one; refusing to
+resume such sessions meets that without storing the data in tickets.
+
+The message travels unencrypted, like the rest of the TLS 1.2 handshake.
+RFC 4680 §4 suggests a second handshake inside the first for data that
+needs protection; this crate does not renegotiate, so that option is not
+available.
+
 ### TLS 1.3 protocol rules (RFC 9846)
 
 TLS 1.3 follows RFC 9846, which obsoletes RFC 8446; RFC 6066 supplies

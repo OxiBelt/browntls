@@ -290,6 +290,9 @@ pub(crate) enum HandshakePayload<'a> {
     CertificateStatusMulti(OcspResponseList<'a>),
     /// RFC 6066 §5, TLS 1.2 only.
     CertificateUrl(CertificateUrlPayload),
+    /// RFC 4680 §2, TLS 1.2 only: the raw body, decoded (with its bounds)
+    /// only by a state that negotiated supplemental data.
+    SupplementalData(Payload<'a>),
     MessageHash(Payload<'a>),
     Unknown((HandshakeType, Payload<'a>)),
 }
@@ -317,6 +320,7 @@ impl<'a> HandshakePayload<'a> {
             Self::CertificateStatus(x) => x.encode(bytes),
             Self::CertificateStatusMulti(x) => x.encode(bytes),
             Self::CertificateUrl(x) => x.encode(bytes),
+            Self::SupplementalData(x) => x.encode(bytes),
             Self::MessageHash(x) => x.encode(bytes),
             Self::Unknown((_, x)) => x.encode(bytes),
         }
@@ -348,6 +352,7 @@ impl<'a> HandshakePayload<'a> {
                 HandshakeType::CertificateStatus
             }
             Self::CertificateUrl(_) => HandshakeType::CertificateURL,
+            Self::SupplementalData(_) => HandshakeType::SupplementalData,
             Self::MessageHash(_) => HandshakeType::MessageHash,
             Self::Unknown((t, _)) => *t,
         }
@@ -378,6 +383,7 @@ impl<'a> HandshakePayload<'a> {
             CertificateStatus(x) => CertificateStatus(x.into_owned()),
             CertificateStatusMulti(x) => CertificateStatusMulti(x.into_owned()),
             CertificateUrl(x) => CertificateUrl(x),
+            SupplementalData(x) => SupplementalData(x.into_owned()),
             MessageHash(x) => MessageHash(x.into_owned()),
             Unknown((t, x)) => Unknown((t, x.into_owned())),
         }
@@ -429,6 +435,11 @@ pub(crate) fn read_payload<'a>(
         #[cfg(feature = "tls12")]
         HandshakeType::CertificateURL if vers != ProtocolVersion::TLSv1_3 => {
             CertificateUrl(CertificateUrlPayload::read(sub)?)
+        }
+        // RFC 4680 §2: TLS 1.2 only; in TLS 1.3 the type stays unknown.
+        #[cfg(feature = "tls12")]
+        HandshakeType::SupplementalData if vers != ProtocolVersion::TLSv1_3 => {
+            SupplementalData(Payload::read(sub))
         }
         HandshakeType::MessageHash => {
             // A MessageHash is a transcript-only construct and never appears on

@@ -662,6 +662,9 @@ pub struct ClientConnectionData {
     /// The configuration, for exported authenticators (RFC 9261).
     pub(crate) config: Arc<ClientConfig>,
     pub(crate) authenticators: crate::exported_authenticator::AuthenticatorState,
+    /// Supplemental data (RFC 4680) agreed on and received in TLS 1.2.
+    #[cfg(feature = "tls12")]
+    pub(crate) supplemental: crate::supplemental::handshake::SupplementalState,
 }
 
 impl ClientConnectionData {
@@ -686,6 +689,8 @@ impl ClientConnectionData {
             transparency: Default::default(),
             config,
             authenticators: Default::default(),
+            #[cfg(feature = "tls12")]
+            supplemental: Default::default(),
         }
     }
 }

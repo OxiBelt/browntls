@@ -53,7 +53,7 @@
 //! # Groups
 //!
 //! The SRP-6a arithmetic is
-//! [`browntls_crypto::srp`](browntls_crypto::srp), over the RFC 5054
+//! [`browntls_crypto::srp`], over the RFC 5054
 //! Appendix A groups of at least 2048 bits ([`Group`]). A client refuses
 //! any other `(N, g)` with `insufficient_security` (RFC 5054 §2.5.3, §2.9;
 //! the 1024- and 1536-bit groups are below RFC 9325 §4.1's floor), and a

@@ -1651,7 +1651,9 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   certificate (`ConfigBuilder::with_pwd_only`), sends no Certificate,
   an unsigned ServerKeyExchange and no CertificateRequest, and a client
   reports no peer certificates. A configuration that requires client
-  certificates never selects a TLS-PWD suite.
+  certificates never selects a TLS-PWD suite. `Tls12CipherSuite::fips`
+  is false for a TLS-PWD suite (and for an SRP one), whatever its
+  components claim: no FIPS-approved scheme covers either key exchange.
 - **Versions and transports.** TLS 1.2 over TLS only: never DTLS (the
   client does not offer the suites, the server does not select them),
   QUIC or an Encrypted Client Hello. `with_pwd_only` enables TLS 1.2
@@ -1668,14 +1670,24 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   `pwd_protect`, `pwd_clear` and `password_salt` code points (29 to 31)
   are known to the TLS 1.3 extension table (ClientHello, and for the
   salt also ServerHello and HelloRetryRequest), so a TLS 1.3 peer that
-  sends them is checked like any other.
+  sends them is checked like any other. This is a deliberate change to
+  TLS 1.3 that holds whether or not TLS-PWD is enabled: before, these
+  code points were unknown, so in a CertificateRequest or
+  NewSessionTicket they were ignored, in EncryptedExtensions or (for
+  the two name extensions) a HelloRetryRequest they were
+  `unsupported_extension`, and in a CertificateEntry
+  `UnknownCertificateExtension`. Now they are `illegal_parameter` (in a
+  CertificateEntry, `DisallowedCertificateExtension`), as RFC 9846 §4.3
+  requires for a recognised extension in a message not specified for
+  it: stricter, never more permissive.
 - **Groups.** P-256, P-384 and P-521. The server takes the first of
   `PwdServerConfig::with_curves` (P-256, P-384, P-521 by default) that
   the client lists in `supported_groups`, or P-256 for a client that
   lists none; without a shared curve it does not select TLS-PWD. The
   client accepts only a group whose ECDHE group its provider has, which
-  is the list it sent; P-521 is not in the default groups. Elements are
-  uncompressed only (`ec_point_formats` is not consulted). The
+  is the list it sent; P-521 is not in the default groups, so a client
+  that wants it adds `SECP521R1` to its provider's `kx_groups`. Elements
+  are uncompressed only (`ec_point_formats` is not consulted). The
   finite-field groups of §3.2.2 and the brainpool curves are not
   implemented.
 - **Password element.** Hunting and pecking (§4.4.1) with the suite's
@@ -1691,7 +1703,13 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   branches do not depend on the password. The `y` coordinate whose
   parity matches the seed's is chosen without branching. The rare
   password that needs more than 40 rounds (about one in 2^40) costs more
-  rounds, which RFC 8492 accepts.
+  rounds, which RFC 8492 accepts. The RFC's loop condition
+  (`counter <= m`) runs `m + 1` rounds at least; browntls runs `m` = 40,
+  which gives the same element (only the first candidate counts). For
+  P-521 the PRF yields 7 bits more than `len(p) + 64`; browntls keeps the
+  top 585 bits, the literal reading of "the first n bits" (as FIPS 186-4
+  B.5.1 and hostap's EAP-pwd take bits), which no other TLS-PWD
+  implementation can confirm.
 - **Commit and secret.** `scalar = (private + mask) mod q` with
   `private` and `mask` uniform in `[1, q - 1]` (redrawn while the scalar
   is 0 or 1) and `Element = -(mask * PE)`. A peer scalar must be 1 to
@@ -1721,7 +1739,13 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   §4.3.1 pairs P-384 with AES-SIV-CMAC-384, which needs AES-192.
   AES-SIV and CMAC (RFC 5297, RFC 4493, SP 800-38B) are in
   `browntls_crypto::siv`, checked against the RFC vectors. Both
-  extensions in one ClientHello are `illegal_parameter`.
+  extensions in one ClientHello are `illegal_parameter`. Protection
+  stops a passive observer from reading the name, nothing more: the
+  ServerKeyExchange carries the user's salt in the clear and the salt is
+  stable (a simulated user's too is fixed per name), so a passive
+  observer can link one user's handshakes, and an active attacker can
+  learn a protected name by probing `pwd_clear` names and comparing the
+  salts. This is inherent to RFC 8492 over TLS 1.2.
 - **Text.** User names and passwords get the table-free part of the
   OpaqueString profile (RFC 8265): non-ASCII spaces become U+0020;
   control characters, default-ignorable code points and empty strings
@@ -1730,8 +1754,10 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   given in NFC.
 - **Unknown users.** By default simulated (§4.5.1.1): the salt and base
   come from HMAC-SHA256 of a server seed and the name, so the salt is
-  stable per name and the handshake, password element included, does the
-  same work and fails at the client's Finished as for a wrong password.
+  stable per name; the handshake derives the password element and
+  commits as for a known user and fails at the client's Finished as for
+  a wrong password. Deriving the salt and base costs 2 to 9 HMAC-SHA256
+  blocks (by salt length) in place of the store lookup.
   `UnknownUsers::Reject` answers `unknown_psk_identity`
   (`PeerIncompatible::PwdUnknownUser`) instead, which reveals that the
   name has no record. Keep one seed across restarts with

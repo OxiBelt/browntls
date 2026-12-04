@@ -311,6 +311,7 @@ pub(in crate::client) fn start_handshake(
     let ech = ClientEch::start(
         config.ech_mode.as_ref(),
         supports_tls13,
+        cx.common.is_quic(),
         config.provider.secure_random,
         config.client_auth_cert_resolver.has_certs(),
         &*config.key_log,
@@ -789,7 +790,12 @@ pub(super) fn emit_client_hello_for_retry(
         // Everything but the extensions: version, random, an empty
         // session ID, the suites and the compression methods.
         let other_len = 2 + 32 + 1 + 2 + 2 * cipher_suites.len() + 2;
-        ech.prepare(&mut exts, other_len, config.provider.secure_random)?;
+        ech.prepare(
+            &mut exts,
+            other_len,
+            cx.common.is_quic(),
+            config.provider.secure_random,
+        )?;
     }
     // GREASE extensions are never part of `present_types`.
     input.hello.sent_extensions = exts.present_types();

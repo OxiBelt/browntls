@@ -45,14 +45,6 @@ impl ConnectionCore<ClientConnectionData> {
                 "no cipher suite of the configuration is usable with QUIC".into(),
             ));
         }
-        // ECH over QUIC is not supported yet: the outer ClientHello carries
-        // no ALPN, so a QUIC server rejecting ECH could not complete the
-        // handshake that delivers retry configurations (RFC 9001 §8.1).
-        if config.ech_mode.is_some() {
-            return Err(Error::General(
-                "Encrypted Client Hello is not supported over QUIC".into(),
-            ));
-        }
         Self::for_client_with(config, name, identity, alpn_protocols, Some(quic), None)
     }
 

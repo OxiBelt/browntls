@@ -155,7 +155,10 @@ pub struct ClientConfig {
 
     /// Encrypted Client Hello (RFC 9849); `None` (the default) sends no
     /// ECH extension. [`EchMode::Enable`](crate::ech::EchMode::Enable)
-    /// needs TLS 1.3 enabled and limits connections to it.
+    /// needs TLS 1.3 enabled and limits connections to it. Over QUIC the
+    /// outer ClientHello carries the ALPN list and the transport
+    /// parameters in the clear, as RFC 9001 needs them (see
+    /// [`ech`](crate::ech)).
     pub ech_mode: Option<crate::ech::EchMode>,
     /// The largest `uncompressed_length` accepted in a peer's
     /// `CompressedCertificate` (RFC 8879 §4), in bytes. Defaults to

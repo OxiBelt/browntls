@@ -230,8 +230,12 @@ impl State<ClientConnectionData> for ExpectFinished {
         // rejection. A DTLS fatal alert stops our flight before it goes
         // out, so the server would never get our Finished nor be able to
         // read the alert under the application keys: send it under the
-        // handshake keys instead, without the flight.
-        if cx.data.ech_status == EchStatus::Rejected && cx.common.is_dtls() {
+        // handshake keys instead, without the flight. QUIC sends the alert
+        // as a CRYPTO_ERROR in a CONNECTION_CLOSE frame (RFC 9001 §4.8),
+        // at the Handshake level, so our flight and the 1-RTT keys it
+        // would release are never produced there either.
+        if cx.data.ech_status == EchStatus::Rejected && (cx.common.is_dtls() || cx.common.is_quic())
+        {
             return Err(reject_ech(cx));
         }
 

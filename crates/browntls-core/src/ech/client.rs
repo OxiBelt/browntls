@@ -53,6 +53,10 @@ pub(crate) struct EchOffer {
     /// The HelloRetryRequest confirmed acceptance, so the ServerHello must
     /// too (§6.1.5).
     pub(crate) accepted_at_retry: bool,
+    /// A QUIC handshake: the outer ClientHello keeps the ALPN offer, which
+    /// RFC 9001 §8.1 requires of every QUIC handshake, the rejected one
+    /// included.
+    pub(crate) quic: bool,
 }
 
 /// The client's ECH state while the hello is being negotiated.
@@ -123,6 +127,7 @@ impl ClientEch {
     pub(crate) fn start(
         mode: Option<&EchMode>,
         supports_tls13: bool,
+        quic: bool,
         rng: &dyn SecureRandom,
         client_auth_enabled: bool,
         key_log: &dyn KeyLog,
@@ -133,7 +138,7 @@ impl ClientEch {
                 "Encrypted Client Hello requires TLS 1.3 to be enabled",
             )),
             Some(EchMode::Enable(config)) => {
-                Self::offer(config, rng, client_auth_enabled, key_log, records).map(Some)
+                Self::offer(config, quic, rng, client_auth_enabled, key_log, records).map(Some)
             }
             Some(EchMode::Grease(grease)) => Ok(Some(Self::GreasePending(grease.clone()))),
             None => Ok(None),
@@ -149,6 +154,7 @@ impl ClientEch {
     /// is not an offer and comes from elsewhere ([`grease_extension`]).
     fn offer(
         config: &EchConfig,
+        quic: bool,
         rng: &dyn SecureRandom,
         client_auth_enabled: bool,
         key_log: &dyn KeyLog,
@@ -196,6 +202,7 @@ impl ClientEch {
             outer_sent_extensions: Vec::new(),
             first_outer_ext: None,
             accepted_at_retry: false,
+            quic,
         })))
     }
 
@@ -233,11 +240,13 @@ impl ClientEch {
 
     /// Adds this state's extensions to a ClientHello about to be built.
     /// `other_len` is the length of everything but the extensions, for
-    /// sizing a GREASE payload.
+    /// sizing a GREASE payload. On `quic`, a ClientHello that follows the
+    /// outer one keeps its ALPN offer (RFC 9001 §8.1).
     pub(crate) fn prepare(
         &mut self,
         exts: &mut ClientExtensions,
         other_len: usize,
+        quic: bool,
         rng: &dyn SecureRandom,
     ) -> Result<(), Error> {
         match self {
@@ -254,7 +263,9 @@ impl ClientEch {
             } => {
                 exts.encrypted_client_hello = outer_ext.clone();
                 exts.server_name = Some(ServerNamePayload::SingleDnsName(public_name.clone()));
-                exts.protocols = None;
+                if !quic {
+                    exts.protocols = None;
+                }
                 crate::external_binding::handshake::strip_from_outer(exts);
             }
         }
@@ -323,8 +334,15 @@ impl EchOffer {
         exts.server_name = Some(ServerNamePayload::SingleDnsName(
             self.config.public_name.clone(),
         ));
-        // Sensitive, and not needed to authenticate a rejection.
-        exts.protocols = None;
+        // Sensitive, and not needed to authenticate a rejection over TCP.
+        // QUIC requires ALPN in every handshake (RFC 9001 §8.1), so a QUIC
+        // server that rejects ECH needs it to complete the handshake that
+        // delivers the retry configurations: there it stays, as do the
+        // transport parameters (§8.2), and the inner hello refers to both
+        // with `ech_outer_extensions`.
+        if !self.quic {
+            exts.protocols = None;
+        }
         exts.early_data = None;
         // RFC 9973: says that the inner hello offers an external PSK.
         exts.cert_with_extern_psk = None;

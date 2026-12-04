@@ -384,39 +384,13 @@ fn configurations_quic_cannot_use_are_refused() {
     config.max_early_data_size = 16384;
     assert!(bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]).is_err());
 
-    // Encrypted Client Hello is not supported over QUIC.
-    #[cfg(feature = "native")]
-    {
-        use browntls_core::crypto::native::hpke::{
-            ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
-        };
-        use browntls_core::ech::{EchGreaseConfig, EchMode, EchServerConfig, EchServerKey};
-
-        let mut config = b_client_config(&chain);
-        config.ech_mode = Some(EchMode::Grease(
-            EchGreaseConfig::generate(DH_KEM_X25519_HKDF_SHA256_AES_128).unwrap(),
-        ));
-        assert!(matches!(
-            bq::ClientConnection::new(Arc::new(config), bq::Version::V1, server_name(), vec![]),
-            Err(Error::General(_))
-        ));
-
-        let key = EchServerKey::generate(1, "public.example", 32, ALL_SUPPORTED_SUITES).unwrap();
-        let mut config = b_server_config(&chain);
-        config.ech = Some(Arc::new(EchServerConfig::new(vec![key]).unwrap()));
-        assert!(matches!(
-            bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]),
-            Err(Error::General(_))
-        ));
-
-        // Nor is a split-mode back-end server.
-        let mut config = b_server_config(&chain);
-        config.ech_backend = true;
-        assert!(matches!(
-            bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]),
-            Err(Error::General(_))
-        ));
-    }
+    // A split-mode back-end server is refused over QUIC.
+    let mut config = b_server_config(&chain);
+    config.ech_backend = true;
+    assert!(matches!(
+        bq::ServerConnection::new(Arc::new(config), bq::Version::V1, vec![]),
+        Err(Error::General(_))
+    ));
 }
 
 /// The ClientHello message `hello` in a record, as `common::hello_wire`

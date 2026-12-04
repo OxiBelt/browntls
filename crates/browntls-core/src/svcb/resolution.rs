@@ -714,8 +714,7 @@ impl<'a> Resolution<'a> {
                 !matches!(ech, Some(EchMode::Enable(_))) || self.config.supports_version(TLSv1_3)
             }
             Transport::Quic => {
-                ech.is_none()
-                    && self.config.supports_version(TLSv1_3)
+                self.config.supports_version(TLSv1_3)
                     && self
                         .config
                         .crypto_provider()

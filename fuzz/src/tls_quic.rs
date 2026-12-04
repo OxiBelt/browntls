@@ -7,8 +7,12 @@
 //! a client and a server in the same process on either provider, with
 //! fuzz-chosen suites, groups (HelloRetryRequest), ALPN, transport
 //! parameters, resumption with 0-RTT, CRYPTO data split into fuzz-chosen
-//! pieces and damaged bytes. Fuzzed bytes are also fed to fresh connections
-//! and to connections after their handshake.
+//! pieces and damaged bytes. Encrypted Client Hello (RFC 9849) over QUIC
+//! runs on the native provider: a real offer the server accepts, a stale
+//! one it rejects with retry configurations, GREASE and no offer, against a
+//! server with or without ECH keys, with or without a HelloRetryRequest.
+//! Fuzzed bytes are also fed to fresh connections and to connections after
+//! their handshake.
 //!
 //! Checked properties: what one side's keys protect, the other side's keys
 //! open, and a damaged packet or tag is refused; header protection round
@@ -18,11 +22,17 @@
 //! and needs TLS_AES_128_GCM_SHA256; CRYPTO_ERROR codes map back to their
 //! alert; an undamaged handshake whose ALPN can agree succeeds, delivers
 //! each side's transport parameters to the other and gives both sides the
-//! same keys at every level and the same exporter; and every failure is an
-//! error, not a panic.
+//! same keys at every level and the same exporter; an accepted ECH offer
+//! reaches the hidden name with both sides reporting it accepted; a
+//! rejected one fails the client with `RejectedEch`, the server's retry
+//! configurations and an `ech_required` alert (CRYPTO_ERROR 0x179) before
+//! the client derives 1-RTT keys or sends a Handshake flight; GREASE
+//! completes as an ordinary handshake; and every failure is an error, not a
+//! panic.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its
-//! arguments (see [`run`]); at most four handshakes per input.
+//! arguments (see [`run`]); at most four handshakes per input, ECH ones
+//! included.
 
 use std::sync::{Arc, OnceLock};
 
@@ -35,11 +45,15 @@ use browntls_core::{
     SupportedCipherSuite, Tls13CipherSuite, version,
 };
 
-use crate::input::{Input, put_field, put_short_field};
+use crate::input::Input;
 
+mod ech;
 mod keys;
+mod seeds;
 
+use self::ech::ech;
 use self::keys::{codes, initial, retry, secrets};
+pub use self::seeds::seeds;
 
 /// Operations per input.
 const MAX_OPS: usize = 32;
@@ -55,7 +69,7 @@ const ALPNS: &[&[&[u8]]] = &[&[], &[b"h3"], &[b"hq-interop", b"h3"], &[b"doq"]];
 
 /// The `tls_quic` fuzz target.
 ///
-/// Operations (first byte modulo 5):
+/// Operations (first byte modulo 6):
 ///
 /// 0. initial keys: provider, suite, side, an 8-bit-prefixed connection ID,
 ///    then a packet (see [`initial`]);
@@ -64,7 +78,9 @@ const ALPNS: &[&[&[u8]]] = &[&[], &[b"h3"], &[b"hq-interop", b"h3"], &[b"doq"]];
 /// 2. retry: provider, suite, 8-bit-prefixed connection ID, 16-bit-prefixed
 ///    Retry packet and a tamper selector (see [`retry`]);
 /// 3. codes: a 64-bit CRYPTO_ERROR code and an alert byte;
-/// 4. handshake: configuration, delivery and damage (see [`handshake`]).
+/// 4. handshake: configuration, delivery and damage (see [`handshake`]);
+/// 5. ECH handshake: client mode, server keys, server group, transport
+///    parameters, delivery and damage (see [`ech`]).
 pub fn run(data: &[u8]) {
     crate::init();
     let mut input = Input::new(data);
@@ -73,15 +89,19 @@ pub fn run(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        match input.choose(5) {
+        match input.choose(6) {
             0 => initial(&mut input),
             1 => secrets(&mut input),
             2 => retry(&mut input),
             3 => codes(&mut input),
-            _ => {
+            op => {
                 if handshakes < MAX_HANDSHAKES {
                     handshakes += 1;
-                    handshake(&mut input);
+                    if op == 4 {
+                        handshake(&mut input);
+                    } else {
+                        let _ = ech(&mut input);
+                    }
                 }
             }
         }
@@ -325,6 +345,9 @@ struct End {
     conn: Connection,
     keys: [Option<Keys>; 2],
     next: Option<Secrets>,
+    /// Flights sent before the Handshake keys (two ClientHellos after a
+    /// HelloRetryRequest).
+    initial_flights: usize,
 }
 
 impl End {
@@ -333,6 +356,23 @@ impl End {
             conn,
             keys: [None, None],
             next: None,
+            initial_flights: 0,
+        }
+    }
+
+    /// Keeps the keys of a change `write_hs` returned.
+    fn keep(&mut self, change: KeyChange) {
+        match change {
+            KeyChange::Handshake { keys } => {
+                assert!(self.keys[HANDSHAKE].is_none(), "Handshake keys twice");
+                self.keys[HANDSHAKE] = Some(keys);
+            }
+            KeyChange::OneRtt { keys, next } => {
+                assert!(self.keys[HANDSHAKE].is_some(), "1-RTT before Handshake");
+                assert!(self.keys[ONE_RTT].is_none(), "1-RTT keys twice");
+                self.keys[ONE_RTT] = Some(keys);
+                self.next = Some(next);
+            }
         }
     }
 }
@@ -381,22 +421,16 @@ fn pump(from: &mut End, to: &mut End, delivery: &mut Delivery) -> Result<bool, E
         let change = from.conn.write_hs(&mut buf);
         if !buf.is_empty() {
             moved = true;
+            if from.keys[HANDSHAKE].is_none() {
+                from.initial_flights += 1;
+            }
             for piece in delivery.pieces(buf) {
                 to.conn.read_hs(&piece)?;
             }
         }
         match change {
             None => return Ok(moved),
-            Some(KeyChange::Handshake { keys }) => {
-                assert!(from.keys[HANDSHAKE].is_none(), "Handshake keys twice");
-                from.keys[HANDSHAKE] = Some(keys);
-            }
-            Some(KeyChange::OneRtt { keys, next }) => {
-                assert!(from.keys[HANDSHAKE].is_some(), "1-RTT before Handshake");
-                assert!(from.keys[ONE_RTT].is_none(), "1-RTT keys twice");
-                from.keys[ONE_RTT] = Some(keys);
-                from.next = Some(next);
-            }
+            Some(change) => from.keep(change),
         }
     }
 }
@@ -655,14 +689,46 @@ fn check_handshake(
     round: usize,
     input: &mut Input,
 ) {
-    assert_eq!(
-        client.conn.quic_transport_parameters(),
-        Some(&setup.server_params[..])
+    let packet = check_agreement(
+        client,
+        server,
+        &setup.client_params,
+        &setup.server_params,
+        input,
     );
+    let (Connection::Client(c), Connection::Server(s)) = (&client.conn, &server.conn) else {
+        unreachable!()
+    };
+    assert_eq!(s.server_name(), Some("localhost"));
+    assert_eq!(c.is_early_data_accepted(), s.is_early_data_accepted());
     assert_eq!(
-        server.conn.quic_transport_parameters(),
-        Some(&setup.client_params[..])
+        server.conn.zero_rtt_keys().is_some(),
+        s.is_early_data_accepted()
     );
+    if s.is_early_data_accepted() {
+        assert_eq!(round, 1);
+        assert!(!setup.reject_early_data);
+        let sending = zero_rtt.expect("0-RTT keys offered");
+        let receiving = s.zero_rtt_keys().expect("0-RTT keys accepted");
+        check_keys(&sending, &receiving, &packet, input);
+    } else {
+        assert!(s.zero_rtt_keys().is_none());
+    }
+}
+
+/// What every completed handshake agrees on: each side has the other's
+/// transport parameters, no alert, the same exporter, and the same keys at
+/// every level and after a key update. Returns the packet it checked keys
+/// with.
+fn check_agreement(
+    client: &mut End,
+    server: &mut End,
+    client_params: &[u8],
+    server_params: &[u8],
+    input: &mut Input,
+) -> Packet {
+    assert_eq!(client.conn.quic_transport_parameters(), Some(server_params));
+    assert_eq!(server.conn.quic_transport_parameters(), Some(client_params));
     assert!(client.conn.alert().is_none() && server.conn.alert().is_none());
     let label = input.short_field();
     let context = input.short_field();
@@ -690,26 +756,8 @@ fn check_handshake(
     let (Connection::Client(c), Connection::Server(s)) = (&client.conn, &server.conn) else {
         unreachable!()
     };
-    assert_eq!(s.server_name(), Some("localhost"));
-    assert_eq!(c.is_early_data_accepted(), s.is_early_data_accepted());
-    assert_eq!(
-        server.conn.zero_rtt_keys().is_some(),
-        s.is_early_data_accepted()
-    );
-    if s.is_early_data_accepted() {
-        assert_eq!(round, 1);
-        assert!(!setup.reject_early_data);
-        let sending = zero_rtt.expect("0-RTT keys offered");
-        let receiving = s.zero_rtt_keys().expect("0-RTT keys accepted");
-        check_keys(&sending, &receiving, &packet, input);
-    } else {
-        assert!(s.zero_rtt_keys().is_none());
-    }
     // ConnectionCommon accessors, through the connection types.
-    assert_eq!(
-        c.quic_transport_parameters(),
-        Some(&setup.server_params[..])
-    );
+    assert_eq!(c.quic_transport_parameters(), Some(server_params));
     assert!(c.alert().is_none() && s.alert().is_none());
     assert_eq!(
         c.export_keying_material([0u8; 16], b"EXPORTER-quic", None)
@@ -717,6 +765,7 @@ fn check_handshake(
         s.export_keying_material([0u8; 16], b"EXPORTER-quic", None)
             .ok()
     );
+    packet
 }
 
 fn post_handshake(
@@ -744,109 +793,4 @@ fn post_handshake(
     let mut buf = Vec::new();
     while client.write_hs(&mut buf).is_some() {}
     while server.write_hs(&mut buf).is_some() {}
-}
-
-// ------------------------------------------------------------------ seeds
-
-/// A handshake seed: native, suites, group, client ALPN, server ALPN,
-/// early data, flags and damage selectors.
-type HandshakeSeed = (u8, u8, u8, u8, u8, u8, u8, u8);
-
-/// Starting inputs for `tls_quic`: one or more per operation.
-#[must_use]
-pub fn seeds() -> Vec<Vec<u8>> {
-    crate::init();
-    let mut seeds = Vec::new();
-
-    // 0: Initial keys for the RFC 9001 Appendix A connection ID, both
-    // providers, both sides, a long and a short header.
-    for (rustcrypto, side, first) in [(0u8, 0u8, 0xc3u8), (1, 1, 0x41), (0, 1, 0x40)] {
-        let mut seed = vec![0, rustcrypto, 0, side];
-        put_short_field(&mut seed, &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]);
-        seed.push(first);
-        seed.extend_from_slice(&2u64.to_be_bytes());
-        put_short_field(&mut seed, &[0xff, 0x00, 0x00, 0x01]);
-        put_field(&mut seed, b"CRYPTO frame payload");
-        seed.extend_from_slice(&[7, 3, 1, 0x40, 9, 1]);
-        seeds.push(seed);
-    }
-
-    // 1: secrets for each suite, with key updates.
-    for suite in 0..5u8 {
-        let mut seed = vec![1, suite & 1, suite];
-        put_short_field(&mut seed, &[0x11; 32]);
-        put_short_field(&mut seed, &[0x22; 32]);
-        seed.push(3);
-        seed.push(0x41);
-        seed.extend_from_slice(&0x1234u64.to_be_bytes());
-        put_short_field(&mut seed, b"");
-        put_field(&mut seed, b"1-RTT payload");
-        seeds.push(seed);
-    }
-
-    // 2: a Retry tag with the RFC 9001 §A.4 connection ID, and with other
-    // suites (refused).
-    for suite in 0..4u8 {
-        let mut seed = vec![2, 0, suite];
-        put_short_field(&mut seed, &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]);
-        put_field(
-            &mut seed,
-            &[0xff, 0x00, 0x00, 0x00, 0x01, 0x00, 0x08, 0xf0, 0x67],
-        );
-        seed.push(5);
-        seeds.push(seed);
-    }
-
-    // 3: CRYPTO_ERROR codes in and around the range.
-    for code in [0x0100u64, 0x0178, 0x01ff, 0x0200, 0x00ff] {
-        let mut seed = vec![3];
-        seed.extend_from_slice(&code.to_be_bytes());
-        seed.push(40);
-        seeds.push(seed);
-    }
-
-    // 4: handshakes on both providers: plain, with a HelloRetryRequest,
-    // with resumption and 0-RTT, with mismatched ALPN, with damage, and
-    // with pieces of every size.
-    let configs: &[HandshakeSeed] = &[
-        // native, suites, group, client alpn, server alpn, early, flags, damage
-        (1, 0xff, 0, 1, 1, 0x82, 1, 0),
-        (0, 0xff, 0, 1, 1, 0x82, 1, 0),
-        (1, 0xff, 0x81, 1, 2, 0x82, 1, 0),
-        (1, 0x01, 0, 0, 0, 0, 0, 0),
-        (1, 0x02, 0, 2, 2, 0x83, 7, 0),
-        (0, 0x04, 0x82, 1, 1, 0, 0, 0),
-        (1, 0xff, 0, 1, 3, 0, 0, 0),
-        (1, 0xff, 0, 1, 0, 0, 0, 0),
-        (1, 0xff, 0, 1, 1, 1, 0, 0),
-        (1, 0x10, 0, 1, 1, 0, 0, 0),
-        (1, 0xff, 0, 1, 1, 0, 0, 2),
-        (0, 0xff, 0, 1, 1, 0x82, 3, 4),
-    ];
-    for &(native, suites, group, calpn, salpn, early, flags, damage) in configs {
-        let mut seed = vec![4, native, suites, group, calpn, salpn];
-        put_short_field(&mut seed, b"\x01\x04\x80\x00\xea\x60");
-        put_short_field(&mut seed, b"\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00");
-        seed.extend_from_slice(&[early, flags]);
-        put_short_field(&mut seed, b"resumption data");
-        seed.push(damage);
-        if damage != 0 {
-            seed.extend_from_slice(&[0, 9, 0x40]);
-        }
-        put_short_field(&mut seed, b"\x00\x04\x00\x00\x01\x00");
-        // delivery: whole, then one byte at a time, then whole
-        let delivery: &[u8] = match flags {
-            7 => &[1; 64],
-            _ => &[0; 8],
-        };
-        put_field(&mut seed, delivery);
-        put_short_field(&mut seed, b"EXPORTER-test");
-        put_short_field(&mut seed, b"ctx");
-        seed.push(0x41);
-        seed.extend_from_slice(&7u64.to_be_bytes());
-        put_short_field(&mut seed, b"");
-        put_field(&mut seed, b"stream data");
-        seeds.push(seed);
-    }
-    seeds
 }

@@ -182,12 +182,25 @@ pub(super) fn exercise(data: &[u8]) {
                         attempt.dtls_connection(Default::default()).is_ok(),
                         endpoint.transport == Transport::Dtls
                     );
-                    // QUIC refuses an ECH configuration, so this also checks
-                    // that no QUIC attempt carries ECH.
+                    // QUIC carries ECH like TLS: an attempt offers the
+                    // client's mode unless DNS ECH is in play (which may
+                    // replace it with an advertised configuration).
                     let quic = attempt.quic_connection(quic::Version::V1, Vec::new());
                     if endpoint.transport == Transport::Quic {
-                        if let Err(error) = quic {
-                            panic!("QUIC attempt unusable (ECH?): {error}");
+                        let quic = match quic {
+                            Ok(quic) => quic,
+                            Err(error) => panic!("QUIC attempt unusable: {error}"),
+                        };
+                        let status = quic.ech_status();
+                        if dns_ech {
+                            assert!(matches!(
+                                status,
+                                EchStatus::NotOffered | EchStatus::Offered | EchStatus::Grease
+                            ));
+                        } else {
+                            let configured =
+                                [EchStatus::NotOffered, EchStatus::Offered, EchStatus::Grease];
+                            assert_eq!(status, configured[client_ech]);
                         }
                     } else {
                         assert!(quic.is_err());
@@ -259,6 +272,9 @@ mod tests {
         // in the intact record, then the record count.
         exercise(&[0, 0, 0, 0, 0, 1]);
         exercise(&[0, 0, 0, 0, 0, 0]);
+        // A QUIC attempt with the client's real ECH offer and with GREASE.
+        exercise(&[0, 0, 0, 0, 1, 1]);
+        exercise(&[0, 0, 0, 0, 2, 1]);
         for client_ech in 0..3 {
             // DNS ECH overriding the client setting, with suites or none
             // (ECH required).

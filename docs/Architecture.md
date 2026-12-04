@@ -3228,7 +3228,8 @@ back-end server that terminates it.
   always fresh random and never one a TLS 1.2 server issued for the hidden
   name), then
   `ech::client` seals it into the outer one: a fresh random, the public name
-  as SNI, no ALPN, a GREASE `pre_shared_key` mirroring the inner PSK, the
+  as SNI, no ALPN (over QUIC the inner hello's ALPN offer, below), a GREASE
+  `pre_shared_key` mirroring the inner PSK, the
   longest run of extensions identical in both replaced by
   `ech_outer_extensions`, and the §6.1.3 padding. With RFC 8701 GREASE on,
   both hellos carry the same GREASE values; RFC 7685 `padding` goes only into
@@ -3379,8 +3380,8 @@ requires explicit HPKE suites and a choice of preservation or override for
 a preconfigured setting. Fallback is blocked after a protected DNS failure
 and for ECH-only eligible alternatives, including when no transport matches
 an otherwise ECH-only set. The application receives the existing ECH retry
-error from the handshake. Stream TLS and DTLS 1.3 can apply ECH, and QUIC
-can use eligible records without ECH. The API forwards handshake errors to
+error from the handshake. Stream TLS, DTLS 1.3 and QUIC-TLS can apply
+ECH. The API forwards handshake errors to
 the application, which should abandon the plan on authentication failure.
 
 Tests: shared and split mode in-process
@@ -3673,7 +3674,7 @@ back-end servers without the cookie exchange refused, the back-end
 checks, the key log, connection IDs), and the `tls_ech` (client-facing
 server) and `tls_dtls` (back-end server) fuzz targets.
 
-Not implemented: ECH with QUIC, migration (RFC 9146, RFC 9853) through a
+Not implemented: split mode over QUIC, migration (RFC 9146, RFC 9853) through a
 client-facing server over DTLS, and a client-facing server that inspects
 anything after the back-end server's ServerHello (by design: it relays the
 encrypted handshake unmodified).
@@ -3741,10 +3742,29 @@ supported.
   acknowledged, since QUIC has no TLS records. An external PSK can
   authenticate a QUIC handshake but never carries 0-RTT, because 0-RTT
   needs the transport parameters remembered with a ticket (RFC 9000
-  §7.4.1). Encrypted Client Hello (shared mode or as a split-mode back-end
-  server) is refused on QUIC connections for now:
-  the outer ClientHello has no ALPN, so a QUIC server rejecting ECH could
-  not complete the handshake that delivers retry configurations.
+  §7.4.1).
+- Encrypted Client Hello (RFC 9849): a QUIC client offers ECH (or GREASE)
+  from `ClientConfig::ech_mode` and a QUIC server decrypts it with
+  `ServerConfig::ech`, as over TCP. Every QUIC handshake needs ALPN (§8.1)
+  and transport parameters (§8.2), the one with the outer ClientHello that
+  only authenticates a rejection included, so over QUIC the outer
+  ClientHello keeps the inner hello's ALPN offer and transport parameters
+  (the inner hello refers to both with `ech_outer_extensions`), as does a
+  second ClientHello after a HelloRetryRequest that rejected ECH. Go
+  crypto/tls and rustls build their outer hellos the same way. The ALPN
+  list is therefore visible to an observer, as the QUIC version and port
+  usually make the application protocol anyway; the server name and
+  everything else in the inner hello stay hidden. A client that sees ECH
+  rejected fails with `Error::RejectedEch` as soon as the server's Finished
+  verifies, before producing its own flight, so it never has 1-RTT keys;
+  `alert` is then `ech_required`, sent as CRYPTO_ERROR `0x0179` at the
+  Handshake level. `quic::ClientConnection::ech_status` and
+  `quic::ServerConnection::ech_status` report the outcome. A split-mode
+  back-end server (`ServerConfig::ech_backend`) is refused on QUIC
+  connections. Tests: `crates/browntls-core/tests/cases/quic_ech.rs`
+  (accepted, rejected with working retry configurations, GREASE, after a
+  HelloRetryRequest accepting or rejecting ECH, resumption inside the inner
+  hello) and the `tls_quic` fuzz target.
 - Post-handshake client authentication (§4.4): a QUIC client never offers
   `post_handshake_auth`, and a QUIC server ignores the offer, so
   `request_client_auth_after_handshake` does not defer client

@@ -187,7 +187,10 @@ fn read_nonempty_u8(r: &mut Reader<'_>) -> Result<Vec<u8>, InvalidMessage> {
     Ok(value.0)
 }
 
-fn read_server_params(body: &[u8]) -> Result<(Vec<u8>, NamedGroup, Vec<u8>, Vec<u8>), Error> {
+/// The salt, group, element and scalar of a ServerKeyExchange.
+type RawServerParams = (Vec<u8>, NamedGroup, Vec<u8>, Vec<u8>);
+
+fn read_server_params(body: &[u8]) -> Result<RawServerParams, Error> {
     let mut r = Reader::init(body);
     let salt = read_nonempty_u8(&mut r)?;
     let curve_type = u8::read(&mut r)?;

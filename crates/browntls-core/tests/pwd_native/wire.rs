@@ -265,6 +265,9 @@ fn tamper_client_kx(edit: impl FnOnce(&Params, &[u8]) -> Vec<u8>) -> (Result<(),
     (res, take_flight(&mut s))
 }
 
+/// A new ClientKeyExchange body from the server's params and ours.
+type ClientKxEdit = fn(&Params, &[u8]) -> Vec<u8>;
+
 fn client_kx(element: &[u8], scalar: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     u8_vec(&mut out, element);
@@ -275,7 +278,7 @@ fn client_kx(element: &[u8], scalar: &[u8]) -> Vec<u8> {
 #[test]
 fn server_refuses_a_reflected_commit() {
     // The server's own commit, or its scalar or element alone.
-    let edits: [fn(&Params, &[u8]) -> Vec<u8>; 3] = [
+    let edits: [ClientKxEdit; 3] = [
         |p, _| client_kx(&p.element, &p.scalar),
         |p, ours| client_kx(&ours[1..66], &p.scalar),
         |p, ours| client_kx(&p.element, &ours[67..]),
@@ -291,7 +294,7 @@ fn server_refuses_a_reflected_commit() {
 
 #[test]
 fn server_refuses_invalid_client_commits() {
-    let edits: [fn(&Params, &[u8]) -> Vec<u8>; 4] = [
+    let edits: [ClientKxEdit; 4] = [
         |_, ours| client_kx(&ours[1..66], &[1]),
         |_, ours| client_kx(&ours[1..66], &unhex(Q256)),
         |_, ours| {

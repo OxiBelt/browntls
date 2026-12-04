@@ -118,12 +118,12 @@ mod unbuffered {
 
     #[cfg(feature = "rustcrypto")]
     fn provider() -> CryptoProvider {
-        crate::crypto::rustcrypto::default_provider()
+        crate::crypto::rustcrypto::compat_provider()
     }
 
     #[cfg(not(feature = "rustcrypto"))]
     fn provider() -> CryptoProvider {
-        crate::crypto::native::default_provider()
+        crate::crypto::native::compat_provider()
     }
 
     /// A fixed time that can be stopped, as if no clock were configured

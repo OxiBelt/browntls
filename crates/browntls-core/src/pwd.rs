@@ -24,6 +24,13 @@
 //! - a client needs [`ClientConfig::pwd`](crate::ClientConfig::pwd), a
 //!   server [`ServerConfig::pwd`](crate::ServerConfig::pwd).
 //!
+//! Being TLS 1.2, the suites also need the configuration to enable TLS 1.2
+//! (the default versions are TLS 1.3 alone) and, on a client, a key
+//! exchange group TLS 1.2 can use in the provider's `kx_groups`, such as
+//! [`COMPAT_KX_GROUPS`](crate::crypto::native::COMPAT_KX_GROUPS): with the
+//! default X25519MLKEM768 alone, a client with TLS 1.2 alone cannot build
+//! its ClientHello, and the TLS-PWD curves below are not listed.
+//!
 //! A client without credentials offers no TLS-PWD suite and no `pwd_clear`
 //! or `pwd_protect` extension, and refuses a server that selects a TLS-PWD
 //! suite; a server without a configuration never selects one, and ignores
@@ -39,8 +46,9 @@
 //! [`PwdServerConfig::with_curves`] (P-256, P-384, P-521 by default) that
 //! the client lists in `supported_groups` (P-256 for a client that sends
 //! none); the client accepts only a group it listed, that is a group of
-//! its provider's `kx_groups`. P-521 (`SECP521R1`) is in no default list:
-//! a client that wants it must add it to its provider's `kx_groups`. The
+//! its provider's `kx_groups`. None of the three curves is in the default
+//! list, and P-521 (`SECP521R1`) is not in `COMPAT_KX_GROUPS` either: a
+//! client adds the curves it wants to its provider's `kx_groups`. The
 //! P-521 password element keeps the top 585 bits of the PRF output
 //! (`len(p) + 64` read literally); no other implementation exists to test
 //! that reading against. The finite-field

@@ -5,7 +5,11 @@
 //! provider's `cipher_suites` (they are in no default list; see the
 //! providers' `TLS12_PSK_CIPHER_SUITES`), and configure keys,
 //! [`ClientConfig::tls12_psks`](crate::ClientConfig::tls12_psks) and
-//! [`ServerConfig::tls12_psks`](crate::ServerConfig::tls12_psks). The
+//! [`ServerConfig::tls12_psks`](crate::ServerConfig::tls12_psks). Being
+//! TLS 1.2, they also need TLS 1.2 in the configuration's versions (the
+//! default is TLS 1.3 alone) and, on a client, a key exchange group TLS 1.2
+//! can use (the default X25519MLKEM768 is TLS 1.3-only), such as one from
+//! the providers' `COMPAT_KX_GROUPS`. The
 //! `DHE_PSK` and `RSA_PSK` suites are not implemented (RFC 10015 forbids
 //! finite-field Diffie-Hellman and RSA key transport in TLS 1.2), nor are
 //! suites without encryption (RFC 9325 §4.1).

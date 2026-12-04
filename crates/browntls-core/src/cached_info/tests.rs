@@ -23,9 +23,9 @@ const CERT_REQ: CachedInformationType = CachedInformationType::CertReq;
 fn providers() -> Vec<CryptoProvider> {
     vec![
         #[cfg(feature = "native")]
-        crate::crypto::native::default_provider(),
+        crate::crypto::native::compat_provider(),
         #[cfg(feature = "rustcrypto")]
-        crate::crypto::rustcrypto::default_provider(),
+        crate::crypto::rustcrypto::compat_provider(),
     ]
 }
 

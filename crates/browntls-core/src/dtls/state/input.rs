@@ -35,8 +35,11 @@ impl Dtls {
         let Some(rest) = datagram.get(base..) else {
             return Ok(Incoming::End);
         };
-        let Some(record) = wire::parse_record_with(rest, self.cid.receive_len(), self.heartbeat)
-        else {
+        let Some(record) = wire::parse_record_with(
+            rest,
+            self.cid.receive_len(),
+            self.heartbeat && self.is_v12(),
+        ) else {
             *at = datagram.len();
             return Ok(Incoming::End);
         };

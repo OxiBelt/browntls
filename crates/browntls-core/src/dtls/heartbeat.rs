@@ -19,6 +19,9 @@ use crate::error::Error;
 use crate::heartbeat::{HeartbeatError, MAX_MESSAGE_LEN, message_len};
 use crate::log::debug;
 
+#[cfg(all(test, feature = "native"))]
+mod tests;
+
 /// How many times a request is sent before the connection fails: as many
 /// as a handshake flight (RFC 6520 §3).
 const MAX_TRANSMISSIONS: u32 = 1 + MAX_RETRANSMISSIONS;
@@ -45,6 +48,18 @@ pub(crate) struct HeartbeatOutput {
     transmissions: u32,
     /// The request is a path MTU probe: larger than the datagram size.
     probe: bool,
+    /// The kind and length of the latest heartbeat datagram written, to
+    /// tell which one the transport refuses as too big.
+    last_written: Option<(Written, usize)>,
+}
+
+/// What a heartbeat datagram carried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Written {
+    /// Our request.
+    Request,
+    /// Our answer to the peer's request, which may itself be a probe.
+    Response,
 }
 
 impl HeartbeatOutput {
@@ -83,7 +98,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// record size limit: such a request is a path MTU probe (RFC 6520
     /// §5.1). A probe is sent at most three times and then abandoned
     /// without failing the connection, or at once when the transport
-    /// refuses it as too big ([`Self::datagram_too_big`]); see
+    /// refuses it as too big ([`Self::datagram_too_big`]). Probing is
+    /// meaningful only over a transport that sets Don't Fragment; see
     /// [`crate::heartbeat`].
     ///
     /// Fails, queueing nothing, before the handshake completed
@@ -110,6 +126,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
             timeout,
             transmissions: 0,
             probe,
+            last_written: heartbeat.dtls.last_written,
         };
         Ok(())
     }
@@ -163,8 +180,8 @@ impl<Data: SideData> ConnectionCommon<Data> {
             heartbeat.in_flight = None;
             return false;
         }
-        let message = if let Some(response) = heartbeat.dtls.response.take() {
-            response
+        let (written, message) = if let Some(response) = heartbeat.dtls.response.take() {
+            (Written::Response, response)
         } else if let Some(in_flight) = heartbeat.in_flight.as_ref()
             && heartbeat.dtls.request_due
         {
@@ -172,7 +189,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
             schedule.request_due = false;
             schedule.transmissions += 1;
             schedule.deadline = Some(now.saturating_add(schedule.timeout));
-            in_flight.message.clone()
+            (Written::Request, in_flight.message.clone())
         } else {
             return false;
         };
@@ -182,7 +199,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let start = out.len();
         match dtls.seal_application_record_within(out, ContentType::Heartbeat, &message, MAX_MTU) {
             Ok(refresh) => {
-                dtls.note_sent_datagram(out.len() - start);
+                let len = out.len() - start;
+                heartbeat.dtls.last_written = Some((written, len));
+                dtls.note_sent_datagram(len);
                 if refresh {
                     common.dtls_keys_running_out();
                 }
@@ -202,10 +221,22 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// another transmission with the timeout doubled, or the end. An
     /// unanswered probe is abandoned; any other request fails the
     /// connection.
+    ///
+    /// Once the connection failed or either side closed, nothing more is
+    /// sent: the request is dropped, never failing a closing connection.
     pub(super) fn heartbeat_timeout(&mut self, now: Duration) -> Result<(), Error> {
-        let Some(heartbeat) = self.core.common_state.heartbeat.as_deref_mut() else {
+        let failed = self.core.state.is_err();
+        let common = &mut self.core.common_state;
+        let closed = common.has_sent_close_notify() || common.has_received_close_notify;
+        let Some(heartbeat) = common.heartbeat.as_deref_mut() else {
             return Ok(());
         };
+        if failed || closed {
+            heartbeat.dtls.response = None;
+            heartbeat.dtls.stop();
+            heartbeat.in_flight = None;
+            return Ok(());
+        }
         let schedule = &mut heartbeat.dtls;
         if schedule.deadline.is_none_or(|deadline| deadline > now) {
             return Ok(());
@@ -227,24 +258,33 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Ok(())
     }
 
-    /// The transport refused a datagram larger than [`Self::mtu`]: a probe
-    /// in flight, the only record that is, is abandoned. `false` without
-    /// one.
-    pub(super) fn heartbeat_datagram_too_big(&mut self) -> bool {
-        match self.core.common_state.heartbeat.as_deref_mut() {
-            Some(heartbeat) if heartbeat.dtls.probe => {
-                heartbeat.dtls.stop();
-                heartbeat.in_flight = None;
-                true
-            }
-            _ => false,
+    /// The transport refused a datagram of `len` bytes, larger than
+    /// [`Self::mtu`]. Once heartbeats are negotiated such a datagram is
+    /// taken to be a heartbeat one, the only records not sized to it: our
+    /// probe, or our answer to the peer's probe. The datagram is lost, the
+    /// size is left alone, and `true` is returned; our request, when the
+    /// latest heartbeat datagram was it, is abandoned. `false` when
+    /// heartbeats were not negotiated.
+    pub(super) fn heartbeat_datagram_too_big(&mut self, len: usize) -> bool {
+        let Some(heartbeat) = self.core.common_state.heartbeat.as_deref_mut() else {
+            return false;
+        };
+        if heartbeat.dtls.last_written == Some((Written::Request, len))
+            && heartbeat.in_flight.is_some()
+        {
+            debug!("DTLS path MTU probe refused as too big");
+            heartbeat.dtls.stop();
+            heartbeat.in_flight = None;
         }
+        true
     }
 }
 
 impl Dtls {
     /// Whether a heartbeat record of `epoch` is read: only in the newest
-    /// application epoch (RFC 6520 §3 discards older ones).
+    /// application epoch (RFC 6520 §3 discards older ones). This drops a
+    /// response sent before the peer's KeyUpdate too: the request's
+    /// retransmission, answered in the new epoch, recovers it.
     pub(super) fn reads_heartbeat(&self, epoch: u64, latest: bool) -> bool {
         self.heartbeat && latest && epoch >= APPLICATION_EPOCH
     }

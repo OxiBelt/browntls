@@ -613,6 +613,41 @@ workflow do not invoke it automatically.
 [openssl-set-session]: https://docs.openssl.org/3.5/man3/SSL_set_session/
 [openssl-session-context]: https://docs.openssl.org/3.5/man3/SSL_CTX_set_session_id_context/
 
+## SRP (RFC 5054)
+
+Build the browntls peer image and the SRP peer image (Alpine 3.24 with
+OpenSSL 3.5 and GnuTLS 3.8), then run the SRP exchanges:
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:srp-amd64
+python3 -B tests/e2e/srp.py --image browntls-e2e:srp-amd64 --build-peer
+python3 -B -m unittest discover -s tests/e2e -p 'test_srp.py'
+```
+
+[`srp.py`](srp.py) runs browntls as client and as server against
+[`openssl-srp`](peer/openssl-srp.c), a small program over libssl's SRP API,
+with each of the four SRP suites (plain and `_RSA_`, AES-128 and AES-256)
+across the 2048-, 3072-, 4096- and 8192-bit groups, and as server against
+`gnutls-cli` (plain and `_RSA_`). Every exchange must negotiate the suite in
+TLS 1.2, report the authenticated user name at a browntls server and the
+certificate count at a browntls client, and carry the request and its
+reversed reply. Two refusals are checked as well: a browntls client refuses
+the 1024-bit group (`SrpGroupNotAccepted`), and a wrong password fails at
+the browntls server's decryption of the client's Finished.
+
+`openssl s_client -srppass` and `s_server -srpvfile` cannot be used as
+peers: both register the address of a function parameter as their SRP
+callback argument (`apps/lib/tlssrp_depr.c` in OpenSSL 3.0 and 3.5), so the
+client derives its verifier input from whatever that stack slot holds
+later and the server crashes; OpenSSL 3.0.13 does both. `gnutls-serv`
+needs password files from `srptool`, which reads the password with
+`getpass`; without a terminal in the container that is expected to fail
+(not tried), so GnuTLS is exercised as a client only. Without Docker, the
+libssl scenarios of the runner were run against the host's OpenSSL 3.0.13
+with the same commands; the Docker run itself, the Alpine OpenSSL 3.5
+build and the GnuTLS scenarios have not been run yet. This suite is a
+separate runner; the TLS matrix and CI workflow do not invoke it.
+
 ## Certificate with external PSK (RFC 9973)
 
 Build the browntls peer image and the pinned wolfSSL 5.9.4 independent peer,

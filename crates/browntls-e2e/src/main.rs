@@ -19,6 +19,7 @@
 //!                     [ECH-CLIENT...] [COMMON...]
 //!
 //! COMMON: --tls 1.2|1.3 (repeatable), --suite NAME (repeatable),
+//!         --srp-user NAME --srp-password TEXT [--srp-group BITS],
 //!         --group NAME (repeatable), --allow-mac-then-encrypt,
 //!         --record-size-limit N|none, --delegated-credentials, --grease,
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
@@ -98,6 +99,15 @@
 //! single-threaded Tokio runtime. For DTLS, `--async` selects the Tokio
 //! UDP client and server and reports `"io":"tokio-dtls"`. It cannot be
 //! combined with `--dtls-rebind`.
+//!
+//! SRP (RFC 5054, TLS 1.2): `--srp-user` and `--srp-password` are a
+//! client's credentials (`--ca` is then optional: a plain SRP server sends
+//! no certificate), or a server's one user, whose verifier it computes at
+//! start in the `--srp-group` group (2048 bits by default); a server
+//! without `--cert` serves plain SRP only. `--suite` also names the SRP
+//! suites, which are offered only when named. A server's `connection`
+//! event reports the authenticated `srp_username` (`none` without SRP).
+//! The password is a per-run test credential, given on the command line.
 //!
 //! Encrypted Client Hello (RFC 9849): `ech-keygen` writes an X25519 key for
 //! every native HPKE suite with that KEM to `DIR/ech-config` (one
@@ -397,7 +407,7 @@ where
 /// The server configuration of `--cert`/`--key` (and `--sni-cert`), with
 /// the common options and the ECH keys of `ech`.
 fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<ServerConfig>> {
-    let (chain, key) = o.chain()?.ok_or("--cert and --key are required")?;
+    let srp = o.srp_server()?;
     let provider = o.provider();
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(o.versions())
@@ -409,6 +419,13 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
                 .map_err(|e| e.to_string())?,
         ),
         None => builder.with_no_client_auth(),
+    };
+    let Some((chain, key)) = o.chain()? else {
+        // SRP without a certificate (RFC 5054 §2.7).
+        let srp = srp.ok_or("--cert and --key are required")?;
+        let mut config = builder.with_srp_only(srp);
+        config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
+        return Ok(Arc::new(config));
     };
     let mut config = if o.sni_certs.is_empty() {
         if o.delegated_credentials {
@@ -443,6 +460,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         }))
     };
     config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
+    config.srp = srp;
     if let Some(limit) = o.record_size_limit {
         config.record_size_limit = limit;
     }
@@ -581,6 +599,10 @@ fn serve(
     fields.push((
         "server_name",
         tls.conn.server_name().unwrap_or("none").to_owned().into(),
+    ));
+    fields.push((
+        "srp_username",
+        tls.conn.srp_username().unwrap_or("none").to_owned().into(),
     ));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));

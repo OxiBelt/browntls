@@ -406,6 +406,68 @@ mod authz {
         }
     }
 
+    /// A PSK suite (RFC 4279) sends no server Certificate, so the client
+    /// has no state in which to check the server's SupplementalData:
+    /// neither side negotiates supplemental data with one, and a client
+    /// refuses an answer that comes with one.
+    #[test]
+    fn psk_suites_never_negotiate_supplemental_data() {
+        use browntls_core::psk::Tls12Psk;
+        let p = pki();
+        let psk = Arc::new(Tls12Psk::new(b"client-1".to_vec(), vec![0x5a; 32]).unwrap());
+        let provider = || {
+            let mut provider = prov::default_provider();
+            provider.cipher_suites = prov::TLS12_PSK_CIPHER_SUITES
+                .iter()
+                .copied()
+                .chain(provider.cipher_suites)
+                .collect();
+            Arc::new(provider)
+        };
+        let mut client = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(&TLS12)
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(PinnedServerVerifier::new(&p.server))
+            .with_no_client_auth();
+        client.tls12_psks = vec![psk.clone()];
+        client.authz = client_authz();
+        let mut server = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(&TLS12)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(p.server.cert_chain(), p.server.private_key())
+            .unwrap();
+        server.tls12_psks = Some(Arc::new(vec![psk]));
+        server.authz = server_authz();
+        // An answer with a PSK suite is refused as unsolicited.
+        for typ in [EXT_CLIENT_AUTHZ, EXT_SERVER_AUTHZ] {
+            let (mut c, mut s) = connect(client.clone(), server.clone());
+            give(&mut s, &take_flight(&mut c));
+            s.process_new_packets().unwrap();
+            let mut flight = take_flight(&mut s);
+            add_hello_extension(&mut flight, false, typ, &[1, 1]);
+            let failure = fails_with(&mut c, &flight);
+            assert_eq!(failure.alert, Some(ALERT_UNSUPPORTED_EXTENSION), "{typ}");
+        }
+        let (mut c, mut s) = connect(client, server);
+        let client_hello = take_flight(&mut c);
+        assert!(extension(&client_hello, true, EXT_CLIENT_AUTHZ).is_some());
+        give(&mut s, &client_hello);
+        s.process_new_packets().unwrap();
+        let flight = take_flight(&mut s);
+        for typ in [EXT_CLIENT_AUTHZ, EXT_SERVER_AUTHZ] {
+            assert_eq!(extension(&flight, false, typ), None);
+        }
+        assert!(!handshake_types(&flight).contains(&SUPPLEMENTAL_DATA));
+        give(&mut c, &flight);
+        do_handshake(&mut c, &mut s).unwrap();
+        assert_eq!(c.external_psk_identity(), Some(&b"client-1"[..]));
+        assert!(c.peer_certificates().is_none());
+        assert!(c.peer_authorization_data().is_empty());
+        assert!(s.peer_authorization_data().is_empty());
+    }
+
     /// The extension types of the first ClientHello a DTLS client sends.
     fn dtls_hello_extension_types(datagram: &[u8]) -> Vec<u16> {
         // Record header (13), handshake header (12), version and random.

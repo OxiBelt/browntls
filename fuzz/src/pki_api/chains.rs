@@ -490,7 +490,8 @@ pub(super) fn path_op(input: &mut Input<'_>) {
             assert_eq!(callback != 0, calls.get() > 0);
             // No certificate of the fixtures has policies.
             let policies = path.policies();
-            assert!(policies.is_empty() && policies.len() == 0);
+            assert!(policies.is_empty());
+            assert_eq!(policies.len(), 0);
             assert_eq!(policies.iter().count(), 0);
             assert!(!policies.contains(ANY_POLICY));
             assert_eq!(format!("{policies:?}"), "{}");

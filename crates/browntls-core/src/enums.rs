@@ -76,6 +76,8 @@ enum_builder! {
         Finished => 0x14,
         CertificateURL => 0x15,
         CertificateStatus => 0x16,
+        /// RFC 4680 §2 (TLS 1.2 and earlier).
+        SupplementalData => 0x17,
         KeyUpdate => 0x18,
         CompressedCertificate => 0x19,
         MessageHash => 0xfe,

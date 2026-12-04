@@ -657,6 +657,9 @@ pub struct ServerConnectionData {
     /// handshake starts or from the resumed session; reported once the
     /// handshake has completed.
     pub(crate) srp_username: Option<alloc::string::String>,
+    /// Supplemental data (RFC 4680) agreed on and received in TLS 1.2.
+    #[cfg(feature = "tls12")]
+    pub(crate) supplemental: crate::supplemental::handshake::SupplementalState,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846

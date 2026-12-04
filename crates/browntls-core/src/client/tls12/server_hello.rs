@@ -299,6 +299,17 @@ impl CompleteServerHelloHandling {
             &mut self.hello,
             &server_hello.extensions,
         )?;
+        // RFC 4680 §3: supplemental data, in a full handshake only. Never
+        // with a plain SRP suite: its flight has no Certificate, so no
+        // place to check the server's SupplementalData, and a server
+        // never agrees to it there.
+        if !cx.common.is_dtls() && !is_plain_srp(suite) {
+            cx.data.supplemental = crate::supplemental::client::negotiate(
+                cx.common,
+                &self.config,
+                &server_hello.extensions,
+            )?;
+        }
         // RFC 5054 §2.7: a plain SRP server sends no Certificate.
         if is_plain_srp(suite) {
             return Ok(Box::new(ExpectServerKx {

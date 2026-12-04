@@ -102,6 +102,10 @@ sources = [
 topic = "tls-extensions"
 sources = ["crates/browntls-core/src/psk.rs", "crates/browntls-core/src/psk/**", "crates/browntls-core/src/tls13/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
 
+[targets.tls_srp]
+topic = "tls-extensions"
+sources = ["crates/browntls-core/src/srp.rs", "crates/browntls-core/src/srp/**", "crates/browntls-crypto/src/srp/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**", "crates/browntls-core/src/msgs/persist.rs"]
+
 [targets.tls_binding]
 topic = "tls-extensions"
 sources = ["crates/browntls-core/src/external_binding.rs", "crates/browntls-core/src/external_binding/**", "crates/browntls-core/src/msgs/handshake/**", "crates/browntls-core/src/client/**", "crates/browntls-core/src/server/**"]
@@ -315,6 +319,15 @@ sources = [
   "crates/browntls-crypto/src/accel.rs",
   "crates/browntls-crypto/src/accel/**",
   "crates/browntls-crypto/src/cpu/**",
+]
+
+[targets.crypto_srp]
+topic = "crypto-asymmetric"
+sources = [
+  "crates/browntls-crypto/src/srp/**",
+  "crates/browntls-crypto/src/ffdhe/primes.rs",
+  "crates/browntls-crypto/src/rsa/bigint/**",
+  "crates/browntls-crypto/src/hash/**",
 ]
 
 [targets.crypto_mldsa]

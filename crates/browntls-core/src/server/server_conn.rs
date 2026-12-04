@@ -424,6 +424,17 @@ pub struct ServerConfig {
     /// off. A malformed `status_request_v2` is refused with `decode_error`.
     /// Resumed handshakes send no certificate and answer neither.
     pub enable_status_request_v2: bool,
+    /// Whether to accept a client's user mapping hint (RFC 4681,
+    /// `user_mapping`). Off by default.
+    ///
+    /// When on, a full TLS 1.2 handshake over a stream that sends a
+    /// CertificateRequest answers a client's `user_mapping` offer of the
+    /// `upn_domain_hint` type, and the client may then send a
+    /// [`UpnDomainHint`](crate::supplemental::UpnDomainHint), reported by
+    /// [`ServerConnection::user_mapping_hint`](crate::ServerConnection::user_mapping_hint).
+    /// Such a session is not resumable. The hint is unauthenticated (RFC
+    /// 4681 §5): authenticate the user by the certificate alone.
+    pub accept_user_mapping: bool,
 }
 
 impl ServerConfig {

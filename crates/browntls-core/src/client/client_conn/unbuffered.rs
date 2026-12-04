@@ -150,6 +150,15 @@ impl UnbufferedClientConnection {
         self.inner.core.data.trusted_ca_keys_acknowledged
     }
 
+    /// Whether our user mapping hint
+    /// ([`ClientConfig::user_mapping_hint`](crate::ClientConfig::user_mapping_hint),
+    /// RFC 4681) went out: a TLS 1.2 server agreed in a full handshake and
+    /// we sent a client certificate. Meaningful once our certificate is
+    /// sent.
+    pub fn user_mapping_hint_sent(&self) -> bool {
+        self.inner.core.data.user_mapping_hint_sent()
+    }
+
     /// See
     /// [`crate::unbuffered::UnbufferedConnectionCommon::dangerous_extract_secrets`].
     pub fn dangerous_extract_secrets(self) -> Result<crate::suites::ExtractedSecrets, Error> {

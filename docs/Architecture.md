@@ -1662,6 +1662,53 @@ RFC 4680 §4 suggests a second handshake inside the first for data that
 needs protection; this crate does not renegotiate, so that option is not
 available.
 
+#### User mapping (RFC 4681)
+
+The `user_mapping` extension (type 6) lets a client hint which directory
+account a certificate belongs to. Its one data type, `upn_domain_hint`
+(64), carries a user principal name (`user@domain`), a domain name, or
+both. The client offers it only when `ClientConfig::user_mapping_hint` is
+set and it holds a client certificate; a server answers it only when
+`ServerConfig::accept_user_mapping` is set and it will ask for a client
+certificate (RFC 4681 §1 and §3 tie the hint to mapping the client
+certificate to an account).
+The client then sends its hint in a SupplementalData message only when
+it sends a non-empty Certificate, after it has verified the server's
+certificate; with an empty Certificate it sends none, since there is no
+certificate to map. The server expects the message but does not require
+it: RFC 4681 §4 lets the client decide not to send it.
+
+`UpnDomainHint::new` refuses a hint without either name, a user
+principal name that is not a non-empty UTF-8 user part, `@` and a domain
+name, and a domain name that is not ASCII labels of letters, digits and
+inner hyphens (RFC 4681 §6 asks for the ASCII form of international
+names, RFC 3490); both are bounded (1024 and 253 bytes). A server applies
+the same rules to a received hint: a framing error is `decode_error`,
+content that breaks them (including a list with two `upn_domain_hint`
+entries) is `illegal_parameter`. Entries of unknown `UserMappingType`s in
+a received list are skipped, at most 16 entries in all. A client that
+sees a server answer list a type it did not offer fails with
+`illegal_parameter`, and one that answers `user_mapping` with a PSK or
+plain SRP suite, which have no client Certificate here, with
+`unsupported_extension`; a server never sends user mapping data, and a
+client receiving any is `unexpected_message`. The hint is reported by
+`ServerConnection::user_mapping_hint` (and the unbuffered equivalent)
+only once the handshake is complete and the client authenticated with a
+certificate; a client sees whether it sent one through
+`user_mapping_hint_sent`. The hint is not authenticated: RFC 4681 §5
+requires the server to check that the account it names holds the
+certificate, which is the application's job. The hint may itself be
+sensitive (RFC 4681 §5), so the `Debug` output of `UpnDomainHint`, and
+thus of the client configuration, shows only the lengths of its names.
+
+Interoperability: no implementation in the end-to-end matrix sends or
+accepts the extension. GnuTLS 3.8 has a generic SupplementalData
+framework (`gnutls_supplemental_register`, with hello extensions
+registered by the application) but no user mapping type of its own;
+OpenSSL 3 defines the code points (extension 6, handshake type 23) but
+its state machine does not handle them. The tests are therefore
+browntls to browntls only, with wire vectors computed from the RFC.
+
 ### TLS 1.3 protocol rules (RFC 9846)
 
 TLS 1.3 follows RFC 9846, which obsoletes RFC 8446; RFC 6066 supplies

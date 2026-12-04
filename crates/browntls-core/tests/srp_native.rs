@@ -442,3 +442,41 @@ fn credentials_are_prepared_and_checked() {
     assert!(SimulatedUsers::new([0; 32], Group::Srp2048, 256).is_err());
     assert!(SimulatedUsers::new([0; 32], Group::Srp2048, 255).is_ok());
 }
+
+/// A plain SRP server sends no Certificate (RFC 5054 §2.7), so it cannot
+/// agree on supplemental data (RFC 4680): a ServerHello that selects a
+/// plain SRP suite and answers user_mapping is refused as unsolicited.
+#[test]
+fn plain_srp_refuses_a_user_mapping_answer() {
+    use browntls_core::PeerMisbehaved;
+    use browntls_core::supplemental::UpnDomainHint;
+    use common::hello_wire::{add_hello_extension, fatal_alert, give, take_flight};
+    let chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::EcdsaP256);
+    let mut client_config = ClientConfig::builder_with_provider(provider_with(&plain_suites()))
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
+        .with_client_auth_cert(client_chain.cert_chain(), client_chain.private_key())
+        .unwrap();
+    client_config.srp = Some(SrpCredentials::new(USER, PASSWORD).unwrap());
+    client_config.user_mapping_hint = Some(UpnDomainHint::new(None, Some("corp.example")).unwrap());
+    let (mut c, mut s) = connect(
+        client_config,
+        server(&plain_suites(), Some(srp_config(Group::Srp2048)), None),
+    );
+    give(&mut s, &take_flight(&mut c));
+    s.process_new_packets().unwrap();
+    let mut flight = take_flight(&mut s);
+    add_hello_extension(&mut flight, false, 6, &[1, 64]);
+    give(&mut c, &flight);
+    assert_eq!(
+        c.process_new_packets().unwrap_err(),
+        Error::PeerMisbehaved(PeerMisbehaved::UnsolicitedServerHelloExtension)
+    );
+    assert_eq!(
+        fatal_alert(&take_flight(&mut c)),
+        Some(u8::from(AlertDescription::UnsupportedExtension))
+    );
+}

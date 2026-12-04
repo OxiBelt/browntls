@@ -165,6 +165,10 @@ pub enum PeerMisbehaved {
     UnnegotiatedSupplementalDataType,
     /// A SupplementalData message with two entries of one type.
     DuplicateSupplementalDataType,
+    /// A `user_mapping` extension or `UserMappingDataList` that breaks RFC
+    /// 4681: a type the client did not offer, an invalid or a second UPN
+    /// domain hint.
+    InvalidUserMappingData,
     UnsolicitedServerHelloExtension,
     WrongGroupForKeyShare,
     /// The server accepted 0-RTT although it did not select the first PSK

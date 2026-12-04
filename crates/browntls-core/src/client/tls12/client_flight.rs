@@ -117,7 +117,7 @@ impl ExpectServerDone {
         //    the URLs of RFC 6066 §5), if requested.
         let entries = crate::supplemental::client::entries(
             &st.config,
-            &cx.data.supplemental,
+            &mut cx.data.supplemental,
             matches!(st.client_auth, Some(ClientAuthDetails::Verify { .. })),
         );
         crate::supplemental::handshake::emit(cx.common, &mut st.transcript, entries);

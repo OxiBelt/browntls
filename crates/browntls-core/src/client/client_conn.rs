@@ -360,6 +360,21 @@ pub struct ClientConfig {
     /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
     /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
     pub enable_status_request_v2: bool,
+    /// A user mapping hint to send a TLS 1.2 server (RFC 4681,
+    /// `user_mapping`). `None` (the default) offers nothing.
+    ///
+    /// With a hint and a client certificate, a ClientHello that offers TLS
+    /// 1.2 over a stream (not DTLS, QUIC or an ECH offer) lists the
+    /// `upn_domain_hint` type. If the server answers in a full handshake,
+    /// the hint goes out in a SupplementalData message before the client
+    /// certificate, once the server's certificate verified, and only when
+    /// a certificate is sent;
+    /// [`ClientConnection::user_mapping_hint_sent`](crate::ClientConnection::user_mapping_hint_sent)
+    /// says whether it did. Such a session is not resumed.
+    ///
+    /// Privacy (RFC 4681 §5): the hint travels in the clear, to any server
+    /// that asks for it and has a certificate this client accepts.
+    pub user_mapping_hint: Option<crate::supplemental::UpnDomainHint>,
 }
 
 impl ClientConfig {

@@ -535,6 +535,9 @@ fn status_request_v2_through_the_root() {
         Err(browntls::Error::InvalidCertificate(
             browntls::CertificateError::InvalidOcspResponse
         ))
+    );
+}
+
 /// SRP (RFC 5054), named through `browntls` only: a plain SRP server
 /// authenticates the client's user name and password.
 #[cfg(all(feature = "tls12", feature = "native"))]

@@ -4,9 +4,9 @@
 mod certificate_url;
 mod client_flight;
 mod server_hello;
-pub(super) mod status_request_v2;
 #[cfg(feature = "native")]
 mod srp;
+pub(super) mod status_request_v2;
 pub(super) use server_hello::CompleteServerHelloHandling;
 
 use alloc::boxed::Box;

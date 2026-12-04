@@ -4,9 +4,9 @@
 mod certificate_url;
 mod client_auth;
 pub(crate) mod resumption;
-mod status_request_v2;
 #[cfg(feature = "native")]
 mod srp;
+mod status_request_v2;
 mod ticket;
 mod traffic;
 

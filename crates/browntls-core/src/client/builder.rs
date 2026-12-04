@@ -155,6 +155,8 @@ impl ConfigBuilder<ClientConfig, WantsClientCert> {
             enable_delegated_credentials: false,
             request_transparency_info: false,
             external_psks: Vec::new(),
+            #[cfg(feature = "tls12")]
+            tls12_psks: Vec::new(),
             cert_with_extern_psk: false,
             require_cert_with_extern_psk: false,
             require_external_psk: false,

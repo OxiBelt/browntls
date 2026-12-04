@@ -121,6 +121,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             #[cfg(feature = "zstd")]
             cert_zstd_decompression_limits: compress::ZstdDecompressionLimits::default(),
             external_psks: None,
+            #[cfg(feature = "tls12")]
+            tls12_psks: None,
             external_psk_replay_policy: None,
             cert_with_extern_psk: false,
             require_cert_with_extern_psk: false,
@@ -143,6 +145,23 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     pub fn with_external_psks_only(self, psks: Arc<dyn ResolvesExternalPsk>) -> ServerConfig {
         let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
         config.external_psks = Some(psks);
+        config
+    }
+
+    /// Serves only TLS 1.2 clients that use one of the PSK cipher suites
+    /// with a key `psks` finds (RFC 4279); without a certificate, any other
+    /// client is refused. The provider must list the PSK suites (see
+    /// [`crate::psk::tls12`]), and the configuration should enable TLS 1.2
+    /// only: a server that also enables TLS 1.3 negotiates it with every
+    /// client that offers it, and then, having no certificate, refuses that
+    /// client.
+    #[cfg(feature = "tls12")]
+    pub fn with_tls12_psks_only(
+        self,
+        psks: Arc<dyn crate::psk::ResolvesServerTls12Psk>,
+    ) -> ServerConfig {
+        let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
+        config.tls12_psks = Some(psks);
         config
     }
 }

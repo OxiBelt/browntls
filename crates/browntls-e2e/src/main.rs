@@ -5,7 +5,7 @@
 //! browntls-e2e info
 //! browntls-e2e ech-keygen --out DIR --public-name NAME [--config-id N]
 //!                        [--ech-pem [--ech-kem KEM]]
-//! browntls-e2e server --listen ADDR --cert FILE --key FILE [--client-ca FILE]
+//! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]
 //!                     [--accept N] [--sni-cert NAME,CERT,KEY]...
 //!                     [--early-data] [ECH-SERVER...] [COMMON...]
 //! browntls-e2e client-facing --listen ADDR --cert FILE --key FILE
@@ -24,7 +24,8 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa, --key-update
+//!         --ml-dsa, --key-update,
+//!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`)
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
@@ -148,6 +149,7 @@ mod output;
 mod quic_peer;
 mod quic_wire;
 mod svcb_client;
+mod tls12_psk;
 mod tls_client;
 mod unbuffered_io;
 
@@ -386,6 +388,8 @@ struct Options {
     key_update: bool,
     external_psk_file: Option<String>,
     external_psk_identity: Option<String>,
+    tls12_psk_file: Option<String>,
+    tls12_psk_identity: Option<String>,
     zstd_cert_compression: bool,
     key_log: bool,
     /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
@@ -460,6 +464,8 @@ impl Options {
                 "--key" => o.key = Some(value),
                 "--external-psk-file" => o.external_psk_file = Some(value),
                 "--external-psk-identity" => o.external_psk_identity = Some(value),
+                "--tls12-psk-file" => o.tls12_psk_file = Some(value),
+                "--tls12-psk-identity" => o.tls12_psk_identity = Some(value),
                 "--message" => o.message = Some(value),
                 "--dtls-rebind" => {
                     if !matches!(value.as_str(), "basic" | "enhanced") {
@@ -480,6 +486,7 @@ impl Options {
                 "--suite" => o.suites.push(
                     *native::ALL_CIPHER_SUITES
                         .iter()
+                        .chain(native::TLS12_PSK_CIPHER_SUITES)
                         .find(|s| format!("{:?}", s.suite()) == value)
                         .ok_or_else(|| format!("unknown cipher suite {value:?}"))?,
                 ),
@@ -555,6 +562,10 @@ impl Options {
         }
         if !self.suites.is_empty() {
             provider.cipher_suites.clone_from(&self.suites);
+        } else if self.tls12_psk_file.is_some() {
+            provider
+                .cipher_suites
+                .extend(native::TLS12_PSK_CIPHER_SUITES);
         }
         if !self.groups.is_empty() {
             provider.kx_groups.clone_from(&self.groups);
@@ -723,7 +734,7 @@ where
 /// The server configuration of `--cert`/`--key` (and `--sni-cert`), with
 /// the common options and the ECH keys of `ech`.
 fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<ServerConfig>> {
-    let (chain, key) = o.chain()?.ok_or("--cert and --key are required")?;
+    let chain = o.chain()?;
     let provider = o.provider();
     let builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(o.versions())
@@ -736,7 +747,10 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         ),
         None => builder.with_no_client_auth(),
     };
-    let mut config = if o.sni_certs.is_empty() {
+    let mut config = if let Some(psks) = tls12_psk::psk_only(o, chain.is_none())? {
+        builder.with_tls12_psks_only(psks)
+    } else if o.sni_certs.is_empty() {
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
         if o.delegated_credentials {
             let certified =
                 certified_key_with_credential(browntls::Side::Server, chain, key, &provider)?;
@@ -755,6 +769,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
             };
             Ok::<Arc<CertifiedKey>, String>(Arc::new(certified))
         };
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
         let mut by_name = Vec::new();
         for (name, cert, key) in &o.sni_certs {
             let key = PrivateKeyDer::from_pem_file(key).map_err(|e| format!("{key}: {e:?}"))?;
@@ -787,6 +802,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    tls12_psk::server(o, &mut config)?;
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;

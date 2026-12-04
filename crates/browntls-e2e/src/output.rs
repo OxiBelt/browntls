@@ -105,6 +105,14 @@ pub(super) fn negotiated(common: &CommonState) -> Vec<(&'static str, Value)> {
             "cert_with_extern_psk",
             Value::Bool(common.negotiated_cert_with_extern_psk()),
         ),
+        (
+            "external_psk_identity",
+            show(
+                common
+                    .external_psk_identity()
+                    .map(|id| String::from_utf8_lossy(id).into_owned()),
+            ),
+        ),
     ]
 }
 

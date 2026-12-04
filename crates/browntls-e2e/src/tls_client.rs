@@ -66,6 +66,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
         config.require_cert_with_extern_psk = true;
         config.require_external_psk = true;
     }
+    super::tls12_psk::client(o, &mut config)?;
     config.tls13_ticket_request = o.ticket_request;
     if let Some(n) = o.padding {
         config.client_hello_padding = ClientHelloPadding::AtLeast(n);

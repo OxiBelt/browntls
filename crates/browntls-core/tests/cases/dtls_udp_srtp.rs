@@ -8,11 +8,13 @@ mod udp_srtp_cases {
 
     #[test]
     fn blocking_udp_adapters_negotiate_srtp() {
-        for (versions, version) in [
+        // A `Vec`: without `tls12` the list has one element.
+        let versions = vec![
             (dtls::Versions::V1_3, ProtocolVersion::DTLSv1_3),
             #[cfg(feature = "tls12")]
             (dtls::Versions::V1_2, ProtocolVersion::DTLSv1_2),
-        ] {
+        ];
+        for (versions, version) in versions {
             let chain = server_chain(KeyType::EcdsaP256);
             let server_settings = dtls::Settings::default().with_versions(versions).with_srtp(
                 SrtpSettings::new(&[P::SRTP_AES128_CM_HMAC_SHA1_80, P::SRTP_AEAD_AES_128_GCM])

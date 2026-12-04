@@ -344,6 +344,8 @@ mod srtp_cases {
     #[cfg(feature = "tls12")]
     #[test]
     fn a_client_refuses_a_forged_server_answer() {
+        use browntls_core::PeerMisbehaved;
+
         let (client, server) = configs();
         let v12 = dtls::Versions::V1_2;
         for (client_mki, sent, forged, expected) in [
@@ -394,8 +396,6 @@ mod srtp_cases {
             assert!(pair.client.srtp_protection_profile().is_none());
         }
     }
-
-    use browntls_core::PeerMisbehaved;
 
     #[test]
     fn a_server_refuses_a_malformed_offer_with_decode_error() {

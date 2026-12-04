@@ -392,6 +392,24 @@ pub struct ServerConfig {
     /// forgery, RFC 6066 §11.3). See [`crate::certificate_url`]. Zero limits
     /// or no valid scheme make connection creation fail.
     pub client_certificate_url: Option<crate::certificate_url::ClientCertificateUrlPolicy>,
+
+    /// Whether to answer a TLS 1.2 (or DTLS 1.2) client's
+    /// `status_request_v2` extension (RFC 6961). Off by default: the
+    /// extension is then ignored, as before, and only `status_request`
+    /// (RFC 6066 §8) is answered.
+    ///
+    /// When on, a full handshake whose client offered the extension
+    /// answers the first of the client's status types the certificate has
+    /// responses for: `ocsp_multi` with the responses of
+    /// [`CertifiedKey::ocsp_for`](crate::sign::CertifiedKey::ocsp_for) for
+    /// each certificate of the chain (set with
+    /// [`CertifiedKey::set_ocsp_for`](crate::sign::CertifiedKey::set_ocsp_for)),
+    /// or `ocsp` with the end entity's. Then `status_request_v2`, not
+    /// `status_request`, is acknowledged. With no response to send, or for
+    /// a raw public key (RFC 7250), `status_request` is answered as when
+    /// off. A malformed `status_request_v2` is refused with `decode_error`.
+    /// Resumed handshakes send no certificate and answer neither.
+    pub enable_status_request_v2: bool,
 }
 
 impl ServerConfig {

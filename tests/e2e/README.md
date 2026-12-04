@@ -654,6 +654,36 @@ kept for reuse; select an unused `--peer-image` tag if you need to avoid
 replacing an existing local image. These opt-in cases are not added to the
 architecture matrix or its CI job.
 
+## Multiple certificate status requests (RFC 6961)
+
+Build the browntls peer image and the pinned wolfSSL 5.9.4 independent peer
+(built with OCSP stapling version 2), then run the four TLS 1.2 cases:
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:ocsp-amd64
+python3 -B tests/e2e/ocsp_multi.py --image browntls-e2e:ocsp-amd64 --build-peer
+python3 -B -m unittest discover -s tests/e2e -p 'test_ocsp_multi.py'
+```
+
+`peer/gen-ocsp-pki.sh` makes a root, an intermediate and a server
+certificate, and OpenSSL OCSP responses for the server certificate (from the
+intermediate) and the intermediate (from the root, good and revoked). The
+runner requires:
+
+- a browntls server stapling both responses as an `ocsp_multi` list to the
+  `wolfssl-ocsp-multi` client, which verifies them and exchanges data;
+- the same with the intermediate's response revoked, which wolfSSL refuses
+  with `bad_certificate_status_response`;
+- a browntls client with `--status-request-v2` and a revocation policy
+  covering the whole chain to report the status `Good` from a wolfSSL server
+  that staples both responses (its OCSP lookup callback reads the files);
+- the same client without `--status-request-v2` to fail with
+  `UnknownRevocationStatus`, since `status_request` alone carries no
+  evidence for the intermediate.
+
+The Docker resources are named and removed as for the RFC 9973 cases. These
+opt-in cases are not added to the architecture matrix or its CI job.
+
 ## RFC 9525 service identity references
 
 Build the browntls image and pinned OpenSSL 3.5 peer, then qualify DNS, IP,

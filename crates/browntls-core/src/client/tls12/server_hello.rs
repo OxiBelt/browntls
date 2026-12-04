@@ -283,6 +283,13 @@ impl CompleteServerHelloHandling {
         // above as unsolicited.
         self.hello.certificate_url_accepted =
             server_hello.extensions.client_certificate_url.is_some();
+        // RFC 6961 §2.2: either acknowledgement lets a CertificateStatus
+        // follow the Certificate.
+        status_request_v2::process_server_hello(
+            cx.common,
+            &mut self.hello,
+            &server_hello.extensions,
+        )?;
         Ok(Box::new(ExpectCertificate {
             config: self.config,
             session_id: server_hello.session_id,
@@ -292,7 +299,8 @@ impl CompleteServerHelloHandling {
             using_etm: self.using_etm,
             transcript: self.transcript,
             suite,
-            may_send_cert_status: server_hello.extensions.status_request_ack.is_some(),
+            may_send_cert_status: server_hello.extensions.status_request_ack.is_some()
+                || self.hello.status_request_v2_acked,
             sct_list: server_hello
                 .extensions
                 .sct_list

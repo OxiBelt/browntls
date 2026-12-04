@@ -351,6 +351,10 @@ pub(crate) struct ServerExtensions {
     pub(crate) truncated_hmac: Option<()>,
     pub(crate) session_ticket_ack: Option<()>,
     pub(crate) status_request_ack: Option<()>,
+    /// RFC 6961 §2.2: the TLS 1.2 ServerHello's `status_request_v2`, whose
+    /// body must be empty. Kept as received, so that a client that did not
+    /// offer the extension refuses it as unsolicited whatever its body.
+    pub(crate) status_request_v2_ack: Option<Payload<'static>>,
     pub(crate) sct_list: Option<Payload<'static>>,
     /// RFC 9162 §6.5, TLS 1.2 ServerHello: a `TransItemList`, an empty
     /// list or nothing, checked when parsed.
@@ -434,6 +438,10 @@ impl ServerExtensions {
         add(
             self.status_request_ack.is_some(),
             ExtensionType::StatusRequest,
+        );
+        add(
+            self.status_request_v2_ack.is_some(),
+            ExtensionType::StatusRequestV2,
         );
         add(self.sct_list.is_some(), ExtensionType::SCT);
         add(
@@ -541,6 +549,9 @@ impl Codec<'_> for ServerExtensions {
         if self.status_request_ack.is_some() {
             encode_extension(ExtensionType::StatusRequest, out, |_| {});
         }
+        if let Some(body) = &self.status_request_v2_ack {
+            encode_extension(ExtensionType::StatusRequestV2, out, |b| body.encode(b));
+        }
         if let Some(sct) = &self.sct_list {
             encode_extension(ExtensionType::SCT, out, |b| sct.encode(b));
         }
@@ -631,6 +642,9 @@ impl Codec<'_> for ServerExtensions {
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
                 ExtensionType::SessionTicket => out.session_ticket_ack = Some(()),
                 ExtensionType::StatusRequest => out.status_request_ack = Some(()),
+                ExtensionType::StatusRequestV2 => {
+                    out.status_request_v2_ack = Some(Payload::read(body).into_owned());
+                }
                 ExtensionType::SCT => out.sct_list = Some(Payload::read(body).into_owned()),
                 ExtensionType::TransparencyInfo => {
                     let list = body.rest();

@@ -5,6 +5,7 @@ mod certificate_url;
 mod client_auth;
 mod psk;
 pub(crate) mod resumption;
+mod status_request_v2;
 mod ticket;
 mod traffic;
 
@@ -13,6 +14,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use client_auth::{ExpectCertificate, ExpectCertificateVerify};
+use status_request_v2::CertStatusAnswer;
 use ticket::{emit_ticket, make_session_value};
 use traffic::{ExpectCcs, emit_finished};
 
@@ -37,9 +39,9 @@ use crate::msgs::base::{Payload, PayloadU8};
 use crate::msgs::codec::Codec;
 use crate::msgs::enums::{ClientCertificateType, Compression, ECPointFormat};
 use crate::msgs::handshake::{
-    CertificateChain, CertificateRequestPayload, CertificateStatus, ClientEcdhParams,
-    ClientHelloPayload, ClientSessionTicket, DOWNGRADE_SENTINEL_TLS12, HandshakeMessagePayload,
-    HandshakePayload, ServerEcdhParams, ServerExtensions, ServerHelloPayload, ServerKeyExchange,
+    CertificateChain, CertificateRequestPayload, ClientEcdhParams, ClientHelloPayload,
+    ClientSessionTicket, DOWNGRADE_SENTINEL_TLS12, HandshakeMessagePayload, HandshakePayload,
+    ServerEcdhParams, ServerExtensions, ServerHelloPayload, ServerKeyExchange,
     ServerKeyExchangeParams, ServerKeyExchangePayload, SessionId,
 };
 use crate::msgs::message::{Message, MessagePayload};
@@ -237,11 +239,14 @@ impl CompleteClientHelloHandling {
             };
         cx.common.handshake_kind = Some(HandshakeKind::Full);
 
-        let ocsp = client_hello
-            .extensions
-            .certificate_status_request
-            .as_ref()
-            .and_then(|_| server_key.get_ocsp());
+        // RFC 6066 §8 or RFC 6961 §2.2.
+        let status = CertStatusAnswer::choose(
+            cx.common,
+            &self.config,
+            client_hello,
+            server_key.certified_key(),
+            self.cert_types.server,
+        )?;
         // RFC 6962 §3.3.1: the SCT list only answers a client's request.
         let sct_list = client_hello
             .extensions
@@ -277,15 +282,13 @@ impl CompleteClientHelloHandling {
             cx,
             client_hello,
             client_supports_secure_renegotiation,
-            ocsp.is_some(),
+            &status,
             evidence,
             false,
             cached.extension(),
         );
         emit_handshake(&mut self.transcript, cx.common, cached.certificate);
-        if let Some(ocsp) = ocsp {
-            emit_cert_status(&mut self.transcript, cx.common, ocsp);
-        }
+        status.emit(&mut self.transcript, cx.common);
         let kx = emit_server_kx(
             &mut self.transcript,
             cx.common,
@@ -362,7 +365,7 @@ impl CompleteClientHelloHandling {
             cx,
             client_hello,
             client_supports_secure_renegotiation,
-            false,
+            &CertStatusAnswer::None,
             (None, None),
             true,
             None,
@@ -414,7 +417,7 @@ impl CompleteClientHelloHandling {
         cx: &mut ServerContext<'_>,
         client_hello: &ClientHelloPayload,
         secure_renegotiation: bool,
-        staple_ocsp: bool,
+        status: &CertStatusAnswer<'_>,
         // The SCT list (RFC 6962) and `TransItemList` (RFC 9162) to send.
         (sct_list, transparency_info): (Option<&[u8]>, Option<&[u8]>),
         resuming: bool,
@@ -445,7 +448,8 @@ impl CompleteClientHelloHandling {
                 .as_ref()
                 .map(|_| vec![ECPointFormat::Uncompressed]),
             session_ticket_ack: self.send_ticket.then_some(()),
-            status_request_ack: staple_ocsp.then_some(()),
+            status_request_ack: status.status_request_ack(),
+            status_request_v2_ack: status.status_request_v2_ack(),
             sct_list: sct_list.map(|list| Payload::new(list.to_vec())),
             transparency_info: transparency_info.map(|list| Payload::new(list.to_vec())),
             client_certificate_type: self.cert_types.client,
@@ -531,17 +535,6 @@ fn emit_handshake(
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(payload),
-    };
-    common.hash_tls12(transcript, &m);
-    common.send_msg(m, false);
-}
-
-fn emit_cert_status(transcript: &mut HandshakeHash, common: &mut CommonState, ocsp: &[u8]) {
-    let m = Message {
-        version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(
-            HandshakePayload::CertificateStatus(CertificateStatus::new(ocsp)),
-        )),
     };
     common.hash_tls12(transcript, &m);
     common.send_msg(m, false);

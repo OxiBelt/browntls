@@ -180,6 +180,9 @@ pub(super) struct ClientHelloDetails {
     /// A TLS 1.2 server acknowledged `client_certificate_url` (RFC 6066
     /// §5): a CertificateURL message may replace our Certificate.
     pub(super) certificate_url_accepted: bool,
+    /// A TLS 1.2 server acknowledged `status_request_v2` (RFC 6961 §2.2):
+    /// its CertificateStatus may be an `ocsp_multi` list.
+    pub(super) status_request_v2_acked: bool,
 }
 
 impl ClientHelloDetails {
@@ -189,6 +192,7 @@ impl ClientHelloDetails {
                 .sent_extensions
                 .contains(&ExtensionType::TransparencyInfo),
             offered_status_request: self.sent_extensions.contains(&ExtensionType::StatusRequest),
+            acknowledged_status_request_v2: self.status_request_v2_acked,
         }
     }
 
@@ -217,6 +221,7 @@ impl ClientHelloDetails {
             #[cfg(feature = "tls12")]
             cached_info: None,
             certificate_url_accepted: false,
+            status_request_v2_acked: false,
         }
     }
 

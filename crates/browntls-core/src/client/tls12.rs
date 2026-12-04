@@ -5,6 +5,7 @@ mod certificate_url;
 mod client_flight;
 mod psk;
 mod server_hello;
+pub(super) mod status_request_v2;
 pub(super) use server_hello::CompleteServerHelloHandling;
 
 use alloc::boxed::Box;
@@ -26,7 +27,7 @@ use crate::enums::{
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
-use crate::log::{debug, trace, warning};
+use crate::log::{debug, warning};
 use crate::msgs::base::{Payload, PayloadU8};
 use crate::msgs::codec::Codec;
 use crate::msgs::enums::ECPointFormat;
@@ -152,7 +153,11 @@ impl State<ClientConnectionData> for ExpectCertificateStatusOrServerKx {
             })
             .handle(cx, m),
             MessagePayload::Handshake {
-                parsed: HandshakeMessagePayload(HandshakePayload::CertificateStatus(..)),
+                parsed:
+                    HandshakeMessagePayload(
+                        HandshakePayload::CertificateStatus(..)
+                        | HandshakePayload::CertificateStatusMulti(..),
+                    ),
                 ..
             } => Box::new(ExpectCertificateStatus {
                 config: self.config,
@@ -195,20 +200,15 @@ struct ExpectCertificateStatus {
 }
 
 impl State<ClientConnectionData> for ExpectCertificateStatus {
-    fn handle(
-        mut self: Box<Self>,
-        _cx: &mut ClientContext<'_>,
-        m: Message<'_>,
-    ) -> NextStateOrError {
-        let status = require_handshake_msg!(
-            m,
-            HandshakeType::CertificateStatus,
-            HandshakePayload::CertificateStatus
+    fn handle(mut self: Box<Self>, cx: &mut ClientContext<'_>, m: Message<'_>) -> NextStateOrError {
+        // RFC 6066 §8 `ocsp`, or RFC 6961 §2.2 `ocsp_multi`.
+        self.server_cert.ocsp = status_request_v2::certificate_status(
+            cx.common,
+            &self.hello,
+            self.server_cert.cert_chain.0.len(),
+            &m,
         )?;
-        let ocsp_response = status.clone().into_owned().into_inner();
         self.transcript.add_message(&m);
-        trace!("Server stapled OCSP response is {:?}", ocsp_response.len());
-        self.server_cert.ocsp = alloc::vec![Some(ocsp_response)];
 
         Ok(Box::new(ExpectServerKx {
             config: self.config,

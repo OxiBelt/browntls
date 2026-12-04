@@ -46,6 +46,11 @@ pub(crate) struct PathRequest<'a> {
     pub(crate) evidence: PeerEvidence<'a>,
     /// Whether the caller can transport OCSP queries.
     pub(crate) allow_live: bool,
+    /// An authenticated "revoked" staple for any certificate of the path
+    /// fails it, also for certificates the policy does not cover (RFC 6961
+    /// §2.2, after a TLS 1.2 server acknowledged `status_request_v2`).
+    /// Other staples of uncovered certificates are ignored, as without it.
+    pub(crate) revoked_staples_fatal: bool,
 }
 
 /// What local evidence establishes about one certificate.
@@ -185,10 +190,15 @@ impl Evaluation<'_, '_> {
             false => 1,
         };
 
+        let checked = match self.request.revoked_staples_fatal {
+            true => issuers.len().saturating_add(1),
+            false => covered,
+        };
+
         let mut revoked = false;
         let mut invalid_staple = false;
         let mut pending = Vec::new();
-        for index in 0..covered {
+        for index in 0..checked {
             let (position, subject) = match index.checked_sub(1).and_then(|i| issuers.get(i)) {
                 Some((position, cert)) => (*position, cert),
                 None => (Some(0), end_entity),
@@ -198,7 +208,13 @@ impl Evaluation<'_, '_> {
                 None => IssuerRef::Anchor(path.anchor()),
             };
             let is_end_entity = index == 0;
-            match self.local_status(is_end_entity, position, subject, &issuer)? {
+            let status = self.local_status(is_end_entity, position, subject, &issuer)?;
+            if index >= covered {
+                // Outside the policy's coverage only a revoked staple counts.
+                revoked |= status == LocalStatus::Revoked;
+                continue;
+            }
+            match status {
                 LocalStatus::Good => {}
                 LocalStatus::Revoked => {
                     revoked = true;

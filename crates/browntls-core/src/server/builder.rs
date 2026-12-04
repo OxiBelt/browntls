@@ -128,6 +128,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             require_cert_with_extern_psk: false,
             require_external_psk: false,
             client_certificate_url: None,
+            enable_status_request_v2: false,
             enable_delegated_credentials: false,
             record_size_limit: Some(crate::common_state::max_record_size_limit(true)),
             external_binding: None,

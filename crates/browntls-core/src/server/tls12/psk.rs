@@ -51,7 +51,7 @@ impl CompleteClientHelloHandling {
             cx,
             client_hello,
             secure_renegotiation,
-            false,
+            &super::CertStatusAnswer::None,
             (None, None),
             false,
             None,

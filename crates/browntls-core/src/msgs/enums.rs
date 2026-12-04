@@ -239,10 +239,12 @@ enum_builder! {
 }
 
 enum_builder! {
-    /// The `CertificateStatusType` TLS protocol enum (RFC 6066 §8).
+    /// The `CertificateStatusType` TLS protocol enum (RFC 6066 §8,
+    /// RFC 6961 §2.2).
     #[repr(u8)]
     pub(crate) enum CertificateStatusType {
         OCSP => 0x01,
+        OCSPMulti => 0x02,
     }
 }
 
@@ -278,7 +280,7 @@ pub(crate) mod tests {
         );
         test_enum8::<CertificateStatusType>(
             CertificateStatusType::OCSP,
-            CertificateStatusType::OCSP,
+            CertificateStatusType::OCSPMulti,
         );
         assert_eq!(
             NamedGroup::FFDHE2048.key_exchange_algorithm(),

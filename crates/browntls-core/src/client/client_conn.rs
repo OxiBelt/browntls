@@ -323,6 +323,30 @@ pub struct ClientConfig {
     /// The server, not this library, fetches them. See
     /// [`crate::certificate_url`].
     pub enable_client_certificate_url: bool,
+
+    /// Whether to send the `status_request_v2` extension (RFC 6961), asking
+    /// a TLS 1.2 server for OCSP responses about the intermediate CA
+    /// certificates of its chain as well as its own (`ocsp_multi`, then
+    /// `ocsp`). Off by default. Sent only when TLS 1.2 or DTLS 1.2 is
+    /// offered, beside the `status_request` extension (RFC 6066 §8) that
+    /// is always sent; TLS 1.3 carries a response for every certificate of
+    /// the chain without it (RFC 9846 §4.5.1.1), and RFC 9846 obsoletes
+    /// RFC 6961.
+    ///
+    /// The responses reach the verifier as the stapled evidence of the
+    /// certificates they belong to, in Certificate message order, as in
+    /// TLS 1.3, with the acknowledgement in its
+    /// [`ServerCertVerificationContext`]. The built-in verifier checks them
+    /// when its [`RevocationPolicy`] covers the certificate
+    /// ([`RevocationPolicy::check_full_chain`] for intermediates), and, as
+    /// RFC 6961 §2.2 requires, fails on an authenticated "revoked" response
+    /// for any certificate of the path under any policy. Without a policy
+    /// the responses are not interpreted, as with `status_request`.
+    ///
+    /// [`ServerCertVerificationContext`]: crate::client::danger::ServerCertVerificationContext
+    /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
+    /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
+    pub enable_status_request_v2: bool,
 }
 
 impl ClientConfig {

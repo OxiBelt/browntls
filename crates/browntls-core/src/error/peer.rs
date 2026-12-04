@@ -133,6 +133,9 @@ pub enum PeerMisbehaved {
     SignedHandshakeWithUnadvertisedSigScheme,
     TooManyEmptyFragments,
     TooManyKeyUpdateRequests,
+    /// An `ocsp_multi` CertificateStatus with more responses than the
+    /// server's Certificate message has certificates (RFC 6961 §2.2).
+    TooManyOcspResponses,
     TooManyPostHandshakeCertificateRequests,
     TooManyRenegotiationRequests,
     TooManyWarningAlertsReceived,

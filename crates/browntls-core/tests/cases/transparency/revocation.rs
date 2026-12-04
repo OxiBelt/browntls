@@ -132,6 +132,7 @@ fn transparency_is_decided_before_a_live_query() {
             ServerCertVerificationContext::TlsHandshake {
                 offered_transparency_info,
                 offered_status_request: true,
+                acknowledged_status_request_v2: false,
             },
         )
     };

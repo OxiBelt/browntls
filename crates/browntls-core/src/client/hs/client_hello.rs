@@ -359,6 +359,13 @@ pub(super) fn emit_client_hello_for_retry(
         exts.client_certificate_url = Some(());
     }
 
+    // RFC 6961: status for the whole chain (TLS 1.2 only, so never on QUIC
+    // or in an ECH inner hello).
+    #[cfg(feature = "tls12")]
+    if supports_tls12 && config.enable_status_request_v2 {
+        exts.status_request_v2 = Some(super::super::tls12::status_request_v2::offer());
+    }
+
     #[cfg(feature = "tls12")]
     if supports_tls12
         && !config.revocation_enabled()

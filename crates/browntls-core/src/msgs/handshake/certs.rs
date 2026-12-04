@@ -106,10 +106,6 @@ impl<'a> CertificateStatus<'a> {
         }
     }
 
-    pub(crate) fn into_inner(self) -> Vec<u8> {
-        self.ocsp_response.0.into_vec()
-    }
-
     pub(crate) fn into_owned(self) -> CertificateStatus<'static> {
         CertificateStatus {
             ocsp_response: self.ocsp_response.into_owned(),

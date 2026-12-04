@@ -252,6 +252,7 @@ impl WebPkiClientVerifier {
             server_name: None,
             evidence,
             allow_live,
+            revoked_staples_fatal: false,
         })
     }
 }

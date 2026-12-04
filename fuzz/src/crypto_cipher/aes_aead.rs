@@ -1,6 +1,7 @@
 //! AES-GCM (`gcm`) and AES-CCM (`ccm`: every SP 800-38C parameter set, and
-//! the AES-128-CCM and CCM_8 types of TLS) of the `crypto_cipher` target,
-//! checked against the RustCrypto `aes-gcm` and `ccm` crates.
+//! the AES-128-CCM, AES-256-CCM and CCM_8 types of TLS) of the
+//! `crypto_cipher` target, checked against the RustCrypto `aes-gcm` and
+//! `ccm` crates.
 
 use ::aes::cipher::KeyInit as _;
 use aes_gcm::AeadInOut as _;
@@ -9,7 +10,7 @@ use browntls_crypto::accel::Algorithm;
 use browntls_crypto::aead::{Aead, NONCE_LEN, TAG_LEN};
 use browntls_crypto::aes;
 use browntls_crypto::ccm::{
-    Aes128Ccm, Aes128Ccm8, AesCcm, CCM8_TAG_LEN, MAX_NONCE_LEN, MIN_NONCE_LEN,
+    Aes128Ccm, Aes128Ccm8, Aes256Ccm, AesCcm, CCM8_TAG_LEN, MAX_NONCE_LEN, MIN_NONCE_LEN,
 };
 use browntls_crypto::gcm::{Aes128Gcm, Aes256Gcm, GhashBackend};
 use ccm::aead::consts::{U4, U6, U7, U8, U9, U10, U11, U12, U13, U14, U16};
@@ -471,5 +472,46 @@ pub(super) fn op_ccm_tls(input: &mut Input<'_>) {
             <Aes128Ccm as Aead>::new(&key).expect("16-byte key"),
             check_typed
         );
+        check_aes256_ccm(&long_key, &nonce, aad, &pt, tamper, bad_key);
     }
+}
+
+/// [`Aes256Ccm`] (the TLS-PWD suites) against the `ccm` crate: seal, open,
+/// a tampered tag, and key lengths.
+fn check_aes256_ccm(
+    key: &[u8],
+    nonce: &[u8; NONCE_LEN],
+    aad: &[u8],
+    pt: &[u8],
+    tamper: u16,
+    bad_key: &[u8],
+) {
+    let reference = ccm::Ccm::<::aes::Aes256, U16, U12>::new_from_slice(key).expect("32-byte key");
+    let mut want_ct = pt.to_vec();
+    let want_tag = reference
+        .encrypt_inout_detached(&(*nonce).into(), aad, (&mut want_ct[..]).into())
+        .expect("short message");
+    assert_eq!(Aes256Ccm::KEY_LEN, 32);
+    if bad_key.len() != 32 {
+        assert_eq!(
+            <Aes256Ccm as Aead>::new(bad_key).err(),
+            Some(Error::InvalidKey)
+        );
+    }
+    let ours = <Aes256Ccm as Aead>::new(key).expect("32-byte key");
+    assert!(format!("{ours:?}").starts_with("Aes256Ccm"));
+    let mut buf = pt.to_vec();
+    let tag = ours
+        .seal_in_place(nonce, aad, &mut buf)
+        .expect("short message");
+    assert_eq!((&buf[..], &tag[..]), (&want_ct[..], &want_tag[..]));
+    let mut bad_tag = tag;
+    bad_tag[usize::from(tamper) % TAG_LEN] ^= 1 << (tamper >> 13);
+    let mut tampered = buf.clone();
+    assert!(
+        ours.open_in_place(nonce, aad, &mut tampered, &bad_tag)
+            .is_err()
+    );
+    assert_eq!(ours.open_in_place(nonce, aad, &mut buf, &tag), Ok(()));
+    assert_eq!(buf, pt);
 }

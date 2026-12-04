@@ -29,6 +29,7 @@ enum Form {
     Tls12Aes128Gcm,
     Tls12Aes256Gcm,
     Tls12ChaCha20Poly1305,
+    Tls12Aes128Ccm,
 }
 
 impl Form {
@@ -41,10 +42,11 @@ impl Form {
         Self::Tls13Aes128Ccm,
     ];
     #[cfg(test)]
-    const TLS12: [Self; 3] = [
+    const TLS12: [Self; 4] = [
         Self::Tls12Aes128Gcm,
         Self::Tls12Aes256Gcm,
         Self::Tls12ChaCha20Poly1305,
+        Self::Tls12Aes128Ccm,
     ];
 
     /// The form of `suite`'s records, if this module knows one. A suite
@@ -57,13 +59,20 @@ impl Form {
             CipherSuite::TLS13_CHACHA20_POLY1305_SHA256 => Self::Tls13ChaCha20Poly1305,
             CipherSuite::TLS13_AES_128_CCM_SHA256 => Self::Tls13Aes128Ccm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => Self::Tls12Aes128Gcm,
+            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+            | CipherSuite::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256
+            | CipherSuite::TLS_PSK_WITH_AES_128_GCM_SHA256 => Self::Tls12Aes128Gcm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 => Self::Tls12Aes256Gcm,
+            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+            | CipherSuite::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384
+            | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384 => Self::Tls12Aes256Gcm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
             | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => {
                 Self::Tls12ChaCha20Poly1305
             }
+            // RFC 8442: the TLS 1.2 suite with AES-128-CCM and the 16-byte
+            // tag (the kernel has no form for CCM_8).
+            CipherSuite::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256 => Self::Tls12Aes128Ccm,
             _ => return None,
         })
     }
@@ -100,6 +109,10 @@ impl Form {
             Self::Tls12ChaCha20Poly1305 => (
                 ProtocolVersion::TLSv1_2,
                 ConnectionTrafficSecrets::Chacha20Poly1305 { key: key(32), iv },
+            ),
+            Self::Tls12Aes128Ccm => (
+                ProtocolVersion::TLSv1_2,
+                ConnectionTrafficSecrets::Aes128Ccm { key: key(16), iv },
             ),
         };
         CryptoInfo::new(version, &secrets, 0).map_err(io::Error::other)
@@ -239,6 +252,15 @@ mod tests {
     use super::*;
     use crate::common::{kernel_tls, offloadable_suites, tcp_pair};
 
+    /// The TLS 1.2 PSK suites (RFC 4279) of the provider the tests use.
+    #[cfg(all(feature = "tls12", any(feature = "native", feature = "rustcrypto")))]
+    fn tls12_psk_suites() -> &'static [SupportedCipherSuite] {
+        #[cfg(feature = "native")]
+        return browntls_core::crypto::native::TLS12_PSK_CIPHER_SUITES;
+        #[cfg(not(feature = "native"))]
+        return browntls_core::crypto::rustcrypto::TLS12_PSK_CIPHER_SUITES;
+    }
+
     /// Every suite the tests hand over has a form, the forms make option
     /// values the kernel is given, and a kernel with the `tls` module
     /// takes each of them and refuses a cipher it does not know.
@@ -246,6 +268,13 @@ mod tests {
     fn the_kernel_is_asked_for_each_form() {
         for suite in offloadable_suites() {
             assert_eq!(forms(Some(suite)).count(), 1, "{suite:?}");
+        }
+        // So does every TLS 1.2 PSK suite whose keys can be exported.
+        #[cfg(all(feature = "tls12", any(feature = "native", feature = "rustcrypto")))]
+        for &suite in tls12_psk_suites() {
+            let name = format!("{:?}", suite.suite());
+            let exported = !name.contains("CBC") && !name.contains("CCM_8");
+            assert_eq!(forms(Some(suite)).count(), usize::from(exported), "{name}");
         }
         assert!(forms(None).eq(Form::TLS13));
         let all = || Form::TLS13.into_iter().chain(Form::TLS12);

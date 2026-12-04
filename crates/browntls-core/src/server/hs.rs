@@ -377,6 +377,19 @@ impl ExpectClientHello {
                     .with_trusted_ca_keys_ack(&trusted_ca_keys_ack),
             )
         };
+        // RFC 6091 §3.2: the OpenPGP credential may take the place of the
+        // X.509 chain (TLS 1.2 only, and only with signature schemes to
+        // sign with). Once selected, no PSK or SRP suite is chosen below:
+        // the OpenPGP key is what authenticates the server.
+        #[cfg(feature = "tls12")]
+        let certkey = super::tls12::openpgp::select(
+            &self.config,
+            client_hello,
+            version,
+            !sig_schemes.is_empty(),
+            cx.common,
+            certkey,
+        )?;
         if sig_schemes.is_empty() && !psk_may_authenticate && !tls12_psk && !srp_possible {
             return Err(cx.common.send_fatal_alert(
                 match version {
@@ -579,6 +592,10 @@ impl ExpectClientHello {
                 }
             })
             .filter(|suite| block_ciphers_usable || !suite.is_tls12_block_cipher())
+            // RFC 6091: an OpenPGP certificate needs a suite that sends it.
+            .filter(|suite| {
+                cx.common.openpgp.is_none() || !(suite.is_tls12_psk() || srp::is_srp(suite))
+            })
             // RFC 9001 §5.3: QUIC needs a header protection scheme.
             .filter(|suite| !cx.common.is_quic() || suite.usable_for_quic())
             // RFC 9147 §4.2.3, §4.5.3: DTLS needs record number encryption,

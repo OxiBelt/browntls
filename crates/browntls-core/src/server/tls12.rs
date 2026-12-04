@@ -3,6 +3,7 @@
 
 mod certificate_url;
 mod client_auth;
+pub(super) mod openpgp;
 mod psk;
 pub(crate) mod resumption;
 #[cfg(feature = "native")]
@@ -172,10 +173,11 @@ impl CompleteClientHelloHandling {
 
         // RFC 8844 §5: a bound connection neither resumes nor is resumed.
         let server_certs = server_key.as_ref().map_or(&[][..], |k| k.get_cert());
-        let resumable =
-            resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
+        let resumable = resumption::bind(cx, &self.config, self.suite, server_certs, &self.cert_types)
                 && !client_revocation_enabled(&self.config)
-                && self.config.external_binding.is_none();
+                && self.config.external_binding.is_none()
+                // An OpenPGP peer is not recorded in sessions.
+                && cx.common.openpgp.is_none();
         // RFC 5077 §3.4: a ticket takes precedence over a session ID.
         if resumable
             && let Some(ClientSessionTicket::Offer(ticket)) =
@@ -282,18 +284,23 @@ impl CompleteClientHelloHandling {
         let cached = ServerCachedInfo::new(
             &self.config.cached_info,
             &self.config.provider,
-            // Plain SRP has no Certificate to replace.
-            if cx.common.is_dtls() || server_key.is_none() {
+            // Plain SRP has no Certificate to replace, and RFC 7924 only
+            // replaces X.509 messages.
+            if cx.common.is_dtls() || server_key.is_none() || cx.common.openpgp.is_some() {
                 None
             } else {
                 client_hello.extensions.cached_info.as_ref()
             },
-            certificate_message(server_certs),
+            match cx.common.openpgp {
+                Some(_) => openpgp::certificate_message(&self.config),
+                None => certificate_message(server_certs),
+            },
             // RFC 5246 §7.4.4: a server without a certificate (plain SRP,
             // RFC 5054 §2.7) requests none from the client.
-            match server_key {
-                Some(_) => certificate_request(&self.config)?,
-                None => None,
+            match (&server_key, cx.common.openpgp.is_some()) {
+                (None, _) => None,
+                (Some(_), true) => openpgp::certificate_request(&self.config)?,
+                (Some(_), false) => certificate_request(&self.config)?,
             }
             .map(|request| HandshakeMessagePayload(HandshakePayload::CertificateRequest(request))),
         );
@@ -347,8 +354,8 @@ impl CompleteClientHelloHandling {
         emit_server_hello_done(&mut self.transcript, cx.common);
 
         if doing_client_auth {
-            let certificate_url =
-                certificate_url::acknowledged(&self.config, client_hello, &self.cert_types);
+            let certificate_url = cx.common.openpgp.is_none()
+                && certificate_url::acknowledged(&self.config, client_hello, &self.cert_types);
             Ok(Box::new(ExpectCertificate {
                 certificate_url,
                 config: self.config,
@@ -504,8 +511,16 @@ impl CompleteClientHelloHandling {
             client_certificate_url: (!resuming
                 && self.suite.psk.is_none()
                 && !cx.common.is_dtls()
+                && cx.common.openpgp.is_none()
                 && certificate_url::acknowledged(&self.config, client_hello, &self.cert_types))
             .then_some(()),
+            // RFC 6091 §3.2.
+            cert_type: openpgp::server_hello_answer(
+                &self.config,
+                client_hello,
+                cx.common,
+                resuming,
+            ),
             alpn: cx
                 .common
                 .alpn_protocol
@@ -518,6 +533,7 @@ impl CompleteClientHelloHandling {
             // RFC 6066 §6: an empty trusted_ca_keys when the client's list
             // guided the chain we send; a resumed session sends no chain.
             trusted_ca_keys_ack: (!resuming
+                && cx.common.openpgp.is_none()
                 && self.trusted_ca_keys_ack
                 && client_hello.extensions.trusted_ca_keys.is_some())
             .then_some(()),

@@ -593,6 +593,8 @@ pub(super) fn emit_client_hello_for_retry(
             );
         }
         exts.cached_info = input.hello.cached_info.as_ref().and_then(|c| c.extension());
+        // RFC 6091 §3.1: OpenPGP certificates, when configured.
+        exts.cert_type = super::super::tls12::openpgp::offer(config, supports_tls12, !dtls);
     }
 
     // What the server's choices are checked against: never a GREASE value.

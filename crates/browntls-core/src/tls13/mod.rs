@@ -3,6 +3,8 @@
 pub(crate) mod dtls;
 pub(crate) mod extensions;
 pub(crate) mod key_schedule;
+#[cfg(all(test, feature = "std"))]
+mod rfc8448;
 
 use core::fmt;
 

@@ -325,11 +325,20 @@ def run_scenario(sc: Scenario, image: str, peer_image: str, network: str, volume
         }
         brown_out = outputs[sc.role]
         peer_out = outputs["server" if sc.role == "client" else "client"]
-        if sc.expect == "ok":
-            check_browntls(sc, brown_out)
-            check_peer(sc, peer_out)
-        else:
-            check_browntls_refusal(sc, brown_out)
+        try:
+            if sc.expect == "ok":
+                check_browntls(sc, brown_out)
+                check_peer(sc, peer_out)
+            else:
+                check_browntls_refusal(sc, brown_out)
+        except RuntimeError:
+            # Both sides' output, error streams included, for the CI log.
+            for side, run in (("client", client), ("server", server)):
+                for stream in (run.stdout, run.stderr):
+                    text = (stream or b"").decode("utf-8", "replace").strip()
+                    if text:
+                        print(f"{sc.name} {side}: {text}", file=sys.stderr, flush=True)
+            raise
         print(f"{sc.name}: ok", flush=True)
     finally:
         docker("rm", "-f", server_name, client_name, check=False)

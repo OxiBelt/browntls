@@ -85,5 +85,6 @@ pub mod mldsa;
 pub mod mlkem;
 pub mod nist;
 pub mod rsa;
+pub mod srp;
 
 pub use error::Error;

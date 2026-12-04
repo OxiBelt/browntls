@@ -89,7 +89,7 @@
 //! # Ok::<(), browntls_crypto::Error>(())
 //! ```
 
-mod primes;
+pub(crate) mod primes;
 
 use crate::Error;
 use crate::ct::Choice;

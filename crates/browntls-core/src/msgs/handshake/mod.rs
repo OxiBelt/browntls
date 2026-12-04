@@ -70,6 +70,9 @@ enum_builder! {
         DHE => 0x01,
         /// Elliptic-curve Diffie-Hellman.
         ECDHE => 0x02,
+        /// Secure Remote Password (RFC 5054); a browntls-internal value
+        /// with no wire meaning.
+        SRP => 0x03,
     }
 }
 

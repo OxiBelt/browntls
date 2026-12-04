@@ -176,6 +176,10 @@ pub(super) async fn answer(mut tls: TlsStream<TcpStream>, index: usize, o: &Opti
         ("io", "async".into()),
     ];
     fields.extend(negotiated(conn));
+    fields.push((
+        "srp_username",
+        conn.srp_username().unwrap_or("none").to_owned().into(),
+    ));
     if let Some(field) = super::zstd_compression_diagnostic(o) {
         fields.push(field);
     }

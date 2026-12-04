@@ -250,6 +250,9 @@ pub struct Tls12ClientSessionValue {
     pub(crate) session_id: SessionId,
     extended_ms: bool,
     pub(crate) common: ClientSessionCommon,
+    /// The SRP user name of a session established with an SRP suite
+    /// (RFC 5054): offered again only with the same credentials.
+    pub(crate) srp_username: Option<alloc::string::String>,
 }
 
 #[cfg(feature = "tls12")]
@@ -271,6 +274,7 @@ impl Tls12ClientSessionValue {
             session_id,
             extended_ms,
             version: ProtocolVersion::TLSv1_2,
+            srp_username: None,
             common: ClientSessionCommon::new(
                 ticket,
                 master_secret,
@@ -490,6 +494,9 @@ pub(crate) struct ServerSessionValue {
     /// The client's transport address (opaque bytes, 1 to 255 of them) a
     /// DTLS 1.3 session was issued to (RFC 9147 §5.1). Never set for TLS.
     pub(crate) peer_address: Option<Vec<u8>>,
+    /// The SRP user name (RFC 5054) a TLS 1.2 session authenticated, which
+    /// a resumption re-binds (§2.5.1.1). Never set for other sessions.
+    pub(crate) srp_username: Option<alloc::string::String>,
 }
 
 impl ServerSessionValue {
@@ -538,6 +545,7 @@ impl ServerSessionValue {
             certificate_free: false,
             early_data_record_size_limit: None,
             peer_address: None,
+            srp_username: None,
         }
     }
 
@@ -606,6 +614,7 @@ impl fmt::Debug for ServerSessionValue {
                 &self.client_delegated_credential_expiry,
             )
             .field("peer_address", &self.peer_address.is_some())
+            .field("srp_username", &self.srp_username)
             .finish_non_exhaustive()
     }
 }
@@ -668,7 +677,8 @@ impl Codec<'_> for ServerSessionValue {
         // An optional tail: flags, then the fields they announce.
         let flags = u8::from(self.certificate_free)
             | u8::from(self.early_data_record_size_limit.is_some()) << 1
-            | u8::from(self.peer_address.is_some()) << 2;
+            | u8::from(self.peer_address.is_some()) << 2
+            | u8::from(self.srp_username.is_some()) << 3;
         if flags != 0 {
             flags.encode(bytes);
         }
@@ -677,6 +687,9 @@ impl Codec<'_> for ServerSessionValue {
         }
         if let Some(address) = &self.peer_address {
             PayloadU8::new(address.clone()).encode(bytes);
+        }
+        if let Some(name) = &self.srp_username {
+            PayloadU8::new(name.as_bytes().to_vec()).encode(bytes);
         }
     }
 
@@ -764,10 +777,10 @@ impl Codec<'_> for ServerSessionValue {
         }
         // The optional tail used to encode only the certificate-free
         // marker (1). Bit 1 introduces the stream 0-RTT cap, bit 2 the
-        // address of a DTLS 1.3 client.
+        // address of a DTLS 1.3 client, bit 3 an SRP user name (TLS 1.2).
         let flags = if r.any_left() {
             let flags = u8::read(r)?;
-            if !(1..=7).contains(&flags) {
+            if !(1..=15).contains(&flags) {
                 return Err(InvalidMessage::IllegalEmptyValue);
             }
             flags
@@ -805,6 +818,18 @@ impl Codec<'_> for ServerSessionValue {
         } else {
             None
         };
+        let srp_username = if flags & 8 != 0 {
+            let name = PayloadU8::read(r)?.0;
+            if version != ProtocolVersion::TLSv1_2 || name.is_empty() {
+                return Err(InvalidMessage::IllegalEmptyValue);
+            }
+            Some(
+                alloc::string::String::from_utf8(name)
+                    .map_err(|_| InvalidMessage::IllegalEmptyValue)?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             sni,
             version,
@@ -823,6 +848,7 @@ impl Codec<'_> for ServerSessionValue {
             certificate_free,
             early_data_record_size_limit,
             peer_address,
+            srp_username,
         })
     }
 }

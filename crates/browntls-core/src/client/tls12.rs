@@ -5,6 +5,8 @@ mod certificate_url;
 mod client_flight;
 mod psk;
 mod server_hello;
+#[cfg(feature = "native")]
+mod srp;
 pub(super) mod status_request_v2;
 pub(super) use server_hello::CompleteServerHelloHandling;
 
@@ -20,6 +22,7 @@ use super::{ClientConfig, hs, tls13};
 use crate::cached_info::client::{self as cached_info, ClientCachedInfo};
 use crate::common_state::{CommonState, ConnectionRandoms, HandshakeKind, KxState, Side};
 use crate::conn::State;
+use crate::crypto::KeyExchangeAlgorithm;
 use crate::crypto::cipher::Tls12MacOrder;
 use crate::ct::constant_time_eq;
 use crate::enums::{
@@ -226,10 +229,56 @@ impl State<ClientConnectionData> for ExpectCertificateStatus {
     }
 }
 
-/// The server's ECDHE parameters and the signature over them.
+/// The server's key exchange parameters and the signature over them, which
+/// only plain SRP suites go without (RFC 5054 §2.7).
 struct ServerKxDetails {
-    params: ServerEcdhParams,
-    sig: DigitallySignedStruct,
+    params: ServerKxParams,
+    sig: Option<DigitallySignedStruct>,
+}
+
+enum ServerKxParams {
+    Ecdh(ServerEcdhParams),
+    #[cfg(feature = "native")]
+    Srp(crate::srp::ServerSrpParams),
+}
+
+impl ServerKxParams {
+    /// The parameters as the ServerKeyExchange signature covers them.
+    fn encode(&self, out: &mut Vec<u8>) {
+        match self {
+            Self::Ecdh(params) => params.encode(out),
+            #[cfg(feature = "native")]
+            Self::Srp(params) => out.extend_from_slice(params.encoded()),
+        }
+    }
+}
+
+/// Whether `suite` is SRP without a certificate (RFC 5054 §2.7).
+fn is_plain_srp(suite: &Tls12CipherSuite) -> bool {
+    suite.kx == KeyExchangeAlgorithm::SRP && suite.sign.is_empty()
+}
+
+/// Refuses an SRP suite we did not offer: one we have no credentials for,
+/// or any in a build without SRP.
+fn check_srp_selected(
+    cx: &mut ClientContext<'_>,
+    config: &ClientConfig,
+    suite: &Tls12CipherSuite,
+) -> Result<(), Error> {
+    #[cfg(feature = "native")]
+    let offered = config.srp.is_some();
+    #[cfg(not(feature = "native"))]
+    let offered = {
+        let _ = config;
+        false
+    };
+    if suite.kx == KeyExchangeAlgorithm::SRP && !offered {
+        return Err(cx.common.send_fatal_alert(
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::SelectedUnofferedCipherSuite,
+        ));
+    }
+    Ok(())
 }
 
 struct ExpectServerKx {
@@ -255,23 +304,33 @@ impl State<ClientConnectionData> for ExpectServerKx {
         )?;
         self.transcript.add_message(&m);
 
-        let decoded = opaque_kx.unwrap_given_kxa(self.suite.kx).map_err(|err| {
-            cx.common
-                .send_fatal_alert(AlertDescription::DecodeError, err)
-        })?;
-        let ServerKeyExchangeParams::Ecdh(params) = decoded.params;
+        let server_kx = match self.suite.kx {
+            #[cfg(feature = "native")]
+            KeyExchangeAlgorithm::SRP => srp::decode_server_kx(cx, self.suite, opaque_kx)?,
+            _ => {
+                let decoded = opaque_kx.unwrap_given_kxa(self.suite.kx).map_err(|err| {
+                    cx.common
+                        .send_fatal_alert(AlertDescription::DecodeError, err)
+                })?;
+                let ServerKeyExchangeParams::Ecdh(params) = decoded.params;
 
-        // RFC 8422 §5.4: the group must be one we offered.
-        if self
-            .config
-            .find_kx_group(params.curve_params.named_group, ProtocolVersion::TLSv1_2)
-            .is_none()
-        {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::IllegalParameter,
-                PeerMisbehaved::SelectedUnofferedKxGroup,
-            ));
-        }
+                // RFC 8422 §5.4: the group must be one we offered.
+                if self
+                    .config
+                    .find_kx_group(params.curve_params.named_group, ProtocolVersion::TLSv1_2)
+                    .is_none()
+                {
+                    return Err(cx.common.send_fatal_alert(
+                        AlertDescription::IllegalParameter,
+                        PeerMisbehaved::SelectedUnofferedKxGroup,
+                    ));
+                }
+                ServerKxDetails {
+                    params: ServerKxParams::Ecdh(params),
+                    sig: Some(decoded.dss),
+                }
+            }
+        };
 
         Ok(Box::new(ExpectServerDoneOrCertReq {
             config: self.config,
@@ -283,10 +342,7 @@ impl State<ClientConnectionData> for ExpectServerKx {
             transcript: self.transcript,
             suite: self.suite,
             server_cert: self.server_cert,
-            server_kx: ServerKxDetails {
-                params,
-                sig: decoded.dss,
-            },
+            server_kx,
             must_issue_new_ticket: self.must_issue_new_ticket,
             hello: self.hello,
         }))
@@ -311,9 +367,18 @@ struct ExpectServerDoneOrCertReq {
 impl ExpectServerDoneOrCertReq {
     fn certificate_request(
         mut self: Box<Self>,
+        cx: &mut ClientContext<'_>,
         m: &Message<'_>,
         certreq: &crate::msgs::handshake::CertificateRequestPayload,
     ) -> NextStateOrError {
+        // RFC 5246 §7.4.4: an anonymous server (plain SRP, RFC 5054 §2.7)
+        // must not request client authentication.
+        if is_plain_srp(self.suite) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                PeerMisbehaved::CertificateRequestWithoutServerCertificate,
+            ));
+        }
         self.transcript.add_message(m);
         debug!("Got CertificateRequest {:?}", certreq);
 
@@ -361,13 +426,13 @@ impl State<ClientConnectionData> for ExpectServerDoneOrCertReq {
             self.hello.cached_info.as_mut(),
             &m,
         )? {
-            return self.certificate_request(&m, &certreq);
+            return self.certificate_request(cx, &m, &certreq);
         }
         match &m.payload {
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateRequest(certreq)),
                 ..
-            } => self.certificate_request(&m, certreq),
+            } => self.certificate_request(cx, &m, certreq),
             MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::ServerHelloDone),
                 ..
@@ -637,6 +702,11 @@ impl ExpectFinished {
             lifetime,
             self.using_ems,
         );
+        // RFC 5054 §2.5.1.1: an SRP session is bound to its user name.
+        #[cfg(feature = "native")]
+        if self.secrets.suite().kx == KeyExchangeAlgorithm::SRP {
+            value.srp_username = self.config.srp.as_ref().map(|c| c.username().into());
+        }
         value.common.bind_server_identity(
             &self.server_name,
             cx.data.service_identity.as_ref(),

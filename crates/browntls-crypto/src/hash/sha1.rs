@@ -211,6 +211,12 @@ impl Core {
     }
 
     fn finalize(mut self) -> [u32; 5] {
+        self.finish()
+    }
+
+    /// Pads and compresses the last block in place; the state is then
+    /// spent (only [`Core::wipe`] may follow).
+    fn finish(&mut self) -> [u32; 5] {
         let bit_len = self.total.wrapping_mul(8);
         let mut pad = [0u8; 2 * BLOCK];
         pad[0] = 0x80;
@@ -222,6 +228,14 @@ impl Core {
             .update(&pad[..pad_len + 8], |blocks| compress(state, blocks));
         debug_assert_eq!(self.buffer.len, 0);
         self.state
+    }
+
+    /// Overwrites the chaining state, the buffered input and the length.
+    fn wipe(&mut self) {
+        crate::zeroize::zeroize_u32(&mut self.state);
+        crate::zeroize::zeroize_bytes(&mut self.buffer.buf);
+        self.buffer.len = 0;
+        self.total = 0;
     }
 }
 
@@ -241,6 +255,21 @@ impl Default for Sha1 {
 impl core::fmt::Debug for Sha1 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Sha1 { .. }")
+    }
+}
+
+impl Sha1 {
+    /// Finishes the hash like [`HashFunction::finalize`], then overwrites
+    /// the chaining state and any buffered input, for hashes of secrets
+    /// (the SRP password hash). The compression function's own stack
+    /// temporaries are not wiped.
+    pub(crate) fn finalize_wiped(mut self) -> [u8; 20] {
+        let mut state = self.0.finish();
+        let mut out = [0u8; 20];
+        write_digest(&state, &mut out);
+        crate::zeroize::zeroize_u32(&mut state);
+        self.0.wipe();
+        out
     }
 }
 
@@ -320,6 +349,21 @@ mod tests {
             hex::encode(h.finalize()),
             "34aa973cd4c4daa4f61eeb2bdbad27316534016f"
         );
+    }
+
+    #[test]
+    fn wiped_finalize_matches_and_clears() {
+        for len in [0usize, 5, 55, 56, 64, 100] {
+            let data = std::vec![0x5au8; len];
+            let mut h = Sha1::new();
+            h.update(&data);
+            assert_eq!(h.clone().finalize_wiped(), Sha1::digest(&data));
+            h.0.finish();
+            h.0.wipe();
+            assert_eq!(h.0.state, [0; 5]);
+            assert!(h.0.buffer.buf.iter().all(|b| *b == 0));
+            assert_eq!((h.0.buffer.len, h.0.total), (0, 0));
+        }
     }
 
     #[test]

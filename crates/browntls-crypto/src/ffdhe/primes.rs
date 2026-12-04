@@ -9,7 +9,7 @@
 
 /// Decodes upper-case hexadecimal digits (spaces ignored) into `N` bytes,
 /// most significant first.
-const fn hex<const N: usize>(s: &str) -> [u8; N] {
+pub(crate) const fn hex<const N: usize>(s: &str) -> [u8; N] {
     let s = s.as_bytes();
     let mut out = [0u8; N];
     let mut nibbles = 0;

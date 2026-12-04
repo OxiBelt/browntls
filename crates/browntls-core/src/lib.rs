@@ -103,6 +103,8 @@ pub mod quic;
 mod rand;
 mod record_layer;
 pub mod revocation;
+#[cfg(all(feature = "tls12", feature = "native"))]
+pub mod srp;
 #[cfg(feature = "std")]
 mod stream;
 mod suites;

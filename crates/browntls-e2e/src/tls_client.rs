@@ -20,15 +20,22 @@ use super::{
 pub(super) fn client(o: &Options) -> Result<()> {
     let connect = required(o.connect.as_ref(), "--connect")?;
     let name = required(o.server_name.as_ref(), "--server-name")?;
-    let ca = required(o.ca.as_ref(), "--ca")?;
+    let srp = o.srp_credentials()?;
+    // A plain SRP server sends no certificate to verify.
+    let roots = match (&o.ca, &srp) {
+        (Some(ca), _) => roots(ca)?,
+        (None, Some(_)) => Arc::new(browntls::RootCertStore::empty()),
+        (None, None) => roots(required(o.ca.as_ref(), "--ca")?)?,
+    };
     let message = o.message.as_deref().unwrap_or("hello from browntls");
     let builder = ClientConfig::builder_with_provider(o.provider())
         .with_protocol_versions(o.versions())
         .map_err(|e| e.to_string())?;
     let builder = if o.revocation_full_chain {
+        let ca = required(o.ca.as_ref(), "--ca")?;
         builder.with_webpki_verifier(o.revocation_verifier(ca)?)
     } else {
-        builder.with_root_certificates(roots(ca)?)
+        builder.with_root_certificates(roots)
     };
     let mut config = match o.chain()? {
         Some((chain, key)) if o.delegated_credentials => {
@@ -49,6 +56,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
         None => builder.with_no_client_auth(),
     };
     config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
+    config.srp = srp;
     if let Some(limit) = o.record_size_limit {
         config.record_size_limit = limit;
     }

@@ -169,6 +169,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "crypto_srp"
+path = "fuzz_targets/crypto_srp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "crypto_mldsa"
 path = "fuzz_targets/crypto_mldsa.rs"
 test = false
@@ -241,6 +248,13 @@ bench = false
 [[bin]]
 name = "tls_psk"
 path = "fuzz_targets/tls_psk.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tls_srp"
+path = "fuzz_targets/tls_srp.rs"
 test = false
 doc = false
 bench = false

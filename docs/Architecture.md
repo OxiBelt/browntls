@@ -1527,6 +1527,109 @@ intermediate) and a browntls client with a full-chain policy verifying what
 a wolfSSL server staples. A wolfSSL server checks the responses it staples
 and refuses to send a revoked one, so the client's handling of a revoked
 intermediate is tested between browntls peers only.
+### SRP authentication (RFC 5054)
+
+TLS 1.2 clients and servers can authenticate each other with a user name
+and password through the Secure Remote Password suites of RFC 5054. SRP is
+off by default and exists only in the native provider: an application
+adds suites from `crypto::native::cipher_suite::ALL_SRP_CIPHER_SUITES` to
+its provider (they are never in `ALL_CIPHER_SUITES` or the defaults) and
+sets `ClientConfig::srp` or `ServerConfig::srp`. Without both, nothing on
+the wire changes: a client without credentials offers no SRP suite and no
+`srp` extension, and a server without `srp` never selects an SRP suite
+(it ignores the extension as before).
+
+- **Suites.** `TLS_SRP_SHA_WITH_AES_128_CBC_SHA` (`0xC01D`),
+  `TLS_SRP_SHA_WITH_AES_256_CBC_SHA` (`0xC020`) and their `_RSA_` forms
+  (`0xC01E`, `0xC021`), whose ServerKeyExchange is signed like an
+  ECDHE_RSA one. The 3DES and DSS suites are left out. The records are
+  the AES-CBC ones of [TLS 1.2 record protection](#tls-12-record-protection),
+  with Encrypt-then-MAC required by default, and EMS as for any suite.
+  The suites are in the non-preferred tier with the ECDHE CBC suites: a
+  server prefers any shared forward-secret AEAD suite (the TLS 1.2
+  `PSK` suites rank last) and follows the client's order
+  within the tier, so a client that wants SRP offers SRP suites only. A
+  plain SRP server needs no certificate (`ConfigBuilder::with_srp_only`)
+  and a client then reports no peer certificates; SRP needs no
+  `supported_groups` either. A plain SRP server sends no
+  CertificateRequest (RFC 5246 §7.4.4: an anonymous server must not), so a
+  configuration that requires client certificates never selects a plain
+  SRP suite, and a client refuses a CertificateRequest from a plain SRP
+  server with `handshake_failure`.
+- **Versions.** SRP exists in TLS 1.2 only. `with_srp_only` enables TLS 1.2
+  alone, so a client that also offers TLS 1.3 reaches such a server with
+  SRP. A client with credentials and TLS 1.3 enabled offers both versions;
+  a server that negotiates TLS 1.3 authenticates with its certificate as
+  usual and no SRP takes place, so a client that must use SRP enables
+  TLS 1.2 only.
+- **Groups.** Only the RFC 5054 Appendix A groups of 2048 to 8192 bits,
+  recognised by exact `N` and `g` (leading zeros aside). A client refuses
+  any other group, the 1024- and 1536-bit ones included, with
+  `insufficient_security` (§2.5.3). The server's group is the one of the
+  user's verifier.
+- **Arithmetic.** SRP-6a in `browntls_crypto::srp`: `k = SHA1(N |
+  PAD(g))`, `u = SHA1(PAD(A) | PAD(B))`, `x = SHA1(s | SHA1(I | ":" |
+  P))`, over the constant-time Montgomery exponentiation the RSA and FFDHE
+  code use. The secret exponents `a` and `b` are fresh per connection: 256
+  to 448 uniformly random bits by group, no bit forced (RFC 5054 §3.1). A
+  `B` (checked before the client sends `A`) or `A` outside `[1, N)` aborts
+  with `illegal_parameter`: zero is `B % N = 0` or `A % N = 0`, and a value
+  of `N` or more is refused rather than reduced. `u = 0` or `S = 0` abort
+  the handshake too, and a stored verifier outside `[1, N)` is an internal
+  error. Exponents, verifiers, passwords, big-number intermediates and the
+  SHA-1 states that hash the password are zeroised; moved-from copies on
+  the stack and the SHA-1 compression function's message schedule are
+  not.
+- **Text.** User names and passwords are prepared with the table-free part
+  of SASLprep (RFC 4013): non-ASCII spaces become U+0020, the "mapped to
+  nothing" characters are removed and the prohibited ones refused. NFKC,
+  the bidirectional checks and the unassigned code point check are not
+  applied, so a peer that applies them can disagree on a name or password
+  that needs them; ASCII credentials are unaffected. U+200B, in both RFC
+  3454 Table C.1.2 and Table B.1, becomes a space here where some
+  implementations remove it. A user name has 1 to 255 bytes.
+- **Server.** An `SrpVerifierStore` returns an `SrpVerifier` (group, salt,
+  verifier) by user name; `SrpVerifier::new` and `generate` compute one,
+  `from_parts` loads a stored one. The salt is used as bytes (§2.4), but
+  OpenSSL reads it as a number and drops its leading zero bytes, so an
+  OpenSSL client derives another `x` from a salt that starts with a zero
+  byte and fails at Finished; `generate` and simulated users therefore
+  draw salts whose first byte is 1 to 255. A salt from elsewhere
+  (`new`, `from_parts`, an imported store) that starts with a zero byte
+  fails with OpenSSL clients and tells any client that the user is real,
+  so such verifiers should be made again. Without the `srp` extension
+  the server drops the SRP suites whenever another suite remains,
+  whatever the client's order, and answers `unknown_psk_identity` only
+  when an SRP suite is all it could select (§2.5.1.2).
+  An unknown user (or a name that is not UTF-8) is by default simulated
+  (§2.5.1.3): the salt and a random-looking verifier are derived with
+  HMAC-SHA256 from a server seed and the name, so the salt is stable per
+  name and the handshake fails at the client's Finished with
+  `bad_record_mac`, exactly as for a wrong password. The seed that
+  `SrpServerConfig::new` draws lasts as long as the process, so a restart
+  or another server gives an unknown name another salt while a real
+  user's stays: deployments keep one seed with `SimulatedUsers::new`.
+  `UnknownUsers::Reject`
+  answers `unknown_psk_identity` instead, which tells the client that the
+  name does not exist. `ServerConnection::srp_username` (also on the
+  unbuffered connection) reports the authenticated name once the
+  handshake is complete, never before.
+- **Resumption.** A session records the SRP user name, which a resumed
+  connection reports again (§2.5.1.1); a client only resumes a session of
+  the user it is configured with.
+
+Side channels. The exponentiations run in constant time and the store
+lookup is the application's (its documentation asks for a constant-time
+one). The premaster secret is `S` without its leading zero bytes, as RFC
+5054 §2.6 requires, so the length of the PRF input leaks whether `S` has a
+leading zero byte; with fresh `a` and `b` on every connection this gives
+no foothold for a Raccoon-style attack, as for TLS 1.2 DHE. Simulating an
+unknown user costs one HMAC derivation more than a store lookup and is
+otherwise the same work; simulated users take the group and salt length
+of the configuration, which should match the real users'. The
+verifier is a password-equivalent for an offline dictionary attack if the
+store leaks, as with any SRP deployment. TLS 1.3, DTLS and the RustCrypto
+provider have no SRP.
 
 ### TLS 1.3 protocol rules (RFC 9846)
 

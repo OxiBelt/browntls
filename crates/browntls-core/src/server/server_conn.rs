@@ -334,6 +334,14 @@ pub struct ServerConfig {
     /// [`ClientConfig::enable_grease`]: crate::ClientConfig::enable_grease
     pub enable_grease: bool,
 
+    /// SRP authentication (RFC 5054); `None` (the default) never selects an
+    /// SRP cipher suite. With a configuration, a TLS 1.2 client that sends
+    /// the `srp` extension can be authenticated by its password when an
+    /// SRP suite of the provider is selected; plain SRP suites need no
+    /// certificate. See [`crate::srp`].
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub srp: Option<crate::srp::SrpServerConfig>,
+
     pub(super) versions: EnabledVersions,
     pub(crate) verifier: Arc<dyn ClientCertVerifier>,
     pub(super) provider: Arc<CryptoProvider>,
@@ -639,6 +647,10 @@ pub struct ServerConnectionData {
     pub(crate) post_handshake_auth: Option<PostHandshakeAuthStatus>,
     /// The QUIC layer's say in accepting 0-RTT (RFC 9001 §4.6.3).
     pub(crate) zero_rtt_check: crate::quic::ZeroRttCheck,
+    /// The SRP user name (RFC 5054) of a known user, set when its
+    /// handshake starts or from the resumed session; reported once the
+    /// handshake has completed.
+    pub(crate) srp_username: Option<alloc::string::String>,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846
@@ -701,6 +713,13 @@ impl crate::kernel::KernelConnection<ServerConnectionData> {
 }
 
 impl ServerConnectionData {
+    /// The SRP user name, once the handshake is complete.
+    pub(crate) fn srp_username(&self, common: &CommonState) -> Option<&str> {
+        self.srp_username
+            .as_deref()
+            .filter(|_| !common.is_handshaking())
+    }
+
     pub(crate) fn server_name(&self) -> Option<&str> {
         self.sni.as_ref().map(|n| n.as_ref())
     }

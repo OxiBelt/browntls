@@ -625,6 +625,54 @@ workflow do not invoke it automatically.
 [openssl-set-session]: https://docs.openssl.org/3.5/man3/SSL_set_session/
 [openssl-session-context]: https://docs.openssl.org/3.5/man3/SSL_CTX_set_session_id_context/
 
+## SRP (RFC 5054)
+
+Build the browntls peer image, then run the SRP exchanges; `--build-peer`
+builds the two SRP peer images, the OpenSSL one (Alpine 3.24, OpenSSL 3.5)
+and the GnuTLS one (Ubuntu 22.04, GnuTLS 3.7.3). The Docker E2E workflow
+runs the same on amd64 in its `srp` job.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:srp-amd64
+python3 -B tests/e2e/srp.py --image browntls-e2e:srp-amd64 --build-peer
+python3 -B -m unittest discover -s tests/e2e -p 'test_srp.py'
+```
+
+[`srp.py`](srp.py) runs browntls as client and as server against
+[`openssl-srp`](peer/openssl-srp.c), a small program over libssl's SRP API,
+with each of the four SRP suites (plain and `_RSA_`, AES-128 and AES-256)
+across the 2048-, 3072-, 4096- and 8192-bit groups; as server against
+`gnutls-cli` (plain and `_RSA_`); and as client against `gnutls-serv
+--echo` (plain and `_RSA_`, up to the 8192-bit group). Every exchange must
+negotiate the suite in TLS 1.2, report the authenticated user name at a
+browntls server and the certificate count at a browntls client, and carry
+the request and its reply (reversed, or echoed by `gnutls-serv`, which must
+report the user, the key exchange and the cipher). Two refusals are checked
+as well: a browntls client refuses the 1024-bit group
+(`SrpGroupNotAccepted`), and a wrong password fails at the browntls server's
+decryption of the client's Finished.
+
+`openssl s_client -srppass` and `s_server -srpvfile` cannot be used as
+peers: both register the address of a function parameter as their SRP
+callback argument (`apps/lib/tlssrp_depr.c` in OpenSSL 3.0 and 3.5), so the
+client derives its verifier input from whatever that stack slot holds
+later and the server crashes; OpenSSL 3.0.13 does both.
+
+GnuTLS 3.8.0 disabled SRP by default, and the GnuTLS 3.8 packages of
+Ubuntu 24.04 (checked: no SRP suite, `+SRP` is a priority syntax error) and
+Alpine (whose build passes no `--enable-srp-authentication`) have none, so
+the GnuTLS peer is [`gnutls-srp.Dockerfile`](peer/gnutls-srp.Dockerfile),
+whose build checks for the SRP suites. `gnutls-serv` reads its user from a
+tpasswd file, which `srptool` writes only after reading the password from a
+terminal; the runner takes the groups from `srptool --create-conf` and
+writes the verifier itself, in the Stanford SRP base64 those files use.
+
+All fifteen scenarios passed in Docker with the GnuTLS image above, a
+`browntls-e2e` built for the host instead of the static image, and a
+stand-in for the OpenSSL image with Ubuntu 24.04's OpenSSL 3.0.13 (Alpine's
+package mirror was out of reach); the Alpine OpenSSL 3.5 image itself is
+first built in CI.
+
 ## Certificate with external PSK (RFC 9973)
 
 Build the browntls peer image and the pinned wolfSSL 5.9.4 independent peer,

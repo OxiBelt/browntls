@@ -56,6 +56,11 @@ pub const TARGETS: &[Target] = &[
         crate::crypto_kem::seeds,
     ),
     (
+        "crypto_srp",
+        crate::crypto_srp::run,
+        crate::crypto_srp::seeds,
+    ),
+    (
         "crypto_mldsa",
         crate::crypto_mldsa::run,
         crate::crypto_mldsa::seeds,
@@ -94,6 +99,7 @@ pub const TARGETS: &[Target] = &[
         crate::tls_kernel::seeds,
     ),
     ("tls_psk", crate::tls_psk::run, crate::tls_psk::seeds),
+    ("tls_srp", crate::tls_srp::run, crate::tls_srp::seeds),
     (
         "tls_binding",
         crate::tls_binding::run,

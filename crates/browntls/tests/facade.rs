@@ -537,3 +537,56 @@ fn status_request_v2_through_the_root() {
         ))
     );
 }
+
+/// SRP (RFC 5054), named through `browntls` only: a plain SRP server
+/// authenticates the client's user name and password.
+#[cfg(all(feature = "tls12", feature = "native"))]
+#[test]
+fn srp_through_the_root() {
+    use browntls::srp::{Group, SrpCredentials, SrpServerConfig, SrpVerifier, SrpVerifierStore};
+    use browntls::{ClientConfig, RootCertStore, ServerConfig};
+
+    #[derive(Debug)]
+    struct Store(SrpVerifier);
+    impl SrpVerifierStore for Store {
+        fn lookup(&self, username: &str) -> Option<SrpVerifier> {
+            (username == "alice").then(|| self.0.clone())
+        }
+    }
+
+    let provider = Arc::new(browntls::crypto::CryptoProvider {
+        cipher_suites: browntls::crypto::native::cipher_suite::ALL_SRP_CIPHER_SUITES.to_vec(),
+        ..browntls::crypto::native::default_provider()
+    });
+    let verifier = SrpVerifier::generate(Group::Srp3072, "alice", "secret").unwrap();
+    let srp = SrpServerConfig::new(Arc::new(Store(verifier))).unwrap();
+    let server_config = ServerConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&browntls::version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_srp_only(srp);
+    let mut client_config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&browntls::version::TLS12])
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    client_config.srp = Some(SrpCredentials::new("alice", "secret").unwrap());
+
+    let mut client = ClientConnection::new(Arc::new(client_config), localhost()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+    while client.is_handshaking() || server.is_handshaking() {
+        let mut buf = Vec::new();
+        client.write_tls(&mut buf).unwrap();
+        server.read_tls(&mut &buf[..]).unwrap();
+        server.process_new_packets().unwrap();
+        buf.clear();
+        server.write_tls(&mut buf).unwrap();
+        client.read_tls(&mut &buf[..]).unwrap();
+        client.process_new_packets().unwrap();
+    }
+    assert_eq!(server.srp_username(), Some("alice"));
+    assert_eq!(
+        client.negotiated_cipher_suite().unwrap().suite(),
+        browntls::CipherSuite::TLS_SRP_SHA_WITH_AES_256_CBC_SHA
+    );
+}

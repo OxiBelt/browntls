@@ -136,6 +136,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             ech: None,
             ech_backend: false,
             cached_info: Default::default(),
+            #[cfg(all(feature = "tls12", feature = "native"))]
+            srp: None,
         }
     }
 
@@ -145,6 +147,29 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     pub fn with_external_psks_only(self, psks: Arc<dyn ResolvesExternalPsk>) -> ServerConfig {
         let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
         config.external_psks = Some(psks);
+        config
+    }
+
+    /// Serves only TLS 1.2 clients that select a plain SRP cipher suite
+    /// (RFC 5054 §2.7) of the provider, authenticated by `srp`; without a
+    /// certificate, any other client is refused. See [`crate::srp`].
+    ///
+    /// SRP exists only in TLS 1.2, so the configuration enables TLS 1.2
+    /// alone (if the builder enabled it): a client that also offers TLS 1.3
+    /// then negotiates TLS 1.2 and SRP rather than a TLS 1.3 handshake this
+    /// server could not authenticate. A builder without TLS 1.2 yields a
+    /// configuration with no version enabled, which refuses every client.
+    #[cfg(all(feature = "tls12", feature = "native"))]
+    pub fn with_srp_only(self, srp: crate::srp::SrpServerConfig) -> ServerConfig {
+        let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
+        let tls12: &[&'static versions::SupportedProtocolVersion] =
+            if config.supports_version(crate::enums::ProtocolVersion::TLSv1_2) {
+                &[&versions::TLS12]
+            } else {
+                &[]
+            };
+        config.versions = versions::EnabledVersions::new(tls12);
+        config.srp = Some(srp);
         config
     }
 

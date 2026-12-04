@@ -13,6 +13,9 @@ use browntls::pki_types::{CertificateDer, PrivateKeyDer};
 use browntls::psk::ExternalPsk;
 use browntls::revocation::{RevocationDigests, RevocationPolicy};
 use browntls::sign::CertifiedKey;
+use browntls::srp::{
+    Group, SrpCredentials, SrpServerConfig, SrpVerifier, SrpVerifierStore, UnknownUsers,
+};
 use browntls::{RootCertStore, SupportedCipherSuite, SupportedProtocolVersion, version};
 
 use crate::{Result, ech_options};
@@ -96,6 +99,12 @@ pub(crate) struct Options {
     /// Client: a revocation policy covering the whole chain
     /// (`--revocation-full-chain`).
     pub(crate) revocation_full_chain: bool,
+    /// SRP (RFC 5054) user name and password (`--srp-user`,
+    /// `--srp-password`): a client's credentials, or a server's one user.
+    pub(crate) srp_user: Option<String>,
+    pub(crate) srp_password: Option<String>,
+    /// The group of a server's SRP verifier (`--srp-group`, default 2048).
+    pub(crate) srp_group: Option<Group>,
 }
 
 impl Options {
@@ -192,6 +201,7 @@ impl Options {
                 "--suite" => o.suites.push(
                     *native::ALL_CIPHER_SUITES
                         .iter()
+                        .chain(native::cipher_suite::ALL_SRP_CIPHER_SUITES)
                         .chain(native::TLS12_PSK_CIPHER_SUITES)
                         .find(|s| format!("{:?}", s.suite()) == value)
                         .ok_or_else(|| format!("unknown cipher suite {value:?}"))?,
@@ -229,6 +239,16 @@ impl Options {
                         }
                         _ => return Err(format!("{flag} needs NAME,CERT,KEY")),
                     }
+                }
+                "--srp-user" => o.srp_user = Some(value),
+                "--srp-password" => o.srp_password = Some(value),
+                "--srp-group" => {
+                    o.srp_group = Some(
+                        *Group::ALL
+                            .iter()
+                            .find(|g| g.prime_bits().to_string() == value)
+                            .ok_or_else(|| format!("unknown SRP group {value:?}"))?,
+                    );
                 }
                 "--out" => o.out = Some(value),
                 "--public-name" => o.public_name = Some(value),
@@ -361,6 +381,46 @@ impl Options {
             (None, None) => Ok(None),
             _ => Err("--external-psk-file and --external-psk-identity go together".into()),
         }
+    }
+}
+
+impl Options {
+    /// A client's SRP credentials.
+    pub(crate) fn srp_credentials(&self) -> Result<Option<SrpCredentials>> {
+        match (&self.srp_user, &self.srp_password) {
+            (Some(user), Some(password)) => SrpCredentials::new(user, password)
+                .map(Some)
+                .map_err(|e| e.to_string()),
+            (None, None) => Ok(None),
+            _ => Err("--srp-user and --srp-password go together".into()),
+        }
+    }
+
+    /// A server's SRP configuration: one user, whose verifier is computed
+    /// now with a fresh salt; other names are refused with
+    /// `unknown_psk_identity`, so that a failure says which it was.
+    pub(crate) fn srp_server(&self) -> Result<Option<SrpServerConfig>> {
+        let Some(creds) = self.srp_credentials()? else {
+            return Ok(None);
+        };
+        let group = self.srp_group.unwrap_or(Group::Srp2048);
+        let password = self.srp_password.as_deref().unwrap_or_default();
+        let verifier =
+            SrpVerifier::generate(group, creds.username(), password).map_err(|e| e.to_string())?;
+        let store = OneUser(creds.username().to_owned(), verifier);
+        SrpServerConfig::new(Arc::new(store))
+            .map(|config| Some(config.with_unknown_users(UnknownUsers::Reject)))
+            .map_err(|e| e.to_string())
+    }
+}
+
+/// A verifier store with one user.
+#[derive(Debug)]
+struct OneUser(String, SrpVerifier);
+
+impl SrpVerifierStore for OneUser {
+    fn lookup(&self, username: &str) -> Option<SrpVerifier> {
+        (username == self.0).then(|| self.1.clone())
     }
 }
 

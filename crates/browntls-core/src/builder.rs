@@ -7,7 +7,7 @@ use core::marker::PhantomData;
 
 use crate::crypto::CryptoProvider;
 use crate::error::Error;
-use crate::msgs::handshake::ALL_KEY_EXCHANGE_ALGORITHMS;
+use crate::msgs::handshake::{ALL_KEY_EXCHANGE_ALGORITHMS, KeyExchangeAlgorithm};
 use crate::sync::Arc;
 use crate::time_provider::TimeProvider;
 use crate::versions;
@@ -116,7 +116,12 @@ impl<S: ConfigSide> ConfigBuilder<S, WantsVersions> {
             .filter(|cs| versions.contains(&cs.version()))
         {
             let cs_kx = cs.key_exchange_algorithms();
-            if !cs_kx.iter().any(|kx| supported_kx_algos.contains(kx)) {
+            // SRP (RFC 5054) suites carry their own group in the
+            // ServerKeyExchange and need none of `kx_groups`.
+            if !cs_kx
+                .iter()
+                .any(|kx| *kx == KeyExchangeAlgorithm::SRP || supported_kx_algos.contains(kx))
+            {
                 return Err(Error::General(format!(
                     "cipher suite {:?} requires {cs_kx:?} key exchange, but no compatible \
                      key exchange groups were present in the provider's `kx_groups`",

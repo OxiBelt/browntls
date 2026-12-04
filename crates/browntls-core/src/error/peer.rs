@@ -202,6 +202,13 @@ pub enum PeerMisbehaved {
     /// The server's `use_srtp` carried an MKI other than ours (RFC 5764
     /// §4.1.3).
     SrtpMkiMismatch,
+    /// An SRP public value `A` or `B` that is zero (RFC 5054 §2.5.3,
+    /// §2.5.4), not below `N`, or longer than `N`.
+    InvalidSrpPublicValue,
+    /// A server without a certificate (plain SRP, RFC 5054 §2.7) sent a
+    /// CertificateRequest: RFC 5246 §7.4.4 forbids it for an anonymous
+    /// server, and a plain SRP server is treated as one (as OpenSSL does).
+    CertificateRequestWithoutServerCertificate,
 }
 
 impl From<PeerMisbehaved> for Error {
@@ -267,6 +274,15 @@ pub enum PeerIncompatible {
     ///
     /// [`ExternalBinding::require_peer_support`]: crate::external_binding::ExternalBinding::require_peer_support
     ExternalSessionIdExtensionRequired,
+    /// The client offered an SRP cipher suite the server would select
+    /// without the `srp` extension (RFC 5054 §2.5.1.2).
+    SrpExtensionRequired,
+    /// The server has no SRP verifier for the client's user name and its
+    /// configuration says so (RFC 5054 §2.5.1.3).
+    SrpUnknownUser,
+    /// The server's SRP group is not one of the RFC 5054 groups of at least
+    /// 2048 bits (RFC 5054 §2.5.3, RFC 9325 §4.1).
+    SrpGroupNotAccepted,
 }
 
 impl From<PeerIncompatible> for Error {

@@ -137,6 +137,14 @@ pub(super) async fn answer(
         ("io", "tokio-unbuffered".into()),
     ];
     fields.extend(negotiated(connection));
+    fields.push((
+        "srp_username",
+        connection
+            .srp_username()
+            .unwrap_or("none")
+            .to_owned()
+            .into(),
+    ));
     if let Some(field) = super::zstd_compression_diagnostic(options) {
         fields.push(field);
     }

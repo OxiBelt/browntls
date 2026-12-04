@@ -60,6 +60,8 @@ fn seeds_reach_every_operation() {
         "live OCSP refused",
         "wait",
         "migration",
+        "restart",
+        "rotated",
         "client auth",
         "client auth refused",
         "ech flood",

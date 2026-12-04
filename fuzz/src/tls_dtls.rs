@@ -437,6 +437,11 @@ fn accept(
         other => panic!("a second ClientHello gave {other:?}"),
     };
     for mut datagram in second {
+        // A later fragment of the second ClientHello, which carries no
+        // random, continues the partial message; nothing else does.
+        let later_fragment = dtls::Acceptor::is_client_hello(&datagram)
+            && dtls::Acceptor::client_hello_random(&datagram).is_none();
+        assert_eq!(server.continues_client_hello(&datagram), later_fragment);
         let result = server.read_datagram(&mut datagram, now);
         if result.is_err() {
             assert!(stolen, "{result:?}");
@@ -786,14 +791,19 @@ fn default_configs() -> &'static Configs {
 }
 
 /// Target (client, server, server without cookies, acceptor), a clock
-/// byte, an 8-bit-prefixed address, then one to three shaped datagrams.
+/// byte (odd: the acceptor's restart entry), an 8-bit-prefixed address,
+/// then one to three shaped datagrams.
 fn fresh(input: &mut Input, session: Option<&mut Session>) {
     let (configs, tickets) = match session {
         Some(s) if s.configs.compatible && s.configs.cookies => (&s.configs, Some(&mut s.tickets)),
         _ => (default_configs(), None),
     };
     let target = input.choose(4);
-    let now = START + Duration::from_millis(u64::from(input.byte()) * 100);
+    let clock = input.byte();
+    let now = START + Duration::from_millis(u64::from(clock) * 100);
+    // An odd clock byte takes the acceptor's restart entry (a ClientHello
+    // from the address of a kept association), which never skips the cookie.
+    let restart = clock & 1 == 1;
     let address = input.short_field();
     let count = 1 + input.choose(3);
     let datagrams: Vec<Vec<u8>> = (0..count).map(|_| shape::datagram(input)).collect();
@@ -824,13 +834,33 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
             for mut datagram in datagrams.by_ref() {
                 let mut out = Vec::new();
                 let len = datagram.len();
-                match acceptor.accept(&mut datagram, address, &mut out, now) {
+                let hello = dtls::Acceptor::is_client_hello(&datagram);
+                // A random comes only from a ClientHello's first fragment.
+                let random = dtls::Acceptor::client_hello_random(&datagram);
+                assert!(hello || random.is_none());
+                let accepted = if restart {
+                    acceptor.accept_restart(&mut datagram, address, &mut out, now)
+                } else {
+                    acceptor.accept(&mut datagram, address, &mut out, now)
+                };
+                // Only a ClientHello is answered or kept.
+                assert!(hello || matches!(accepted, Ok(dtls::Accepted::Ignored)));
+                match accepted {
                     Ok(dtls::Accepted::Retry) => assert!(!out.is_empty() && out.len() <= 1200),
                     // An invalid cookie: one alert datagram, no amplification.
                     Ok(dtls::Accepted::Rejected) => assert!(!out.is_empty() && out.len() <= len),
                     Ok(dtls::Accepted::Ignored) => assert!(out.is_empty()),
                     Ok(dtls::Accepted::Connection(mut server)) => {
-                        feed(&mut server, datagrams.collect(), now);
+                        let rest: Vec<_> = datagrams.collect();
+                        // Only a later ClientHello fragment, which carries
+                        // no random, continues one.
+                        for datagram in &rest {
+                            if server.continues_client_hello(datagram) {
+                                assert!(dtls::Acceptor::is_client_hello(datagram));
+                                assert!(dtls::Acceptor::client_hello_random(datagram).is_none());
+                            }
+                        }
+                        feed(&mut server, rest, now);
                         return;
                     }
                     Ok(dtls::Accepted::EchRetry(_)) => panic!("ECH accepted without keys"),

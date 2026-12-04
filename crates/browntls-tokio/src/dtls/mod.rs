@@ -26,7 +26,7 @@ mod session;
 
 pub use client::UdpClient;
 pub use server::{ServerEvent, UdpServer};
-pub use session::{SessionDriver, SessionLimits, UdpListener, UdpSession};
+pub use session::{SessionDriver, SessionLimits, SessionParameters, UdpListener, UdpSession};
 
 /// The result of receiving one application record.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

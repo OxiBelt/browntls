@@ -24,7 +24,9 @@ use super::{
     IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram, poll_send_output,
 };
 
+mod cid;
 mod exported;
+mod old_path;
 
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.
 ///
@@ -75,6 +77,9 @@ pub struct UdpClient {
     pub(super) send_hook: super::SendHook,
     paths: Option<UdpPathValidation>,
     probes: VecDeque<Vec<u8>>,
+    // A duplicate of the socket that `replace_socket` replaced, read until
+    // the deadline to answer challenges there with `path_drop`.
+    old: Option<old_path::OldPath>,
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
@@ -165,9 +170,30 @@ impl UdpClient {
     }
 
     /// Replaces the local socket of a live CID/RRC association. The new
-    /// socket must be connected to the same server. Pending ciphertext and
-    /// the connection clock are retained. Drive receive to answer probes;
-    /// application data sent before path validation can be discarded.
+    /// socket must be connected to the same server. The connection clock is
+    /// retained, and pending ciphertext too, unless the CID changes. Drive
+    /// receive to answer probes; application data sent before path
+    /// validation can be discarded.
+    ///
+    /// When the server gave spare CIDs, the next one is used from now on
+    /// (see [`Self::rotate_outbound_connection_id`]), so that the new path
+    /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
+    /// spares ahead of time with [`Self::request_connection_ids`]. A
+    /// datagram that an interrupted operation sealed before then, under the
+    /// old CID, goes out on the old socket at once, or is lost. This covers
+    /// what the client sends only: the server's CID for the client does not
+    /// change, so the server's records still link the two paths.
+    ///
+    /// For three seconds (the old-path stage of the server's enhanced
+    /// validation, and more) operations also read a duplicate of the old
+    /// socket and answer a challenge there with `path_drop` (RFC 9853
+    /// §5.2), under the CID that the old path used (nothing is sent once it
+    /// is no longer valid): the server then validates the new path at once
+    /// instead of waiting for its old-path timeout. Application data
+    /// that arrives there meanwhile is still delivered. The duplicate joins
+    /// the runtime when an operation first polls it, and closes when its
+    /// time is up, at the latest when an operation runs after that. Do not
+    /// read the returned old socket meanwhile.
     pub fn replace_socket(&mut self, socket: UdpSocket) -> io::Result<UdpSocket> {
         if !self.conn.return_routability_checks_negotiated()
             || self.conn.peer_has_closed()
@@ -190,7 +216,27 @@ impl UdpClient {
                 "replacement socket has a different remote address",
             ));
         }
-        Ok(std::mem::replace(&mut self.socket, socket))
+        // The ID the old path used, for what is still answered there.
+        let path_id = self
+            .conn
+            .outbound_connection_id()
+            .unwrap_or_default()
+            .to_vec();
+        let rotated = self.rotate_for_new_path();
+        let old = std::mem::replace(&mut self.socket, socket);
+        self.old = old_path::OldPath::new(&old, self.now() + old_path::TIME, path_id);
+        if rotated {
+            // Ciphertext sealed before the rotation carries the retired
+            // ID: it leaves on the old path now or is lost, but never
+            // shows that ID on the new one (RFC 9853 §9).
+            let out = std::mem::take(&mut self.out);
+            for data in std::iter::once(out).chain(self.probes.drain(..)) {
+                if let Some(old) = self.old.as_ref().filter(|_| !data.is_empty()) {
+                    old.try_send(&data);
+                }
+            }
+        }
+        Ok(old)
     }
 
     /// Takes a freshly created connection, configured as needed (for
@@ -211,6 +257,7 @@ impl UdpClient {
             send_hook: super::SendHook::Off,
             paths: None,
             probes: VecDeque::new(),
+            old: None,
             closing: false,
             failure: None,
             early_sealed: 0,
@@ -617,6 +664,10 @@ impl UdpClient {
             // Application data cannot precede handshake completion (0-RTT
             // flows only to the server); the goal check above stops reading
             // while any plaintext ranges remain in this input buffer.
+            if let Some(len) = self.poll_old_socket(cx) {
+                self.process(len, false)?;
+                continue;
+            }
             let mut input = ReadBuf::new(&mut self.input);
             match self.socket.poll_recv(cx, &mut input) {
                 Poll::Pending => {
@@ -631,6 +682,8 @@ impl UdpClient {
                                     .as_ref()
                                     .and_then(UdpPathValidation::next_timeout),
                             )
+                            // Closes the old socket's duplicate on time.
+                            .chain(self.old.as_ref().map(|old| old.until))
                             .min(),
                     );
                     return Poll::Pending;
@@ -639,41 +692,62 @@ impl UdpClient {
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                 Poll::Ready(Ok(())) => {
                     let len = input.filled().len();
-                    let now = self.now();
-                    let source = self.socket.peer_addr()?;
-                    let datagram = &mut self.input[..len];
-                    let result = self.conn.read_datagram(datagram, now).and_then(|received| {
-                        if self.paths.is_none()
-                            && self.conn.return_routability_checks_negotiated()
-                            && !self.conn.peer_has_closed()
-                            && !self.conn.local_close_notify_queued()
-                        {
-                            self.paths = Some(UdpPathValidation::new(
-                                &self.conn,
-                                source,
-                                Selection::Basic,
-                            )?);
-                        }
-                        if let Some(paths) = &mut self.paths {
-                            paths.input(
-                                &mut self.conn,
-                                &received,
-                                datagram,
-                                source,
-                                now,
-                                &mut |data, _| self.probes.push_back(data.to_vec()),
-                            )
-                        } else {
-                            Ok(received.app_data().to_vec())
-                        }
-                    });
-                    match result {
-                        Ok(ranges) => self.received.extend(ranges),
-                        Err(error) => self.failure = Some(error),
-                    }
+                    self.process(len, true)?;
                 }
             }
         }
+    }
+
+    /// Processes the datagram in `self.input[..len]`, which arrived on the
+    /// current socket when `preferred`, otherwise on the replaced one.
+    fn process(&mut self, len: usize, preferred: bool) -> io::Result<()> {
+        let now = self.now();
+        let source = self.socket.peer_addr()?;
+        let datagram = &mut self.input[..len];
+        let result = self.conn.read_datagram(datagram, now).and_then(|received| {
+            if self.paths.is_none()
+                && self.conn.return_routability_checks_negotiated()
+                && !self.conn.peer_has_closed()
+                && !self.conn.local_close_notify_queued()
+            {
+                self.paths = Some(UdpPathValidation::new(
+                    &self.conn,
+                    source,
+                    Selection::Basic,
+                )?);
+            }
+            let Some(paths) = &mut self.paths else {
+                return Ok(received.app_data().to_vec());
+            };
+            let probes = &mut self.probes;
+            match self.old.as_ref().filter(|_| !preferred) {
+                // Replies go out on the socket the challenge came in on,
+                // under the ID its path used; one the old socket cannot
+                // take now is lost.
+                Some(old) => paths.input_on_old_path(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    &old.id,
+                    now,
+                    &mut |data, _| old.try_send(data),
+                ),
+                None => paths.input(
+                    &mut self.conn,
+                    &received,
+                    datagram,
+                    source,
+                    now,
+                    &mut |data, _| probes.push_back(data.to_vec()),
+                ),
+            }
+        });
+        match result {
+            Ok(ranges) => self.received.extend(ranges),
+            Err(error) => self.failure = Some(error),
+        }
+        Ok(())
     }
 }
 

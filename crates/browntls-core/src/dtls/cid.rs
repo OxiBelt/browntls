@@ -160,6 +160,10 @@ pub(crate) struct Cids {
     request_unfulfilled: bool,
     /// Coalesce a request while our previous NewConnectionId awaits ACK.
     requested: Option<u8>,
+    /// The peer IDs that rotations retired since the peer last asked for
+    /// an immediate change (at most [`MAX_CONNECTION_IDS`], oldest first):
+    /// still valid for a path left behind with one of them.
+    retired: Vec<Vec<u8>>,
 }
 
 impl Cids {
@@ -251,6 +255,25 @@ impl Cids {
         self.peer.first().map_or(&[], Vec::as_slice)
     }
 
+    /// The peer's spare IDs: those after the one in use.
+    pub(super) fn spare_count(&self) -> usize {
+        self.peer.len().saturating_sub(1)
+    }
+
+    /// Whether `id` is the peer ID in use, a spare, or one that a rotation
+    /// retired since the peer last asked for an immediate change.
+    pub(super) fn is_valid_peer_id(&self, id: &[u8]) -> bool {
+        self.peer.iter().chain(&self.retired).any(|peer| peer == id)
+    }
+
+    /// Puts `id` in place of the peer ID in use and returns that one.
+    pub(super) fn swap_outbound(&mut self, id: Vec<u8>) -> Vec<u8> {
+        match self.peer.first_mut() {
+            Some(first) => core::mem::replace(first, id),
+            None => id,
+        }
+    }
+
     pub(super) fn local_ids(&self) -> impl Iterator<Item = &[u8]> {
         self.local
             .iter()
@@ -323,7 +346,9 @@ impl Cids {
             }
         }
         if usage == 0 {
+            // The peer chose the ID every path uses from now on.
             self.peer = ids;
+            self.retired.clear();
         } else {
             for id in ids {
                 if self.peer.len() < MAX_CONNECTION_IDS && !self.peer.contains(&id) {
@@ -426,6 +451,28 @@ impl Dtls {
         self.cid.request_unfulfilled = true;
         self.queue_cid(HandshakeType::RequestConnectionId, &[count]);
         Ok(())
+    }
+
+    /// Retires the peer ID in use for the first spare, in the order the
+    /// peer provided them (RFC 9147 §9). A retired ID is not used again,
+    /// unless the peer provides it anew. Returns `false`, and changes
+    /// nothing, without a spare.
+    pub(super) fn rotate_peer_cid(&mut self) -> Result<bool, Error> {
+        if self.cid.spare_count() == 0 {
+            return Ok(false);
+        }
+        let retired = self.cid.peer.remove(0);
+        // Spares may be longer than the ID in use: keep one that leaves
+        // no room for a handshake fragment or an ACK.
+        if let Err(err) = self.check_cid_mtu(self.output_mtu()) {
+            self.cid.peer.insert(0, retired);
+            return Err(err);
+        }
+        if self.cid.retired.len() >= MAX_CONNECTION_IDS {
+            self.cid.retired.remove(0);
+        }
+        self.cid.retired.push(retired);
+        Ok(true)
     }
 
     fn queue_cid(&mut self, typ: HandshakeType, body: &[u8]) {

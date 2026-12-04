@@ -455,6 +455,31 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.check_output_limit()
     }
 
+    /// How many spare peer IDs (from the peer's NewConnectionId messages,
+    /// RFC 9147 §9) wait behind [`Self::outbound_connection_id`].
+    pub fn spare_outbound_connection_ids(&self) -> usize {
+        self.dtls().cid.spare_count()
+    }
+
+    /// Stops using the peer's current ID and sends with its next spare
+    /// one, in the order the peer provided them (RFC 9147 §9), for
+    /// example on a new local address or port, where reusing an ID would
+    /// link the two paths (RFC 9147 §11, RFC 9853 §9). Returns `false`,
+    /// changing nothing, when there is no spare: ask for some with
+    /// [`Self::request_connection_ids`]. DTLS 1.3 only, after the
+    /// handshake; fails, keeping the current ID, when the spare does not
+    /// leave room at the MTU for a handshake fragment and an ACK.
+    ///
+    /// The peer keeps accepting every ID it issued, so records in flight
+    /// under the retired one still arrive. Only the ID this side sends
+    /// with changes: the peer's records keep the ID it sends with, which
+    /// only this side's new IDs ([`Self::issue_connection_ids`]) and the
+    /// peer's own rotation change.
+    pub fn rotate_outbound_connection_id(&mut self) -> Result<bool, Error> {
+        self.check_cid_rotation_ready()?;
+        self.dtls_mut().rotate_peer_cid()
+    }
+
     fn check_cid_rotation_ready(&self) -> Result<(), Error> {
         self.check_cid_ready()?;
         if self.dtls().is_v12() {
@@ -787,6 +812,27 @@ impl ServerConnection {
     /// sent its ServerHello flight).
     pub fn answered_with_retry(&self) -> bool {
         self.inner.dtls().is_hrr_only()
+    }
+
+    /// Whether `datagram` starts with a later fragment of a ClientHello
+    /// of which this connection holds a partial message: an unprotected
+    /// ClientHello fragment, not at offset 0, with the `message_seq` and
+    /// length of the one being reassembled. Such a fragment carries no
+    /// `random` ([`crate::dtls::Acceptor::client_hello_random`]), so a
+    /// server that keeps several handshakes for one address routes it by
+    /// this instead. Nothing is authenticated: a forged fragment that
+    /// matches still passes, and another connection may hold a matching
+    /// partial message too.
+    pub fn continues_client_hello(&self, datagram: &[u8]) -> bool {
+        super::acceptor::first_client_hello(datagram).is_some_and(|(header, ..)| {
+            header.fragment_offset != 0
+                && self.inner.dtls().reassembler.is_reassembling(
+                    header.message_seq,
+                    header.typ,
+                    header.length,
+                    0,
+                )
+        })
     }
 
     /// Whether that HelloRetryRequest needs this connection for the second

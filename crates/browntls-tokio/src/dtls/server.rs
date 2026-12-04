@@ -5,7 +5,6 @@ use std::fmt;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::net::SocketAddr;
-use std::ops::Bound::{Excluded, Unbounded};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -21,7 +20,7 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
-use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram, poll_send_output};
+use super::{IO_BURST, MAX_DATAGRAM, io_error};
 use admission::address_bytes;
 use event::Input;
 pub use event::ServerEvent;
@@ -94,6 +93,61 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// [`Self::request_client_auth`] asks an established peer for a
 /// certificate after the handshake (RFC 9147 §5.8.4);
 /// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
+///
+/// A ClientHello from the address of an established peer, such as a client
+/// restarted on the same port, starts a new handshake (RFC 9147 §5.11, RFC
+/// 6347 §4.2.8) through `Acceptor::accept_restart`: the cookie exchange
+/// first, always, so that a ClientHello forged with that address costs one
+/// small datagram and leaves the association alone. Once the cookie comes
+/// back, the new handshake runs beside the association, which keeps
+/// working: datagrams from the address go to the association first, and to
+/// the new handshake when the association authenticates none of their
+/// records. When the new client's Finished arrives, the old association is
+/// abandoned without an alert and reported as [`ServerEvent::Failed`], then
+/// the new one as [`ServerEvent::Connected`], under the same address; a
+/// [`UdpSession`](super::UdpSession) of the old one ends with that error.
+/// Check the new connection's identity again: without client
+/// authentication, whoever completes a handshake from that address takes
+/// it over.
+///
+/// There is at most one such handshake per established peer whose address
+/// was verified, with the handshake timeout, beyond the handshake limit:
+/// each established peer can add one. It ignores unprotected alerts, which
+/// anyone who knows the address could forge to end it; a real client's
+/// unprotected failure alert then leaves it in place until its timeout. A
+/// ClientHello with another `random` than that handshake's
+/// (`Acceptor::client_hello_random`) goes through the cookie exchange
+/// again, and once its cookie comes back takes that handshake's place, so a
+/// handshake that the client abandoned, or that someone else started, does
+/// not hold the place. So can a second ClientHello of another handshake,
+/// replayed from the address by someone who cannot receive there: the
+/// pending handshake may then have to start over, while the association
+/// stays. An accepted Encrypted Client Hello offer is the exception to the
+/// cookie exchange, as for new peers: its connection is kept unverified,
+/// counted by [`Self::ech_retries`] under [`Self::set_max_ech_retries`] and
+/// the ECH retry timeout, evicted like other ECH retries, and never takes
+/// the place of a handshake whose address its cookie verified. Up to four
+/// are kept per established peer, one per `random`; at that bound, the
+/// oldest goes. One forged offer thus does not displace the client's own,
+/// but four created after its first ClientHello, or a flood of ECH retries,
+/// can. A retransmitted first ClientHello makes such a connection send its
+/// HelloRetryRequest again: reflection, without amplification. A later
+/// fragment of a ClientHello, which has no `random`, goes to every
+/// connection whose reassembly it continues
+/// (`ServerConnection::continues_client_hello`), as an attacker's may hold
+/// a matching start too, and is dropped otherwise, also when it arrives
+/// before its own first fragment (the client's retransmission recovers). A
+/// forged fragment that matches the real partial message can still spoil
+/// that attempt if it arrives first, as for any fragmented handshake. The
+/// one whose second ClientHello verifies the address drops the others. Its
+/// HelloRetryRequest, like the rest of that handshake's output, goes out
+/// apart from the association's, so a failed send ends only the new
+/// handshake. If the old association ends first, the new handshake
+/// continues as a pending one, under the limits. Restarts are taken only
+/// from the address a peer was admitted from and is still on: a peer that
+/// migrated to another address keeps its admission address reserved, and a
+/// ClientHello from there is ignored, as is one from a peer whose handshake
+/// is still under way.
 pub struct UdpServer {
     socket: UdpSocket,
     acceptor: Acceptor,
@@ -150,6 +204,10 @@ struct Peer {
     active: SocketAddr,
     paths: Option<UdpPathValidation>,
     probe: Option<(SocketAddr, Vec<u8>)>,
+    // The handshakes of clients restarted on this address, while this
+    // association still works (RFC 9147 §5.11): one whose address was
+    // verified, or a few unverified ECH retries.
+    replacements: Vec<restart::Replacement>,
 }
 
 impl Peer {
@@ -167,6 +225,7 @@ impl Peer {
                     .as_ref()
                     .and_then(UdpPathValidation::next_timeout),
             )
+            .chain(self.replacements.iter().map(restart::Replacement::next_due))
             .min();
         if self.connected {
             timer
@@ -251,19 +310,25 @@ impl UdpServer {
     pub fn set_max_handshakes(&mut self, max: usize) {
         self.max_handshakes = max.max(1);
         while self.handshakes() > self.max_handshakes {
-            self.drop_oldest_handshake(false);
+            if !self.drop_oldest_handshake(false) {
+                break;
+            }
         }
     }
 
     /// Bounds unverified Encrypted Client Hello retries (at least one):
     /// connections that answered a first ClientHello with an accepted ECH
     /// offer and wait for the second. A new one evicts the oldest, and a
-    /// reduced limit evicts the oldest immediately. They do not count
-    /// against [`Self::set_max_handshakes`].
+    /// reduced limit evicts the oldest immediately. One for a client
+    /// restarted on its address counts too, is refused when no other one
+    /// can make room, and is not evicted. They do not count against
+    /// [`Self::set_max_handshakes`].
     pub fn set_max_ech_retries(&mut self, max: usize) {
         self.max_ech_retries = max.max(1);
         while self.ech_retries() > self.max_ech_retries {
-            self.drop_oldest_handshake(true);
+            if !self.drop_oldest_handshake(true) {
+                break;
+            }
         }
     }
 
@@ -354,12 +419,17 @@ impl UdpServer {
     }
 
     /// Removes a peer immediately, discarding its pending output.
+    ///
+    /// The handshake of a client restarted on its address, if one is under
+    /// way, continues as a pending handshake.
     pub fn remove(&mut self, peer: SocketAddr) -> Option<ServerConnection> {
-        let entry = self.peers.remove(&peer)?;
+        let mut entry = self.peers.remove(&peer)?;
         self.physical.remove(&entry.active);
         self.cids.remove(peer);
         self.touched.remove(&peer);
         self.replies.retain(|(owner, _, _)| *owner != peer);
+        let replacements = std::mem::take(&mut entry.replacements);
+        self.keep_replacements(peer, replacements);
         Some(entry.conn)
     }
 
@@ -392,7 +462,8 @@ impl UdpServer {
     }
 
     /// Pending handshake slots, including ones draining a fatal alert, but
-    /// not unverified ECH retries ([`Self::ech_retries`]).
+    /// not unverified ECH retries ([`Self::ech_retries`]) or the handshakes
+    /// of clients restarted on the address of an established peer.
     pub fn handshakes(&self) -> usize {
         self.peers
             .values()
@@ -401,12 +472,16 @@ impl UdpServer {
     }
 
     /// Unverified Encrypted Client Hello retry slots, including ones
-    /// draining a fatal alert; see [`Self::set_max_ech_retries`].
+    /// draining a fatal alert and those of restarted clients; see
+    /// [`Self::set_max_ech_retries`].
     pub fn ech_retries(&self) -> usize {
         self.peers
             .values()
-            .filter(|entry| !entry.connected && entry.ech_retry)
-            .count()
+            .map(|entry| {
+                usize::from(!entry.connected && entry.ech_retry)
+                    + entry.replacements.iter().filter(|r| r.unverified()).count()
+            })
+            .sum()
     }
 
     /// The socket supplied by the caller.
@@ -419,6 +494,14 @@ impl UdpServer {
 
     pub(super) fn has_queued_events(&self) -> bool {
         !self.events.is_empty()
+    }
+
+    /// Whether a queued event announces a new association for `peer`: a
+    /// client restarted on its address replaced the one a handle knew.
+    pub(super) fn connects_anew(&self, peer: SocketAddr) -> bool {
+        self.events
+            .iter()
+            .any(|event| matches!(event, ServerEvent::Connected(addr) if *addr == peer))
     }
 
     #[cfg(test)]
@@ -543,6 +626,9 @@ impl UdpServer {
         } else {
             self.physical.get(&source).copied()
         };
+        if self.restart_input(source, owner, has_cid, len, now) {
+            return;
+        }
         if let Some(peer) = owner {
             if (source != peer && self.peers.contains_key(&source))
                 || self
@@ -569,10 +655,20 @@ impl UdpServer {
                 return;
             }
             let datagram = &mut self.buf[..len];
+            // While a verified restarted client's handshake is under way,
+            // what this association does not authenticate goes to it.
+            let verified = entry
+                .replacements
+                .iter()
+                .find_map(restart::Replacement::verified)
+                .filter(|_| source == peer);
+            let copy = verified.map(|_| datagram.to_vec());
+            let mut unclaimed = false;
             let result = entry
                 .conn
                 .read_datagram(datagram, now)
                 .and_then(|received| {
+                    unclaimed = received.authenticated_records().is_empty();
                     if entry.paths.is_none()
                         && entry.conn.return_routability_checks_negotiated()
                         && !entry.conn.peer_has_closed()
@@ -607,6 +703,10 @@ impl UdpServer {
                 self.refresh_peer(peer);
             }
             self.after_input(peer, result);
+            if let (Some(copy), Some(random)) = (copy.filter(|_| unclaimed), verified) {
+                self.buf[..len].copy_from_slice(&copy);
+                self.replacement_input(peer, random, len, now);
+            }
             return;
         }
         if has_cid || self.peers.contains_key(&source) {
@@ -749,6 +849,7 @@ impl UdpServer {
             .map(|(peer, _)| *peer)
             .collect();
         for peer in due {
+            self.replacement_timers(peer, now);
             let Some(entry) = self.peers.get_mut(&peer) else {
                 continue;
             };
@@ -784,163 +885,6 @@ impl UdpServer {
             }
         }
     }
-
-    // Visit peers in rotating address order. One peer can send at most one
-    // datagram per pass; send failures remove only the affected peer.
-    fn fail_send(&mut self, peer: SocketAddr, err: &io::Error) {
-        self.fail(peer, Error::General(format!("DTLS UDP send failed: {err}")));
-        self.remove(peer);
-    }
-
-    fn poll_output(
-        &mut self,
-        cx: &mut Context<'_>,
-        budget: &mut usize,
-        target: Option<SocketAddr>,
-    ) -> io::Result<()> {
-        while *budget > 0 {
-            let Some((owner, destination, data)) = self.replies.front_mut() else {
-                break;
-            };
-            let owner = *owner;
-            let Poll::Ready(result) =
-                poll_send_datagram(data, |out| self.socket.poll_send_to(cx, out, *destination))
-            else {
-                break;
-            };
-            self.replies.pop_front();
-            *budget -= 1;
-            if let Err(err) = result {
-                self.fail_send(owner, &err);
-                if target == Some(owner) {
-                    return Err(err);
-                }
-            }
-        }
-        if *budget == 0 && !self.replies.is_empty() {
-            cx.waker().wake_by_ref();
-        }
-        if *budget > 0
-            && let Some((peer, out)) = self.retry.as_mut()
-            && poll_send_datagram(out, |out| self.socket.poll_send_to(cx, out, *peer)).is_ready()
-        {
-            self.retry = None;
-            *budget -= 1;
-        }
-        let keys: Vec<_> = if let Some(cursor) = self.send_cursor {
-            self.peers
-                .range((Excluded(cursor), Unbounded))
-                .chain(self.peers.range(..=cursor))
-                .map(|(peer, _)| *peer)
-                .collect()
-        } else {
-            self.peers.keys().copied().collect()
-        };
-        let now = self.now();
-        let mut more = false;
-        for peer in keys {
-            if *budget == 0 {
-                more = true;
-                break;
-            }
-            self.send_cursor = Some(peer);
-            let Some(mut entry) = self.peers.get_mut(&peer) else {
-                continue;
-            };
-            self.cids.replace(peer, entry.conn.local_connection_ids());
-            if let Some((destination, probe)) = &mut entry.probe {
-                match poll_send_datagram(probe, |out| {
-                    self.socket.poll_send_to(cx, out, *destination)
-                }) {
-                    Poll::Ready(Ok(())) => {
-                        entry.probe = None;
-                        *budget -= 1;
-                    }
-                    Poll::Ready(Err(err)) => {
-                        self.fail_send(peer, &err);
-                        if target == Some(peer) {
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    Poll::Pending => continue,
-                }
-                if *budget == 0 {
-                    more = true;
-                    continue;
-                }
-            }
-            if entry.out.is_empty() {
-                entry.out_protocol = true;
-                if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
-                    entry.out.clear();
-                    // A connection that failed while writing (its output
-                    // limit, say) queued its fatal alert: send it now.
-                    let alert = !entry.retiring
-                        && entry
-                            .conn
-                            .write_datagram(&mut entry.out, now)
-                            .unwrap_or_else(|_| {
-                                entry.out.clear();
-                                false
-                            });
-                    self.fail(peer, err);
-                    if !alert {
-                        continue;
-                    }
-                    let Some(retired) = self.peers.get_mut(&peer) else {
-                        continue;
-                    };
-                    entry = retired;
-                }
-                entry.serviced_timeout = None;
-            }
-            if !entry.out.is_empty() {
-                let too_big = |len| entry.conn.datagram_too_big(len);
-                match poll_send_output(&mut entry.out, entry.out_protocol, too_big, |out| {
-                    #[cfg(test)]
-                    if let Some(answer) = self.send_hook.answer() {
-                        return answer;
-                    }
-                    self.socket.poll_send_to(cx, out, entry.active)
-                }) {
-                    Poll::Ready(Ok(())) => {
-                        entry.serviced_timeout = None;
-                        *budget -= 1;
-                    }
-                    Poll::Ready(Err(err))
-                        if !entry.out_protocol
-                            && browntls_core::dtls::is_datagram_too_big(&err) =>
-                    {
-                        // Application data too big for the path: dropped,
-                        // and the association stays (`send_to`).
-                        entry.refused = Some(err);
-                        *budget -= 1;
-                    }
-                    Poll::Ready(Err(err)) => {
-                        self.fail_send(peer, &err);
-                        if target == Some(peer) {
-                            return Err(err);
-                        }
-                        continue;
-                    }
-                    Poll::Pending => continue,
-                }
-            }
-            let Some(entry) = self.peers.get(&peer) else {
-                continue;
-            };
-            if entry.retiring && entry.out.is_empty() && !entry.conn.wants_write(now) {
-                self.remove(peer);
-            } else if entry.out.is_empty() && entry.conn.wants_write(now) {
-                more = true;
-            }
-        }
-        if more {
-            cx.waker().wake_by_ref();
-        }
-        Ok(())
-    }
 }
 
 /// Why a handshake that reported early data ended before completing.
@@ -973,6 +917,8 @@ impl fmt::Debug for UdpServer {
 mod admission;
 mod event;
 mod key_update;
+mod output;
+mod restart;
 mod send;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

@@ -50,6 +50,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
     for constructor in 0..4 {
         seeds.push(vec![constructor, 0x40, 2]);
     }
+    // Spare CIDs for the replacement socket, without and with client IDs.
+    for constructor in [1, 2] {
+        seeds.push(vec![constructor, 0x50, 2]);
+    }
     seeds.extend(pha_seeds());
     seeds.extend(ech_seeds());
     seeds.extend(early_seeds());

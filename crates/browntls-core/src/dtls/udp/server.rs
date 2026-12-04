@@ -53,7 +53,9 @@ pub enum ServerEvent {
     Received(SocketAddr, Vec<u8>),
     /// A connected client sent `close_notify`; its connection is gone.
     Closed(SocketAddr),
-    /// The connection of a connected client failed, and is gone. Also
+    /// The connection of a connected client failed, and is gone; also
+    /// when a client restarted on its address completed a new handshake,
+    /// reported next as [`Self::Connected`] (see [`UdpServer`]). Also
     /// reported for a client whose [`Self::EarlyData`] was reported when
     /// its handshake fails, times out or is dropped before
     /// [`Self::Connected`].
@@ -173,9 +175,57 @@ pub enum ServerEvent {
 /// handshake, or a post-handshake client authentication, that would wait
 /// for one fails.
 ///
-/// While a client's connection exists, a new ClientHello from its address
-/// (a client restarted on the same port) is ignored: remove the old
-/// connection to let it connect again.
+/// A ClientHello from the address of a connected client, such as a client
+/// restarted on the same port, starts a new handshake (RFC 9147 §5.11, RFC
+/// 6347 §4.2.8) through [`Acceptor::accept_restart`]: the cookie exchange
+/// first, always, so that a ClientHello forged with that address costs one
+/// small datagram and leaves the association alone. Once the cookie comes
+/// back, the new handshake runs beside the association, which keeps
+/// working: datagrams from the address go to the association first, and to
+/// the new handshake when the association authenticates none of their
+/// records. When the new client's Finished arrives, the old association is
+/// abandoned without an alert and reported as [`ServerEvent::Failed`]
+/// (unless its [`ServerEvent::Closed`] is queued), then the new one as
+/// [`ServerEvent::Connected`], under the same address: check the new
+/// connection's identity again, since without client authentication
+/// whoever completes a handshake from that address takes it over.
+///
+/// There is at most one such handshake per connected client whose address
+/// was verified, with the handshake timeout, beyond the handshake limit:
+/// each connected client can add one. It ignores unprotected alerts, which
+/// anyone who knows the address could forge to end it; a real client's
+/// unprotected failure alert then leaves it in place until its timeout. A
+/// ClientHello with another `random` than that handshake's
+/// ([`Acceptor::client_hello_random`]) goes through the cookie exchange
+/// again, and once its cookie comes back takes that handshake's place, so a
+/// handshake that the client abandoned, or that someone else started, does
+/// not hold the place. So can a second ClientHello of another handshake,
+/// replayed from the address by someone who cannot receive there: the
+/// pending handshake may then have to start over, while the association
+/// stays. An accepted Encrypted Client Hello offer is the exception to the
+/// cookie exchange, as for new clients: its connection is kept unverified,
+/// counted with [`Self::ech_retries`] under [`Self::set_max_ech_retries`]
+/// and the ECH retry timeout, evicted like other ECH retries, and never
+/// takes the place of a handshake whose address its cookie verified. Up to
+/// four are kept per connected client, one per `random`; at that bound, the
+/// oldest goes. One forged offer thus does not displace the client's own,
+/// but four created after its first ClientHello, or a flood of ECH retries,
+/// can. A retransmitted first ClientHello makes such a connection send its
+/// HelloRetryRequest again: reflection, without amplification. A later
+/// fragment of a ClientHello, which has no `random`, goes to every
+/// connection whose reassembly it continues
+/// (`ServerConnection::continues_client_hello`), as an attacker's may hold
+/// a matching start too, and is dropped otherwise, also when it arrives
+/// before its own first fragment (the client's retransmission recovers). A
+/// forged fragment that matches the real partial message can still spoil
+/// that attempt if it arrives first, as for any fragmented handshake. The
+/// one whose second ClientHello verifies the address drops the others. If
+/// the old association ends first, the new handshake continues as an
+/// ordinary one, under the limits. Restarts are taken only from the address
+/// a client was admitted from and is still on: a client that migrated to
+/// another address keeps its admission address reserved, and a ClientHello
+/// from there is ignored, as is one from a client whose handshake is still
+/// under way.
 ///
 /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 pub struct UdpServer {
@@ -227,6 +277,13 @@ struct Peer {
     early: bool,
     active: SocketAddr,
     paths: Option<Paths>,
+    /// The handshakes of clients restarted on this address, while this
+    /// association still works (RFC 9147 §5.11): one whose address was
+    /// verified, or a few unverified ECH retries.
+    replacements: Vec<restart::Replacement>,
+    /// Whether a `Closed` event of the association it replaced is still
+    /// queued: popping that one leaves this association alone.
+    stale_close: bool,
 }
 
 impl Peer {
@@ -238,6 +295,7 @@ impl Peer {
             self.paths.as_ref().and_then(Paths::next_timeout),
         ]
         .into_iter()
+        .chain(self.replacements.iter().map(|r| Some(r.next_due())))
         .flatten()
         .min();
         // after_input flushes before announcing handshake completion.
@@ -309,7 +367,9 @@ impl UdpServer {
         })
     }
 
-    /// Sets how many handshakes run at once (256 by default, at least 1).
+    /// Sets how many handshakes run at once (256 by default, at least 1),
+    /// besides the one that each connected client restarted on its address
+    /// can have (see [`UdpServer`]).
     pub fn set_max_handshakes(&mut self, max: usize) {
         self.max_handshakes = max.max(1);
     }
@@ -317,8 +377,9 @@ impl UdpServer {
     /// Sets how many unverified Encrypted Client Hello retries are kept at
     /// once (16 by default, at least 1): connections that answered a first
     /// ClientHello with an accepted ECH offer and wait for the second. A
-    /// new one replaces the oldest. They do not count against
-    /// [`Self::set_max_handshakes`].
+    /// new one replaces the oldest; one for a client restarted on its
+    /// address counts too, and is refused when no other one can make room.
+    /// They do not count against [`Self::set_max_handshakes`].
     pub fn set_max_ech_retries(&mut self, max: usize) {
         self.max_ech_retries = max.max(1);
     }
@@ -454,7 +515,8 @@ impl UdpServer {
     }
 
     /// Forgets the connection with `peer`, without telling it, and
-    /// discards its queued events.
+    /// discards its queued events. The handshake of a client restarted on
+    /// its address, if one is under way, continues as an ordinary one.
     pub fn remove(&mut self, peer: SocketAddr) -> Option<ServerConnection> {
         self.events.retain(|event| match event {
             ServerEvent::Connected(addr)
@@ -465,7 +527,7 @@ impl UdpServer {
             | ServerEvent::EarlyData(addr, _) => *addr != peer,
         });
         self.touched.retain(|addr| *addr != peer);
-        let entry = self.peers.remove(&peer)?;
+        let mut entry = self.peers.remove(&peer)?;
         self.physical.remove(&entry.active);
         self.cids.remove(peer);
         match (entry.connected, entry.ech_retry) {
@@ -473,6 +535,8 @@ impl UdpServer {
             (false, true) => self.ech_retries -= 1,
             (false, false) => self.handshakes -= 1,
         }
+        let replacements = core::mem::take(&mut entry.replacements);
+        self.keep_replacements(peer, replacements);
         Some(entry.conn)
     }
 
@@ -515,13 +579,14 @@ impl UdpServer {
     }
 
     /// How many handshakes are in progress, not counting unverified ECH
-    /// retries ([`Self::ech_retries`]).
+    /// retries ([`Self::ech_retries`]) or the handshakes of clients
+    /// restarted on the address of a connected client.
     pub fn handshakes(&self) -> usize {
         self.handshakes
     }
 
-    /// How many unverified Encrypted Client Hello retries are kept: see
-    /// [`Self::set_max_ech_retries`].
+    /// How many unverified Encrypted Client Hello retries are kept, those
+    /// of restarted clients included: see [`Self::set_max_ech_retries`].
     pub fn ech_retries(&self) -> usize {
         self.ech_retries
     }
@@ -539,8 +604,15 @@ impl UdpServer {
     /// then removes the peer when its Closed event is returned.
     fn pop_event(&mut self) -> Option<ServerEvent> {
         let event = self.events.pop_front()?;
-        if let ServerEvent::Closed(peer) = &event {
-            self.remove(*peer);
+        if let ServerEvent::Closed(peer) = &event
+            && let Some(entry) = self.peers.get_mut(peer)
+        {
+            if entry.stale_close {
+                // That of the association a restarted client replaced.
+                entry.stale_close = false;
+            } else if entry.conn.peer_has_closed() {
+                self.remove(*peer);
+            }
         }
         Some(event)
     }
@@ -554,6 +626,10 @@ impl UdpServer {
         } else {
             self.physical.get(&source).copied()
         };
+        if self.restart_input(source, peer, has_cid, len, now) {
+            return;
+        }
+        let datagram = &mut self.buf[..len];
         if let Some(peer) = peer {
             if (source != peer && self.peers.contains_key(&source))
                 || self
@@ -563,6 +639,12 @@ impl UdpServer {
             {
                 return;
             }
+            // While a verified restarted client's handshake is under way,
+            // what this association does not authenticate goes to it.
+            let verified = (source == peer)
+                .then(|| self.verified_replacement(peer))
+                .flatten();
+            let datagram = &mut self.buf[..len];
             let Some(entry) = self.peers.get_mut(&peer) else {
                 return;
             };
@@ -578,10 +660,13 @@ impl UdpServer {
             {
                 return;
             }
+            let copy = verified.map(|_| datagram.to_vec());
+            let mut unclaimed = false;
             let result = entry
                 .conn
                 .read_datagram(datagram, now)
                 .and_then(|received| {
+                    unclaimed = received.authenticated_records().is_empty();
                     if entry.paths.is_none()
                         && entry.conn.return_routability_checks_negotiated()
                         && !entry.conn.peer_has_closed()
@@ -612,6 +697,10 @@ impl UdpServer {
                     Ok(Input { early, app })
                 });
             self.after_input(peer, result);
+            if let (Some(copy), Some(random)) = (copy.filter(|_| unclaimed), verified) {
+                self.buf[..len].copy_from_slice(&copy);
+                self.replacement_input(peer, random, len, now);
+            }
             return;
         }
         // Unknown/ambiguous CID records never fall back to address routing.
@@ -646,47 +735,6 @@ impl UdpServer {
             Ok(Accepted::Ignored) => {}
             Err(err) => debug!("DTLS: datagram not accepted: {err}"),
         }
-    }
-
-    /// Keeps the connection of a new handshake with `peer`, or of an
-    /// unverified ECH retry, making room under its bound.
-    fn admit(&mut self, peer: SocketAddr, conn: ServerConnection, ech_retry: bool, now: Duration) {
-        let timeout = if ech_retry {
-            while self.ech_retries >= self.max_ech_retries {
-                if !self.drop_oldest_handshake(true) {
-                    break;
-                }
-            }
-            self.ech_retries += 1;
-            self.handshake_timeout.min(self.ech_retry_timeout)
-        } else {
-            while self.handshakes >= self.max_handshakes {
-                if !self.drop_oldest_handshake(false) {
-                    break;
-                }
-            }
-            self.handshakes += 1;
-            self.handshake_timeout
-        };
-        self.peers.insert(
-            peer,
-            Peer {
-                conn,
-                started: now,
-                expires: now.saturating_add(timeout),
-                connected: false,
-                ech_retry,
-                scheduled: None,
-                client_auth: false,
-                early: false,
-                active: peer,
-                paths: None,
-            },
-        );
-        self.physical.insert(peer, peer);
-        // The acceptor processed the datagram, which cannot hold 1-RTT
-        // data yet; early data in it waits in the connection.
-        self.after_input(peer, Ok(Input::default()));
     }
 
     /// Reports what reading a datagram from `peer` did, and sends what its
@@ -797,6 +845,10 @@ impl UdpServer {
         if entry.conn.post_handshake_auth_status() == Some(PostHandshakeAuthStatus::Requested) {
             entry.client_auth = true;
         }
+        self.flush_replacements(peer);
+        let Some(entry) = self.peers.get_mut(&peer) else {
+            return;
+        };
         let socket = &self.socket;
         let result = (|| {
             if let Some(paths) = &mut entry.paths {
@@ -876,6 +928,10 @@ impl UdpServer {
                 continue;
             }
             entry.scheduled = None;
+            self.replacement_timers(peer, now);
+            let Some(entry) = self.peers.get_mut(&peer) else {
+                continue;
+            };
             if !entry.connected && entry.expires <= now {
                 debug!("DTLS: handshake timed out");
                 self.forget_handshake(peer, "the DTLS handshake timed out");
@@ -885,69 +941,6 @@ impl UdpServer {
                 Ok(()) => self.flush_peer(peer),
                 Err(err) => self.fail(peer, err),
             }
-        }
-    }
-
-    /// Drops the entries of the timer queue that no longer match a
-    /// peer's timer once they outnumber the peers, so that the queue stays
-    /// in proportion to the peers.
-    fn compact_timers(&mut self) {
-        if self.timers.len() <= 2 * self.peers.len() + 64 {
-            return;
-        }
-        self.timers = self
-            .peers
-            .iter()
-            .filter_map(|(addr, entry)| entry.scheduled.map(|due| Reverse((due, *addr))))
-            .collect();
-    }
-
-    /// Turns the unverified ECH retry `peer` into an ordinary handshake,
-    /// which starts now, replacing the oldest one when the handshake limit
-    /// is reached.
-    fn promote(&mut self, peer: SocketAddr) {
-        while self.handshakes >= self.max_handshakes {
-            // `peer` is still an ECH retry, which this does not drop.
-            if !self.drop_oldest_handshake(false) {
-                break;
-            }
-        }
-        let now = self.now();
-        let Some(entry) = self.peers.get_mut(&peer) else {
-            return;
-        };
-        entry.ech_retry = false;
-        entry.started = now;
-        entry.expires = now.saturating_add(self.handshake_timeout);
-        self.ech_retries -= 1;
-        self.handshakes += 1;
-    }
-
-    /// Makes room for one more handshake, or ECH retry with `ech_retry`;
-    /// returns whether there was one to drop.
-    fn drop_oldest_handshake(&mut self, ech_retry: bool) -> bool {
-        let oldest = self
-            .peers
-            .iter()
-            .filter(|(_, entry)| !entry.connected && entry.ech_retry == ech_retry)
-            .min_by_key(|(_, entry)| entry.started)
-            .map(|(addr, _)| *addr);
-        let Some(peer) = oldest else {
-            return false;
-        };
-        debug!("DTLS: too many handshakes or ECH retries, dropping the oldest");
-        self.forget_handshake(peer, "too many DTLS handshakes: dropped the oldest");
-        true
-    }
-
-    /// Forgets the handshake with `peer`, reporting it as failed when it
-    /// reported early data.
-    fn forget_handshake(&mut self, peer: SocketAddr, why: &str) {
-        let early = self.peers.get(&peer).is_some_and(|entry| entry.early);
-        self.remove(peer);
-        if early {
-            self.events
-                .push_back(ServerEvent::Failed(peer, Error::General(why.into())));
         }
     }
 }
@@ -978,6 +971,8 @@ impl fmt::Debug for UdpServer {
     }
 }
 
+mod admission;
 mod key_update;
+mod restart;
 #[cfg(all(test, feature = "native"))]
 mod tests;

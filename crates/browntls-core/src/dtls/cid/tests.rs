@@ -414,6 +414,50 @@ mod protected {
     }
 
     #[test]
+    fn rotation_uses_spares_in_order_and_keeps_an_id_that_does_not_fit() {
+        let (mut a, _) = pair();
+        let first = a.cid.outbound().to_vec();
+        assert_eq!(a.cid.spare_count(), 0);
+        assert!(!a.rotate_peer_cid().unwrap());
+        assert_eq!(a.cid.outbound(), first);
+        a.cid
+            .receive_new(&update(&[&[1; 8], &[2; 8], &[1; 8]], 1))
+            .unwrap();
+        assert_eq!(a.cid.spare_count(), 2);
+        assert!(a.rotate_peer_cid().unwrap());
+        assert_eq!(a.cid.outbound(), [1; 8]);
+        // A retired ID stays valid for an old path, and stands in for it.
+        assert!(a.cid.is_valid_peer_id(&first));
+        assert!(!a.cid.is_valid_peer_id(&[7; 8]));
+        assert_eq!(a.cid.swap_outbound(first.clone()), [1; 8]);
+        assert_eq!(a.cid.outbound(), first);
+        a.cid.swap_outbound(alloc::vec![1; 8]);
+        let mut record = Vec::new();
+        a.seal_record(&mut record, 3, ContentType::ApplicationData, b"x")
+            .unwrap();
+        assert_eq!(&record[1..9], &[1; 8]);
+        assert!(a.rotate_peer_cid().unwrap());
+        assert_eq!(a.cid.outbound(), [2; 8]);
+        assert!(!a.rotate_peer_cid().unwrap());
+        // A spare too long for the MTU is refused; the ID in use stays.
+        a.set_mtu(256).unwrap();
+        a.cid.receive_new(&update(&[&[9; 255]], 1)).unwrap();
+        assert!(a.rotate_peer_cid().is_err());
+        assert_eq!(a.cid.outbound(), [2; 8]);
+        assert_eq!(a.cid.spare_count(), 1);
+        // Every ID used so far stays valid for the path that used it.
+        for id in [&first[..], &[1; 8], &[2; 8], &[9; 255]] {
+            assert!(a.cid.is_valid_peer_id(id));
+        }
+        // An immediate update moves every path to the peer's choice.
+        a.cid.receive_new(&update(&[&[3; 8]], 0)).unwrap();
+        for id in [&first[..], &[1; 8], &[2; 8]] {
+            assert!(!a.cid.is_valid_peer_id(id));
+        }
+        assert!(a.cid.is_valid_peer_id(&[3; 8]));
+    }
+
+    #[test]
     fn a_back_off_moves_up_to_a_size_the_peer_id_fits() {
         let (mut a, _) = pair();
         a.set_mtu(1400).unwrap();

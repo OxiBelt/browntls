@@ -152,4 +152,25 @@ pub(super) fn exercise(pair: &mut Pair, net: &mut Net<'_>) {
         )
         .unwrap();
     assert_eq!(&ordinary[ranges[0].clone()], b"bound path");
+    // On a socket that is no longer preferred, data still arrives.
+    let mut ordinary = Vec::new();
+    pair.client.send(b"old socket", &mut ordinary).unwrap();
+    let received = pair.server.read_datagram(&mut ordinary, net.now).unwrap();
+    let old_path_id = pair
+        .server
+        .outbound_connection_id()
+        .unwrap_or_default()
+        .to_vec();
+    let ranges = paths
+        .input_on_old_path(
+            &mut pair.server,
+            &received,
+            &ordinary,
+            addr,
+            &old_path_id,
+            net.now,
+            &mut sent,
+        )
+        .unwrap();
+    assert_eq!(&ordinary[ranges[0].clone()], b"old socket");
 }

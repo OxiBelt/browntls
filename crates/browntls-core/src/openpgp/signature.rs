@@ -141,6 +141,10 @@ impl<'a> Signature<'a> {
             let critical = typ & 0x80 != 0;
             let typ = typ & 0x7f;
             let data = body.rest();
+            // Only the hashed area can void a signature: anyone can add
+            // to the unhashed area of a signature they did not make, so
+            // a critical bit there is ignored, as is everything there but
+            // the issuer and an embedded signature.
             if hashed && critical && !subpacket::RECOGNISED.contains(&typ) {
                 self.critical_unknown = true;
             }
@@ -236,6 +240,11 @@ impl<'a> Signature<'a> {
         if self.version == 6 && self.salt.len() != salt_len {
             return Err(OpenPgpError::Malformed("signature salt size"));
         }
+        // An issuer whose key cannot be used costs no hashing.
+        let spki = issuer
+            .spki
+            .as_deref()
+            .ok_or(OpenPgpError::UnsupportedAlgorithm)?;
         let mut message = Vec::with_capacity(self.salt.len() + data.len() + 64);
         message.extend_from_slice(self.salt);
         message.extend_from_slice(data);
@@ -248,10 +257,6 @@ impl<'a> Signature<'a> {
             return Err(OpenPgpError::Malformed("signature digest prefix"));
         }
 
-        let spki = issuer
-            .spki
-            .as_deref()
-            .ok_or(OpenPgpError::UnsupportedAlgorithm)?;
         let (key_alg, key) =
             crate::x509::split_spki(spki).map_err(|_| OpenPgpError::UnsupportedAlgorithm)?;
         let mut r = Cursor::new(self.material);

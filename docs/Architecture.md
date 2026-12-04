@@ -2608,7 +2608,10 @@ X.509 path never sees it. Its body is a 24-bit length and one descriptor:
 transferable public key) or `subkey_cert_fingerprint` (3: a key ID and a
 20- or 32-byte primary key fingerprint). A peer sends `subkey_cert`, or
 `subkey_cert_fingerprint` when the `send_fingerprint` setting says the
-other side holds the certificate already. A received fingerprint goes to
+other side holds the certificate already. A server that sends its
+fingerprint fails, with `certificate_unobtainable`, with every client that
+has no resolver holding its certificate, so the server setting suits only
+deployments that provision every client. A received fingerprint goes to
 the `ResolvesOpenPgpFingerprint` of the settings; without one, or when it
 finds nothing, `certificate_unobtainable`. Other descriptors and malformed
 bodies are `decode_error`; a key ID the certificate does not hold, or a key
@@ -2630,12 +2633,21 @@ dependency):
   usable key becomes a DER `SubjectPublicKeyInfo`, and the provider's
   signature verification algorithms verify the OpenPGP signatures over it.
 - Self-signatures: the primary key needs a valid direct key signature
-  (version 6) or a direct key or user ID self-signature (version 4); a
-  subkey needs a valid subkey binding signature (0x18) with an embedded
-  primary key binding signature (0x19) made by the subkey. The governing
+  (version 6) or a direct key or user ID self-signature (version 4, from
+  a user ID without a valid certification revocation); a subkey needs a
+  valid subkey binding signature (0x18). When that binding lets the
+  subkey sign or certify, or gives no key flags, it must embed a valid
+  primary key binding signature (0x19) made by the subkey (RFC 9580
+  §5.2.1); an authentication-only subkey, as GnuPG and Sequoia make them,
+  needs none, but one it carries must verify. The embedded signature is
+  taken from either subpacket area: it is the subkey's own signature over
+  both keys, so it needs no cover from the binding's hash. The governing
   signature is the newest valid one. Hashes are SHA-256, SHA-384 or
   SHA-512 only; an ECDSA signature needs a hash at least as long as its
-  curve. Critical unknown subpackets invalidate a signature.
+  curve. A signature older than its issuer key, or more than five minutes
+  ahead of the clock, is invalid. Critical unknown subpackets invalidate a
+  signature in its hashed area; in the unhashed area, which anyone can
+  change, they are ignored.
 - Any key revocation (0x20) on the primary key, or subkey revocation (0x28)
   on the selected subkey, refuses it, verified or not: an unverifiable
   revocation is not ignored.
@@ -2644,8 +2656,10 @@ dependency):
 - The selected key must carry the authentication key flag (0x20). RFC 6091
   §3.3 only recommends it; this library requires it.
 - At most 64 signature verifications per validation
-  (`MAX_SIGNATURE_VERIFICATIONS`). User IDs are reported only when validly
-  self-certified and not revoked, within that budget.
+  (`MAX_SIGNATURE_VERIFICATIONS`); once they are spent, no further
+  candidate is examined. The data a signature covers is built once per key
+  or user ID, never copied per signature. User IDs are reported only when
+  validly self-certified and not revoked, within that budget.
 
 Trust and signatures: the library validates the certificate, then the
 application's `OpenPgpVerifier` decides (`PinnedOpenPgpVerifier` pins
@@ -2655,8 +2669,12 @@ its handshake signature (ServerKeyExchange or CertificateVerify) verified
 with the selected key: an offered, suite-compatible TLS 1.2 scheme, never a
 TLS 1.3-only one, as for X.509 (RFC 9155 rules). The suite follows the key
 as with X.509: an RSA key uses the ECDHE_RSA suites, an ECDSA or Ed25519
-key the ECDHE_ECDSA suites. The client offers its X.509 verifier's schemes;
-the server asks OpenPGP clients for the schemes the provider verifies.
+key the ECDHE_ECDSA suites. The client offers its X.509 verifier's schemes
+(`ServerCertVerifier::supported_verify_schemes`) whether or not OpenPGP is
+selected, so that verifier must list a scheme the server's OpenPGP key
+signs with: the built-in verifiers list every scheme of the provider, a
+custom one may not. The server asks OpenPGP clients for the schemes the
+provider verifies.
 
 Client authentication (RFC 6091 §3.4, §3.5): a server with an OpenPGP
 `client_verifier` sends a CertificateRequest with an empty
@@ -2690,8 +2708,10 @@ on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
 (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the
-`tls_openpgp` fuzz target. The Certificate descriptor layout follows the
-RFC text; that it matches what GnuTLS sent could not be checked.
+`tls_openpgp` fuzz target. The Certificate message layout, with its outer
+24-bit length that the RFC's structure does not show, was checked against
+the GnuTLS 3.5 source (`lib/auth/cert.c`, `gen_openpgp_certificate` and
+`_gnutls_proc_openpgp_server_crt`), not against GnuTLS itself.
 
 ### Connection APIs
 

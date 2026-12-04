@@ -30,9 +30,16 @@
 //!   (0x28) on the selected subkey, refuses it, verified or not;
 //! * the primary key carries a valid self-signature (a direct key
 //!   signature for a version 6 key, as RFC 9580 §5.2.3.10 requires; a
-//!   direct key or user ID self-signature for a version 4 key), and a
-//!   selected subkey a valid subkey binding signature (0x18) with an
-//!   embedded primary key binding signature (0x19) made by the subkey;
+//!   direct key or user ID self-signature for a version 4 key, from a user
+//!   ID that is not revoked), and a selected subkey a valid subkey binding
+//!   signature (0x18); when that binding lets the subkey sign or certify,
+//!   or gives no key flags, it must embed a valid primary key binding
+//!   signature (0x19) made by the subkey (RFC 9580 §5.2.1), and one an
+//!   authentication-only subkey carries must verify too;
+//! * no signature is older than its issuer key or more than five minutes
+//!   ahead of the clock; critical unknown subpackets void a signature in
+//!   its hashed area and are ignored in the unhashed one, which anyone can
+//!   change;
 //! * the governing self-signature (the most recent valid one) has not
 //!   expired, gives the key no expired validity, and has the
 //!   authentication key flag (0x20): RFC 6091 §3.3 only recommends the

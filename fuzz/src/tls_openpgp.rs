@@ -538,6 +538,16 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seed.extend_from_slice(&[0; 8]);
         seeds.push(seed);
     }
+    // RSA keys with a zero modulus, then a zero exponent.
+    for body in [
+        [0xc6, 9, 4, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1],
+        [0xc6, 9, 4, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0],
+    ] {
+        let mut seed = vec![0];
+        put_field(&mut seed, &body);
+        seed.extend_from_slice(&[0; 9]);
+        seeds.push(seed);
+    }
     for primary in 0..5u8 {
         // Two user IDs, two subkeys (one authenticating), clock and
         // tampering selectors.

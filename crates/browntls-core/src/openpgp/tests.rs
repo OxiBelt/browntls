@@ -379,24 +379,39 @@ fn binding_signature_failures() {
     primary.hash_prefix(&mut data);
     subkey.hash_prefix(&mut data);
     let at = 1_700_000_000;
-    let unbacked = builder::sign(
-        &*p,
-        &primary,
-        sig_type::SUBKEY_BINDING,
-        at,
-        Some(0x20),
-        None,
-        &data,
-        None,
-        &HASHES,
-    )
-    .unwrap();
-    let mut no_back = good.clone();
-    no_back[binding].1 = unbacked;
-    assert_eq!(
-        validate(&join(&no_back), ids[1], None).unwrap_err(),
-        OpenPgpError::MissingBackSignature
-    );
+    // RFC 9580 §5.2.1: a subkey that may sign or certify needs one (and
+    // so does one whose binding gives no flags); an authentication-only
+    // subkey, as GnuPG and Sequoia make them, does not.
+    for (flags, needed) in [
+        (Some(0x20), false),
+        (Some(0x22), true),
+        (Some(0x21), true),
+        (None, true),
+    ] {
+        let unbacked = builder::sign(
+            &*p,
+            &primary,
+            sig_type::SUBKEY_BINDING,
+            at,
+            flags,
+            None,
+            &data,
+            None,
+            &HASHES,
+        )
+        .unwrap();
+        let mut no_back = good.clone();
+        no_back[binding].1 = unbacked;
+        let result = validate(&join(&no_back), ids[1], None);
+        match (needed, flags) {
+            (true, _) => assert_eq!(
+                result.unwrap_err(),
+                OpenPgpError::MissingBackSignature,
+                "{flags:?}"
+            ),
+            (false, _) => assert!(result.is_ok(), "{flags:?}: {result:?}"),
+        }
+    }
     // A back-signature by another key.
     let other = ecdsa_key(&rcgen::PKCS_ECDSA_P256_SHA256);
     let back = builder::sign(
@@ -557,6 +572,39 @@ fn verification_budget() {
         validate(&bytes, key_ids(&bytes)[0], None).unwrap_err(),
         OpenPgpError::TooLarge
     );
+}
+
+/// A certificate at the size limit full of user IDs and damaged
+/// certifications: validation stays within the budget and reports the
+/// user IDs it could check, without copying the key and user ID per
+/// signature.
+#[test]
+fn large_certificate_of_signatures() {
+    let p = ecdsa_key(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let s = ecdsa_key(&rcgen::PKCS_ECDSA_P256_SHA256);
+    let good = packets(&sample(&p, &s).build(&HASHES).unwrap());
+    let uid_sig = good
+        .iter()
+        .position(|(t, _)| *t == tag::USER_ID)
+        .map(|i| good[i + 1].1.clone())
+        .unwrap();
+    let mut damaged = uid_sig.clone();
+    let last = damaged.len() - 1;
+    damaged[last] ^= 1;
+    let mut p2 = good[..2].to_vec();
+    let mut size = join(&good).len();
+    while size + 1200 < MAX_CERTIFICATE_LEN && p2.len() + 12 < MAX_PACKETS {
+        p2.push((tag::USER_ID, vec![b'u'; 1000]));
+        for _ in 0..10 {
+            p2.push((tag::SIGNATURE, damaged.clone()));
+        }
+        size = join(&p2).len();
+    }
+    p2.extend_from_slice(&good[2..]);
+    let bytes = join(&p2);
+    let peer = validate(&bytes, key_ids(&bytes)[1], None).unwrap();
+    // The real user ID comes after the budget ran out.
+    assert!(peer.user_ids().is_empty());
 }
 
 #[test]

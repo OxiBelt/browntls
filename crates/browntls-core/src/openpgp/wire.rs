@@ -54,8 +54,14 @@ const SUBKEY_CERT_FINGERPRINT: u8 = 3;
 /// The body of a Certificate message carrying an OpenPGP certificate.
 ///
 /// The `Certificate` structure of §3.3 travels inside a 24-bit length, as
-/// the X.509 `certificate_list` does and as GnuTLS sent it; an empty body
-/// (length 0) is read as `empty_cert` too.
+/// the X.509 `certificate_list` does. That outer length is not in the
+/// RFC's structure; it is what GnuTLS, the one implementation, sent and
+/// expected: `gen_openpgp_certificate` and `_gnutls_proc_openpgp_server_crt`
+/// in `lib/auth/cert.c` of GnuTLS 3.5 (the last series with OpenPGP)
+/// write and read a 24-bit length, the descriptor type, the key ID with
+/// an 8-bit length and the key with a 24-bit length (or, for
+/// `empty_cert`, a 24-bit zero). An empty body (outer length 0), which
+/// GnuTLS also read as no certificate, is read as `empty_cert` too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OpenPgpCertificatePayload {
     /// `empty_cert`: a client without a certificate (§3.5).

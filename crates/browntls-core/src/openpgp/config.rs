@@ -134,6 +134,12 @@ impl OpenPgpCredential {
 /// With them, a client that offers TLS 1.2 (not over DTLS, and not with
 /// raw public keys) sends `cert_type` with OpenPGP first and, when
 /// `offer_x509`, X.509 second.
+///
+/// The signature schemes the ClientHello offers are those of the
+/// configuration's X.509 verifier
+/// ([`ServerCertVerifier::supported_verify_schemes`](crate::client::danger::ServerCertVerifier::supported_verify_schemes)),
+/// OpenPGP or not: it must list one the server's OpenPGP key signs with.
+/// The built-in verifiers list every scheme of the provider.
 #[derive(Clone, Debug)]
 pub struct OpenPgpClientConfig {
     /// Decides on the server's certificate.
@@ -196,7 +202,10 @@ pub struct OpenPgpServerConfig {
     pub hashes: OpenPgpHashes,
     /// Whether the credential is sent as its fingerprint only
     /// (`subkey_cert_fingerprint`, RFC 6091 §3.3), for clients known to
-    /// hold the certificate.
+    /// hold the certificate. A client without it in its
+    /// [`ResolvesOpenPgpFingerprint`] ends the handshake with
+    /// `certificate_unobtainable`, so this suits only deployments that
+    /// provision every client.
     pub send_fingerprint: bool,
 }
 

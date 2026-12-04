@@ -230,9 +230,17 @@ struct Validation<'a> {
     budget: usize,
 }
 
+/// How far a signature's creation time may lie ahead of the clock.
+const MAX_CLOCK_SKEW: u64 = 300;
+
+/// Key flags that make a subkey's binding need a primary key binding
+/// signature (RFC 9580 §5.2.1): certify (0x01) and sign (0x02).
+const FLAGS_NEEDING_BACK_SIGNATURE: u8 = 0x01 | 0x02;
+
 impl<'a> Validation<'a> {
     /// Verifies `sig` by `issuer` over `data`, counting it against the
-    /// budget.
+    /// budget. A signature made before its issuer key existed, or further
+    /// in the future than [`MAX_CLOCK_SKEW`], is invalid.
     fn verify(
         &mut self,
         sig: &Signature<'_>,
@@ -246,74 +254,117 @@ impl<'a> Validation<'a> {
         if sig.expired_or_undated(self.now) {
             return Err(OpenPgpError::Malformed("signature expired or undated"));
         }
+        let created = u64::from(sig.creation_time.unwrap_or(0));
+        if created < u64::from(issuer.created) {
+            return Err(OpenPgpError::Malformed("signature older than its key"));
+        }
+        if self
+            .now
+            .is_some_and(|now| created > now.saturating_add(MAX_CLOCK_SKEW))
+        {
+            return Err(OpenPgpError::Malformed("signature from the future"));
+        }
         sig.verify(issuer, data, self.algs, self.hashes)
     }
 
-    /// The most recent valid signature among `candidates`, or the error to
-    /// report: a refused hash when that is why none is valid, the budget
-    /// when it ran out, `missing` otherwise.
+    /// Verifies `candidates`, all by `issuer` over `data`, and keeps the
+    /// most recent valid one in `best`. `error` becomes what to report if
+    /// none is valid: a refused hash when that is why, the budget when it
+    /// ran out (which also ends the search: no candidate after it is even
+    /// looked at).
     fn newest_valid<'s>(
         &mut self,
-        candidates: impl Iterator<Item = (&'s Signature<'a>, Vec<u8>, &'s Key)>,
-        missing: OpenPgpError,
-    ) -> Result<&'s Signature<'a>, OpenPgpError>
-    where
+        candidates: impl Iterator<Item = &'s Signature<'a>>,
+        data: &[u8],
+        issuer: &Key,
+        best: &mut Option<&'s Signature<'a>>,
+        error: &mut OpenPgpError,
+    ) where
         'a: 's,
     {
-        let mut best: Option<&'s Signature<'a>> = None;
-        let mut error = missing;
-        for (sig, data, issuer) in candidates {
-            match self.verify(sig, issuer, &data) {
+        for sig in candidates {
+            match self.verify(sig, issuer, data) {
                 Ok(()) => {
                     if best.is_none_or(|b| b.creation_time <= sig.creation_time) {
-                        best = Some(sig);
+                        *best = Some(sig);
                     }
                 }
-                Err(e @ (OpenPgpError::TooLarge | OpenPgpError::WeakHash)) => error = e,
+                Err(OpenPgpError::TooLarge) => {
+                    *error = OpenPgpError::TooLarge;
+                    return;
+                }
+                Err(OpenPgpError::WeakHash) => *error = OpenPgpError::WeakHash,
                 Err(_) => {}
             }
         }
-        best.ok_or(error)
+    }
+
+    /// Whether a certification revocation by the primary key over `data`
+    /// (the user ID's) verifies.
+    fn user_id_revoked(&mut self, sigs: &[Signature<'a>], data: &[u8]) -> bool {
+        let primary = &self.cert.primary;
+        sigs.iter()
+            .filter(|s| {
+                s.sig_type == sig_type::CERTIFICATION_REVOCATION && s.may_be_issued_by(primary)
+            })
+            .any(|s| self.verify(s, primary, data).is_ok())
     }
 
     /// The primary key's governing self-signature: its most recent valid
     /// direct key signature, or (version 4 only) its most recent valid
-    /// user ID self-certification.
+    /// self-certification of a user ID that is not revoked.
     fn primary_self_signature(&mut self) -> Result<Signature<'a>, OpenPgpError> {
         let cert = self.cert;
         let primary = &cert.primary;
-        let mut key_data = Vec::new();
-        primary.hash_prefix(&mut key_data);
+        // Nothing can verify with an unusable primary key.
+        if primary.spki.is_none() {
+            return Err(OpenPgpError::UnsupportedAlgorithm);
+        }
+        let mut data = Vec::new();
+        primary.hash_prefix(&mut data);
+        let key_len = data.len();
         let direct = cert.sigs(&cert.primary_sigs)?;
-        let found = self
-            .newest_valid(
-                direct
-                    .iter()
-                    .filter(|s| s.sig_type == sig_type::DIRECT_KEY && s.may_be_issued_by(primary))
-                    .map(|s| (s, key_data.clone(), primary)),
-                OpenPgpError::MissingSelfSignature,
-            )
-            .cloned();
-        match found {
-            Ok(sig) => return Ok(sig),
-            Err(OpenPgpError::MissingSelfSignature) if primary.version == 4 => {}
-            Err(e) => return Err(e),
-        }
-        let mut uid_sigs = Vec::new();
-        for uid in &cert.user_ids {
-            let data = user_id_data(&key_data, &cert.raw[uid.data.0..uid.data.1]);
-            for sig in cert.sigs(&uid.sigs)? {
-                uid_sigs.push((sig, data.clone()));
-            }
-        }
+        let mut best = None;
+        let mut error = OpenPgpError::MissingSelfSignature;
         self.newest_valid(
-            uid_sigs
+            direct
                 .iter()
-                .filter(|(s, _)| is_certification(s.sig_type) && s.may_be_issued_by(primary))
-                .map(|(s, data)| (s, data.clone(), primary)),
-            OpenPgpError::MissingSelfSignature,
-        )
-        .cloned()
+                .filter(|s| s.sig_type == sig_type::DIRECT_KEY && s.may_be_issued_by(primary)),
+            &data,
+            primary,
+            &mut best,
+            &mut error,
+        );
+        if let Some(sig) = best {
+            return Ok(sig.clone());
+        }
+        if primary.version != 4 || error != OpenPgpError::MissingSelfSignature {
+            return Err(error);
+        }
+        let uid_sigs = cert
+            .user_ids
+            .iter()
+            .map(|uid| cert.sigs(&uid.sigs))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut best = None;
+        for (uid, sigs) in cert.user_ids.iter().zip(&uid_sigs) {
+            if error == OpenPgpError::TooLarge {
+                break;
+            }
+            user_id_data(&mut data, key_len, &cert.raw[uid.data.0..uid.data.1]);
+            if self.user_id_revoked(sigs, &data) {
+                continue;
+            }
+            self.newest_valid(
+                sigs.iter()
+                    .filter(|s| is_certification(s.sig_type) && s.may_be_issued_by(primary)),
+                &data,
+                primary,
+                &mut best,
+                &mut error,
+            );
+        }
+        best.cloned().ok_or(error)
     }
 
     /// The user IDs with a valid self-certification and no valid
@@ -322,45 +373,48 @@ impl<'a> Validation<'a> {
     fn bound_user_ids(&mut self) -> Vec<Vec<u8>> {
         let cert = self.cert;
         let primary = &cert.primary;
-        let mut key_data = Vec::new();
-        primary.hash_prefix(&mut key_data);
+        let mut data = Vec::new();
+        primary.hash_prefix(&mut data);
+        let key_len = data.len();
         let mut out = Vec::new();
         for uid in &cert.user_ids {
+            if self.budget == 0 {
+                break;
+            }
             let value = &cert.raw[uid.data.0..uid.data.1];
-            let data = user_id_data(&key_data, value);
+            user_id_data(&mut data, key_len, value);
             let Ok(sigs) = cert.sigs(&uid.sigs) else {
                 continue;
             };
-            let ours = |s: &&Signature<'_>| s.may_be_issued_by(primary);
-            let mut revoked = false;
-            for sig in sigs
-                .iter()
-                .filter(ours)
-                .filter(|s| s.sig_type == sig_type::CERTIFICATION_REVOCATION)
-            {
-                revoked |= self.verify(sig, primary, &data).is_ok();
-            }
-            if revoked {
+            if self.user_id_revoked(&sigs, &data) {
                 continue;
             }
-            let certified = self.newest_valid(
+            let mut best = None;
+            let mut error = OpenPgpError::MissingSelfSignature;
+            self.newest_valid(
                 sigs.iter()
-                    .filter(ours)
-                    .filter(|s| is_certification(s.sig_type))
-                    .map(|s| (s, data.clone(), primary)),
-                OpenPgpError::MissingSelfSignature,
+                    .filter(|s| is_certification(s.sig_type) && s.may_be_issued_by(primary)),
+                &data,
+                primary,
+                &mut best,
+                &mut error,
             );
-            match certified {
-                Ok(_) => out.push(value.to_vec()),
-                Err(OpenPgpError::TooLarge) => break,
-                Err(_) => {}
+            if best.is_some() {
+                out.push(value.to_vec());
             }
         }
         out
     }
 
-    /// The most recent valid subkey binding signature of `subkey`, which
-    /// must embed a valid primary key binding signature by the subkey.
+    /// The most recent valid subkey binding signature of `subkey`. When
+    /// it lets the subkey sign or certify (or gives no key flags), it must
+    /// embed a valid primary key binding signature (0x19) by the subkey
+    /// (RFC 9580 §5.2.1); an authentication-only subkey needs none, but
+    /// one it carries must still verify.
+    ///
+    /// The embedded signature is read from either subpacket area: it is a
+    /// signature by the subkey over both keys, so it authenticates itself
+    /// and needs no cover from the binding signature's hash.
     fn subkey_binding(
         &mut self,
         subkey: &Key,
@@ -371,24 +425,28 @@ impl<'a> Validation<'a> {
         let mut data = Vec::new();
         primary.hash_prefix(&mut data);
         subkey.hash_prefix(&mut data);
-        let binding = self
-            .newest_valid(
-                sigs.iter()
-                    .filter(|s| {
-                        s.sig_type == sig_type::SUBKEY_BINDING && s.may_be_issued_by(primary)
-                    })
-                    .map(|s| (s, data.clone(), primary)),
-                OpenPgpError::MissingBindingSignature,
-            )?
-            .clone();
-        let back = binding
-            .embedded
-            .map(Signature::parse)
-            .transpose()
-            .ok()
-            .flatten()
-            .filter(|s| s.sig_type == sig_type::PRIMARY_KEY_BINDING)
-            .ok_or(OpenPgpError::MissingBackSignature)?;
+        let mut best = None;
+        let mut error = OpenPgpError::MissingBindingSignature;
+        self.newest_valid(
+            sigs.iter().filter(|s| {
+                s.sig_type == sig_type::SUBKEY_BINDING
+                    && s.may_be_issued_by(primary)
+                    && s.creation_time.is_some_and(|t| t >= subkey.created)
+            }),
+            &data,
+            primary,
+            &mut best,
+            &mut error,
+        );
+        let binding = best.ok_or(error)?.clone();
+        let needs_back = binding
+            .key_flags
+            .is_none_or(|f| f & FLAGS_NEEDING_BACK_SIGNATURE != 0);
+        let back = match binding.embedded.map(Signature::parse) {
+            None if !needs_back => return Ok(binding),
+            Some(Ok(back)) if back.sig_type == sig_type::PRIMARY_KEY_BINDING => back,
+            _ => return Err(OpenPgpError::MissingBackSignature),
+        };
         match self.verify(&back, subkey, &data) {
             Ok(()) => Ok(binding),
             Err(e @ (OpenPgpError::TooLarge | OpenPgpError::WeakHash)) => Err(e),
@@ -414,10 +472,11 @@ fn is_certification(t: u8) -> bool {
     (sig_type::CERTIFICATION_MIN..=sig_type::CERTIFICATION_MAX).contains(&t)
 }
 
-/// The data a user ID certification hashes after the key (§5.2.4): 0xB4,
-/// a four-octet length, the user ID.
-fn user_id_data(key_data: &[u8], user_id: &[u8]) -> Vec<u8> {
-    let mut data = key_data.to_vec();
+/// Makes `data`, whose first `key_len` bytes are the key's hash prefix,
+/// what a certification of `user_id` hashes (§5.2.4): the key, 0xB4, a
+/// four-octet length, the user ID. The buffer is reused across user IDs.
+fn user_id_data(data: &mut Vec<u8>, key_len: usize, user_id: &[u8]) {
+    data.truncate(key_len);
     data.push(0xb4);
     data.extend_from_slice(
         &u32::try_from(user_id.len())
@@ -425,7 +484,6 @@ fn user_id_data(key_data: &[u8], user_id: &[u8]) -> Vec<u8> {
             .to_be_bytes(),
     );
     data.extend_from_slice(user_id);
-    data
 }
 
 /// A peer's OpenPGP certificate that passed [`OpenPgpCertificate::validate`]:

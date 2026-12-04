@@ -204,6 +204,12 @@ impl SrpVerifier {
     /// Computes the verifier of `username` and `password` with `salt`,
     /// after preparing both strings as the client does.
     ///
+    /// The salt is used as the bytes given (RFC 5054 §2.4). OpenSSL
+    /// treats it as a number and drops leading zero bytes, so an OpenSSL
+    /// client computes another `x` from a salt that starts with a zero
+    /// byte and the handshake fails at Finished; [`Self::generate`] never
+    /// draws such a salt.
+    ///
     /// # Errors
     ///
     /// Fails for credentials [`SrpCredentials::new`] refuses, or a salt that
@@ -228,7 +234,8 @@ impl SrpVerifier {
     }
 
     /// [`Self::new`] with a fresh random salt of [`DEFAULT_SALT_LEN`]
-    /// bytes from the operating system.
+    /// bytes from the operating system, whose first byte is not zero (see
+    /// [`Self::new`]).
     ///
     /// # Errors
     ///
@@ -236,6 +243,7 @@ impl SrpVerifier {
     pub fn generate(group: Group, username: &str, password: &str) -> Result<Self, Error> {
         let mut salt = [0u8; DEFAULT_SALT_LEN];
         crate::crypto::native::SECURE_RANDOM.fill(&mut salt)?;
+        no_leading_zero(&mut salt);
         Self::new(group, username, password, &salt)
     }
 
@@ -271,6 +279,16 @@ impl SrpVerifier {
     /// The verifier, big-endian.
     pub fn verifier(&self) -> &[u8] {
         &self.verifier
+    }
+}
+
+/// Maps the first byte of a drawn salt into 1 to 255, so that OpenSSL,
+/// which drops leading zero bytes of the salt, derives the same `x`.
+/// Simulated users' salts go through the same map, so their first bytes
+/// are distributed as a real user's.
+pub(crate) fn no_leading_zero(salt: &mut [u8]) {
+    if let Some(first) = salt.first_mut() {
+        *first = 1 + *first % 255;
     }
 }
 

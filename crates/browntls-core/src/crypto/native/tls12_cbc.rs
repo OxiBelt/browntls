@@ -59,6 +59,7 @@ macro_rules! cbc_suite {
             sign: $sign,
             prf_provider: &prf::$prf,
             record: Tls12RecordProtection::BlockCipher(&$alg),
+            psk: None,
         });
     };
 }

@@ -1,10 +1,11 @@
-//! TLS 1.2 key exchange messages (RFC 8422 §5.4, RFC 5246 §7.4.3/§7.4.7).
+//! TLS 1.2 key exchange messages (RFC 8422 §5.4, RFC 5246 §7.4.3/§7.4.7),
+//! and those of the PSK suites (RFC 4279 §2, RFC 5489 §2).
 
 use alloc::vec::Vec;
 
 use super::KeyExchangeAlgorithm;
 use crate::error::InvalidMessage;
-use crate::msgs::base::{Payload, PayloadU8};
+use crate::msgs::base::{Payload, PayloadU8, PayloadU16};
 use crate::msgs::codec::{Codec, Reader};
 use crate::msgs::enums::{ECCurveType, NamedGroup};
 use crate::verify::DigitallySignedStruct;
@@ -165,6 +166,66 @@ impl ServerKeyExchangePayload {
     }
 }
 
+/// The ServerKeyExchange of a PSK suite: the identity hint, then for
+/// `ECDHE_PSK` the ECDH parameters (RFC 5489 §2). It is not signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PskServerKeyExchange {
+    pub(crate) hint: PayloadU16,
+    pub(crate) ecdh: Option<ServerEcdhParams>,
+}
+
+impl PskServerKeyExchange {
+    pub(crate) fn encode(&self, bytes: &mut Vec<u8>) {
+        self.hint.encode(bytes);
+        if let Some(ecdh) = &self.ecdh {
+            ecdh.encode(bytes);
+        }
+    }
+
+    /// Decodes `bytes`; with `ecdh` the ECDH parameters must follow the
+    /// hint, without them nothing may.
+    pub(crate) fn read_bytes(bytes: &[u8], ecdh: bool) -> Result<Self, InvalidMessage> {
+        let mut r = Reader::init(bytes);
+        let hint = PayloadU16::read(&mut r)?;
+        let ecdh = match ecdh {
+            true => Some(ServerEcdhParams::read(&mut r)?),
+            false => None,
+        };
+        r.expect_empty("ServerKeyExchange")?;
+        Ok(Self { hint, ecdh })
+    }
+}
+
+/// The ClientKeyExchange of a PSK suite: the identity, then for
+/// `ECDHE_PSK` the client's ECDH public value (RFC 5489 §2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PskClientKeyExchange {
+    pub(crate) identity: PayloadU16,
+    pub(crate) ecdh: Option<ClientEcdhParams>,
+}
+
+impl PskClientKeyExchange {
+    pub(crate) fn encode(&self, bytes: &mut Vec<u8>) {
+        self.identity.encode(bytes);
+        if let Some(ecdh) = &self.ecdh {
+            ecdh.encode(bytes);
+        }
+    }
+
+    /// Decodes `bytes`; with `ecdh` the public value must follow the
+    /// identity, without it nothing may.
+    pub(crate) fn read_bytes(bytes: &[u8], ecdh: bool) -> Result<Self, InvalidMessage> {
+        let mut r = Reader::init(bytes);
+        let identity = PayloadU16::read(&mut r)?;
+        let ecdh = match ecdh {
+            true => Some(ClientEcdhParams::read(&mut r)?),
+            false => None,
+        };
+        r.expect_empty("ClientKeyExchange")?;
+        Ok(Self { identity, ecdh })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -205,5 +266,42 @@ mod tests {
             ClientEcdhParams::read_bytes(&[0]),
             Err(InvalidMessage::IllegalEmptyValue)
         );
+    }
+
+    #[test]
+    fn psk_key_exchange_roundtrip() {
+        for ecdh in [false, true] {
+            let skx = PskServerKeyExchange {
+                hint: PayloadU16::new(b"hint".to_vec()),
+                ecdh: ecdh.then(|| ServerEcdhParams::new(NamedGroup::X25519, &[3; 32])),
+            };
+            let mut enc = Vec::new();
+            skx.encode(&mut enc);
+            assert_eq!(PskServerKeyExchange::read_bytes(&enc, ecdh), Ok(skx));
+            // The other layout does not parse.
+            assert!(PskServerKeyExchange::read_bytes(&enc, !ecdh).is_err());
+
+            let ckx = PskClientKeyExchange {
+                identity: PayloadU16::new(b"client".to_vec()),
+                ecdh: ecdh.then(|| ClientEcdhParams {
+                    public: PayloadU8::new(alloc::vec![4; 32]),
+                }),
+            };
+            let mut enc = Vec::new();
+            ckx.encode(&mut enc);
+            assert_eq!(PskClientKeyExchange::read_bytes(&enc, ecdh), Ok(ckx));
+            assert!(PskClientKeyExchange::read_bytes(&enc, !ecdh).is_err());
+            enc.push(0);
+            assert!(PskClientKeyExchange::read_bytes(&enc, ecdh).is_err());
+        }
+        // RFC 4279 §2: a `PSK` ServerKeyExchange is the hint alone, which
+        // may be empty.
+        assert_eq!(
+            PskServerKeyExchange::read_bytes(&[0, 0], false)
+                .unwrap()
+                .hint,
+            PayloadU16::empty()
+        );
+        assert!(PskServerKeyExchange::read_bytes(&[0], false).is_err());
     }
 }

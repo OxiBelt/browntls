@@ -85,6 +85,8 @@ pub(crate) struct Options {
     pub(crate) key_update: bool,
     pub(crate) external_psk_file: Option<String>,
     pub(crate) external_psk_identity: Option<String>,
+    pub(crate) tls12_psk_file: Option<String>,
+    pub(crate) tls12_psk_identity: Option<String>,
     pub(crate) zstd_cert_compression: bool,
     pub(crate) key_log: bool,
     /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
@@ -179,6 +181,8 @@ impl Options {
                 "--external-psk-file" => o.external_psk_file = Some(value),
                 "--external-psk-identity" => o.external_psk_identity = Some(value),
                 "--ocsp-staple" => o.ocsp_staples.push(value),
+                "--tls12-psk-file" => o.tls12_psk_file = Some(value),
+                "--tls12-psk-identity" => o.tls12_psk_identity = Some(value),
                 "--message" => o.message = Some(value),
                 "--dtls-rebind" => {
                     if !matches!(value.as_str(), "basic" | "enhanced") {
@@ -201,6 +205,7 @@ impl Options {
                     *native::ALL_CIPHER_SUITES
                         .iter()
                         .chain(native::cipher_suite::ALL_SRP_CIPHER_SUITES)
+                        .chain(native::TLS12_PSK_CIPHER_SUITES)
                         .find(|s| format!("{:?}", s.suite()) == value)
                         .ok_or_else(|| format!("unknown cipher suite {value:?}"))?,
                 ),
@@ -286,6 +291,10 @@ impl Options {
         }
         if !self.suites.is_empty() {
             provider.cipher_suites.clone_from(&self.suites);
+        } else if self.tls12_psk_file.is_some() {
+            provider
+                .cipher_suites
+                .extend(native::TLS12_PSK_CIPHER_SUITES);
         }
         if !self.groups.is_empty() {
             provider.kx_groups.clone_from(&self.groups);

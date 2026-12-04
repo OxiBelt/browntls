@@ -66,6 +66,13 @@ MESSAGE = "browntls end-to-end check"
 # negotiated); it closes the connection instead when no response came.
 HEARTBEAT_COMMAND = "**HEARTBEAT**"
 GNUTLS_COMMAND_DONE = "Successfully executed command"
+
+# The TLS 1.2 PSK of the `tls12-psk` scenarios (RFC 4279): a fixed test key
+# for the isolated test network. `generate_pki` writes it to
+# TLS12_PSK_FILE for browntls; OpenSSL takes it in hex on its command line.
+TLS12_PSK_IDENTITY = "browntls-e2e-tls12-psk"
+TLS12_PSK_KEY = bytes(range(0x40, 0x60))
+TLS12_PSK_FILE = "/pki/tls12-psk.bin"
 # How long a client may retry connecting while the server starts up, and how
 # long a single scenario may take before it is abandoned.
 CONNECT_WAIT = 30
@@ -168,6 +175,9 @@ class Suite:
     # draft-ietf-tls-mldsa-06) in the peer;
     # "early-data": a peer client that resumes and sends TLS 1.3 0-RTT data
     # (`s_client -sess_in -early_data`);
+    # "tls12-psk": the TLS 1.2 PSK suites of RFC 5487 and RFC 5489
+    # (`-psk`); "tls12-psk-rfc8442": also the ECDHE_PSK AES-GCM and AES-CCM
+    # suites of RFC 8442, which only browntls implements;
     # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
     # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
     # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
@@ -192,14 +202,16 @@ SUITES: dict[str, Suite] = {
             "OpenSSL 3.5+ (Alpine 3.24)",
             "openssl",
             "alpine",
-            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data"}),
+            frozenset(
+                {"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data", "tls12-psk"}
+            ),
         ),
         Suite(
             "openssl-3.0",
             "OpenSSL 3.0 (Ubuntu 24.04)",
             "openssl",
             "ubuntu",
-            frozenset({"etm-toggle", "early-data"}),
+            frozenset({"etm-toggle", "early-data", "tls12-psk"}),
         ),
         # The current Ubuntu LTS release. Its riscv64 image requires RVA23,
         # which the native riscv64 runner lacks (peers run natively).
@@ -208,7 +220,9 @@ SUITES: dict[str, Suite] = {
             "OpenSSL 3.5 (Ubuntu 26.04)",
             "openssl",
             "ubuntu-26.04",
-            frozenset({"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data"}),
+            frozenset(
+                {"mlkem", "openssl-35", "etm-toggle", "mldsa", "early-data", "tls12-psk"}
+            ),
             skip_arches=frozenset({"riscv64"}),
         ),
         Suite(
@@ -244,6 +258,8 @@ SUITES: dict[str, Suite] = {
                     "quic",
                     "heartbeat-option",
                     "heartbeat",
+                    "tls12-psk",
+                    "tls12-psk-rfc8442",
                 }
             ),
         ),
@@ -307,6 +323,30 @@ SUITE_NAMES: dict[str, tuple[str, str]] = {
         "ECDHE-ECDSA-AES256-SHA",
         "+AES-256-CBC:+SHA1:+ECDHE-ECDSA",
     ),
+    # TLS 1.2 PSK suites (RFC 5487, RFC 5489), run against OpenSSL only.
+    "TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256": (
+        "ECDHE-PSK-AES128-CBC-SHA256",
+        "+AES-128-CBC:+SHA256:+ECDHE-PSK",
+    ),
+    "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA": (
+        "ECDHE-PSK-AES256-CBC-SHA",
+        "+AES-256-CBC:+SHA1:+ECDHE-PSK",
+    ),
+    "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384": (
+        "ECDHE-PSK-AES256-CBC-SHA384",
+        "+AES-256-CBC:+SHA384:+ECDHE-PSK",
+    ),
+    "TLS_PSK_WITH_AES_128_GCM_SHA256": ("PSK-AES128-GCM-SHA256", "+AES-128-GCM:+AEAD:+PSK"),
+    "TLS_PSK_WITH_AES_256_GCM_SHA384": ("PSK-AES256-GCM-SHA384", "+AES-256-GCM:+AEAD:+PSK"),
+    "TLS_PSK_WITH_AES_128_CBC_SHA256": (
+        "PSK-AES128-CBC-SHA256",
+        "+AES-128-CBC:+SHA256:+PSK",
+    ),
+    # The RFC 8442 suites, which OpenSSL and GnuTLS lack: browntls only.
+    "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256": ("ECDHE-PSK-AES128-GCM-SHA256", ""),
+    "TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384": ("ECDHE-PSK-AES256-GCM-SHA384", ""),
+    "TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256": ("ECDHE-PSK-AES128-CCM-SHA256", ""),
+    "TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256": ("ECDHE-PSK-AES128-CCM8-SHA256", ""),
 }
 
 # browntls group name -> (OpenSSL name, GnuTLS priority element).
@@ -468,6 +508,9 @@ class Scenario:
     message: str | None = None
     browntls_record_size_limit: int | None = None
     peer_record_size_limit: int | None = None
+    # A TLS 1.2 PSK suite (RFC 4279): both sides hold TLS12_PSK_KEY, the
+    # server has no certificate, and browntls reports the key's identity.
+    tls12_psk: bool = False
 
     @property
     def refused(self) -> bool:
@@ -527,6 +570,24 @@ def _tls12(name: str, suite: str, groups: tuple[str, ...], key: str, **kw) -> Sc
         groups=groups,
         expect_version="TLSv1_2",
         expect_suite=suite,
+        **kw,
+    )
+
+
+def _tls12_psk(name: str, suite: str, groups: tuple[str, ...], **kw) -> Scenario:
+    """A TLS 1.2 PSK scenario: `groups` is empty for the `PSK` suites, which
+    have no key exchange group."""
+    kw.setdefault("requires", frozenset({"tls12-psk"}))
+    return Scenario(
+        name,
+        "ecdsa-p256",
+        tls="1.2",
+        suite=suite,
+        groups=groups,
+        expect_version="TLSv1_2",
+        expect_suite=suite,
+        expect_group=groups[0] if groups else "none",
+        tls12_psk=True,
         **kw,
     )
 
@@ -789,6 +850,44 @@ SCENARIOS: tuple[Scenario, ...] = (
         connections=2,
         roles=("client",),
     ),
+    # TLS 1.2 PSK suites (RFC 4279): ECDHE_PSK (RFC 5489) and PSK (RFC
+    # 5487), the browntls server without a certificate; then through the
+    # buffered and the unbuffered browntls-tokio streams.
+    _tls12_psk(
+        "tls12-psk-ecdhe-aes128cbc-sha256",
+        "TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256",
+        ("X25519",),
+    ),
+    _tls12_psk("tls12-psk-ecdhe-aes256cbc-sha", "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA", ("secp256r1",)),
+    _tls12_psk("tls12-psk-aes256gcm", "TLS_PSK_WITH_AES_256_GCM_SHA384", ()),
+    _tls12_psk("tls12-psk-aes128cbc-sha256", "TLS_PSK_WITH_AES_128_CBC_SHA256", ()),
+    _tls12_psk(
+        "async-tls12-psk-ecdhe-aes256cbc-sha384",
+        "TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384",
+        ("secp384r1",),
+        async_io=True,
+    ),
+    _tls12_psk(
+        "unbuffered-tls12-psk-aes128gcm",
+        "TLS_PSK_WITH_AES_128_GCM_SHA256",
+        (),
+        unbuffered_io=True,
+    ),
+    # RFC 8442: no other implementation in the matrix has these suites.
+    *(
+        _tls12_psk(
+            f"tls12-psk-rfc8442-{short}",
+            suite,
+            ("X25519",),
+            requires=frozenset({"tls12-psk-rfc8442"}),
+        )
+        for short, suite in (
+            ("aes128gcm", "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256"),
+            ("aes256gcm", "TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384"),
+            ("aes128ccm", "TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256"),
+            ("aes128ccm8", "TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256"),
+        )
+    ),
     # The asynchronous streams of browntls-tokio on a Tokio runtime: TLS 1.3
     # with client authentication, TLS 1.2, and TLS 1.3 resumption.
     _tls13(
@@ -963,17 +1062,11 @@ def pki(key: str, name: str) -> str:
 def browntls_args(sc: Scenario, role: str) -> list[str]:
     """Arguments for the browntls side of `sc` acting as `role`."""
     if role == "server":
-        args = [
-            "server",
-            "--listen",
-            f"0.0.0.0:{PORT}",
-            "--cert",
-            pki(sc.key, "server.pem"),
-            "--key",
-            pki(sc.key, "server.key"),
-            "--accept",
-            str(sc.connections),
-        ]
+        args = ["server", "--listen", f"0.0.0.0:{PORT}"]
+        # A PSK server has no certificate (`with_tls12_psks_only`).
+        if not sc.tls12_psk:
+            args += ["--cert", pki(sc.key, "server.pem"), "--key", pki(sc.key, "server.key")]
+        args += ["--accept", str(sc.connections)]
         if sc.client_auth:
             args += ["--client-ca", pki(sc.key, "ca.pem")]
     else:
@@ -1023,6 +1116,8 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args.append("--heartbeat")
     if sc.ml_dsa:
         args.append("--ml-dsa")
+    if sc.tls12_psk:
+        args += ["--tls12-psk-file", TLS12_PSK_FILE, "--tls12-psk-identity", TLS12_PSK_IDENTITY]
     return args
 
 
@@ -1044,6 +1139,12 @@ def openssl_protocol_args(
     elif sc.groups:
         args += ["-groups", ":".join(GROUP_NAMES[g][0] for g in sc.groups)]
     return args
+
+
+def openssl_psk_args() -> list[str]:
+    """The TLS 1.2 PSK (`-psk` takes hex) and its identity: the server
+    warns about any other identity, the client sends it."""
+    return ["-psk", TLS12_PSK_KEY.hex(), "-psk_identity", TLS12_PSK_IDENTITY]
 
 
 def gnutls_priority(sc: Scenario) -> str:
@@ -1074,7 +1175,12 @@ def peer_server_command(sc: Scenario, implementation: str) -> list[str]:
     cert, key, ca = (pki(sc.key, n) for n in ("server.pem", "server.key", "ca.pem"))
     if implementation == "openssl":
         cmd = ["openssl", "s_server", "-accept", str(PORT), "-naccept", str(sc.connections)]
-        cmd += ["-rev", "-cert", cert, "-key", key]
+        cmd.append("-rev")
+        if sc.tls12_psk:
+            cmd += openssl_psk_args()
+            cmd.append("-nocert")
+        else:
+            cmd += ["-cert", cert, "-key", key]
         cmd += openssl_protocol_args(sc)
         if sc.key_update:
             cmd.append("-msg")
@@ -1110,6 +1216,8 @@ def peer_client_command(sc: Scenario, implementation: str) -> list[str]:
         cmd += ["-servername", SERVER_ALIAS, "-verify_hostname", SERVER_ALIAS]
         cmd += ["-CAfile", ca, "-verify_return_error", "-quiet"]
         cmd += openssl_protocol_args(sc, predict_client_share=True)
+        if sc.tls12_psk:
+            cmd += openssl_psk_args()
         if sc.key_update:
             # With `-quiet`, the message log goes to standard output, where
             # the reply keeps its own line.
@@ -1335,9 +1443,11 @@ class Run:
             "--entrypoint",
             "sh",
             self.peer,
-            f"{SHARE}/gen-pki.sh",
-            "/pki",
-            server_name,
+            "-c",
+            # The TLS 1.2 PSK as octal escapes, which every `printf` takes.
+            f"sh {SHARE}/gen-pki.sh /pki {shlex.quote(server_name)} && printf "
+            + shlex.quote("".join(f"\\{b:03o}" for b in TLS12_PSK_KEY))
+            + f" > {TLS12_PSK_FILE}",
             timeout=600,
         )
 
@@ -1494,7 +1604,16 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
                 f"browntls {role} did not report its configured record size limit "
                 f"{sc.browntls_record_size_limit}"
             )
-        if role == "client" and e.get("peer_certificates", 0) < 1:
+        if sc.tls12_psk:
+            # The key authenticates both sides; no certificate is sent.
+            if e.get("external_psk_identity") != TLS12_PSK_IDENTITY:
+                problems.append(
+                    f"browntls {role} #{e.get('index')} did not use the TLS 1.2 PSK: "
+                    f"{e.get('external_psk_identity')!r}"
+                )
+            if e.get("peer_certificates", 0) != 0:
+                problems.append(f"browntls {role} saw a certificate in a PSK handshake")
+        elif role == "client" and e.get("peer_certificates", 0) < 1:
             problems.append("browntls client saw no server certificate")
         if role == "server" and sc.client_auth and e.get("peer_certificates", 0) < 1:
             problems.append("browntls server saw no client certificate")

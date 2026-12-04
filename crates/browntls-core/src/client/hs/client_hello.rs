@@ -568,6 +568,7 @@ pub(super) fn emit_client_hello_for_retry(
         .filter(|cs| !dtls || cs.usable_for_dtls())
         // RFC 5054: SRP suites only with credentials.
         .filter(|cs| srp::permits(config, cs))
+        .filter(|cs| super::may_offer_suite(config, &input.server_name, cs))
         .map(|cs| cs.suite())
         .collect();
     srp::offer(config, &cipher_suites, &mut exts);

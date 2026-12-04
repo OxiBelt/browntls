@@ -106,6 +106,8 @@ impl State<ServerConnectionData> for ExpectFinished {
         }
         let fin = FinishedMessageVerified::assertion();
         st.transcript.add_message(&m);
+        // The client has proved it holds the TLS 1.2 PSK it named.
+        cx.common.external_psk_confirmed = cx.common.tls12_psk.is_some();
 
         if !st.resuming {
             // Full handshake: store the session, then finish our side.

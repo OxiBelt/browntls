@@ -306,12 +306,41 @@ class CommandTest(unittest.TestCase):
         # ECH scenarios pass it to the client-facing server alone (see
         # EchTest.test_split_mode_over_tokio).
         scenarios = [s for s in e2e.SCENARIOS if s.async_io and s.ech is None]
-        self.assertEqual(len(scenarios), 4)
+        self.assertEqual(len(scenarios), 5)
         for sc in scenarios:
             for role in sc.roles:
                 self.assertIn("--async", e2e.browntls_args(sc, role))
         plain = self.scenario("tls13-aes128gcm-x25519")
         self.assertNotIn("--async", e2e.browntls_args(plain, "client"))
+
+    def test_tls12_psk_commands(self):
+        sc = self.scenario("tls12-psk-ecdhe-aes128cbc-sha256")
+        hex_key = e2e.TLS12_PSK_KEY.hex()
+        server = e2e.peer_server_command(sc, "openssl")
+        self.assertIn("-nocert", server)
+        self.assertNotIn("-cert", server)
+        self.assertEqual(server[server.index("-psk") + 1], hex_key)
+        self.assertEqual(server[server.index("-cipher") + 1], "ECDHE-PSK-AES128-CBC-SHA256")
+        client = e2e.peer_client_command(sc, "openssl")[2]
+        self.assertIn(f"-psk {hex_key}", client)
+        self.assertIn(f"-psk_identity {e2e.TLS12_PSK_IDENTITY}", client)
+        brown_server = e2e.browntls_args(sc, "server")
+        self.assertNotIn("--cert", brown_server)
+        for role in e2e.ROLES:
+            args = e2e.browntls_args(sc, role)
+            self.assertEqual(args[args.index("--tls12-psk-file") + 1], e2e.TLS12_PSK_FILE)
+        plain = self.scenario("tls12-ecdsa-aes128gcm")
+        self.assertNotIn("--tls12-psk-file", e2e.browntls_args(plain, "client"))
+        self.assertNotIn("-psk", e2e.peer_server_command(plain, "openssl"))
+        # The PSK suites need a peer with them: OpenSSL or browntls.
+        for name, suite in e2e.SUITES.items():
+            applies = [s for s in e2e.scenarios_for(suite) if s.tls12_psk]
+            self.assertEqual(bool(applies), "tls12-psk" in suite.features, name)
+            rfc8442 = [s for s in applies if "rfc8442" in s.name]
+            self.assertEqual(bool(rfc8442), name == "browntls", name)
+        psk_plain = self.scenario("tls12-psk-aes256gcm")
+        self.assertEqual(psk_plain.expect_group, "none")
+        self.assertNotIn("-groups", e2e.peer_server_command(psk_plain, "openssl"))
 
     def test_early_data_scenario_commands(self):
         sc = self.scenario("unbuffered-tls13-early-data")
@@ -361,6 +390,24 @@ class CheckTest(unittest.TestCase):
         )
         c = e2e.Container("c", 0, out)
         self.assertEqual(e2e.check_browntls(sc, "client", c, e2e.MESSAGE[::-1]), [])
+
+    def test_tls12_psk_needs_the_identity_and_no_certificate(self):
+        sc = self.scenario("tls12-psk-aes256gcm")
+        fields = dict(
+            version="TLSv1_2",
+            suite="TLS_PSK_WITH_AES_256_GCM_SHA384",
+            group="none",
+            handshake="Full",
+            peer_certificates=0,
+            external_psk_identity=e2e.TLS12_PSK_IDENTITY,
+        )
+        for role in e2e.ROLES:
+            reply = e2e.MESSAGE[::-1] if role == "client" else None
+            ok = e2e.Container("c", 0, connection(role, **fields))
+            self.assertEqual(e2e.check_browntls(sc, role, ok, reply), [])
+            for change in ({"external_psk_identity": "none"}, {"peer_certificates": 1}):
+                bad = e2e.Container("c", 0, connection(role, **{**fields, **change}))
+                self.assertNotEqual(e2e.check_browntls(sc, role, bad, reply), [], change)
 
     def test_wrong_group_and_reply_fail(self):
         sc = self.scenario("tls13-aes128gcm-x25519")

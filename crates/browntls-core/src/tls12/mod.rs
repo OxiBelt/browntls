@@ -28,11 +28,30 @@ pub struct Tls12CipherSuite {
     pub kx: KeyExchangeAlgorithm,
 
     /// The signature schemes usable with this suite's authentication algorithm,
-    /// in preference order.
+    /// in preference order; empty for a PSK suite.
     pub sign: &'static [SignatureScheme],
 
     /// The record protection: an AEAD or a block cipher with an HMAC.
     pub record: Tls12RecordProtection,
+
+    /// For a suite authenticated by a pre-shared key instead of a
+    /// certificate, how the key enters the premaster secret; `None` for
+    /// the certificate suites. A `PSK` suite uses no key exchange group,
+    /// whatever [`Self::kx`] says.
+    pub psk: Option<Tls12PskKeyExchange>,
+}
+
+/// The key exchange of a TLS 1.2 PSK cipher suite.
+///
+/// RFC 10015 forbids the `DHE_PSK` and `RSA_PSK` suites (finite-field
+/// Diffie-Hellman and RSA key transport), so they have no variant here.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tls12PskKeyExchange {
+    /// `PSK` (RFC 4279 §2): the key alone, without forward secrecy.
+    Psk,
+    /// `ECDHE_PSK` (RFC 5489 §2): the key and an ephemeral ECDH exchange.
+    EcdhePsk,
 }
 
 impl Tls12CipherSuite {
@@ -49,6 +68,12 @@ impl Tls12CipherSuite {
     /// Whether every component claims FIPS validation.
     pub fn fips(&self) -> bool {
         self.common.fips() && self.prf_provider.fips() && self.record.fips()
+    }
+
+    /// Whether the handshake needs a key exchange group: always but for a
+    /// `PSK` suite.
+    pub(crate) fn uses_kx_group(&self) -> bool {
+        self.psk != Some(Tls12PskKeyExchange::Psk)
     }
 }
 
@@ -113,6 +138,55 @@ impl ConnectionSecrets {
             label,
             &seed,
         )?;
+        Ok(ret)
+    }
+
+    /// Computes the master secret of a PSK suite. The premaster secret is
+    /// `other_secret` and the key, each with a two-byte length (RFC 4279
+    /// §2): for `ECDHE_PSK` `other_secret` is the ECDH output (RFC 5489
+    /// §2), for `PSK` as many zero bytes as the key is long.
+    pub(crate) fn from_psk_key_exchange(
+        kx: Option<(Box<dyn ActiveKeyExchange>, &[u8])>,
+        psk: &[u8],
+        ems_seed: Option<hash::Output>,
+        randoms: ConnectionRandoms,
+        suite: &'static Tls12CipherSuite,
+    ) -> Result<Self, Error> {
+        let shared = match kx {
+            Some((kx, peer_pub_key)) => {
+                Some(kx.complete_for_tls_version(peer_pub_key, &crate::versions::TLS12)?)
+            }
+            None => None,
+        };
+        let zeros = alloc::vec![0u8; psk.len()];
+        let other = shared.as_ref().map_or(&zeros[..], |s| s.secret_bytes());
+        let (Ok(other_len), Ok(psk_len)) = (u16::try_from(other.len()), u16::try_from(psk.len()))
+        else {
+            return Err(Error::general("PSK premaster secret too long"));
+        };
+        let mut premaster = Vec::with_capacity(4 + other.len() + psk.len());
+        premaster.extend_from_slice(&other_len.to_be_bytes());
+        premaster.extend_from_slice(other);
+        premaster.extend_from_slice(&psk_len.to_be_bytes());
+        premaster.extend_from_slice(psk);
+
+        let mut ret = Self {
+            randoms,
+            suite,
+            master_secret: [0u8; 48],
+            extended_master_secret: ems_seed.is_some(),
+        };
+        let (label, seed): (&[u8], Vec<u8>) = match ems_seed {
+            Some(seed) => (b"extended master secret", seed.as_ref().to_vec()),
+            None => (
+                b"master secret",
+                join_randoms(&ret.randoms.client, &ret.randoms.server),
+            ),
+        };
+        ret.suite
+            .prf_provider
+            .for_secret(&mut ret.master_secret, &premaster, label, &seed);
+        crate::crypto::zeroize_vec(&mut premaster);
         Ok(ret)
     }
 

@@ -359,6 +359,12 @@ pub struct ServerConfig {
     /// [`Self::cert_resolver`] returns no certificate.
     pub external_psks: Option<Arc<dyn crate::psk::ResolvesExternalPsk>>,
 
+    /// Finds the TLS 1.2 pre-shared keys (RFC 4279) of the PSK cipher
+    /// suites; `None` (the default) selects no PSK suite. Such a handshake
+    /// needs no certificate. See [`crate::psk::tls12`].
+    #[cfg(feature = "tls12")]
+    pub tls12_psks: Option<Arc<dyn crate::psk::ResolvesServerTls12Psk>>,
+
     /// Atomically authorizes external-PSK 0-RTT. Without this policy, the
     /// server declines such early data. Ticket 0-RTT uses session storage.
     pub external_psk_replay_policy: Option<Arc<dyn crate::psk::ExternalPskReplayPolicy>>,
@@ -380,7 +386,9 @@ pub struct ServerConfig {
     /// [`Self::external_psks`]: the handshake fails unless an external PSK
     /// is selected, or a ticket issued on a connection that used one (and
     /// whose key [`Self::external_psks`] still resolves) is resumed. Other
-    /// tickets are passed over, and TLS 1.2 is refused. Off by default.
+    /// tickets are passed over, and TLS 1.2 is refused unless a PSK suite
+    /// is selected with [`Self::tls12_psks`]: the server then chooses
+    /// among the PSK suites alone. Off by default.
     ///
     /// Useful for a server that has a certificate as well as external PSKs
     /// but must serve only clients holding a PSK; without it, check

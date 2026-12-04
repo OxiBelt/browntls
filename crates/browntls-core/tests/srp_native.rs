@@ -13,6 +13,7 @@
 //!   client did not offer).
 //! * `policy`: a missing `srp` extension leaves the other suites, TLS 1.3
 //!   on either side, and no client certificate request under plain SRP.
+//! * `combo`: SRP and the TLS 1.2 PSK suites on one configuration.
 //! * `resume`: session IDs and tickets keep the user name, and a client
 //!   never resumes another user's session; the unbuffered API.
 
@@ -24,6 +25,8 @@ mod prov;
 
 mod common;
 
+#[path = "srp_native/combo.rs"]
+mod combo;
 #[path = "srp_native/policy.rs"]
 mod policy;
 #[path = "srp_native/resume.rs"]

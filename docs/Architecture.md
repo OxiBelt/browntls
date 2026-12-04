@@ -1546,7 +1546,8 @@ the wire changes: a client without credentials offers no SRP suite and no
   the AES-CBC ones of [TLS 1.2 record protection](#tls-12-record-protection),
   with Encrypt-then-MAC required by default, and EMS as for any suite.
   The suites are in the non-preferred tier with the ECDHE CBC suites: a
-  server prefers any shared AEAD suite and follows the client's order
+  server prefers any shared forward-secret AEAD suite (the TLS 1.2
+  `PSK` suites rank last) and follows the client's order
   within the tier, so a client that wants SRP offers SRP suites only. A
   plain SRP server needs no certificate (`ConfigBuilder::with_srp_only`)
   and a client then reports no peer certificates; SRP needs no

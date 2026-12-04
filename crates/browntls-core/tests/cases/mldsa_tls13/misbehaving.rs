@@ -93,7 +93,7 @@ fn ml(id: &Identity) -> Arc<MlKey> {
 }
 
 /// The outcome of a handshake whose server presents `server`'s chain and
-/// signs with `key`, against an opt-in client offering `offer` (its
+/// signs with `key`, against an ML-DSA client offering `offer` (its
 /// verifier's schemes when `None`): both results and the schemes the
 /// client's verifier was asked to check.
 fn server_signs_with(

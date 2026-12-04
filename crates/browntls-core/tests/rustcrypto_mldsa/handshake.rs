@@ -21,11 +21,11 @@ use crate::common::{SchemeRecordingServerVerifier, do_handshake, do_handshake_un
 use crate::ml_dsa::{Key, SETS, Set};
 use crate::x509::flip;
 use crate::{
-    BAD_SIGNATURE, Chain, Impl, Issuer, MlKey, Purpose, UNSUPPORTED, build_chain, default_provider,
-    opt_in_provider,
+    BAD_SIGNATURE, Chain, Impl, Issuer, MlKey, Purpose, UNSUPPORTED, build_chain,
+    classical_provider, opt_in_provider,
 };
 
-/// The native provider with its own ML-DSA opt-in table.
+/// The native provider with its own X.509-only ML-DSA table.
 fn native_opt_in() -> Arc<CryptoProvider> {
     let mut provider = native::default_provider();
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
@@ -51,12 +51,12 @@ fn paths_verify_with_the_opt_in_only() {
             );
             assert_eq!(client.verify_client(opt_in_provider()), Ok(()), "{what}");
             assert_eq!(
-                server.verify_server(default_provider(), &[]),
+                server.verify_server(classical_provider(), &[]),
                 Err(UNSUPPORTED),
                 "{what}"
             );
             assert_eq!(
-                client.verify_client(default_provider()),
+                client.verify_client(classical_provider()),
                 Err(UNSUPPORTED),
                 "{what}"
             );
@@ -120,7 +120,7 @@ fn verifiers_advertise_the_same_schemes() {
     let opt_in = WebPkiServerVerifier::builder_with_provider(chain.roots(), opt_in_provider())
         .build()
         .unwrap();
-    let default = WebPkiServerVerifier::builder_with_provider(chain.roots(), default_provider())
+    let default = WebPkiServerVerifier::builder_with_provider(chain.roots(), classical_provider())
         .build()
         .unwrap();
     assert_eq!(opt_in.supported_verify_schemes(), schemes);
@@ -130,7 +130,7 @@ fn verifiers_advertise_the_same_schemes() {
             .build()
             .unwrap();
     let client_default =
-        WebPkiClientVerifier::builder_with_provider(chain.roots(), default_provider())
+        WebPkiClientVerifier::builder_with_provider(chain.roots(), classical_provider())
             .build()
             .unwrap();
     assert_eq!(
@@ -177,7 +177,7 @@ fn tls13_handshake_with_an_ml_dsa_ca_chain() {
     };
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pair.serialize_der()));
     let server = || {
-        ServerConfig::builder_with_provider(default_provider())
+        ServerConfig::builder_with_provider(classical_provider())
             .with_protocol_versions(&[&TLS13])
             .unwrap()
             .with_no_client_auth()
@@ -185,7 +185,7 @@ fn tls13_handshake_with_an_ml_dsa_ca_chain() {
             .unwrap()
     };
 
-    // The opt-in client accepts the chain; `CertificateVerify` is signed
+    // The ML-DSA client accepts the chain; `CertificateVerify` is signed
     // with the end entity's ECDSA key.
     let inner = WebPkiServerVerifier::builder_with_provider(chain.roots(), opt_in_provider())
         .build()
@@ -214,7 +214,7 @@ fn tls13_handshake_with_an_ml_dsa_ca_chain() {
     do_handshake(&mut client, &mut server_conn).unwrap();
 
     // The default RustCrypto client refuses the chain.
-    let client = ClientConfig::builder_with_provider(default_provider())
+    let client = ClientConfig::builder_with_provider(classical_provider())
         .with_protocol_versions(&[&TLS13])
         .unwrap()
         .with_root_certificates(chain.roots())

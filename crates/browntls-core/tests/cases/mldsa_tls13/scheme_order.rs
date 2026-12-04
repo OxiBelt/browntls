@@ -1,5 +1,5 @@
 // Cases included by `cases/mldsa_tls13.rs`, which holds the imports and the
-// shared helpers: where the opt-in puts the ML-DSA schemes in the
+// shared helpers: where ML-DSA puts the ML-DSA schemes in the
 // `signature_algorithms` a peer sends, with the library's own verifiers.
 
 /// The `signature_algorithms` (extension 13) of a list of extensions.
@@ -73,7 +73,7 @@ fn certificate_request_schemes(
     ))
 }
 
-/// With the opt-in, the library's verifiers list the three ML-DSA schemes
+/// With ML-DSA, the library's verifiers list the three ML-DSA schemes
 /// last, in code point order (0x0904, 0x0905, 0x0906), after exactly the
 /// schemes they list without it: in a ClientHello and in a TLS 1.3
 /// CertificateRequest.

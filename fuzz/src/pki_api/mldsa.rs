@@ -1,7 +1,8 @@
 //! ML-DSA (RFC 9881): the Appendix C.3 certificates and signatures by the
-//! Appendix C.1 keys, verified with the native provider's opt-in table
-//! (`native::SUPPORTED_SIG_ALGS_WITH_ML_DSA`), the default tables and
-//! fuzzed subsets of the opt-in table.
+//! Appendix C.1 keys, verified with the native provider's X.509 ML-DSA
+//! table (`native::SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list the
+//! default table shares), the classical tables and fuzzed subsets of the
+//! ML-DSA table.
 
 use std::sync::OnceLock;
 
@@ -79,8 +80,8 @@ fn signatures() -> &'static [Vec<u8>; 3] {
     })
 }
 
-/// An algorithm table: the native default, the native opt-in, the
-/// RustCrypto default, or a fuzzed subset of the opt-in.
+/// An algorithm table: the native classical one, the native ML-DSA one,
+/// the RustCrypto classical one, or a fuzzed subset of the ML-DSA one.
 fn table(input: &mut Input<'_>) -> Vec<&'static dyn SignatureVerificationAlgorithm> {
     match input.choose(4) {
         0 => native::SUPPORTED_SIG_ALGS.all.to_vec(),

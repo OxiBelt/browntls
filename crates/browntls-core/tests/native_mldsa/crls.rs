@@ -10,7 +10,7 @@ use sha2::Digest as _;
 use crate::ml_dsa::{Key, SETS};
 use crate::x509::CrlSpec;
 use crate::{
-    Chain, Impl, Issuer, MlKey, NOW, Purpose, UNSUPPORTED, build_chain, default_provider,
+    Chain, Impl, Issuer, MlKey, NOW, Purpose, UNSUPPORTED, build_chain, classical_provider,
     opt_in_provider,
 };
 
@@ -77,7 +77,7 @@ fn ml_dsa_signed_crls_through_the_verifiers() {
             // With the default table the certificate signature of the same
             // issuer fails first: a CRL's issuer is the certificate's.
             assert_eq!(
-                chain.verify_server(default_provider(), &[good]),
+                chain.verify_server(classical_provider(), &[good]),
                 Err(UNSUPPORTED),
                 "{what}"
             );

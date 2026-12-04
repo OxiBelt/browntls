@@ -54,9 +54,9 @@
 //!   of `RawPublicKeyEntity`;
 //! * the RFC 9881 Appendix C.3 ML-DSA certificates, possibly corrupted,
 //!   verify with their Appendix C.2 key exactly when the table (the native
-//!   default, the native ML-DSA opt-in, the RustCrypto default or a fuzzed
-//!   subset of the opt-in) has that parameter set's algorithm, never with
-//!   another set's key, hold the Appendix C.2 key (which
+//!   classical one, the native ML-DSA one, the RustCrypto classical one or
+//!   a fuzzed subset of the ML-DSA one) has that parameter set's
+//!   algorithm, never with another set's key, hold the Appendix C.2 key (which
 //!   `subject_public_keys_match` matches against that set's key only), and
 //!   never validate as end entities; signatures by the Appendix C.1 keys
 //!   verify through `RawPublicKeyEntity` and `SignedData` with that

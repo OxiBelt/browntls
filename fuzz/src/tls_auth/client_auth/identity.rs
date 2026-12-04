@@ -311,15 +311,17 @@ impl ClientCertVerifier for Recording {
     }
 }
 
-/// The verification table of the server's client verifier: the opt-in
-/// table for `kind` of the chosen provider, or that provider's default.
+/// The verification table of the server's client verifier: the table for
+/// `kind` of the chosen provider (for ML-DSA its default), or that
+/// provider's classical table, which has neither.
 fn table(kind: Kind, rustcrypto: bool, opt_in: bool) -> Arc<CryptoProvider> {
     let mut provider = match rustcrypto {
         false => crate::native_provider(),
         true => crate::rustcrypto_provider(),
     };
     let algs: Option<WebPkiSupportedAlgorithms> = match (opt_in, kind, rustcrypto) {
-        (false, ..) => None,
+        (false, _, false) => Some(native::SUPPORTED_SIG_ALGS),
+        (false, _, true) => Some(rustcrypto::SUPPORTED_SIG_ALGS),
         (true, Kind::MlDsa, false) => Some(native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
         (true, Kind::MlDsa, true) => Some(rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
         (true, Kind::Legacy, false) => Some(native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY),
@@ -396,7 +398,7 @@ pub(super) fn client_auth(input: &mut Input, kind: Kind, mode: u8) -> Option<Sig
         Kind::MlDsa => Some(ML_DSA[set]).filter(|scheme| offered.contains(scheme)),
         Kind::Legacy => LEGACY.into_iter().find(|scheme| offered.contains(scheme)),
     };
-    // Neither the default tables nor the other opt-in list them.
+    // Neither the classical tables nor the other kind's table list them.
     assert!(opt_in || expected.is_none(), "{offered:?}");
 
     // The certificates are valid a day into the fixture's year.

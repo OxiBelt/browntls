@@ -1,5 +1,5 @@
-//! ML-DSA private keys in both providers (`draft-ietf-tls-mldsa-06`
-//! opt-in): `rustcrypto::sign::any_ml_dsa_type` and
+//! ML-DSA private keys in both providers (`draft-ietf-tls-mldsa-06`, in
+//! the defaults): `rustcrypto::sign::any_ml_dsa_type` and
 //! `native::sign::any_ml_dsa_type` load the same RFC 9881 PKCS #8
 //! encodings into keys with the same `SubjectPublicKeyInfo`, refuse the
 //! same malformed ones, and sign what the other provider's algorithm of the
@@ -111,7 +111,7 @@ fn every_form_loads_in_both_providers_with_the_same_spki() {
             let spki = rc.public_key().unwrap().as_ref().to_vec();
             assert_eq!(native.public_key().unwrap().as_ref(), spki);
             spkis.push(spki);
-            // The opt-in key providers agree.
+            // The ML-DSA key providers agree.
             let key = || browntls_core::pki_types::PrivateKeyDer::Pkcs8(der.clone().into());
             let rc_loaded = rustcrypto::KEY_PROVIDER_WITH_ML_DSA
                 .load_private_key(key())

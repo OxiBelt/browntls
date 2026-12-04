@@ -54,8 +54,8 @@ pub(crate) struct Fixtures {
     pub(crate) keys: Vec<Key>,
     /// ML-DSA-44, -65 and -87 private keys (RFC 9881 PKCS #8, in the
     /// `seed`, `expandedKey` and `both` forms respectively) from fixed
-    /// seeds, for the opt-in ML-DSA key loader. They are not in
-    /// [`Self::keys`]: the default loaders do not load them.
+    /// seeds, for the ML-DSA key loaders (the providers' defaults). They
+    /// are not in [`Self::keys`]: the classical loaders do not load them.
     pub(crate) ml_dsa: [Vec<u8>; 3],
 }
 

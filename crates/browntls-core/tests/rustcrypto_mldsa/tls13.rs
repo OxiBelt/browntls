@@ -2,7 +2,7 @@
 //! (`draft-ietf-tls-mldsa-06`) between the two providers, through the
 //! high-level API: a native server with a RustCrypto client and the
 //! reverse, for each parameter set; mutual authentication; and a RustCrypto
-//! client without the opt-in, which an ML-DSA-only server cannot serve.
+//! client with ML-DSA turned off, which an ML-DSA-only server cannot serve.
 
 use std::sync::Arc;
 
@@ -28,7 +28,7 @@ enum Provider {
     RustCrypto,
 }
 
-/// `which` with both ML-DSA opt-ins (verification and key loading).
+/// `which` with both ML-DSA halves (verification and key loading).
 fn opt_in(which: Provider) -> Arc<CryptoProvider> {
     let provider = match which {
         Provider::Native => {
@@ -178,14 +178,13 @@ fn mutual_authentication_across_providers() {
 #[test]
 fn a_client_without_the_opt_in_fails_against_an_ml_dsa_only_server() {
     let (chain, key) = certified(Set::MlDsa44, Purpose::Server, PrivateKeyFormat::Seed);
-    // The default provider, and the X.509-only opt-in: neither offers an
+    // ML-DSA turned off, and the X.509-only table: neither offers an
     // ML-DSA scheme, so the server has no signature scheme in common.
+    let mut classical = rustcrypto::default_provider();
+    classical.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS;
     let mut x509_only = rustcrypto::default_provider();
     x509_only.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
-    for client in [
-        Arc::new(rustcrypto::default_provider()),
-        Arc::new(x509_only),
-    ] {
+    for client in [Arc::new(classical), Arc::new(x509_only)] {
         for server in [Provider::Native, Provider::RustCrypto] {
             let client_config = ClientConfig::builder_with_provider(client.clone())
                 .with_protocol_versions(&[&TLS13])

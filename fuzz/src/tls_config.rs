@@ -76,7 +76,10 @@ pub(crate) mod verifiers;
 pub(crate) const NOW: UnixTime =
     UnixTime::since_unix_epoch(core::time::Duration::from_secs(1_794_700_800));
 
-/// Every signature scheme the library names (except ML-DSA).
+/// Every signature scheme the library names (except ML-DSA). Keep ML-DSA
+/// out: `sign.rs` checks that whatever a provider's default key loader
+/// (which loads ML-DSA keys) loads, and signs with one of these, verifies
+/// under the TLS 1.2 rules, which ML-DSA never passes.
 const KNOWN_SCHEMES: &[SignatureScheme] = &[
     SignatureScheme::RSA_PKCS1_SHA1,
     SignatureScheme::ECDSA_SHA1_Legacy,

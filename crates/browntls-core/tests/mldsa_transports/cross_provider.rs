@@ -1,6 +1,6 @@
 //! ML-DSA authentication across the providers on the transports other
 //! than the buffered connection: the server's configuration is the
-//! RustCrypto provider's with its ML-DSA opt-in
+//! RustCrypto provider's with its ML-DSA support
 //! (`rustcrypto::KEY_PROVIDER_WITH_ML_DSA` loads its key,
 //! `rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` is its client
 //! verifier's table), the client's the native provider's (its key and its
@@ -18,7 +18,7 @@ use crate::identity::{Identity, Setup, TLS13_ONLY, client_config};
 use crate::ml_dsa::Set;
 use crate::support::Purpose;
 
-/// The RustCrypto provider with both halves of its ML-DSA opt-in.
+/// The RustCrypto provider with both halves of its ML-DSA support.
 pub(crate) fn rustcrypto_opt_in() -> Arc<CryptoProvider> {
     let mut provider = rustcrypto::default_provider();
     provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;

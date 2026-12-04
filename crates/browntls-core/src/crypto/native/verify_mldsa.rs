@@ -1,8 +1,9 @@
 //! ML-DSA (FIPS 204) signature verification for X.509 (RFC 9881), and the
-//! opt-in algorithm tables that add it to the provider's defaults.
+//! algorithm tables that add it to the classical ones.
 //!
 //! The algorithms are re-exported from [`super::verify`], the tables from
-//! [`super`] (the `native` module), which documents what opting in means.
+//! [`super`] (the `native` module), which documents which of them the
+//! provider uses by default.
 
 use core::fmt;
 
@@ -34,7 +35,8 @@ enum Set {
 ///
 /// Both identifiers are the RFC 9881 §2 `id-ml-dsa-*` identifier with
 /// absent parameters ([`alg_id::ML_DSA_44`] and so on), matched byte for
-/// byte. These algorithms are not in the provider's defaults: see
+/// byte. The provider's defaults include these algorithms, the classical
+/// table [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) does not: see
 /// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
 pub struct MlDsaVerify {
     set: Set,
@@ -96,13 +98,13 @@ impl fmt::Debug for MlDsaVerify {
     }
 }
 
-/// ML-DSA-44 (`id-ml-dsa-44`, RFC 9881). Not in the defaults.
+/// ML-DSA-44 (`id-ml-dsa-44`, RFC 9881). In the defaults.
 pub static ML_DSA_44: MlDsaVerify = MlDsaVerify { set: Set::MlDsa44 };
 
-/// ML-DSA-65 (`id-ml-dsa-65`, RFC 9881). Not in the defaults.
+/// ML-DSA-65 (`id-ml-dsa-65`, RFC 9881). In the defaults.
 pub static ML_DSA_65: MlDsaVerify = MlDsaVerify { set: Set::MlDsa65 };
 
-/// ML-DSA-87 (`id-ml-dsa-87`, RFC 9881). Not in the defaults.
+/// ML-DSA-87 (`id-ml-dsa-87`, RFC 9881). In the defaults.
 pub static ML_DSA_87: MlDsaVerify = MlDsaVerify { set: Set::MlDsa87 };
 
 /// The three ML-DSA verification algorithms (RFC 9881), in the order
@@ -159,12 +161,13 @@ pub static ALL_VERIFICATION_ALGS_WITH_ML_DSA: &[&dyn SignatureVerificationAlgori
 /// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is the unchanged
 /// [`VERIFICATION_ALG_MAPPING`].
 ///
-/// This is an explicit opt-in for X.509 validation (RFC 9881) only; the
-/// provider's defaults do not include ML-DSA. Its `mapping` is and will
-/// stay the default TLS scheme mapping: TLS 1.3 authentication with
-/// ML-DSA keys (`draft-ietf-tls-mldsa-06`) is a separate, explicit choice,
+/// This table enables ML-DSA for X.509 validation (RFC 9881) only, for an
+/// application that keeps ML-DSA out of its TLS handshakes; the provider's
+/// default,
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
-/// not a change to this table. Because the TLS scheme mapping is
+/// also enables TLS 1.3 authentication with ML-DSA keys
+/// (`draft-ietf-tls-mldsa-06`). This table's `mapping` is and will stay
+/// the classical TLS scheme mapping. Because the TLS scheme mapping is
 /// unchanged, the `signature_algorithms` lists this library sends with
 /// this table, in a ClientHello and in a CertificateRequest, do not name
 /// ML-DSA, and a `CertificateVerify` or `ServerKeyExchange` signed with an
@@ -172,7 +175,7 @@ pub static ALL_VERIFICATION_ALGS_WITH_ML_DSA: &[&dyn SignatureVerificationAlgori
 /// certificate validates, but cannot authenticate a TLS handshake, and
 /// nothing on the wire tells a peer that chains signed with ML-DSA are
 /// accepted. See [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] for every signature
-/// the opt-in applies to.
+/// the table applies to.
 pub static SUPPORTED_SIG_ALGS_WITH_ML_DSA: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
     mapping: VERIFICATION_ALG_MAPPING,

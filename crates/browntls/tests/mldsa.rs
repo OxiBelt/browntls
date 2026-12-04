@@ -1,7 +1,8 @@
-//! The ML-DSA TLS 1.3 opt-in of the native provider
-//! (`draft-ietf-tls-mldsa-06`) is reachable through the facade: the two
-//! provider fields, `crypto::native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`
-//! and `crypto::native::KEY_PROVIDER_WITH_ML_DSA`, and the key loader
+//! ML-DSA TLS 1.3 authentication of the native provider
+//! (`draft-ietf-tls-mldsa-06`) is on by default through the facade: the
+//! default provider's two fields are
+//! `crypto::native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` and
+//! `crypto::native::KEY_PROVIDER_WITH_ML_DSA`, and the key loader
 //! `crypto::native::sign::any_ml_dsa_type`, which also signs the test
 //! certificates (`browntls-tokio/tests/mldsa/pki.rs`). Every item is named
 //! through `browntls`.
@@ -29,11 +30,25 @@ use browntls::{
 };
 use pki::{Identity, Purpose, SETS, Set, localhost};
 
-/// The opt-in provider, built from the items as the facade names them.
+/// The facade's default native provider, which has ML-DSA: its tables are
+/// the items the facade names.
 fn provider() -> Arc<browntls::crypto::CryptoProvider> {
-    let mut provider = default_provider();
-    provider.signature_verification_algorithms = SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
-    provider.key_provider = KEY_PROVIDER_WITH_ML_DSA;
+    let provider = default_provider();
+    assert_eq!(
+        provider
+            .signature_verification_algorithms
+            .supported_schemes(),
+        SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.supported_schemes()
+    );
+    assert_eq!(
+        provider.signature_verification_algorithms.all.len(),
+        SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.all.len()
+    );
+    // The key loader (`NativeWithMlDsa`; also checked by use below).
+    assert_eq!(
+        format!("{:?}", provider.key_provider),
+        format!("{KEY_PROVIDER_WITH_ML_DSA:?}")
+    );
     Arc::new(provider)
 }
 
@@ -58,7 +73,7 @@ fn deliver<A: SideData, B: SideData>(
 }
 
 #[test]
-fn the_opt_in_items_load_keys_and_authenticate_a_handshake() {
+fn the_default_items_load_keys_and_authenticate_a_handshake() {
     // `any_ml_dsa_type` loads an RFC 9881 PKCS #8 key that signs with its
     // own TLS 1.3 scheme only and has no TLS 1.2 signature algorithm.
     let key: Arc<dyn SigningKey> =
@@ -107,7 +122,7 @@ fn the_opt_in_items_load_keys_and_authenticate_a_handshake() {
     }
 }
 
-/// The opt-in through `browntls::tokio`, the streams of `browntls-tokio`.
+/// ML-DSA through `browntls::tokio`, the streams of `browntls-tokio`.
 #[cfg(feature = "tokio")]
 #[tokio::test]
 async fn ml_dsa_server_authentication_through_the_tokio_module() {

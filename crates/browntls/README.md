@@ -208,22 +208,27 @@ configurations from DNS are used only with `Policy::ech`. See
 [Architecture](../../docs/Architecture.md#encrypted-client-hello-rfc-9849)
 for fallback, ECH and the keys a generic SVCB scheme can use.
 
-## Experimental and opt-in signatures
+## ML-DSA and opt-in signatures
 
-Two signature families are off unless a provider opts in, field by field:
+Two signature families need a closer look, field by field of the provider:
 
-- ML-DSA in TLS 1.3 follows `draft-ietf-tls-mldsa-06`, an Internet-Draft:
-  experimental, and its wire format can change. Set
-  `signature_verification_algorithms` to
-  `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` to verify ML-DSA peers,
-  and `key_provider` to `native::KEY_PROVIDER_WITH_ML_DSA` to load an
-  ML-DSA key (the `rustcrypto` provider has the same items).
-- The RFC 9963 legacy RSA PKCS #1 schemes are for a TLS 1.3 client's
-  `CertificateVerify` only, for keys that cannot make RSA-PSS signatures.
-  A server that accepts them sets
-  `native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`. A client signs with
-  such a key through `native::sign::any_rsa_pkcs1_legacy_type` or its own
-  `SigningKey`, and needs no table.
+- ML-DSA in TLS 1.3 (`mldsa44`, `mldsa65`, `mldsa87`) follows
+  `draft-ietf-tls-mldsa-06`, an Internet-Draft approved by the IESG but not
+  yet an RFC, and is on by default: `default_provider()` verifies ML-DSA
+  peers and certificates and offers the schemes, after the classical ones,
+  with `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, and loads ML-DSA
+  keys with `native::KEY_PROVIDER_WITH_ML_DSA`, for servers and clients
+  (mutual TLS), over TLS 1.3, DTLS 1.3 and QUIC. To turn it off, set the
+  classical `native::SUPPORTED_SIG_ALGS` and `native::KEY_PROVIDER` (the
+  `rustcrypto` provider has the same items, with `rustcrypto::RustCrypto`
+  as its classical key loader).
+- The RFC 9963 legacy RSA PKCS #1 schemes are off unless a server opts in.
+  They are for a TLS 1.3 client's `CertificateVerify` only, for keys that
+  cannot make RSA-PSS signatures. A server that accepts them sets
+  `native::SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, which keeps ML-DSA. A
+  client signs with such a key through
+  `native::sign::any_rsa_pkcs1_legacy_type` or its own `SigningKey`, and
+  needs no table.
 
 ```rust
 # #[cfg(feature = "native")] {
@@ -232,10 +237,10 @@ use std::sync::Arc;
 use browntls::crypto::native;
 
 let mut provider = native::default_provider();
-// Verify ML-DSA peers and offer the schemes in `signature_algorithms`.
-provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
-// Load ML-DSA private keys, as well as the usual ones.
-provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
+// Neither verify nor offer ML-DSA, and refuse ML-DSA certificates.
+provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
+// Load no ML-DSA private key.
+provider.key_provider = native::KEY_PROVIDER;
 let provider = Arc::new(provider);
 # let _ = provider;
 # }
@@ -247,7 +252,7 @@ DTLS 1.2, delegated credentials or exported authenticators. See
 [ML-DSA authentication][mldsa-tls] and
 [legacy RSA client authentication][legacy-rsa] in Architecture.
 
-[mldsa-tls]: ../../docs/Architecture.md#ml-dsa-tls-13-authentication-opt-in-experimental
+[mldsa-tls]: ../../docs/Architecture.md#ml-dsa-tls-13-authentication-default
 [legacy-rsa]: ../../docs/Architecture.md#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in
 
 ## Tokio

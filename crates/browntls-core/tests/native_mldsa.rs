@@ -57,14 +57,19 @@ pub fn native_alg(set: Set) -> &'static dyn SignatureVerificationAlgorithm {
     }
 }
 
-/// The native provider with the ML-DSA opt-in table.
+/// The native provider with the X.509-only ML-DSA table.
 pub fn opt_in_provider() -> Arc<CryptoProvider> {
     let mut provider = native::default_provider();
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
     Arc::new(provider)
 }
 
-/// The native provider as it comes.
-pub fn default_provider() -> Arc<CryptoProvider> {
-    Arc::new(native::default_provider())
+/// The native provider with ML-DSA turned off: the classical
+/// verification table and key loader. (The provider as it comes has
+/// ML-DSA, `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`.)
+pub fn classical_provider() -> Arc<CryptoProvider> {
+    let mut provider = native::default_provider();
+    provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
+    provider.key_provider = native::KEY_PROVIDER;
+    Arc::new(provider)
 }

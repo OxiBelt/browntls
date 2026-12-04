@@ -6,8 +6,8 @@ use browntls_crypto::rsa::{
 use browntls_pki::{PrivatePkcs1KeyDer, PrivatePkcs8KeyDer, alg_id};
 
 use super::*;
-use crate::crypto::native::SUPPORTED_SIG_ALGS;
 use crate::crypto::native::sign::any_rsa_type;
+use crate::crypto::native::{SUPPORTED_SIG_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13};
 use crate::error::PeerMisbehaved;
 use crate::verify::DigitallySignedStruct;
 use crate::webpki::{
@@ -130,10 +130,12 @@ fn only_rsa_encryption_keys_load() {
 
 #[test]
 fn table_adds_the_legacy_schemes_after_the_defaults() {
+    // The default table, ML-DSA included.
+    let base = &SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
     let table = &SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY;
-    let defaults = SUPPORTED_SIG_ALGS.mapping.len();
+    let defaults = base.mapping.len();
     assert_eq!(table.mapping.len(), defaults + 3);
-    for (default, opt_in) in SUPPORTED_SIG_ALGS.mapping.iter().zip(table.mapping) {
+    for (default, opt_in) in base.mapping.iter().zip(table.mapping) {
         assert_eq!(default.0, opt_in.0);
         assert_eq!(default.1.len(), opt_in.1.len());
     }
@@ -151,21 +153,18 @@ fn table_adds_the_legacy_schemes_after_the_defaults() {
         // RSASSA-PKCS1-v1_5 with an `rsaEncryption` key, and nothing else.
         assert_eq!(algs.len(), 1);
         assert_eq!(algs[0].public_key_alg_id(), alg_id::RSA_ENCRYPTION);
-        assert!(!SUPPORTED_SIG_ALGS.supported_schemes().contains(scheme));
+        assert!(!base.supported_schemes().contains(scheme));
     }
     // The certificate path algorithms are the default ones.
-    assert_eq!(table.all.len(), SUPPORTED_SIG_ALGS.all.len());
-    for (default, opt_in) in SUPPORTED_SIG_ALGS.all.iter().zip(table.all) {
+    assert_eq!(table.all.len(), base.all.len());
+    for (default, opt_in) in base.all.iter().zip(table.all) {
         assert_eq!(default.signature_alg_id(), opt_in.signature_alg_id());
         assert_eq!(default.public_key_alg_id(), opt_in.public_key_alg_id());
     }
-    // No default scheme is a legacy one.
-    assert!(
-        !SUPPORTED_SIG_ALGS
-            .supported_schemes()
-            .iter()
-            .any(S::is_rsa_pkcs1_legacy)
-    );
+    // No default or classical-only scheme is a legacy one.
+    for t in [base, &SUPPORTED_SIG_ALGS] {
+        assert!(!t.supported_schemes().iter().any(S::is_rsa_pkcs1_legacy));
+    }
 }
 
 /// The key's legacy signatures verify with the opt-in table as a client's

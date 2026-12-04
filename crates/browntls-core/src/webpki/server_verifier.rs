@@ -193,7 +193,7 @@ impl WebPkiServerVerifier {
     fn crate_default_algorithms() -> Option<WebPkiSupportedAlgorithms> {
         #[cfg(all(feature = "rustcrypto", not(feature = "native")))]
         {
-            return Some(crate::crypto::rustcrypto::SUPPORTED_SIG_ALGS);
+            return Some(crate::crypto::rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13);
         }
         #[allow(unreachable_code)]
         None

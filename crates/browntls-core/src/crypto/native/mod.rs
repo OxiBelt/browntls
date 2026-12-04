@@ -11,8 +11,8 @@
 //! // Native record protection, hashing and key exchange, with RustCrypto
 //! // certificate and handshake signature verification and key loading.
 //! let mut provider = native::default_provider();
-//! provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS;
-//! provider.key_provider = &rustcrypto::RustCrypto;
+//! provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
+//! provider.key_provider = rustcrypto::KEY_PROVIDER_WITH_ML_DSA;
 //! # let _ = provider;
 //! # }
 //! ```
@@ -21,10 +21,10 @@
 //! |---|---|
 //! | [`cipher_suite`] | SHA-2, HMAC, HKDF, the TLS 1.2 PRF, AES-GCM, ChaCha20-Poly1305 and AES-CCM from `browntls_crypto::{hash, hmac, hkdf, tls12_prf, gcm, chacha, ccm}`; TLS 1.2 AES-CBC with HMAC-SHA1/SHA-256/SHA-384 from `browntls_crypto::{cbc, tls_cbc}` |
 //! | [`kx_group`] | `browntls_crypto::{curve25519::x25519, curve448::x448, nist, mlkem, ffdhe}` |
-//! | [`SUPPORTED_SIG_ALGS`] | `browntls_crypto::{nist, curve25519::ed25519, curve448::ed448, rsa}` |
-//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] (opt-in) | the above and `browntls_crypto::mldsa` |
-//! | [`KEY_PROVIDER`] ([`sign`]) | ECDSA, Ed25519, Ed448 and RSA signing keys from `browntls-crypto` |
-//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], [`KEY_PROVIDER_WITH_ML_DSA`] (opt-in, experimental) | the above and `browntls_crypto::mldsa` for TLS 1.3 handshake signatures |
+//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] (default) | `browntls_crypto::{nist, curve25519::ed25519, curve448::ed448, rsa, mldsa}` |
+//! | [`KEY_PROVIDER_WITH_ML_DSA`] (default; [`sign`]) | ECDSA, Ed25519, Ed448, RSA and ML-DSA signing keys from `browntls-crypto` |
+//! | [`SUPPORTED_SIG_ALGS`], [`KEY_PROVIDER`] (ML-DSA turned off) | the above without `browntls_crypto::mldsa` |
+//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] | ML-DSA certificate paths without the TLS 1.3 ML-DSA schemes |
 //! | [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`], [`sign::RsaPkcs1LegacySigningKey`] (opt-in) | `browntls_crypto::rsa` for the RFC 9963 legacy schemes of a TLS 1.3 client |
 //! | [`SECURE_RANDOM`] | `browntls_crypto::rand::OsRng` |
 //! | [`ticketer`] | AES-256-GCM from `browntls_crypto::gcm` |
@@ -35,17 +35,50 @@
 //!
 //! Nothing here claims FIPS validation.
 //!
-//! # ML-DSA certificates (opt-in)
+//! # ML-DSA in TLS 1.3 (default)
 //!
-//! [`default_provider`] does not verify ML-DSA signatures (RFC 9881): a
-//! certificate or CRL signed with an ML-DSA key fails as an unsupported
-//! signature algorithm. To accept them in X.509 validation, use
-//! [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`], which adds [`verify::ML_DSA_44`],
-//! [`verify::ML_DSA_65`] and [`verify::ML_DSA_87`] to the certificate path
-//! algorithms and leaves the TLS signature scheme mapping as it is. This
-//! does not enable TLS authentication with ML-DSA keys, which is a
-//! separate opt-in (below); [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists
-//! exactly which signatures this one covers.
+//! [`default_provider`] authenticates with ML-DSA keys in TLS 1.3, as
+//! `draft-ietf-tls-mldsa-06` ("Use of ML-DSA in TLS 1.3") specifies, and
+//! verifies ML-DSA certificate paths (RFC 9881). The draft is approved by
+//! the IESG but not yet a published RFC, and its code points are
+//! registered with "Recommended: N": a peer may well not support them. The
+//! schemes `mldsa44`, `mldsa65` and `mldsa87` (0x0904 to 0x0906) sign
+//! `CertificateVerify` with pure ML-DSA and the empty context string,
+//! under an end-entity key of the same parameter set. Two provider fields
+//! carry it, each of which can be changed on its own:
+//!
+//! * `signature_verification_algorithms` is
+//!   [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`]: a peer's ML-DSA
+//!   `CertificateVerify` and ML-DSA-signed certificates and CRLs verify,
+//!   and the three schemes are listed, after the classical ones, in the
+//!   `signature_algorithms` of every ClientHello that offers TLS 1.3 and
+//!   every TLS 1.3 CertificateRequest the configuration sends.
+//! * `key_provider` is [`KEY_PROVIDER_WITH_ML_DSA`]: ML-DSA private keys
+//!   (RFC 9881 PKCS #8) load, so that a certified key signs with its
+//!   scheme when the peer offers it ([`sign::MlDsaSigningKey`]), as a
+//!   server or as a client (mutual TLS).
+//!
+//! The classical schemes stay ahead of the ML-DSA ones, so a peer that
+//! offers both and holds both kinds of certificate keeps choosing as
+//! before; a certified key signs only with the scheme of its own type, so
+//! for a single key the order changes nothing. The schemes are used in
+//! TLS 1.3 (and with it QUIC and DTLS 1.3) only: never in a TLS 1.2 or
+//! DTLS 1.2 handshake, whichever side holds the key, and never in
+//! delegated credentials (RFC 9345) or exported authenticators
+//! (RFC 9261), for which no specification defines them. ML-DSA-signed
+//! certificate paths validate in every protocol version. A peer without
+//! ML-DSA fails the handshake with an ML-DSA-only peer as it would with
+//! any unsupported key type; nothing falls back to another algorithm
+//! unless the application configures another certified key.
+//!
+//! ## Turning ML-DSA off
+//!
+//! The classical items are kept: [`SUPPORTED_SIG_ALGS`] verifies and
+//! advertises no ML-DSA, [`KEY_PROVIDER`] loads no ML-DSA key. Between the
+//! two, [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] verifies ML-DSA certificate
+//! paths but adds no TLS signature scheme;
+//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists exactly which signatures the
+//! ML-DSA tables cover.
 //!
 //! ```
 //! use std::sync::Arc;
@@ -54,7 +87,12 @@
 //! use browntls_core::{ClientConfig, RootCertStore};
 //!
 //! let mut provider = native::default_provider();
-//! provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
+//! // Neither offer nor accept ML-DSA handshake signatures, and refuse
+//! // ML-DSA-signed certificates.
+//! provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
+//! // Load no ML-DSA private key (`with_single_cert`,
+//! // `with_client_auth_cert`, `CertifiedKey::from_der`).
+//! provider.key_provider = native::KEY_PROVIDER;
 //! let provider = Arc::new(provider);
 //!
 //! # let roots = Arc::new(RootCertStore::empty());
@@ -67,52 +105,6 @@
 //!     .with_no_client_auth();
 //! # let _ = config;
 //! # Ok::<(), browntls_core::Error>(())
-//! ```
-//!
-//! # ML-DSA in TLS 1.3 (opt-in, experimental)
-//!
-//! TLS 1.3 authentication with ML-DSA keys follows
-//! `draft-ietf-tls-mldsa-06` ("Use of ML-DSA in TLS 1.3"), an
-//! Internet-Draft and not a published RFC: the schemes `mldsa44`,
-//! `mldsa65` and `mldsa87` (0x0904 to 0x0906, registered with
-//! "Recommended: N") sign `CertificateVerify` with pure ML-DSA and the
-//! empty context string, under an end-entity key of the same parameter
-//! set. [`default_provider`] neither offers nor accepts these schemes and
-//! loads no ML-DSA private key. Two independent provider fields opt in:
-//!
-//! * [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] as
-//!   `signature_verification_algorithms` verifies a peer's ML-DSA
-//!   `CertificateVerify` (and ML-DSA certificate paths, as above). The
-//!   schemes are then listed, after the default ones, in the
-//!   `signature_algorithms` of every ClientHello that offers TLS 1.3 and
-//!   every TLS 1.3 CertificateRequest the configuration sends: the opt-in
-//!   is visible on the wire.
-//! * [`KEY_PROVIDER_WITH_ML_DSA`] as `key_provider` loads ML-DSA private
-//!   keys (RFC 9881 PKCS #8), so that a certified key can sign with its
-//!   scheme when the peer offers it ([`sign::MlDsaSigningKey`]).
-//!
-//! The schemes are used in TLS 1.3 (and with it QUIC and DTLS 1.3) only:
-//! never in a TLS 1.2 handshake, whichever side holds the key, and never
-//! in delegated credentials (RFC 9345) or exported authenticators
-//! (RFC 9261), for which no specification defines them. A peer without
-//! the opt-in fails the handshake with an ML-DSA-only peer as it would
-//! with any unsupported key type; nothing falls back to another algorithm
-//! unless the application configures another certified key.
-//!
-//! ```
-//! use std::sync::Arc;
-//!
-//! use browntls_core::crypto::native;
-//!
-//! let mut provider = native::default_provider();
-//! // Verify peers that authenticate with ML-DSA, and say so in
-//! // `signature_algorithms`.
-//! provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
-//! // Load our own ML-DSA private keys (`with_single_cert`,
-//! // `with_client_auth_cert`, `CertifiedKey::from_der`).
-//! provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
-//! let provider = Arc::new(provider);
-//! # let _ = provider;
 //! ```
 //!
 //! # Legacy RSA client authentication in TLS 1.3 (opt-in)
@@ -309,14 +301,17 @@ pub use verify_mldsa::{
 };
 
 /// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`],
-/// [`SUPPORTED_SIG_ALGS`], [`SECURE_RANDOM`] and [`KEY_PROVIDER`].
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], [`SECURE_RANDOM`] and
+/// [`KEY_PROVIDER_WITH_ML_DSA`]: ML-DSA certificates and TLS 1.3 ML-DSA
+/// authentication are enabled (see the
+/// [module documentation](self#ml-dsa-in-tls-13-default)).
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
         kx_groups: DEFAULT_KX_GROUPS.to_vec(),
-        signature_verification_algorithms: SUPPORTED_SIG_ALGS,
+        signature_verification_algorithms: SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13,
         secure_random: SECURE_RANDOM,
-        key_provider: KEY_PROVIDER,
+        key_provider: KEY_PROVIDER_WITH_ML_DSA,
     }
 }
 
@@ -394,7 +389,9 @@ pub static SECURE_RANDOM: &dyn SecureRandom = &Native;
 
 /// Loads ECDSA (P-256, P-384, P-521; PKCS #8 or SEC 1), Ed25519 and Ed448
 /// (PKCS #8) and RSA (PKCS #8 or PKCS #1; in PKCS #8 also RSASSA-PSS keys)
-/// private keys; see [`sign::any_supported_type`].
+/// private keys; see [`sign::any_supported_type`]. No ML-DSA key: this is
+/// the loader without ML-DSA, the default being
+/// [`KEY_PROVIDER_WITH_ML_DSA`].
 pub static KEY_PROVIDER: &dyn KeyProvider = &Native;
 
 impl SecureRandom for Native {
@@ -760,9 +757,10 @@ pub static VERIFICATION_ALG_MAPPING: &[(
     ),
 ];
 
-/// The signature verification algorithms and their TLS scheme mapping, as
-/// [`default_provider`] uses them. Without ML-DSA: see
-/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`].
+/// The classical signature verification algorithms and their TLS scheme
+/// mapping, without ML-DSA: the table that turns ML-DSA off.
+/// [`default_provider`] uses [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`],
+/// which is this table followed by the three ML-DSA schemes.
 pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: ALL_VERIFICATION_ALGS,
     mapping: VERIFICATION_ALG_MAPPING,
@@ -806,18 +804,36 @@ mod tests {
         let mut buf = [0u8; 32];
         p.secure_random.fill(&mut buf).unwrap();
         assert_ne!(buf, [0u8; 32]);
-        // The default verification table, not the ML-DSA opt-in.
+        // The verification table with ML-DSA for TLS 1.3 and X.509.
         let algs = p.signature_verification_algorithms;
-        assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS.len());
-        assert!(algs.all.iter().zip(ALL_VERIFICATION_ALGS).all(|(a, b)| {
-            core::ptr::addr_eq(
-                *a as *const dyn SignatureVerificationAlgorithm,
-                *b as *const dyn SignatureVerificationAlgorithm,
-            ) && a.public_key_alg_id() == b.public_key_alg_id()
-        }));
+        assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS_WITH_ML_DSA.len());
+        assert!(
+            algs.all
+                .iter()
+                .zip(ALL_VERIFICATION_ALGS_WITH_ML_DSA)
+                .all(|(a, b)| {
+                    core::ptr::addr_eq(
+                        *a as *const dyn SignatureVerificationAlgorithm,
+                        *b as *const dyn SignatureVerificationAlgorithm,
+                    ) && a.public_key_alg_id() == b.public_key_alg_id()
+                })
+        );
         assert_eq!(
             algs.supported_schemes(),
-            SUPPORTED_SIG_ALGS.supported_schemes()
+            SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.supported_schemes()
+        );
+        // The classical schemes first, in their order, then mldsa44,
+        // mldsa65 and mldsa87.
+        let schemes = algs.supported_schemes();
+        let classical = SUPPORTED_SIG_ALGS.supported_schemes();
+        assert_eq!(schemes[..classical.len()], classical[..]);
+        assert_eq!(
+            schemes[classical.len()..],
+            [
+                SignatureScheme::ML_DSA_44,
+                SignatureScheme::ML_DSA_65,
+                SignatureScheme::ML_DSA_87,
+            ]
         );
     }
 
@@ -871,8 +887,10 @@ mod tests {
             .any(|id| alg.public_key_alg_id() == *id || alg.signature_alg_id() == *id)
     }
 
+    /// The tables that turn ML-DSA off, and the X.509-only one, name no
+    /// ML-DSA scheme.
     #[test]
-    fn defaults_exclude_ml_dsa() {
+    fn classical_tables_exclude_ml_dsa() {
         assert!(!ALL_VERIFICATION_ALGS.iter().any(|a| is_ml_dsa(*a)));
         assert!(!SUPPORTED_SIG_ALGS.all.iter().any(|a| is_ml_dsa(*a)));
         let ml_dsa: alloc::vec::Vec<_> = ALL_VERIFICATION_ALGS_WITH_ML_DSA

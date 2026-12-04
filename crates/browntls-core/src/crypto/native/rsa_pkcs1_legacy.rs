@@ -17,7 +17,7 @@ use browntls_crypto::rsa::{RsaKeyAlgorithm, RsaPrivateKey};
 use browntls_pki::{PrivateKeyDer, SignatureVerificationAlgorithm, SubjectPublicKeyInfoDer};
 
 use super::sign::RsaSigningKey;
-use super::{ALL_VERIFICATION_ALGS, VERIFICATION_ALG_MAPPING, verify};
+use super::{ALL_VERIFICATION_ALGS_WITH_ML_DSA, VERIFICATION_ALG_MAPPING_WITH_ML_DSA, verify};
 use crate::crypto::signer::{Signer, SigningKey};
 use crate::crypto::verify_list::concat;
 use crate::enums::{SignatureAlgorithm, SignatureScheme};
@@ -183,7 +183,8 @@ impl Debug for RsaPkcs1Signer {
 /// The legacy schemes of RFC 9963 and the algorithm that verifies each:
 /// `rsa_pkcs1_sha512_legacy`, `rsa_pkcs1_sha384_legacy` and
 /// `rsa_pkcs1_sha256_legacy` (0x0620, 0x0520, 0x0420), larger hashes first
-/// as in [`VERIFICATION_ALG_MAPPING`]. Each maps to RSASSA-PKCS1-v1_5 with
+/// as in [`VERIFICATION_ALG_MAPPING`](super::VERIFICATION_ALG_MAPPING).
+/// Each maps to RSASSA-PKCS1-v1_5 with
 /// its hash and an `rsaEncryption` key of 2048 to 8192 bits, verified by
 /// comparing the whole encoded message (RFC 8017 §8.2.2): a `DigestInfo`
 /// without the NULL parameters, or in any other encoding, does not verify
@@ -209,13 +210,14 @@ pub static RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING: &[(
 
 #[allow(clippy::type_complexity)]
 static MAPPING_WITH_RSA_PKCS1_LEGACY: [(SignatureScheme, &[&dyn SignatureVerificationAlgorithm]);
-    VERIFICATION_ALG_MAPPING.len() + RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING.len()] = concat(
-    VERIFICATION_ALG_MAPPING,
-    RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING,
-);
+    VERIFICATION_ALG_MAPPING_WITH_ML_DSA.len() + RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING.len()] =
+    concat(
+        VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+        RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING,
+    );
 
-/// [`VERIFICATION_ALG_MAPPING`] followed by
-/// [`RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING`]: the TLS scheme mapping
+/// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`] (the default mapping) followed
+/// by [`RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING`]: the TLS scheme mapping
 /// of [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`], computed at compile
 /// time so that every default scheme stays ahead of the legacy ones, in
 /// the default order.
@@ -225,10 +227,13 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
     &[&dyn SignatureVerificationAlgorithm],
 )] = &MAPPING_WITH_RSA_PKCS1_LEGACY;
 
-/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with the legacy
-/// RSASSA-PKCS1-v1_5 schemes of RFC 9963 for TLS 1.3 client
-/// authentication: `all` is [`ALL_VERIFICATION_ALGS`], `mapping` is
-/// [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`].
+/// The default table,
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
+/// with the legacy RSASSA-PKCS1-v1_5 schemes of RFC 9963 for TLS 1.3
+/// client authentication: `all` is [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`],
+/// `mapping` is [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`]. Opting
+/// in to the legacy schemes keeps ML-DSA as the defaults have it; there is
+/// no table of the legacy schemes with ML-DSA turned off.
 ///
 /// This is an explicit opt-in, for a server whose clients hold RSA keys
 /// that cannot make RSASSA-PSS signatures; RFC 9963 §3 says to leave the
@@ -260,7 +265,7 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
 /// [`RsaPkcs1LegacySigningKey`], or an application's own [`SigningKey`].
 pub static SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY: WebPkiSupportedAlgorithms =
     WebPkiSupportedAlgorithms {
-        all: ALL_VERIFICATION_ALGS,
+        all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
         mapping: VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY,
     };
 

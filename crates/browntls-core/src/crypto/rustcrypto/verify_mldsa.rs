@@ -1,11 +1,11 @@
 //! ML-DSA (FIPS 204) signature verification for X.509 (RFC 9881) with the
-//! RustCrypto `ml-dsa` crate, and the opt-in algorithm tables that add it
-//! to the provider's defaults.
+//! RustCrypto `ml-dsa` crate, and the algorithm tables that add it to the
+//! classical ones.
 //!
 //! The algorithms are re-exported from [`super::verify`], the tables from
-//! [`super`] (the `rustcrypto` module), which documents what opting in
-//! means. The design is that of the native provider's ML-DSA algorithms
-//! (`crypto::native::verify::MlDsaVerify`).
+//! [`super`] (the `rustcrypto` module), which documents which of them the
+//! provider uses by default. The design is that of the native provider's
+//! ML-DSA algorithms (`crypto::native::verify::MlDsaVerify`).
 
 use core::fmt;
 
@@ -45,7 +45,8 @@ enum Set {
 ///
 /// Both identifiers are the RFC 9881 §2 `id-ml-dsa-*` identifier with
 /// absent parameters ([`alg_id::ML_DSA_44`] and so on), matched byte for
-/// byte. These algorithms are not in the provider's defaults: see
+/// byte. The provider's defaults include these algorithms, the classical
+/// table [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) does not: see
 /// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
 pub struct MlDsaVerify {
     set: Set,
@@ -115,13 +116,13 @@ impl fmt::Debug for MlDsaVerify {
     }
 }
 
-/// ML-DSA-44 (`id-ml-dsa-44`, RFC 9881). Not in the defaults.
+/// ML-DSA-44 (`id-ml-dsa-44`, RFC 9881). In the defaults.
 pub static ML_DSA_44: MlDsaVerify = MlDsaVerify { set: Set::MlDsa44 };
 
-/// ML-DSA-65 (`id-ml-dsa-65`, RFC 9881). Not in the defaults.
+/// ML-DSA-65 (`id-ml-dsa-65`, RFC 9881). In the defaults.
 pub static ML_DSA_65: MlDsaVerify = MlDsaVerify { set: Set::MlDsa65 };
 
-/// ML-DSA-87 (`id-ml-dsa-87`, RFC 9881). Not in the defaults.
+/// ML-DSA-87 (`id-ml-dsa-87`, RFC 9881). In the defaults.
 pub static ML_DSA_87: MlDsaVerify = MlDsaVerify { set: Set::MlDsa87 };
 
 /// The three ML-DSA verification algorithms (RFC 9881), in the order
@@ -176,19 +177,20 @@ pub static ALL_VERIFICATION_ALGS_WITH_ML_DSA: &[&dyn SignatureVerificationAlgori
 /// algorithms: `all` is [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is
 /// the unchanged `mapping` of [`SUPPORTED_SIG_ALGS`].
 ///
-/// This is an explicit opt-in for X.509 validation (RFC 9881); the
-/// provider's defaults do not include ML-DSA. Because the TLS scheme
+/// This table enables ML-DSA for X.509 validation (RFC 9881) only, for an
+/// application that keeps ML-DSA out of its TLS handshakes. Because the
+/// TLS scheme
 /// mapping is unchanged, the `signature_algorithms` lists this library
 /// sends, in a ClientHello and in a CertificateRequest, do not name
 /// ML-DSA, and a `CertificateVerify` or `ServerKeyExchange` signed with an
 /// ML-DSA scheme is refused as unadvertised. With this table an ML-DSA end
 /// entity certificate validates but cannot authenticate a TLS handshake,
 /// and nothing on the wire tells a peer that chains signed with ML-DSA are
-/// accepted; TLS 1.3 authentication with ML-DSA keys
-/// (`draft-ietf-tls-mldsa`) is the separate opt-in
-/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13).
-/// See [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] for every signature the
-/// opt-in applies to.
+/// accepted; the provider's default,
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
+/// also enables TLS 1.3 authentication with ML-DSA keys
+/// (`draft-ietf-tls-mldsa`). See [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] for
+/// every signature the table applies to.
 pub static SUPPORTED_SIG_ALGS_WITH_ML_DSA: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
     mapping: SUPPORTED_SIG_ALGS.mapping,
@@ -245,14 +247,16 @@ mod tests {
     }
 
     #[test]
-    fn defaults_exclude_ml_dsa_and_no_scheme_maps_to_it() {
+    fn classical_tables_exclude_ml_dsa_and_no_scheme_maps_to_it() {
         assert!(!SUPPORTED_SIG_ALGS.all.iter().any(|a| is_ml_dsa(*a)));
+        // The default provider has ML-DSA, for X.509 and TLS 1.3.
         let p = super::super::default_provider();
-        assert!(
-            !p.signature_verification_algorithms
-                .all
-                .iter()
-                .any(|a| is_ml_dsa(*a))
+        let algs = p.signature_verification_algorithms;
+        assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS_WITH_ML_DSA.len());
+        assert_eq!(algs.all.iter().filter(|a| is_ml_dsa(**a)).count(), 3);
+        assert_eq!(
+            algs.supported_schemes(),
+            super::super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.supported_schemes()
         );
         let count = ALL_VERIFICATION_ALGS_WITH_ML_DSA
             .iter()

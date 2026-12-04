@@ -1,11 +1,13 @@
 //! ML-DSA (FIPS 204) signing keys for TLS 1.3 authentication
 //! (`draft-ietf-tls-mldsa-06`) with the RustCrypto `ml-dsa` crate, and the
-//! opt-in key provider and algorithm table that enable it.
+//! key provider and algorithm table that enable it, which are the
+//! provider's defaults.
 //!
 //! The key type and loader are re-exported from [`super::sign`], the
 //! provider items from [`super`] (the `rustcrypto` module), which documents
-//! what opting in means. The design and the behaviour are those of the
-//! native provider's ML-DSA keys (`crypto::native::sign::MlDsaSigningKey`).
+//! what they enable and how to turn ML-DSA off. The design and the
+//! behaviour are those of the native provider's ML-DSA keys
+//! (`crypto::native::sign::MlDsaSigningKey`).
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -153,8 +155,8 @@ fn sign_with<P: MlDsaParams>(
 }
 
 /// An ML-DSA-44, ML-DSA-65 or ML-DSA-87 signing key for TLS 1.3
-/// (`draft-ietf-tls-mldsa-06`, an Internet-Draft: experimental), backed by
-/// the RustCrypto `ml-dsa` crate.
+/// (`draft-ietf-tls-mldsa-06`, an Internet-Draft approved by the IESG, not
+/// yet an RFC), backed by the RustCrypto `ml-dsa` crate.
 ///
 /// It signs only with the scheme of its parameter set (`mldsa44`,
 /// `mldsa65` or `mldsa87`, code points 0x0904 to 0x0906), and only when the
@@ -212,9 +214,9 @@ fn sign_with<P: MlDsaParams>(
 /// the native provider: see [`any_ml_dsa_type`] for the checks, of which
 /// the provider makes those of an `expandedKey` itself.
 ///
-/// Load one with [`any_ml_dsa_type`]; [`RustCrypto`](super::RustCrypto)
-/// does not load ML-DSA keys,
-/// [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA) does.
+/// Load one with [`any_ml_dsa_type`] or with the default key loader,
+/// [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA);
+/// [`RustCrypto`](super::RustCrypto) does not load ML-DSA keys.
 pub struct MlDsaSigningKey {
     key: Key,
     spki: SubjectPublicKeyInfoDer<'static>,
@@ -380,7 +382,7 @@ fn load(der: &[u8]) -> Option<MlDsaSigningKey> {
 /// RFC 9881 recommends the `seed` form.
 ///
 /// The key signs TLS 1.3 handshakes as [`MlDsaSigningKey`] describes
-/// (`draft-ietf-tls-mldsa-06`, experimental).
+/// (`draft-ietf-tls-mldsa-06`).
 /// [`any_supported_type`](sign::any_supported_type) does not call this.
 ///
 /// Loading derives the key on the calling thread's stack: for ML-DSA-87,
@@ -407,21 +409,22 @@ pub fn any_ml_dsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKe
 #[derive(Debug)]
 pub struct RustCryptoWithMlDsa;
 
-/// The provider's key loader ([`RustCrypto`](super::RustCrypto)) that also
-/// loads ML-DSA-44, -65 and -87 private keys (RFC 9881 PKCS #8) for
-/// TLS 1.3 authentication: an explicit opt-in to `draft-ietf-tls-mldsa-06`,
-/// an Internet-Draft, not a published RFC. See [`MlDsaSigningKey`] for
-/// what such a key does, and the
-/// [module documentation](super#ml-dsa-in-tls-13-opt-in-experimental) for
-/// the whole opt-in.
+/// The provider's default key loader: [`RustCrypto`](super::RustCrypto)
+/// that also loads ML-DSA-44, -65 and -87 private keys (RFC 9881 PKCS #8)
+/// for TLS 1.3 authentication (`draft-ietf-tls-mldsa-06`, an
+/// Internet-Draft approved by the IESG, not yet an RFC). See
+/// [`MlDsaSigningKey`] for what such a key does, and the
+/// [module documentation](super#ml-dsa-in-tls-13-default) for ML-DSA in
+/// the defaults and how to turn it off.
 ///
 /// A key is first loaded as [`RustCrypto`](super::RustCrypto) loads it
-/// ([`sign::any_supported_type`]); a PKCS #8 key that fails there is tried
-/// as ML-DSA ([`any_ml_dsa_type`]). When both fail, a key whose
-/// `privateKeyAlgorithm` names an ML-DSA parameter set gets the ML-DSA
+/// ([`sign::any_supported_type`]); a PKCS #8 key that fails there and
+/// whose `privateKeyAlgorithm` names an ML-DSA parameter set is tried as
+/// ML-DSA ([`any_ml_dsa_type`]) and, if that fails too, gets the ML-DSA
 /// loader's error (so that, for instance, an inconsistent `both` key or an
 /// `expandedKey` that fails its checks is not reported as a malformed
-/// ECDSA key), and any other key the first error.
+/// ECDSA key). Any other key gets the first error, with the stack use of
+/// [`RustCrypto`](super::RustCrypto).
 ///
 /// Loading an ML-DSA key needs a large stack on the calling thread (the
 /// one that calls `with_single_cert`, `with_client_auth_cert` or
@@ -434,13 +437,13 @@ impl KeyProvider for RustCryptoWithMlDsa {
         key_der: PrivateKeyDer<'static>,
     ) -> Result<Arc<dyn SigningKey>, Error> {
         sign::any_supported_type(&key_der).or_else(|err| match &key_der {
-            PrivateKeyDer::Pkcs8(pkcs8) => any_ml_dsa_type(pkcs8).map_err(|ml_dsa_err| {
-                if names_ml_dsa(pkcs8.secret_der()) {
-                    ml_dsa_err
-                } else {
-                    err
-                }
-            }),
+            // Only a key that names ML-DSA reaches the ML-DSA loader, whose
+            // frame is large (see `any_ml_dsa_type`): any other key fails
+            // with the stack use of `RustCrypto`. The loader accepts no
+            // other key, so this changes no result.
+            PrivateKeyDer::Pkcs8(pkcs8) if names_ml_dsa(pkcs8.secret_der()) => {
+                any_ml_dsa_type(pkcs8)
+            }
             _ => Err(err),
         })
     }
@@ -448,7 +451,8 @@ impl KeyProvider for RustCryptoWithMlDsa {
 
 /// Whether the `privateKeyAlgorithm` of the PKCS #8 key `der` begins with an
 /// `id-ml-dsa-*` object identifier (RFC 9881 §2), as the native provider
-/// decides it. Only the choice of error message depends on it.
+/// decides it. It decides whether the ML-DSA loader runs at all, which
+/// accepts only keys that name ML-DSA exactly.
 fn names_ml_dsa(der: &[u8]) -> bool {
     crate::x509::pkcs8_algorithm_identifier(der).is_some_and(|algorithm| {
         [alg_id::ML_DSA_44, alg_id::ML_DSA_65, alg_id::ML_DSA_87]
@@ -481,23 +485,25 @@ static MAPPING_WITH_ML_DSA: [(SignatureScheme, &[&dyn SignatureVerificationAlgor
 /// The `mapping` of [`SUPPORTED_SIG_ALGS`] followed by
 /// [`ML_DSA_VERIFICATION_ALG_MAPPING`]: the TLS scheme mapping of
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], computed at compile time so
-/// that every default scheme stays ahead of the ML-DSA ones, in the
-/// default order.
+/// that every classical scheme stays ahead of the ML-DSA ones, in its
+/// order.
 #[allow(clippy::type_complexity)]
 pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
     SignatureScheme,
     &[&dyn SignatureVerificationAlgorithm],
 )] = &MAPPING_WITH_ML_DSA;
 
+/// The provider's default verification table:
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with ML-DSA for
 /// certificate paths (RFC 9881) and for TLS 1.3 handshake signatures
 /// (`draft-ietf-tls-mldsa-06`): `all` is
 /// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is
 /// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
 ///
-/// This is an explicit, experimental opt-in: the draft is not a published
-/// RFC (its code points are registered with "Recommended: N"), and the
-/// provider's defaults do not include ML-DSA. On top of what
+/// The draft is approved by the IESG but not yet a published RFC, and its
+/// code points are registered with "Recommended: N";
+/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA off. On
+/// top of what
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA)
 /// does for X.509 validation, a provider or verifier using this table:
 ///

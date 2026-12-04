@@ -611,7 +611,8 @@ fn authenticate_with(
 /// no RSASSA-PKCS1-v1_5, SHA-1 or DSA), in the provider's order: what a
 /// default server's TLS 1.3 CertificateRequest lists.
 fn default_tls13_schemes() -> Vec<S> {
-    prov::SUPPORTED_SIG_ALGS
+    prov::default_provider()
+        .signature_verification_algorithms
         .supported_schemes()
         .into_iter()
         .filter(|s| {

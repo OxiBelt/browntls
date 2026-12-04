@@ -1,5 +1,5 @@
-//! ML-DSA TLS 1.3 authentication (`draft-ietf-tls-mldsa-06`, the native
-//! provider's opt-in) through both Tokio drivers: the streams of the crate
+//! ML-DSA TLS 1.3 authentication (`draft-ietf-tls-mldsa-06`, in the native
+//! provider's defaults) through both Tokio drivers: the streams of the crate
 //! root (`TlsConnector`, `TlsAcceptor`) and those of
 //! `browntls_tokio::unbuffered`, server and mutual authentication with each
 //! parameter set over an in-memory duplex whose small buffer splits the
@@ -7,7 +7,7 @@
 //! multi-thread runtime: signing needs about 102 KiB of stack, well within
 //! Tokio's default of 2 MiB per worker thread. Post-handshake client
 //! authentication (RFC 9846 §4.6.2) with an ML-DSA client runs through
-//! both drivers, against a server with the opt-in and one without.
+//! both drivers, against a server with ML-DSA and one with it turned off.
 
 #![cfg(feature = "native")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -364,8 +364,9 @@ async fn ml_dsa_post_handshake_auth_through_the_unbuffered_streams() {
     configs.assert_schemes();
 }
 
-/// A server whose client verifier lacks the opt-in (optional client
-/// authentication) lists no ML-DSA scheme in its post-handshake
+/// A server whose client verifier has ML-DSA turned off (the classical
+/// `SUPPORTED_SIG_ALGS`; optional client authentication) lists no ML-DSA
+/// scheme in its post-handshake
 /// CertificateRequest: the ML-DSA client declines with an empty
 /// Certificate and the connection carries on unauthenticated, through
 /// both drivers.
@@ -373,13 +374,13 @@ async fn ml_dsa_post_handshake_auth_through_the_unbuffered_streams() {
 async fn ml_dsa_client_declines_a_server_without_the_opt_in() {
     let set = Set::MlDsa65;
     let client_id = Identity::new(set, Purpose::Client);
-    let verifier = WebPkiClientVerifier::builder_with_provider(
-        client_id.roots(),
-        Arc::new(native::default_provider()),
-    )
-    .allow_unauthenticated()
-    .build()
-    .unwrap();
+    let mut classical = native::default_provider();
+    classical.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
+    let verifier =
+        WebPkiClientVerifier::builder_with_provider(client_id.roots(), Arc::new(classical))
+            .allow_unauthenticated()
+            .build()
+            .unwrap();
     let ml_dsa = [
         SignatureScheme::ML_DSA_44,
         SignatureScheme::ML_DSA_65,

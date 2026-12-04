@@ -1,6 +1,6 @@
 //! The RustCrypto provider's ML-DSA key loader
-//! (`rustcrypto::sign::any_ml_dsa_type`, the `draft-ietf-tls-mldsa-06`
-//! opt-in) against the native provider's, on valid RFC 9881 PKCS #8 keys,
+//! (`rustcrypto::sign::any_ml_dsa_type`, for `draft-ietf-tls-mldsa-06`)
+//! against the native provider's, on valid RFC 9881 PKCS #8 keys,
 //! their mutations and arbitrary bytes. The loaders agree, on the
 //! `expandedKey` form alone too (which the RustCrypto provider checks
 //! itself: the `ml-dsa` crate decodes an expanded key unchecked). Library

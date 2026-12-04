@@ -57,9 +57,13 @@ impl Form {
             CipherSuite::TLS13_CHACHA20_POLY1305_SHA256 => Self::Tls13ChaCha20Poly1305,
             CipherSuite::TLS13_AES_128_CCM_SHA256 => Self::Tls13Aes128Ccm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
-            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 => Self::Tls12Aes128Gcm,
+            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256
+            | CipherSuite::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256
+            | CipherSuite::TLS_PSK_WITH_AES_128_GCM_SHA256 => Self::Tls12Aes128Gcm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384
-            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 => Self::Tls12Aes256Gcm,
+            | CipherSuite::TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384
+            | CipherSuite::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384
+            | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384 => Self::Tls12Aes256Gcm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
             | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => {
                 Self::Tls12ChaCha20Poly1305

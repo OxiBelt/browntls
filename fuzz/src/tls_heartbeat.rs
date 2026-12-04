@@ -5,8 +5,9 @@
 //! `ConnectionCommon` and the `Connection` enum), on the unbuffered
 //! client (`WriteTraffic`) with its `take_heartbeat_response`, on DTLS
 //! connections, on the blocking `UdpClient` and `UdpServer` (`udp.rs`),
-//! and on every `browntls-tokio` stream, write half and DTLS adapter
-//! (`tokio.rs`).
+//! on every `browntls-tokio` stream, write half and DTLS adapter
+//! (`streams.rs`), and `take_heartbeat_response` of a kernel-offloaded
+//! connection.
 //!
 //! Checked properties: the extension is negotiated exactly when both sides
 //! are configured, and each side reports the mode the other configured; a
@@ -18,7 +19,9 @@
 //! records answers exactly the well-formed requests an independent parser
 //! accepts (RFC 6520 §4: `payload_length` within the record, 16 bytes of
 //! padding at least) when it allows requests, with a copy of the payload
-//! and exactly 16 bytes of padding, and never fails or answers otherwise;
+//! and exactly 16 bytes of padding, and never fails or answers otherwise,
+//! and gives up the response to the request in flight at its handover
+//! exactly when that response arrives;
 //! over DTLS with fuzz-chosen loss and timers, a response taken is the
 //! payload requested, and a connection fails only with
 //! `HeartbeatError::Unanswered`.
@@ -447,8 +450,13 @@ fn parse(record: &[u8]) -> Option<(u8, &[u8])> {
     Some((record[0], &rest[..len]))
 }
 
-/// A client handed to the kernel, given fuzzed heartbeat records: each
-/// operation is a 16-bit-prefixed record body.
+/// The payload of the request in flight when a client is handed to the
+/// kernel.
+const KERNEL_PAYLOAD: &[u8] = b"kernel";
+
+/// A client handed to the kernel, with a request in flight when the peer
+/// allows it, given fuzzed heartbeat records: each operation is a
+/// 16-bit-prefixed record body.
 fn kernel(choice: Choice, input: &mut Input) {
     let mut config = choice.client_config();
     config.enable_secret_extraction = true;
@@ -456,9 +464,16 @@ fn kernel(choice: Choice, input: &mut Input) {
         Connection::Client(ClientConnection::new(Arc::new(config), server_name()).expect("client"));
     let mut server = ServerConnection::new(Arc::new(choice.server_config())).expect("server");
     pump(&mut client, &mut server);
-    let Connection::Client(client) = client else {
+    let Connection::Client(mut client) = client else {
         unreachable!()
     };
+    let mut in_flight = client.send_heartbeat_request(KERNEL_PAYLOAD, 16).is_ok();
+    assert_eq!(in_flight, choice.client_may_ask());
+    while client.wants_write() {
+        if client.write_tls(&mut Vec::new()).is_err() {
+            return;
+        }
+    }
     let Ok((_, mut conn)) = client.dangerous_into_kernel_connection() else {
         return;
     };
@@ -481,6 +496,16 @@ fn kernel(choice: Choice, input: &mut Input) {
             return;
         }
         assert!(result.is_ok(), "{result:?}");
+        // The response to the request in flight at the handover.
+        let response = conn.take_heartbeat_response();
+        match parse(record) {
+            Some((2, payload)) if in_flight && payload == KERNEL_PAYLOAD => {
+                assert_eq!(response.as_deref(), Some(payload));
+                in_flight = false;
+            }
+            _ => assert_eq!(response, None),
+        }
+        assert_eq!(conn.common_state().heartbeat_request_in_flight(), in_flight);
         match parse(record) {
             Some((1, payload)) if answers => {
                 assert_eq!(out.len(), 1);
@@ -532,8 +557,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seed.extend(ask(0, b"short", 1));
         seeds.push(seed);
     }
-    // Kernel: a request, a Heartbleed request, short padding, a response,
-    // an unknown type.
+    // Kernel: a request, a Heartbleed request, short padding, a response
+    // to no request, an unknown type, the response to the request in
+    // flight.
     for config in [0x0a, 0x0b, 0x0c, 0x02] {
         let mut seed = vec![2, config];
         for record in [
@@ -546,6 +572,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
             &[1, 0, 2, b'h', b'i', 0, 0, 0],
             &[2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
             &[9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &[
+                2, 0, 6, b'k', b'e', b'r', b'n', b'e', b'l', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0,
+            ],
         ] {
             crate::input::put_field(&mut seed, record);
         }

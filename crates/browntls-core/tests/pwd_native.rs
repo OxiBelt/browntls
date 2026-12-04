@@ -511,7 +511,7 @@ fn pwd_only_server_answers_a_tls13_capable_client_with_tls12() {
         .with_no_client_auth();
     config.pwd = Some(credentials(USER, PASSWORD));
     let server = ServerConfig::builder_with_provider(provider_with(&suites, &ALL_CURVES))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_pwd_only(pwd_config());

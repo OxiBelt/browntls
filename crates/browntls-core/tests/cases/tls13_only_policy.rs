@@ -3,8 +3,9 @@
 // Provider items are reached through the including target's `prov` module.
 //
 // What a configuration that enables TLS 1.3 only offers, negotiates and
-// refuses (the policy RFC 9852 §4 asks of new protocols that use TLS), and
-// that the configurations with TLS 1.2 go on working as before.
+// refuses (the policy RFC 9852 §4 asks of new protocols that use TLS; the
+// library default since the TLS 1.3 PQ defaults), and that the
+// configurations that opt into TLS 1.2 go on working as before.
 
 use std::sync::Arc;
 
@@ -42,8 +43,9 @@ const TLS12_ONLY_EXTENSIONS: [u16; 7] = [
 enum Policy {
     /// Exactly TLS 1.3.
     Tls13Only,
-    /// The library's default list.
-    Default,
+    /// Every version of the build (`ALL_VERSIONS`): the opt-in to TLS 1.2,
+    /// and the default list before the defaults became TLS 1.3 alone.
+    Both,
     /// Exactly TLS 1.2.
     #[cfg(feature = "tls12")]
     Tls12Only,
@@ -56,7 +58,7 @@ impl Policy {
         static TLS12_ONLY: &[&SupportedProtocolVersion] = &[&version::TLS12];
         match self {
             Self::Tls13Only => TLS13_ONLY,
-            Self::Default => browntls_core::DEFAULT_VERSIONS,
+            Self::Both => browntls_core::ALL_VERSIONS,
             #[cfg(feature = "tls12")]
             Self::Tls12Only => TLS12_ONLY,
         }
@@ -129,6 +131,35 @@ fn supported_versions(hello: &[u8]) -> Option<Vec<u8>> {
 // ------------------------------------------------------------ what is sent
 
 #[test]
+fn the_default_list_is_the_tls13_only_list() {
+    let only: Vec<_> = browntls_core::DEFAULT_VERSIONS
+        .iter()
+        .map(|v| v.version)
+        .collect();
+    assert_eq!(only, [ProtocolVersion::TLSv1_3]);
+    assert_eq!(
+        Policy::Tls13Only
+            .versions()
+            .iter()
+            .map(|v| v.version)
+            .collect::<Vec<_>>(),
+        only
+    );
+    // The builders without a list take it.
+    let chain = server_chain(KeyType::Ed25519);
+    let client = ClientConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .dangerous()
+        .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
+        .with_no_client_auth();
+    assert!(client.supports_version(ProtocolVersion::TLSv1_3));
+    assert!(!client.supports_version(ProtocolVersion::TLSv1_2));
+    let hello = take_flight(&mut client_conn(client));
+    assert_eq!(supported_versions(&hello).unwrap(), [2, 0x03, 0x04]);
+}
+
+#[test]
 fn a_tls13_only_client_offers_nothing_of_tls12() {
     let chain = server_chain(KeyType::Ed25519);
     let hello = client_hello(&chain, Policy::Tls13Only);
@@ -164,9 +195,9 @@ fn a_tls13_only_client_offers_nothing_of_tls12() {
 
 #[cfg(feature = "tls12")]
 #[test]
-fn the_default_client_still_offers_tls12_after_tls13() {
+fn a_client_with_both_versions_offers_tls12_after_tls13() {
     let chain = server_chain(KeyType::Ed25519);
-    let hello = client_hello(&chain, Policy::Default);
+    let hello = client_hello(&chain, Policy::Both);
     // TLS 1.3 first: it is the version a server with both takes.
     assert_eq!(
         supported_versions(&hello).unwrap(),
@@ -211,7 +242,7 @@ fn every_pair_of_policies_negotiates_its_highest_common_version_or_fails() {
     init_logging();
     let policies = [
         Policy::Tls13Only,
-        Policy::Default,
+        Policy::Both,
         #[cfg(feature = "tls12")]
         Policy::Tls12Only,
     ];
@@ -311,7 +342,7 @@ fn a_tls13_only_server_refuses_a_hello_without_supported_versions() {
     assert_eq!(alert, Some(AlertDescription::ProtocolVersion));
 
     // The same hello is a TLS 1.2 offer to a server that has TLS 1.2.
-    for policy in [Policy::Default, Policy::Tls12Only] {
+    for policy in [Policy::Both, Policy::Tls12Only] {
         let (result, alert) = serve(policy_server(&chain, policy), &hello);
         assert_eq!(result, Ok(()), "{policy:?}");
         assert_eq!(alert, None, "{policy:?}");
@@ -325,7 +356,7 @@ fn no_server_accepts_a_version_below_tls12() {
     for legacy_version in [0x0302, 0x0301, 0x0300] {
         let mut hello = hello_without_supported_versions(&chain);
         set_hello_legacy_version(&mut hello, legacy_version);
-        for policy in [Policy::Tls13Only, Policy::Default, Policy::Tls12Only] {
+        for policy in [Policy::Tls13Only, Policy::Both, Policy::Tls12Only] {
             let (result, alert) = serve(policy_server(&chain, policy), &hello);
             assert_eq!(
                 result,
@@ -352,7 +383,7 @@ fn a_tls13_only_server_answers_a_fallback_probe_with_protocol_version() {
 
     // A server with both versions can do better than the client asks for
     // and says so (RFC 7507 §3).
-    let (result, alert) = serve(policy_server(&chain, Policy::Default), &hello);
+    let (result, alert) = serve(policy_server(&chain, Policy::Both), &hello);
     assert!(result.is_err());
     assert_eq!(alert, Some(AlertDescription::InappropriateFallback));
 
@@ -397,7 +428,7 @@ fn an_acceptor_applies_the_policy_of_the_configuration_it_is_given() {
     // Another configuration for the same hello has its own policy, so an
     // application that chooses per hello must give each one TLS 1.3 only.
     let server = accept()
-        .into_connection(Arc::new(policy_server(&chain, Policy::Default)))
+        .into_connection(Arc::new(policy_server(&chain, Policy::Both)))
         .map_err(|(error, _)| error)
         .unwrap();
     assert!(server.wants_write());
@@ -433,7 +464,7 @@ fn a_tls13_only_client_refuses_a_tls12_server_hello() {
     let chain = server_chain(KeyType::Ed25519);
     // A server that ignores the offer and answers in TLS 1.2 anyway: with
     // the sentinel (it has TLS 1.3 too) and without it.
-    for server in [Policy::Tls12Only, Policy::Default] {
+    for server in [Policy::Tls12Only, Policy::Both] {
         let server_hello = tls12_server_hello(&chain, server);
         let (result, alert) = answer(policy_client(&chain, Policy::Tls13Only), &server_hello);
         assert_eq!(
@@ -454,9 +485,9 @@ fn a_client_with_both_versions_refuses_a_downgrade_to_tls12() {
     // A server with both versions that negotiates TLS 1.2 marks its random.
     // A client that offered TLS 1.3 and sees the mark knows that somebody
     // took TLS 1.3 out of its hello (RFC 9846 §4.1.3).
-    let marked = tls12_server_hello(&chain, Policy::Default);
+    let marked = tls12_server_hello(&chain, Policy::Both);
     assert!(has_downgrade_sentinel(&marked));
-    let (result, alert) = answer(policy_client(&chain, Policy::Default), &marked);
+    let (result, alert) = answer(policy_client(&chain, Policy::Both), &marked);
     assert_eq!(
         result,
         Err(PeerMisbehaved::AttemptedDowngradeToTls12WhenTls13IsSupported.into())
@@ -472,7 +503,7 @@ fn a_client_with_both_versions_refuses_a_downgrade_to_tls12() {
     // both versions goes on in TLS 1.2: the compatibility that stays.
     let plain = tls12_server_hello(&chain, Policy::Tls12Only);
     assert!(!has_downgrade_sentinel(&plain));
-    let (result, alert) = answer(policy_client(&chain, Policy::Default), &plain);
+    let (result, alert) = answer(policy_client(&chain, Policy::Both), &plain);
     assert_eq!(result, Ok(()));
     assert_eq!(alert, None);
 }
@@ -491,7 +522,7 @@ fn a_tls13_only_client_does_not_resume_a_tls12_session_of_a_shared_store() {
         config.resumption = Resumption::store(store.clone());
         Arc::new(config)
     };
-    let server_config = Arc::new(policy_server(&chain, Policy::Default));
+    let server_config = Arc::new(policy_server(&chain, Policy::Both));
     let connect = |config: &Arc<ClientConfig>| {
         let mut client = ClientConnection::new(config.clone(), server_name()).unwrap();
         let hello = take_flight(&mut client);

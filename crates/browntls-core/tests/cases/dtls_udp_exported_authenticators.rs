@@ -31,7 +31,7 @@ mod dtls_udp_exported_authenticators {
         let server_chain = server_chain(KeyType::EcdsaP256);
         let client_chain = client_chain(KeyType::Ed25519);
         let mut config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, false))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

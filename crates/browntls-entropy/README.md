@@ -59,7 +59,7 @@ fail the intended check. CI runs these first on every runner.
 | `rsa` | RSA-2048 `RsaPrivateKey::generate` | primes `p \|\| q`; no prime may repeat across the run | 2^13 keys |
 | `tls_kx` | `start`, `start_and_complete` and `complete` of every native key-exchange group up to FFDHE3072 | client share, server share, shared secret | 2^18 to 2^22 (FFDHE: 2^17, 2^15) |
 | `tls_ticketer` | `AeadTicketProducer` of both providers | nonces under one key; nonce, keystream and tag of a fresh key per sample (and fresh keys must not open each other's tickets) | 2^22 |
-| `tls_handshake` | full in-memory TLS 1.3 and TLS 1.2 handshakes, native client and server, default configuration | both `random`s, session IDs, key shares, every TLS 1.3 traffic and exporter secret, the TLS 1.2 master secret | 2^20 handshakes per version |
+| `tls_handshake` | full in-memory TLS 1.3 and TLS 1.2 handshakes, native client and server, every certificate suite and `COMPAT_KX_GROUPS` (the earlier defaults) | both `random`s, session IDs, key shares, every TLS 1.3 traffic and exporter secret, the TLS 1.2 master secret | 2^20 handshakes per version |
 
 ## Running locally
 

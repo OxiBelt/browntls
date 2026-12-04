@@ -49,6 +49,19 @@ use browntls_core::{
 };
 
 /// Time allowed for any single step (process start-up, handshake, I/O).
+/// The native provider with the opt-in lists of the earlier defaults:
+/// every certificate suite and `COMPAT_KX_GROUPS`, so that the cases reach
+/// OpenSSL builds without X25519MLKEM768 (OpenSSL 3.0) and TLS 1.2 peers.
+/// `native::default_provider()` has the three TLS 1.3 AEAD suites and
+/// X25519MLKEM768 alone.
+fn compat_provider() -> CryptoProvider {
+    CryptoProvider {
+        cipher_suites: native::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: native::COMPAT_KX_GROUPS.to_vec(),
+        ..native::default_provider()
+    }
+}
+
 const STEP: Duration = Duration::from_secs(20);
 
 /// The line the client sends; the server answers with a transformed copy.

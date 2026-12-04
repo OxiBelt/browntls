@@ -76,7 +76,7 @@ fn new_required_client_auth_policy_rejects_old_unauthenticated_sessions() {
         let server_chain = server_chain(KeyType::EcdsaP256);
         let client_chain = client_chain(KeyType::EcdsaP256);
         let mut required = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

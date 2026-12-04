@@ -49,7 +49,7 @@ impl EchSetup {
             .build()
             .unwrap();
         let mut config = ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_webpki_verifier(verifier)
             .with_no_client_auth();
@@ -82,7 +82,7 @@ impl EchSetup {
                 .unwrap();
         }
         let mut config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(resolver));

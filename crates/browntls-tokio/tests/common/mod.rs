@@ -25,13 +25,22 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 
 pub mod server_early;
 
-/// The provider under test: the native one when built, else RustCrypto.
+/// The provider under test: the native one when built, else RustCrypto,
+/// with every certificate suite and `COMPAT_KX_GROUPS` (the opt-in lists of
+/// the earlier defaults), so that the cases cover TLS 1.2 and classical
+/// peers. The library defaults (TLS 1.3 suites, X25519MLKEM768 alone) are
+/// checked in browntls-core's `tests/default_policy.rs`; `hybrid_groups.rs`
+/// runs the default suites over Tokio.
 pub fn provider() -> Arc<CryptoProvider> {
     #[cfg(feature = "native")]
-    let provider = browntls_core::crypto::native::default_provider();
+    use browntls_core::crypto::native as p;
     #[cfg(not(feature = "native"))]
-    let provider = browntls_core::crypto::rustcrypto::default_provider();
-    Arc::new(provider)
+    use browntls_core::crypto::rustcrypto as p;
+    Arc::new(CryptoProvider {
+        cipher_suites: p::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: p::COMPAT_KX_GROUPS.to_vec(),
+        ..p::default_provider()
+    })
 }
 
 /// The protocol versions to run each case under.

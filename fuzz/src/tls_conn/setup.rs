@@ -17,7 +17,7 @@ use browntls_core::client::{
     ClientSessionMemoryCache, Resumption, Tls12Resumption, WebPkiServerVerifier,
 };
 use browntls_core::compress::CompressionCache;
-use browntls_core::crypto::{CryptoProvider, native, rustcrypto};
+use browntls_core::crypto::CryptoProvider;
 use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use browntls_core::server::{ServerSessionMemoryCache, WebPkiClientVerifier};
 use browntls_core::time_provider::DefaultTimeProvider;
@@ -189,9 +189,9 @@ impl Knobs {
 
     fn provider(rust: bool) -> CryptoProvider {
         if rust {
-            rustcrypto::default_provider()
+            crate::rustcrypto_provider()
         } else {
-            native::default_provider()
+            crate::native_provider()
         }
     }
 

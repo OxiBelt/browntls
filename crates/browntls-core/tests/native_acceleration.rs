@@ -28,6 +28,7 @@ fn handshake_every_suite() {
         let chain = server_chain(key_type);
         let provider = Arc::new(CryptoProvider {
             cipher_suites: vec![suite],
+            kx_groups: native::COMPAT_KX_GROUPS.to_vec(),
             ..native::default_provider()
         });
         let versions = [suite.version()];

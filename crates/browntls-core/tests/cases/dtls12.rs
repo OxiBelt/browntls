@@ -439,7 +439,7 @@ mod dtls12_cases {
         let expected_client = client_chain(KeyType::EcdsaP256);
         let client = Arc::new(client_config(&chain));
         let mut server = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&expected_client, true))
             .with_single_cert(chain.cert_chain(), chain.private_key())

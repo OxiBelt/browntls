@@ -45,7 +45,7 @@ fn dtls_server_config_with_suite(chain: &Chain, suite: browntls_core::CipherSuit
     provider.cipher_suites.retain(|s| s.suite() == suite);
     assert_eq!(provider.cipher_suites.len(), 1);
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -150,7 +150,7 @@ fn a_valid_cookie_whose_hello_then_fails_is_answered_with_the_alert() {
         .kx_groups
         .retain(|group| group.name() == browntls_core::NamedGroup::X25519);
     let client_config = ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))

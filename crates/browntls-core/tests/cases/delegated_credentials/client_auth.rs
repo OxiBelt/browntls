@@ -10,7 +10,7 @@ use browntls_core::server::danger::ClientCertVerifier;
 /// `certified_key`.
 fn client_with(server: &Chain, certified_key: CertifiedKey) -> ClientConfig {
     ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(server))
@@ -21,7 +21,7 @@ fn client_with(server: &Chain, certified_key: CertifiedKey) -> ClientConfig {
 /// certificate `verifier` accepts, and accepts delegated credentials for it.
 fn dc_server(server: &Chain, verifier: Arc<dyn ClientCertVerifier>) -> ServerConfig {
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(server.cert_chain(), server.private_key())
@@ -109,7 +109,7 @@ impl browntls_core::client::ResolvesClientCert for SwitchingResolver {
 /// `resolver` currently holds.
 fn client_switching(server: &Chain, resolver: Arc<SwitchingResolver>) -> ClientConfig {
     ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(server))
@@ -598,7 +598,7 @@ fn both_sides_authenticate_with_delegated_credentials() {
         .with_delegated_credential(server_dc.clone(), server_key, &provider())
         .unwrap();
     let mut server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(recording_verifier(&chain))
         .with_cert_resolver(Arc::new(SingleCertAndKey::from(server_ck)));

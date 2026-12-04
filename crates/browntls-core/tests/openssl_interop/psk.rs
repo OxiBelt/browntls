@@ -57,7 +57,7 @@ fn browntls_psk_client(openssl: &Path, server_suites: Option<&str>) -> Result<()
     let result = (|| -> Result<(), String> {
         // No trust anchors: the server has no certificate, and any it might
         // send would be refused.
-        let mut config = ClientConfig::builder_with_provider(Arc::new(native::default_provider()))
+        let mut config = ClientConfig::builder_with_provider(Arc::new(compat_provider()))
             .with_protocol_versions(&[&version::TLS13])
             .map_err(|e| e.to_string())?
             .with_root_certificates(RootCertStore::empty())
@@ -141,7 +141,7 @@ fn openssl_psk_client(openssl: &Path, client_suites: Option<&str>) -> Result<(),
         sock.set_write_timeout(Some(STEP)).unwrap();
 
         let resolver: Vec<Arc<browntls_core::psk::ExternalPsk>> = vec![external_psk()];
-        let config = ServerConfig::builder_with_provider(Arc::new(native::default_provider()))
+        let config = ServerConfig::builder_with_provider(Arc::new(compat_provider()))
             .with_protocol_versions(&[&version::TLS13])
             .map_err(|e| e.to_string())?
             .with_no_client_auth()

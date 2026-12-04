@@ -71,7 +71,7 @@ fn provider(suite: Option<usize>) -> Arc<CryptoProvider> {
                     kx_group::SECP384R1,
                     kx_group::SECP521R1,
                 ],
-                ..browntls_core::crypto::native::default_provider()
+                ..crate::native_provider()
             })
         };
         let mut all = vec![with(ALL_PWD_CIPHER_SUITES.to_vec())];

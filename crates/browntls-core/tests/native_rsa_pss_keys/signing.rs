@@ -148,7 +148,7 @@ fn pss_client_auth_with_every_scheme() {
                     .with_client_auth_cert(client_chain.chain.clone(), client_chain.private_key())
                     .unwrap();
                 let server_config = ServerConfig::builder_with_provider(provider())
-                    .with_safe_default_protocol_versions()
+                    .with_protocol_versions(browntls_core::ALL_VERSIONS)
                     .unwrap()
                     .with_client_cert_verifier(verifier.clone())
                     .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -190,7 +190,7 @@ fn restricted_pss_client_cannot_answer_other_hashes() {
             .with_client_auth_cert(client_chain.chain.clone(), client_chain.private_key())
             .unwrap();
         let server_config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(verifier.clone())
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

@@ -152,9 +152,9 @@ impl Header {
     fn configs(self) -> Option<(Arc<ClientConfig>, Arc<ServerConfig>)> {
         let (rust, suite) = suites()[self.suite];
         let provider: CryptoProvider = if rust {
-            rustcrypto::default_provider()
+            crate::rustcrypto_provider()
         } else {
-            native::default_provider()
+            crate::native_provider()
         };
         let index = provider
             .cipher_suites

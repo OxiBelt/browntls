@@ -330,7 +330,7 @@ async fn client_delegated_credential_through_the_tokio_module() {
         )
         .unwrap();
     let client = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls::ALL_VERSIONS)
         .unwrap()
         .with_root_certificates(pki.roots())
         .with_client_cert_resolver(Arc::new(SingleCertAndKey::from(certified)));

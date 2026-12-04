@@ -118,9 +118,9 @@ pub fn run(data: &[u8]) {
 
 fn provider(input: &mut Input) -> CryptoProvider {
     if input.bool() {
-        browntls_core::crypto::rustcrypto::default_provider()
+        crate::rustcrypto_provider()
     } else {
-        browntls_core::crypto::native::default_provider()
+        crate::native_provider()
     }
 }
 
@@ -529,9 +529,9 @@ fn handshake(input: &mut Input) {
     let setup = setup(input);
     let pki = pki();
     let mut provider = if setup.native {
-        browntls_core::crypto::native::default_provider()
+        crate::native_provider()
     } else {
-        browntls_core::crypto::rustcrypto::default_provider()
+        crate::rustcrypto_provider()
     };
     // Every TLS 1.3 suite whose bit is set (CCM_8 included, which QUIC
     // never uses).

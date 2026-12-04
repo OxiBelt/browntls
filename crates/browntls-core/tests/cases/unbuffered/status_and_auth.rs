@@ -48,7 +48,7 @@ fn pha_client(server: &Chain, client: Option<&Chain>) -> Arc<ClientConfig> {
 /// the handshake, on request.
 fn pha_server(server: &Chain, client: &Chain, mandatory: bool) -> Arc<ServerConfig> {
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(client, mandatory))
         .with_single_cert(server.cert_chain(), server.private_key())
@@ -318,7 +318,7 @@ fn unbuffered_client_reports_its_delegated_credential() {
         .unwrap();
     let sc = Arc::new(
         ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(Arc::new(SingleCertAndKey::from(ck))),
@@ -416,7 +416,7 @@ fn unbuffered_server_reports_the_client_delegated_credential() {
     let cc = Arc::new(cc);
     let server = |defer: bool| {
         let mut config = ServerConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_client_cert_verifier(PinnedClientVerifier::new(&chain, !defer))
             .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

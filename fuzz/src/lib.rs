@@ -64,14 +64,38 @@ pub use codec::{cert_decompress, deframer, handshake_message};
 pub use connection::{client, server};
 pub use pki::{pki_cert, pki_crl, pki_pem};
 
-/// Installs the native provider as the process default.
+/// Installs [`native_provider`] as the process default.
 ///
 /// The fuzz project enables both the `native` and the `rustcrypto`
 /// providers, so the library has no implicit default; every harness that
 /// uses a `builder()` without a provider calls this first. Idempotent.
 pub fn init() {
     // Err means a provider is installed already.
-    let _ = browntls_core::crypto::native::default_provider().install_default();
+    let _ = native_provider().install_default();
+}
+
+/// The native provider with every certificate suite and `COMPAT_KX_GROUPS`:
+/// the lists of the defaults before they became the three TLS 1.3 AEAD
+/// suites and X25519MLKEM768 alone, so that the harnesses keep reaching
+/// TLS 1.2 and the classical groups. `tls_config` builds from the library
+/// defaults themselves.
+pub fn native_provider() -> browntls_core::crypto::CryptoProvider {
+    use browntls_core::crypto::native;
+    browntls_core::crypto::CryptoProvider {
+        cipher_suites: native::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: native::COMPAT_KX_GROUPS.to_vec(),
+        ..native::default_provider()
+    }
+}
+
+/// [`native_provider`] for the RustCrypto provider.
+pub fn rustcrypto_provider() -> browntls_core::crypto::CryptoProvider {
+    use browntls_core::crypto::rustcrypto;
+    browntls_core::crypto::CryptoProvider {
+        cipher_suites: rustcrypto::ALL_CIPHER_SUITES.to_vec(),
+        kx_groups: rustcrypto::COMPAT_KX_GROUPS.to_vec(),
+        ..rustcrypto::default_provider()
+    }
 }
 
 /// Splits the next length-prefixed field off `data`: a 16-bit big-endian

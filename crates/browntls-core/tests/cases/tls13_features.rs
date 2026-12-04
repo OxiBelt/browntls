@@ -47,7 +47,7 @@ fn pha_client(server: &Chain, client: &Chain) -> ClientConfig {
 /// client authentication to after the handshake when `defer`.
 fn pha_server(server: &Chain, client: &Chain, mandatory: bool, defer: bool) -> ServerConfig {
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(client, mandatory))
         .with_single_cert(server.cert_chain(), server.private_key())

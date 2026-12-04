@@ -14,13 +14,13 @@ fn hybrid_shares_fit_the_stateless_retry_flight() {
         provider.kx_groups = vec![hybrid];
         let provider = Arc::new(provider);
         let client = ClientConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&browntls_core::version::TLS13])
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
             .with_no_client_auth();
         let mut server = ServerConfig::builder_with_provider(provider)
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&[&browntls_core::version::TLS13])
             .unwrap()
             .with_no_client_auth()
             .with_single_cert(chain.cert_chain(), chain.private_key())

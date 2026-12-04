@@ -607,7 +607,7 @@ fn client_with(v: ProtocolVersion, verifier: Arc<dyn ServerCertVerifier>) -> Cli
 
 fn server_for(chain: &PssChain) -> ServerConfig {
     ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.chain.clone(), chain.private_key())
@@ -684,7 +684,7 @@ fn webpki_configs(
         .with_client_auth_cert(client.chain.clone(), client.private_key())
         .unwrap();
     let server_config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(client_verifier)
         .with_single_cert(server.chain.clone(), server.private_key())

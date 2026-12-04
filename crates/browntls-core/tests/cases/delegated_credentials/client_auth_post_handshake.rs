@@ -161,7 +161,7 @@ fn client_auth_verifies_with_the_schemes_sent_in_each_greased_request() {
             received: Default::default(),
         });
         let mut client_config = ClientConfig::builder_with_provider(provider())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .dangerous()
             .with_custom_certificate_verifier(PinnedServerVerifier::new(&server_chain))

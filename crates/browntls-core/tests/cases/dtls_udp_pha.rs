@@ -20,7 +20,7 @@ use browntls_core::{
 /// credentials when `offer` is set.
 fn pha_client(server: &Chain, client: &Chain, offer: bool) -> Arc<ClientConfig> {
     let mut config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(server))
@@ -58,7 +58,7 @@ fn pha_server_config(
     tickets: usize,
 ) -> ServerConfig {
     let mut config = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(verifier)
         .with_single_cert(server.cert_chain(), server.private_key())
@@ -305,7 +305,7 @@ fn a_blocking_server_reports_a_declined_request() {
         server.send_to(b"declined", peer).unwrap();
     });
     let mut config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&server_chain))

@@ -638,7 +638,7 @@ fn sessions(input: &mut Input) {
     } else {
         &[&version::TLS13]
     };
-    let provider = Arc::new(browntls_core::crypto::native::default_provider());
+    let provider = Arc::new(crate::native_provider());
     let new_psk = || {
         Arc::new(
             ExternalPsk::new(identity.clone(), vec![0x42; 32], HashAlgorithm::SHA256).expect("PSK"),
@@ -726,13 +726,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
 
     // A real ClientHello for the decoders.
     let pki = pki();
-    let config = ClientConfig::builder_with_provider(Arc::new(
-        browntls_core::crypto::native::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .expect("versions")
-    .with_root_certificates(pki.roots.clone())
-    .with_no_client_auth();
+    let config = ClientConfig::builder_with_provider(Arc::new(crate::native_provider()))
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
+        .expect("versions")
+        .with_root_certificates(pki.roots.clone())
+        .with_no_client_auth();
     let name = ServerName::try_from("localhost").expect("name");
     let mut client = ClientConnection::new(Arc::new(config), name).expect("client");
     let mut flight = Vec::new();

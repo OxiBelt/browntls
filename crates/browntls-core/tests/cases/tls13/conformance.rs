@@ -127,7 +127,7 @@ fn second_client_hello() -> (ClientConnection, ServerConnection, Vec<u8>) {
         prov::cipher_suite::TLS13_CHACHA20_POLY1305_SHA256,
     ];
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -239,7 +239,7 @@ fn a_client_hello_that_offers_tls12_keeps_the_renegotiation_signal() {
     init_logging();
     let chain = server_chain(KeyType::Ed25519);
     let config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
@@ -449,7 +449,7 @@ fn limited_pair(limit: u64, half_rtt: bool) -> (ClientConnection, ServerConnecti
     let mut provider = prov::default_provider();
     provider.cipher_suites = vec![suite];
     let mut server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

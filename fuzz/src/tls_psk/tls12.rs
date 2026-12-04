@@ -119,7 +119,7 @@ pub(super) fn handshake(input: &mut Input) {
         .iter()
         .any(|s| !format!("{:?}", s.suite()).contains("AES_256") || key_len >= 24);
 
-    let mut provider = native::default_provider();
+    let mut provider = crate::native_provider();
     provider.cipher_suites = suites.clone();
     let provider = Arc::new(provider);
     let mut client_config = ClientConfig::builder_with_provider(provider.clone())

@@ -1,6 +1,5 @@
 //! Exercises the public PKI APIs with signed fixtures and arbitrary evidence.
 
-use browntls_core::crypto::native;
 use browntls_core::revocation::RevocationDigests;
 use browntls_pki::ocsp::{
     CertId, CertIdHash, CertStatus, OcspIssuer, OcspPolicy, OcspResponse, ResponderId,
@@ -18,7 +17,7 @@ pub(super) fn ocsp(fixture: &Fixture, bytes: &[u8]) {
     let ca = Cert::try_from(&fixture.ca).unwrap();
     let leaf = Cert::try_from(&fixture.leaf).unwrap();
     let digests = RevocationDigests::native();
-    let provider = native::default_provider();
+    let provider = crate::native_provider();
     let algorithms = provider.signature_verification_algorithms.all;
     let hashers = hashers(digests);
 
@@ -110,7 +109,7 @@ pub(super) fn ocsp(fixture: &Fixture, bytes: &[u8]) {
 pub(super) fn sct(fixture: &Fixture, bytes: &[u8]) {
     let leaf = Cert::try_from(&fixture.leaf).unwrap();
     let digests = RevocationDigests::native();
-    let provider = native::default_provider();
+    let provider = crate::native_provider();
     let log_id = (digests.sha256)(&fixture.log_spki);
     let logs = [CtLog::new(&fixture.log_spki, digests.sha256)
         .unwrap()

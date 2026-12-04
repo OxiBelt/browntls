@@ -39,7 +39,9 @@ pub(crate) fn server_name() -> ServerName<'static> {
 /// The native provider with both halves of the opt-in: the TLS 1.3
 /// verification table and the key provider that loads ML-DSA keys.
 pub(crate) fn opt_in() -> Arc<CryptoProvider> {
-    let mut provider = native::default_provider();
+    // The test shim's provider: every suite and the compatibility groups,
+    // so that the DTLS 1.2 and retry cases stay reachable.
+    let mut provider = crate::prov::default_provider();
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
     provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
     Arc::new(provider)

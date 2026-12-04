@@ -72,10 +72,20 @@ fn versions(v: ProtocolVersion) -> &'static [&'static SupportedProtocolVersion] 
 }
 
 impl Side {
+    /// The provider's defaults widened to every suite and the compatibility
+    /// groups, so that TLS 1.2 and the classical groups stay covered.
     fn default_provider(self) -> CryptoProvider {
         match self {
-            Side::Native => native::default_provider(),
-            Side::RustCrypto => rustcrypto::default_provider(),
+            Side::Native => CryptoProvider {
+                cipher_suites: native::ALL_CIPHER_SUITES.to_vec(),
+                kx_groups: native::COMPAT_KX_GROUPS.to_vec(),
+                ..native::default_provider()
+            },
+            Side::RustCrypto => CryptoProvider {
+                cipher_suites: rustcrypto::ALL_CIPHER_SUITES.to_vec(),
+                kx_groups: rustcrypto::COMPAT_KX_GROUPS.to_vec(),
+                ..rustcrypto::default_provider()
+            },
         }
     }
 
@@ -194,7 +204,7 @@ fn client_config(
 
 fn server_config(provider: Arc<CryptoProvider>, chain: &Chain) -> ServerConfig {
     ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -379,7 +389,7 @@ fn client_auth_every_key_type_both_directions() {
                 .unwrap();
                 let server =
                     ServerConfig::builder_with_provider(server_side.provider(None, None, None))
-                        .with_safe_default_protocol_versions()
+                        .with_protocol_versions(browntls_core::ALL_VERSIONS)
                         .unwrap()
                         .with_client_cert_verifier(server_side.client_verifier(&client_chain))
                         .with_single_cert(server_chain.cert_chain(), server_chain.private_key())

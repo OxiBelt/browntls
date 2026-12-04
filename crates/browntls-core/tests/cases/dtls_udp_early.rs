@@ -24,7 +24,7 @@ fn early_configs(chain: &Chain, stateless: bool) -> (Arc<ClientConfig>, ServerCo
     let mut provider = prov::default_provider();
     provider.kx_groups = vec![prov::kx_group::X25519];
     let mut client = ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(chain))

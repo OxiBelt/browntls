@@ -425,7 +425,7 @@ fn a_quic_client_offers_tls13_alone_whatever_versions_its_configuration_lists() 
         .into_iter()
         .find(|(typ, _)| *typ == 43)
         .map(|(_, body)| (body.len() - 1) / 2);
-    assert_eq!(offered, Some(browntls_core::DEFAULT_VERSIONS.len()));
+    assert_eq!(offered, Some(browntls_core::ALL_VERSIONS.len()));
 }
 
 #[cfg(feature = "tls12")]

@@ -172,7 +172,7 @@ fn client_with_groups(chain: &Chain, groups: &[NamedGroup]) -> ClientConfig {
         })
         .collect();
     ClientConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(chain))
@@ -730,7 +730,7 @@ fn grease_values_survive_a_hello_retry_request_without_a_grease_key_share() {
         .kx_groups
         .retain(|g| g.name() == NamedGroup::X25519);
     let server_config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

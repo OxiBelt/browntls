@@ -579,7 +579,7 @@ fn handshake(input: &mut Input) {
     let replay_policy = !input.bool();
 
     let pki = pki();
-    let provider = Arc::new(browntls_core::crypto::native::default_provider());
+    let provider = Arc::new(crate::native_provider());
     let server_psk = shared.build();
     let server_builder = ServerConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&version::TLS13])

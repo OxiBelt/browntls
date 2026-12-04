@@ -63,7 +63,7 @@ fn provider() -> Arc<CryptoProvider> {
                     .copied()
                     .filter(|s| !format!("{:?}", s.suite()).contains("_RSA_"))
                     .collect(),
-                ..browntls_core::crypto::native::default_provider()
+                ..crate::native_provider()
             })
         })
         .clone()

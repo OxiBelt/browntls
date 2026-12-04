@@ -102,7 +102,7 @@ fn server_config(
         provider.kx_groups = groups.to_vec();
     }
     let mut config = ServerConfig::builder_with_provider(Arc::new(provider))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(certs.resolver());
@@ -117,7 +117,7 @@ fn client_config(certs: &Certs, mode: Option<EchMode>) -> ClientConfig {
         .build()
         .unwrap();
     let mut config = ClientConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_webpki_verifier(verifier)
         .with_no_client_auth();

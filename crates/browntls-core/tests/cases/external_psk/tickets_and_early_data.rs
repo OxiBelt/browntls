@@ -279,7 +279,7 @@ fn resumption_with_another_suite_of_the_same_hash() {
             Some(&[&[suite], &suites[..]].concat()),
             None,
         ))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())

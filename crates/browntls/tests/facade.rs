@@ -259,13 +259,24 @@ fn server_grease_with_client_authentication_through_the_root() {
 #[test]
 fn native_provider_is_nameable() {
     let provider = browntls::crypto::native::default_provider();
-    assert!(!provider.cipher_suites.is_empty());
-    // `prefer-post-quantum` decides which group leads the default list.
-    let first = provider.kx_groups[0].name();
-    #[cfg(feature = "prefer-post-quantum")]
-    assert_eq!(first, browntls::NamedGroup::X25519MLKEM768);
-    #[cfg(not(feature = "prefer-post-quantum"))]
-    assert_eq!(first, browntls::NamedGroup::X25519);
+    // The defaults: the three TLS 1.3 AEAD suites and X25519MLKEM768 alone,
+    // whatever `prefer-post-quantum` says.
+    let suites: Vec<_> = provider.cipher_suites.iter().map(|s| s.suite()).collect();
+    assert_eq!(
+        suites,
+        [
+            browntls::CipherSuite::TLS13_AES_256_GCM_SHA384,
+            browntls::CipherSuite::TLS13_AES_128_GCM_SHA256,
+            browntls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+        ]
+    );
+    let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();
+    assert_eq!(groups, [browntls::NamedGroup::X25519MLKEM768]);
+    assert_eq!(browntls::DEFAULT_VERSIONS, &[&browntls::version::TLS13]);
+    assert_eq!(
+        browntls::crypto::native::COMPAT_KX_GROUPS[0].name(),
+        browntls::NamedGroup::X25519MLKEM768
+    );
 }
 
 #[cfg(feature = "rustcrypto")]
@@ -318,7 +329,7 @@ fn certificate_url_is_nameable() {
 #[test]
 fn tls12_is_absent() {
     assert_eq!(browntls::ALL_VERSIONS, &[&browntls::version::TLS13]);
-    // A build without the feature has TLS 1.3 alone as its default too.
+    // TLS 1.3 alone is the default in every build.
     assert_eq!(browntls::DEFAULT_VERSIONS, &[&browntls::version::TLS13]);
 }
 
@@ -602,6 +613,7 @@ fn srp_through_the_root() {
 
     let provider = Arc::new(browntls::crypto::CryptoProvider {
         cipher_suites: browntls::crypto::native::cipher_suite::ALL_SRP_CIPHER_SUITES.to_vec(),
+        kx_groups: browntls::crypto::native::COMPAT_KX_GROUPS.to_vec(),
         ..browntls::crypto::native::default_provider()
     });
     let verifier = SrpVerifier::generate(Group::Srp3072, "alice", "secret").unwrap();
@@ -655,6 +667,7 @@ fn pwd_through_the_root() {
 
     let provider = Arc::new(browntls::crypto::CryptoProvider {
         cipher_suites: browntls::crypto::native::cipher_suite::ALL_PWD_CIPHER_SUITES.to_vec(),
+        kx_groups: browntls::crypto::native::COMPAT_KX_GROUPS.to_vec(),
         ..browntls::crypto::native::default_provider()
     });
     let record = PwdRecord::generate("fred", "barney").unwrap();

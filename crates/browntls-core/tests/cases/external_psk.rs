@@ -68,7 +68,7 @@ fn psk_only_server_with_provider(
 ) -> ServerConfig {
     let resolver: Vec<Arc<ExternalPsk>> = psks.into_iter().map(Arc::new).collect();
     ServerConfig::builder_with_provider(provider)
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_external_psks_only(Arc::new(resolver))

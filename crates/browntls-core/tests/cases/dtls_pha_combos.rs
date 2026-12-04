@@ -47,7 +47,7 @@ fn pha_early_configs(client_chain: &Chain) -> (Arc<ClientConfig>, Arc<ServerConf
     let mut x25519 = prov::default_provider();
     x25519.kx_groups = vec![prov::kx_group::X25519];
     let mut client = ClientConfig::builder_with_provider(Arc::new(x25519))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
@@ -56,7 +56,7 @@ fn pha_early_configs(client_chain: &Chain) -> (Arc<ClientConfig>, Arc<ServerConf
     client.enable_early_data = true;
     client.enable_post_handshake_auth = true;
     let mut server = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_client_cert_verifier(PinnedClientVerifier::new(client_chain, true))
         .with_single_cert(chain.cert_chain(), chain.private_key())

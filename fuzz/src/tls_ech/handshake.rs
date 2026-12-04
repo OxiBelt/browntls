@@ -78,7 +78,7 @@ fn pump(
 
 pub(super) fn server_config(ech: Option<Arc<EchServerConfig>>, hrr: bool) -> Arc<ServerConfig> {
     let fixture = fixture();
-    let mut provider = browntls_core::crypto::native::default_provider();
+    let mut provider = crate::native_provider();
     if hrr {
         // The client's first key share is not P-256.
         provider.kx_groups = vec![browntls_core::crypto::native::kx_group::SECP256R1];
@@ -138,13 +138,11 @@ pub(super) fn connect(
 
 /// The client's configuration, offering `mode` (no ECH for `None`).
 pub(super) fn client_config(mode: Option<EchMode>) -> ClientConfig {
-    let mut config = ClientConfig::builder_with_provider(Arc::new(
-        browntls_core::crypto::native::default_provider(),
-    ))
-    .with_protocol_versions(&[&version::TLS13])
-    .expect("versions")
-    .with_root_certificates(fixture().roots.clone())
-    .with_no_client_auth();
+    let mut config = ClientConfig::builder_with_provider(Arc::new(crate::native_provider()))
+        .with_protocol_versions(&[&version::TLS13])
+        .expect("versions")
+        .with_root_certificates(fixture().roots.clone())
+        .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec()];
     config.ech_mode = mode;
     config.key_log = Arc::new(NoKeyLogCalls);

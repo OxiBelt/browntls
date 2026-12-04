@@ -101,15 +101,14 @@ fn public_pem_path() {
 fn tokio_pem_constructors() {
     use std::sync::Arc;
 
-    use browntls_core::{ClientConfig, crypto};
+    use browntls_core::ClientConfig;
     use browntls_tokio::{TlsAcceptor, TlsConnector, unbuffered};
 
-    let client_config =
-        ClientConfig::builder_with_provider(Arc::new(crypto::native::default_provider()))
-            .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_root_certificates(fixture().roots.clone())
-            .with_no_client_auth();
+    let client_config = ClientConfig::builder_with_provider(Arc::new(crate::native_provider()))
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
+        .unwrap()
+        .with_root_certificates(fixture().roots.clone())
+        .with_no_client_auth();
     let server_config = super::handshake::server_config(None, false);
     let key = EchServerKey::generate(42, PUBLIC, 0, ALL_SUPPORTED_SUITES).unwrap();
     let list = config_list([key.ech_config()]);

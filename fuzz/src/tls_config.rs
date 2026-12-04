@@ -56,7 +56,7 @@
 use std::sync::{Arc, OnceLock};
 
 use browntls_core::SignatureScheme;
-use browntls_core::crypto::{CryptoProvider, native, rustcrypto};
+use browntls_core::crypto::CryptoProvider;
 use browntls_core::pki_types::UnixTime;
 
 use crate::input::{Input, put_field, put_short_field};
@@ -96,13 +96,15 @@ const KNOWN_SCHEMES: &[SignatureScheme] = &[
     SignatureScheme::RSA_PSS_PSS_SHA512,
 ];
 
-/// The default provider `p`: 0 native, 1 rustcrypto.
+/// Provider `p` (0 native, 1 rustcrypto) with every suite and the
+/// compatibility groups, so that the TLS 1.2 cases stay reachable; the
+/// library defaults are TLS 1.3 suites and X25519MLKEM768 alone.
 fn provider(p: usize) -> Arc<CryptoProvider> {
     static PROVIDERS: OnceLock<[Arc<CryptoProvider>; 2]> = OnceLock::new();
     PROVIDERS.get_or_init(|| {
         [
-            Arc::new(native::default_provider()),
-            Arc::new(rustcrypto::default_provider()),
+            Arc::new(crate::native_provider()),
+            Arc::new(crate::rustcrypto_provider()),
         ]
     })[p]
         .clone()

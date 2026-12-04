@@ -181,7 +181,7 @@ fn server_with_ml_dsa_and_classical_keys() {
     ]));
     let server_config = || {
         ServerConfig::builder_with_provider(arc(prov::provider_with_ml_dsa()))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(resolver.clone())
@@ -232,7 +232,7 @@ fn server_with_ml_dsa_and_classical_keys() {
 fn ml_dsa_only_server_against_a_tls12_client() {
     let server = server_id(Alg::Ml(Set::MlDsa65));
     let server_config = ServerConfig::builder_with_provider(arc(prov::provider_with_ml_dsa()))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(server.chain.clone(), server.private_key.clone_key())

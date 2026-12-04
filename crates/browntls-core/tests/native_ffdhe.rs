@@ -252,12 +252,12 @@ fn hello_retry_request_follows_server_preference_among_ffdhe_groups() {
 fn ffdhe_is_the_non_preferred_tier() {
     init_logging();
     let chain = server_chain(KeyType::EcdsaP256);
-    let defaults: Vec<NamedGroup> = prov::DEFAULT_KX_GROUPS.iter().map(|g| g.name()).collect();
+    let defaults: Vec<NamedGroup> = prov::COMPAT_KX_GROUPS.iter().map(|g| g.name()).collect();
     let all: Vec<NamedGroup> = prov::ALL_KX_GROUPS.iter().map(|g| g.name()).collect();
     let ffdhe: Vec<NamedGroup> = ffdhe_groups().iter().map(|g| g.name()).collect();
-    // Last, in increasing size, in both lists; the defaults stop at
-    // FFDHE4096 (the larger groups cost too much server time to enable by
-    // default).
+    // Last, in increasing size, in both lists; the compatibility list stops
+    // at FFDHE4096 (the larger groups cost too much server time). The
+    // library default is X25519MLKEM768 alone.
     assert_eq!(defaults[defaults.len() - 3..], ffdhe[..3]);
     assert_eq!(all[all.len() - 5..], ffdhe[..]);
 

@@ -162,7 +162,7 @@ fn backend_alert_reaches_the_client() {
     let ech = Arc::new(EchServerConfig::new(vec![server_key(7)]).unwrap());
     // A back-end server without the hidden name's certificate.
     let mut backend = ServerConfig::builder_with_provider(provider())
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()));
@@ -259,7 +259,7 @@ fn backend_on_the_rustcrypto_provider() {
             prov.kx_groups = vec![browntls_core::crypto::rustcrypto::kx_group::SECP256R1];
         }
         let mut backend = ServerConfig::builder_with_provider(Arc::new(prov))
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(browntls_core::ALL_VERSIONS)
             .unwrap()
             .with_no_client_auth()
             .with_cert_resolver(resolver.clone());

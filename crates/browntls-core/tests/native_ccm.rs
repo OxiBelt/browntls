@@ -70,7 +70,7 @@ fn client(chain: &Chain, suites: &[SupportedCipherSuite]) -> ClientConfig {
 /// A server accepting `suites`, TLS 1.2 and 1.3.
 fn server(chain: &Chain, suites: &[SupportedCipherSuite]) -> ServerConfig {
     ServerConfig::builder_with_provider(provider_with(suites))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
@@ -249,7 +249,7 @@ fn client_auth_and_resumption() {
         );
         let server_config = Arc::new(
             ServerConfig::builder_with_provider(provider_with(&[suite]))
-                .with_safe_default_protocol_versions()
+                .with_protocol_versions(browntls_core::ALL_VERSIONS)
                 .unwrap()
                 .with_client_cert_verifier(PinnedClientVerifier::new(&client_chain, true))
                 .with_single_cert(server_chain.cert_chain(), server_chain.private_key())
@@ -434,7 +434,7 @@ fn negotiate(
 ) -> Result<CipherSuite, Error> {
     let chain = server_chain(KeyType::EcdsaP256);
     let client_config = ClientConfig::builder_with_provider(provider_with(client_suites))
-        .with_safe_default_protocol_versions()
+        .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
         .dangerous()
         .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
@@ -454,13 +454,15 @@ fn negotiate(
 }
 
 #[test]
-fn ccm_8_is_the_last_default_suite() {
+fn ccm_8_is_the_last_suite() {
     init_logging();
-    let defaults = prov::DEFAULT_CIPHER_SUITES;
+    let defaults = prov::ALL_CIPHER_SUITES;
     let ccm = cs::TLS13_AES_128_CCM_SHA256;
     let ccm_8 = cs::TLS13_AES_128_CCM_8_SHA256;
-    assert_eq!(defaults, prov::ALL_CIPHER_SUITES);
     assert_eq!(prov::default_provider().cipher_suites, defaults);
+    // Neither CCM suite is in the library default list.
+    assert!(!prov::DEFAULT_CIPHER_SUITES.contains(&ccm));
+    assert!(!prov::DEFAULT_CIPHER_SUITES.contains(&ccm_8));
     // CCM_8 is the last TLS 1.3 suite, right after CCM.
     let tls13: Vec<_> = defaults
         .iter()
@@ -523,7 +525,7 @@ fn ccm_8_is_the_last_default_suite() {
 #[test]
 fn ccm_is_chosen_only_when_nothing_preferred_is_shared() {
     init_logging();
-    let defaults = prov::DEFAULT_CIPHER_SUITES;
+    let defaults = prov::ALL_CIPHER_SUITES;
     let ccm = cs::TLS13_AES_128_CCM_SHA256;
     let preferred = [
         cs::TLS13_AES_256_GCM_SHA384,

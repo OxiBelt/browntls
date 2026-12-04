@@ -315,8 +315,8 @@ impl ClientCertVerifier for Recording {
 /// table for `kind` of the chosen provider, or that provider's default.
 fn table(kind: Kind, rustcrypto: bool, opt_in: bool) -> Arc<CryptoProvider> {
     let mut provider = match rustcrypto {
-        false => native::default_provider(),
-        true => rustcrypto::default_provider(),
+        false => crate::native_provider(),
+        true => crate::rustcrypto_provider(),
     };
     let algs: Option<WebPkiSupportedAlgorithms> = match (opt_in, kind, rustcrypto) {
         (false, ..) => None,

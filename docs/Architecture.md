@@ -1594,7 +1594,10 @@ the wire changes: a client without credentials offers no SRP suite and no
   OpenSSL reads it as a number and drops its leading zero bytes, so an
   OpenSSL client derives another `x` from a salt that starts with a zero
   byte and fails at Finished; `generate` and simulated users therefore
-  draw salts whose first byte is 1 to 255. Without the `srp` extension
+  draw salts whose first byte is 1 to 255. A salt from elsewhere
+  (`new`, `from_parts`, an imported store) that starts with a zero byte
+  fails with OpenSSL clients and tells any client that the user is real,
+  so such verifiers should be made again. Without the `srp` extension
   the server drops the SRP suites whenever another suite remains,
   whatever the client's order, and answers `unknown_psk_identity` only
   when an SRP suite is all it could select (§2.5.1.2).

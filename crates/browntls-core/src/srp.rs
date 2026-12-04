@@ -207,8 +207,11 @@ impl SrpVerifier {
     /// The salt is used as the bytes given (RFC 5054 §2.4). OpenSSL
     /// treats it as a number and drops leading zero bytes, so an OpenSSL
     /// client computes another `x` from a salt that starts with a zero
-    /// byte and the handshake fails at Finished; [`Self::generate`] never
-    /// draws such a salt.
+    /// byte and the handshake fails at Finished. Such a salt also tells
+    /// a client that the user is real, since simulated users never get
+    /// one. [`Self::generate`] never draws such a salt; a salt chosen
+    /// elsewhere should not start with a zero byte either, and a stored
+    /// verifier whose salt does should be made again.
     ///
     /// # Errors
     ///
@@ -241,14 +244,15 @@ impl SrpVerifier {
     ///
     /// As [`Self::new`], or if no random bytes are available.
     pub fn generate(group: Group, username: &str, password: &str) -> Result<Self, Error> {
-        let mut salt = [0u8; DEFAULT_SALT_LEN];
-        crate::crypto::native::SECURE_RANDOM.fill(&mut salt)?;
-        no_leading_zero(&mut salt);
+        let salt = draw_salt(|salt| crate::crypto::native::SECURE_RANDOM.fill(salt))?;
         Self::new(group, username, password, &salt)
     }
 
     /// A verifier as stored earlier: `verifier` is big-endian, at most the
     /// group's element length.
+    ///
+    /// A salt that starts with a zero byte fails with OpenSSL clients and
+    /// sets the user apart from simulated ones (see [`Self::new`]).
     ///
     /// # Errors
     ///
@@ -290,6 +294,17 @@ pub(crate) fn no_leading_zero(salt: &mut [u8]) {
     if let Some(first) = salt.first_mut() {
         *first = 1 + *first % 255;
     }
+}
+
+/// A salt for [`SrpVerifier::generate`] from `fill`, which writes random
+/// bytes, with its first byte mapped by [`no_leading_zero`].
+fn draw_salt(
+    fill: impl FnOnce(&mut [u8]) -> Result<(), crate::rand::GetRandomFailed>,
+) -> Result<[u8; DEFAULT_SALT_LEN], Error> {
+    let mut salt = [0u8; DEFAULT_SALT_LEN];
+    fill(&mut salt)?;
+    no_leading_zero(&mut salt);
+    Ok(salt)
 }
 
 fn check_salt(salt: &[u8]) -> Result<(), Error> {

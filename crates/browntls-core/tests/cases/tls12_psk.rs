@@ -433,6 +433,35 @@ fn require_external_psk_accepts_a_psk_suite() {
     );
 }
 
+/// `require_external_psk` on either side narrows TLS 1.2 to the PSK suites
+/// before the choice, so a certificate suite ranked first by the client or
+/// by the server does not displace the PSK suite the requirement accepts.
+#[test]
+fn require_external_psk_outranks_certificate_suites() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let cert_first: Vec<SupportedCipherSuite> = prov::default_provider()
+        .cipher_suites
+        .into_iter()
+        .chain(prov::TLS12_PSK_CIPHER_SUITES.iter().copied())
+        .collect();
+    for (client_requires, server_requires) in [(false, true), (true, false), (true, true)] {
+        for ignore_client_order in [false, true] {
+            let mut config = psk_client(&chain, vec![key(IDENTITY, &KEY)], Some(&cert_first));
+            config.require_external_psk = client_requires;
+            let mut server_config = cert_and_psk_server(&chain, vec![key(IDENTITY, &KEY)], false);
+            server_config.require_external_psk = server_requires;
+            server_config.ignore_client_order = ignore_client_order;
+            let (mut client, mut server) = connect(config, server_config);
+            do_handshake(&mut client, &mut server).unwrap_or_else(|e| {
+                panic!("client {client_requires} server {server_requires}: {e:?}")
+            });
+            assert!(suite_of(&client).is_tls12_psk_for_tests());
+            assert_eq!(client.external_psk_identity(), Some(IDENTITY));
+            assert_eq!(server.external_psk_identity(), Some(IDENTITY));
+        }
+    }
+}
+
 /// A server that demands client certificates still serves a PSK client
 /// without one: the key authenticates the client (RFC 4279 §2).
 #[test]

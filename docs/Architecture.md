@@ -1932,7 +1932,10 @@ and the AES-CCM `PSK` suites of RFC 6655, which no one asked for.
   and Encrypt-then-MAC (RFC 7366) apply as for the certificate suites.
 - After the handshake `CommonState::external_psk_identity` names the key
   (once the peer's Finished has verified), and `require_external_psk`, on
-  either side, accepts such a handshake. Sessions of a PSK suite are not
+  either side, accepts such a handshake. It also narrows TLS 1.2 to the PSK
+  suites before one is chosen: the client offers no other TLS 1.2 suite and
+  the server chooses among the PSK suites alone, so a certificate suite
+  ranked first cannot displace one. Sessions of a PSK suite are not
   resumed: the server issues no session ID or ticket and the client stores
   none, so a removed or replaced key takes effect at once.
 - The AES-CCM suites use the explicit nonce of RFC 6655 §3 (the AES-GCM

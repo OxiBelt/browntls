@@ -19,7 +19,7 @@
 //! not consulted. After the handshake,
 //! [`CommonState::external_psk_identity`](crate::CommonState::external_psk_identity)
 //! names the key, and `require_external_psk`, on either side, accepts such a
-//! TLS 1.2 handshake.
+//! TLS 1.2 handshake and narrows TLS 1.2 to the PSK suites.
 //!
 //! - A client offers the PSK suites only when it has a key usable for the
 //!   server name (never with ECH, which offers TLS 1.3 only). It uses the

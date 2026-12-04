@@ -296,9 +296,9 @@ pub struct ClientConfig {
     /// Whether to refuse a server that does not authenticate through one of
     /// [`Self::external_psks`]: the handshake fails unless the server selects
     /// one, or resumes a session that was itself established with one (its
-    /// key still configured here). Only such tickets are offered, and a
-    /// TLS 1.2 server is refused unless it selects a PSK suite with one of
-    /// [`Self::tls12_psks`]. Off by default.
+    /// key still configured here). Only such tickets are offered, and in
+    /// TLS 1.2 only the PSK suites of [`Self::tls12_psks`]: a server that
+    /// selects no such suite is refused. Off by default.
     ///
     /// Without it, a server that selects no external PSK is authenticated
     /// with its certificate instead; an application that needs PSK

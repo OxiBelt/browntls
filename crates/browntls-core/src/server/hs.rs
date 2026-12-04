@@ -537,7 +537,10 @@ impl ExpectClientHello {
             .copied()
             .filter(|suite| suite.version().version == version)
             // A PSK suite (RFC 4279, RFC 5489) depends on the keys and, for
-            // `ECDHE_PSK`, an ECDHE group; any other on the certificate.
+            // `ECDHE_PSK`, an ECDHE group; any other on the certificate, and
+            // in TLS 1.2 on `require_external_psk` being off, so that a
+            // certificate suite the client ranks first cannot displace the
+            // PSK suite that requirement accepts.
             .filter(|suite| match suite.is_tls12_psk() {
                 true => {
                     tls12_psk
@@ -545,6 +548,8 @@ impl ExpectClientHello {
                 }
                 false => {
                     (certkey.is_some() || version == ProtocolVersion::TLSv1_3)
+                        && (version == ProtocolVersion::TLSv1_3
+                            || !self.config.require_external_psk)
                         && sigalg.is_none_or(|alg| suite.usable_for_signature_algorithm(alg))
                         && (ecdsa_cert_usable
                             || !suite.usable_for_signature_algorithm(SignatureAlgorithm::ECDSA))

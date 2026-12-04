@@ -155,7 +155,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
     /// SRP exists only in TLS 1.2, so the configuration enables TLS 1.2
     /// alone (if the builder enabled it): a client that also offers TLS 1.3
     /// then negotiates TLS 1.2 and SRP rather than a TLS 1.3 handshake this
-    /// server could not authenticate.
+    /// server could not authenticate. A builder without TLS 1.2 yields a
+    /// configuration with no version enabled, which refuses every client.
     #[cfg(all(feature = "tls12", feature = "native"))]
     pub fn with_srp_only(self, srp: crate::srp::SrpServerConfig) -> ServerConfig {
         let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));

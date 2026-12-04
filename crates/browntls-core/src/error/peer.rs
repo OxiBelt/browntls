@@ -206,7 +206,8 @@ pub enum PeerMisbehaved {
     /// §2.5.4), not below `N`, or longer than `N`.
     InvalidSrpPublicValue,
     /// A server without a certificate (plain SRP, RFC 5054 §2.7) sent a
-    /// CertificateRequest, which RFC 5246 §7.4.4 forbids.
+    /// CertificateRequest: RFC 5246 §7.4.4 forbids it for an anonymous
+    /// server, and a plain SRP server is treated as one (as OpenSSL does).
     CertificateRequestWithoutServerCertificate,
 }
 

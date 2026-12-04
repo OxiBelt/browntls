@@ -14,7 +14,9 @@ impl UdpServer {
     /// the response arrives, whose payload
     /// [`CommonState::take_heartbeat_response`](crate::CommonState::take_heartbeat_response)
     /// on [`Self::connection_mut`] then returns, and fails the association
-    /// once the client answered none of ten transmissions.
+    /// once the client answered none of ten transmissions. A request larger
+    /// than the path MTU is a probe, which measures the path only when the
+    /// socket handed over sets Don't Fragment (see [`crate::heartbeat`]).
     ///
     /// Fails with [`io::ErrorKind::NotConnected`] when `peer` is not a
     /// connected client, and with [`io::ErrorKind::InvalidInput`] when the

@@ -252,7 +252,8 @@ impl UdpSession {
     /// retransmits it on the DTLS timer while the driver runs, until its
     /// response arrives; [`Self::take_heartbeat_response`] then returns the
     /// payload. Ten transmissions without an answer end the session; a
-    /// request larger than the path MTU is a probe, abandoned after three.
+    /// request larger than the path MTU is a probe, abandoned after three,
+    /// which measures the path only when the socket sets Don't Fragment.
     /// A payload over 65,535 bytes, and a request the connection refuses
     /// (not negotiated, not allowed by the client, one in flight, padding
     /// too short, too large), are `InvalidInput` and leave the session

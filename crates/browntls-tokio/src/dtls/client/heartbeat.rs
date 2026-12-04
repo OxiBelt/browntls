@@ -14,7 +14,8 @@ impl UdpClient {
     /// [`Self::recv`] running, and [`Self::take_heartbeat_response`] then
     /// returns the payload. Ten transmissions without an answer fail the
     /// client; a request larger than the path MTU is a probe, abandoned
-    /// after three (see `browntls_core::heartbeat`).
+    /// after three, which measures the path only when the socket handed
+    /// over sets Don't Fragment (see `browntls_core::heartbeat`).
     ///
     /// Returns `BrokenPipe` after [`Self::close`], `InvalidInput` when the
     /// connection refuses the request (not negotiated, not allowed by the

@@ -14,8 +14,9 @@ impl UdpServer {
     /// response arrives; the connection's `take_heartbeat_response`
     /// (through [`Self::connection_mut`]) then returns the payload. Ten
     /// transmissions without an answer fail the association; a request
-    /// larger than the path MTU is a probe, abandoned after three (see
-    /// `browntls_core::heartbeat`).
+    /// larger than the path MTU is a probe, abandoned after three, which
+    /// measures the path only when the socket handed over sets Don't
+    /// Fragment (see `browntls_core::heartbeat`).
     ///
     /// An unknown or not yet established peer returns `NotConnected`, and
     /// a request the connection refuses (not negotiated, not allowed by

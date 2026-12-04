@@ -23,7 +23,8 @@ where
     /// `take_heartbeat_response` (through [`Self::get_mut`]) then returns
     /// the payload. Ten transmissions without an answer fail the
     /// connection; a request larger than the path MTU is a probe,
-    /// abandoned after three (see `browntls_core::heartbeat`).
+    /// abandoned after three, which measures the path only when the
+    /// transport sets Don't Fragment (see `browntls_core::heartbeat`).
     ///
     /// Fails with `BrokenPipe` after [`Self::close`], `InvalidInput` when
     /// the connection refuses the request (not negotiated, not allowed by

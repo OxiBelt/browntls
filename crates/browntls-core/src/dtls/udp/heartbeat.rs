@@ -15,7 +15,8 @@ impl UdpClient {
     /// on [`Self::connection_mut`] then returns, and fails once the server
     /// answered none of ten transmissions. See
     /// [`ConnectionCommon::send_heartbeat_request`](crate::dtls::ConnectionCommon::send_heartbeat_request)
-    /// for path MTU probes.
+    /// for path MTU probes, which measure the path only when the socket
+    /// handed over sets Don't Fragment (this adapter sets no option).
     ///
     /// Fails with [`io::ErrorKind::BrokenPipe`] after [`Self::close`],
     /// with [`io::ErrorKind::InvalidInput`] when the connection refuses

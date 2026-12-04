@@ -69,6 +69,8 @@ pub(crate) struct Options {
     /// Client and server I/O through `browntls-tokio::unbuffered`.
     pub(crate) unbuffered_io: bool,
     pub(crate) dtls_cid: bool,
+    /// DTLS-SRTP profiles, comma-separated (`--srtp`).
+    pub(crate) srtp: Option<String>,
     pub(crate) post_handshake_auth: bool,
     pub(crate) early_data: bool,
     /// `quic-server`: the 0-RTT check refuses (`--refuse-early-data`).
@@ -162,6 +164,7 @@ impl Options {
                 "--accept" => o.accept = parse_count(flag, &value)?,
                 "--connections" => o.connections = parse_count(flag, &value)?,
                 "--dtls12-resumption" => o.dtls12_resumption = Some(value),
+                "--srtp" if command.starts_with("dtls-") => o.srtp = Some(value),
                 "--wait" => o.wait = Duration::from_secs(parse_count(flag, &value)? as u64),
                 "--tls" => o.versions.push(match value.as_str() {
                     "1.2" => &version::TLS12,

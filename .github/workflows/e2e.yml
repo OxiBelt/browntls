@@ -102,6 +102,7 @@ jobs:
         run: |
           python3 -B tests/e2e/dtls.py --arch amd64 --suite all
           python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --resumption --skip-peer-build
+          python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --srtp --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-cid --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-pqc --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-features --skip-peer-build

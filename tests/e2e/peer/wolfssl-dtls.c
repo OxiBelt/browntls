@@ -22,11 +22,11 @@ static const char path[] = "/pki/ecdsa-p256/";
 static const char ech_public_name[] = "ech-public.test";
 static const char usage[] = "usage: wolfssl-dtls server|client HOST PORT "
     "[--cid 1.2|1.3 | --group NAME | --post-handshake-auth | --ech-grease | --early-data |"
-    " --key-update]";
+    " --key-update | --srtp]";
 
 /* The optional DTLS 1.3 feature of one case. A new case adds its own value,
  * option and branches next to these. */
-enum feature { PLAIN, POST_HANDSHAKE_AUTH, ECH_GREASE, EARLY_DATA, KEY_UPDATE };
+enum feature { PLAIN, POST_HANDSHAKE_AUTH, ECH_GREASE, EARLY_DATA, KEY_UPDATE, SRTP };
 static const unsigned short pqc_groups[] = {
     WOLFSSL_X25519MLKEM768,
     WOLFSSL_SECP256R1MLKEM768,
@@ -336,6 +336,30 @@ static void check_key_update(const WOLFSSL *ssl)
         fail("expected a KeyUpdate from the peer");
 }
 
+/* DTLS-SRTP (RFC 5764, SRTP): the only profile offered or accepted, and
+ * the length of its keying material, 2 * (16-byte key + 12-byte salt). */
+static const char srtp_profile[] = "SRTP_AEAD_AES_128_GCM";
+#define SRTP_KEYING_MATERIAL_LEN 56
+
+/* Prints the negotiated profile and the RFC 5764 §4.2 exporter output for
+ * the harness to compare with browntls's. */
+static void report_srtp(WOLFSSL *ssl, const char *role)
+{
+    const WOLFSSL_SRTP_PROTECTION_PROFILE *profile = wolfSSL_get_selected_srtp_profile(ssl);
+    if (profile == NULL || strcmp(profile->name, srtp_profile) != 0)
+        fail("expected the DTLS-SRTP profile SRTP_AEAD_AES_128_GCM");
+    unsigned char keys[SRTP_KEYING_MATERIAL_LEN];
+    size_t len = sizeof(keys);
+    if (wolfSSL_export_dtls_srtp_keying_material(ssl, keys, &len) != WOLFSSL_SUCCESS ||
+        len != sizeof(keys))
+        fail("export DTLS-SRTP keying material");
+    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\",\"keying_material\":\"",
+           role, profile->name);
+    for (size_t i = 0; i < len; ++i)
+        printf("%02x", keys[i]);
+    puts("\"}");
+}
+
 int main(int argc, char **argv)
 {
     const char *cid_version = NULL;
@@ -359,6 +383,10 @@ int main(int argc, char **argv)
         }
         if (feature == PLAIN && strcmp(argv[i], "--key-update") == 0) {
             feature = KEY_UPDATE;
+            continue;
+        }
+        if (feature == PLAIN && strcmp(argv[i], "--srtp") == 0) {
+            feature = SRTP;
             continue;
         }
         if (strcmp(argv[i], "--cid") == 0 && cid_version == NULL &&
@@ -429,6 +457,12 @@ int main(int argc, char **argv)
         fail("offer post-handshake authentication");
     if (v12)
         check(ssl, wolfSSL_UseSecureRenegotiation(ssl), "enable RFC 5746 indication");
+    /* Like OpenSSL's, this returns 0 on success. */
+    if (feature == SRTP && wolfSSL_set_tlsext_use_srtp(ssl, srtp_profile) != 0)
+        fail("enable DTLS-SRTP");
+    /* The exporter needs the handshake data kept. */
+    if (feature == SRTP)
+        wolfSSL_KeepArrays(ssl);
     if (cid) {
         unsigned char local_cid[] = {0x11, 0x23, 0x35, 0x47, 0x59, 0x6b, 0x7d, 0x8f};
         check(ssl, wolfSSL_dtls_cid_use(ssl), "enable CID");
@@ -468,6 +502,8 @@ int main(int argc, char **argv)
     }
     if (feature == ECH_GREASE)
         check_ech_grease(ssl, server);
+    if (feature == SRTP)
+        report_srtp(ssl, argv[1]);
     /* browntls sends its KeyUpdate ahead of its payload, which therefore
      * arrives after the update; a closed connection no longer keeps epochs. */
     if (server) {
@@ -501,6 +537,8 @@ int main(int argc, char **argv)
                server ? "rejected by a server with an ECH key" : "offered");
     else if (feature == KEY_UPDATE)
         puts("verified DTLSv1.3, KeyUpdate received, payloads and close_notify");
+    else if (feature == SRTP)
+        puts("verified DTLSv1.3, DTLS-SRTP keys exported, payloads and close_notify");
     else
         puts("verified DTLSv1.3, payloads and close_notify");
     wolfSSL_free(ssl);

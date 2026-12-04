@@ -452,6 +452,13 @@ included in `--suite all`.
   from its connection state (`wolfssl/internal.h`), since wolfSSL has no
   public accessor. The KeyUpdate asks wolfSSL to update too; its answer is
   not checked.
+- DTLS-SRTP (RFC 5764): browntls offers `SRTP_AES128_CM_HMAC_SHA1_80` and
+  `SRTP_AEAD_AES_128_GCM` (`--srtp`), and wolfSSL, built with
+  `WOLFSSL_SRTP`, offers or accepts only the latter in DTLS 1.3
+  EncryptedExtensions. Both must report `SRTP_AEAD_AES_128_GCM` and the
+  same 56 bytes of RFC 5764 §4.2 keying material (exporter label
+  `EXTRACTOR-dtls_srtp`, no context). wolfSSL exports it with
+  `wolfSSL_export_dtls_srtp_keying_material` after `wolfSSL_KeepArrays`.
 
 wolfSSL v5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, not
 even with itself. Its client copies the inner ClientHello at TLS header
@@ -527,6 +534,17 @@ from each peer, including the mechanism, version, cipher and retained peer
 certificates; OpenSSL additionally checks EMS on each handshake. A second
 full handshake fails the case. The existing six default exchanges and the
 TLS matrix are unchanged.
+
+Run the DTLS 1.2 SRTP cases against OpenSSL explicitly:
+
+```sh
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite openssl --srtp
+```
+
+This selects two cases, one per browntls role. The OpenSSL peer's final
+argument `srtp` configures `SSL_CTX_set_tlsext_use_srtp` with
+`SRTP_AEAD_AES_128_GCM` only and reports `SSL_export_keying_material`
+output; both sides must report that profile and equal keying material.
 
 The browntls peer uses `--tls 1.2 --dtls12-resumption session-id|ticket` with
 `--connections 2` as client or `--accept 2` as server. It reuses one client

@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 import dtls
+import dtls_srtp
 from e2e import ARCHES, Container, Run
 
 
@@ -14,12 +15,19 @@ OPENSSL_SUCCESS = (
     "verified DTLSv1.2, ECDHE-ECDSA-AES128-GCM-SHA256, EMS, mTLS, "
     "full handshake, payloads and close_notify"
 )
+SRTP_KEYS = "a5" * 56
+
+
+def srtp_event(role, profile=dtls_srtp.SRTP_PROFILE, keys=SRTP_KEYS):
+    """The peer's DTLS-SRTP report, as openssl-dtls and wolfssl-dtls print it."""
+    return json.dumps({"event": "srtp", "role": role, "profile": profile,
+                       "keying_material": keys}) + "\n"
 
 
 class DtlsTest(unittest.TestCase):
     def run_exchange(self, role="client", versions=("1.2",), peer="openssl",
                      fields=None, brown_exit=0, peer_exit=0, marker=None, ready=True,
-                     copies=1, group=None, mode=None):
+                     copies=1, group=None, mode=None, srtp=False, peer_lines=None):
         suite = (dtls.PION_SUITE if peer == "pion" else
                  dtls.CID_SUITE if peer == "wolfssl-cid" else
                  dtls.PQC_SUITE if peer == "wolfssl-pqc" else dtls.SUITES[peer])
@@ -40,6 +48,8 @@ class DtlsTest(unittest.TestCase):
         }
         if group is not None:
             record["group"] = group
+        if srtp:
+            record.update(srtp_profile=dtls_srtp.SRTP_PROFILE, srtp_keying_material=SRTP_KEYS)
         record.update(fields or {})
         brown = Container("brown", brown_exit, (json.dumps(record) + "\n") * copies, "")
         oracle = Container("peer", peer_exit, marker if marker is not None else (
@@ -50,14 +60,19 @@ class DtlsTest(unittest.TestCase):
              "full handshake, payloads and close_notify") if peer == "wolfssl-cid" else
             "verified DTLSv1.3, payloads and close_notify")
         ), "")
+        if srtp or peer_lines is not None:
+            peer_role = "client" if server else "server"
+            extra = srtp_event(peer_role) if peer_lines is None else peer_lines
+            oracle = Container("peer", peer_exit, extra + oracle.stdout, "")
         runner.run_client.return_value = oracle if server else brown
         runner.finish_server.return_value = brown if server else oracle
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            passed = dtls.exchange(runner, role, versions, group=group, mode=mode)
+            passed = dtls.exchange(runner, role, versions, group=group, mode=mode,
+                                   srtp=srtp)
         return passed, runner
 
     def run_feature(self, role, feature, fields=None, marker=None, peer_exit=0, copies=1,
-                    at=None):
+                    at=None, peer_lines=None):
         """Runs a feature case; fields override every connection, or only the
         connection with index at."""
         runner = Run(ARCHES["amd64"], dtls.FEATURE_SUITE, "brown:test")
@@ -72,13 +87,19 @@ class DtlsTest(unittest.TestCase):
             "sent": dtls.REPLY if server else dtls.REQUEST,
             "received": dtls.REQUEST if server else dtls.REPLY,
         }
+        # A peer check compares with the peer's own report (DTLS-SRTP).
+        checked = dtls.FEATURES[feature].peer_check is not None
+        if checked:
+            base["srtp_keying_material"] = SRTP_KEYS
+        if peer_lines is None:
+            peer_lines = srtp_event("client" if server else "server") if checked else ""
         lines = "".join(
             json.dumps({**base, **expected, **(fields or {} if at in (None, index) else {})})
             + "\n"
             for index, expected in enumerate(dtls.FEATURES[feature].records[role]))
         brown = Container("brown", 0, lines * copies, "")
-        oracle = Container("peer", peer_exit, dtls.FEATURES[feature].marker[role]
-                           if marker is None else marker, "")
+        oracle = Container("peer", peer_exit, peer_lines + (dtls.FEATURES[feature].marker[role]
+                           if marker is None else marker), "")
         runner.run_client.return_value = oracle if server else brown
         runner.finish_server.return_value = brown if server else oracle
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -92,6 +113,7 @@ class DtlsTest(unittest.TestCase):
             ("early-data", "client"), ("early-data", "server"),
             ("key-update", "client"), ("key-update", "server"),
             ("key-update-tokio", "client"), ("key-update-tokio", "server"),
+            ("srtp", "client"), ("srtp", "server"),
         ))
         for feature, role in dtls.FEATURE_CASES:
             with self.subTest(feature=feature, role=role):
@@ -424,3 +446,110 @@ class DtlsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DtlsSrtpTest(DtlsTest):
+    """DTLS-SRTP (RFC 5764): both sides must report the same profile and keys."""
+
+    def wrong_reports(self, peer_role):
+        good = srtp_event(peer_role)
+        return (
+            "",  # no report
+            good + good,  # two reports
+            srtp_event("client" if peer_role == "server" else "server"),  # wrong role
+            srtp_event(peer_role, profile="SRTP_AES128_CM_SHA1_80"),
+            srtp_event(peer_role, keys="b6" * 56),  # different keys
+            srtp_event(peer_role, keys="a5" * 60),  # wrong length
+            srtp_event(peer_role, keys="A5" * 56),  # not lower-case hex
+            srtp_event(peer_role, keys=None),
+        )
+
+    def test_srtp_matches_needs_one_agreeing_report(self):
+        record = {"srtp_profile": dtls_srtp.SRTP_PROFILE, "srtp_keying_material": SRTP_KEYS}
+        self.assertTrue(dtls_srtp.srtp_matches([record], srtp_event("server"), "server"))
+        for report in self.wrong_reports("server"):
+            with self.subTest(report=report):
+                self.assertFalse(dtls_srtp.srtp_matches([record], report, "server"))
+        for records in ([], [record, record], [{**record, "srtp_profile": "none"}],
+                        [{**record, "srtp_keying_material": "b6" * 56}],
+                        [{"srtp_profile": dtls_srtp.SRTP_PROFILE}]):
+            with self.subTest(records=records):
+                self.assertFalse(dtls_srtp.srtp_matches(records, srtp_event("server"), "server"))
+        self.assertEqual(dtls_srtp.KEYING_MATERIAL_HEX, 112)
+        self.assertEqual(dtls_srtp.BROWNTLS_SRTP.split(","),
+                         ["SRTP_AES128_CM_HMAC_SHA1_80", "SRTP_AEAD_AES_128_GCM"])
+
+    def test_openssl_srtp_runs_both_roles_with_keys_from_both_sides(self):
+        for role in ("client", "server"):
+            with self.subTest(role=role):
+                passed, runner = self.run_exchange(role, srtp=True)
+                self.assertTrue(passed)
+                server = runner.start_server.call_args.args[1]
+                client = runner.run_client.call_args.args[1]
+                brown, peer = (server, client) if role == "server" else (client, server)
+                self.assertEqual(peer, ["openssl-dtls", "client" if role == "server" else "server",
+                                        dtls.SERVER_NAME, dtls.PORT, "srtp"])
+                self.assertEqual(brown[-2:], ["--srtp", dtls_srtp.BROWNTLS_SRTP])
+                self.assertEqual(brown[brown.index("--tls") + 1], "1.2")
+                peer_role = "client" if role == "server" else "server"
+                for report in self.wrong_reports(peer_role):
+                    self.assertFalse(self.run_exchange(role, srtp=True, peer_lines=report)[0])
+                for fields in ({"srtp_profile": "none"}, {"srtp_keying_material": None},
+                               {"srtp_keying_material": "b6" * 56}):
+                    self.assertFalse(self.run_exchange(role, srtp=True, fields=fields)[0])
+                # The usual evidence still counts.
+                self.assertFalse(self.run_exchange(role, srtp=True, marker="")[0])
+                self.assertFalse(self.run_exchange(role, srtp=True, peer_exit=1)[0])
+
+    def test_openssl_srtp_is_dtls12_openssl_only(self):
+        for args, kwargs in ((("client", ("1.3",)), {}), (("client", ("1.2", "1.3")), {}),
+                             (("client", ("1.3",), "wolfssl"), {})):
+            with self.subTest(args=args):
+                with self.assertRaises(ValueError):
+                    self.run_exchange(*args, srtp=True, **kwargs)
+
+    def test_wolfssl_srtp_feature_compares_keys(self):
+        feature = dtls.FEATURES["srtp"]
+        self.assertEqual(feature.peer, ("--srtp",))
+        for role in ("client", "server"):
+            with self.subTest(role=role):
+                self.assertEqual(feature.browntls[role], ("--srtp", dtls_srtp.BROWNTLS_SRTP))
+                self.assertTrue(self.run_feature(role, "srtp")[0])
+                peer_role = "client" if role == "server" else "server"
+                for report in self.wrong_reports(peer_role):
+                    self.assertFalse(self.run_feature(role, "srtp", peer_lines=report)[0])
+                self.assertFalse(self.run_feature(
+                    role, "srtp", fields={"srtp_keying_material": "b6" * 56})[0])
+
+    def test_srtp_flag_runs_only_the_two_openssl_cases(self):
+        calls = []
+
+        def exchange(run, role, versions, mechanism=None, srtp=False):
+            calls.append((run.suite, role, versions, mechanism, srtp))
+            return True
+
+        class Runner:
+            def __init__(self, arch, suite, image):
+                self.suite, self.peer = suite, "peer"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def generate_pki(self, name):
+                pass
+
+        argv = ["dtls.py", "--arch", "amd64", "--suite", "openssl", "--srtp", "--skip-peer-build"]
+        with mock.patch("sys.argv", argv), mock.patch.object(dtls, "image_exists", return_value=True), \
+                mock.patch.object(dtls, "Run", Runner), mock.patch.object(dtls, "exchange", exchange):
+            self.assertEqual(dtls.main(), 0)
+        self.assertEqual(calls, [(dtls.SUITES["openssl"], role, ("1.2",), None, True)
+                                 for role in ("client", "server")])
+        for argv in (["dtls.py", "--arch", "amd64", "--suite", "wolfssl", "--srtp"],
+                     ["dtls.py", "--arch", "amd64", "--suite", "openssl", "--srtp",
+                      "--resumption"]):
+            with self.subTest(argv=argv), mock.patch("sys.argv", argv), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                dtls.main()

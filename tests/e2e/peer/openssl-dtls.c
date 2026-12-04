@@ -117,6 +117,30 @@ static void expect_close(SSL *ssl)
         fail("expected authenticated close_notify");
 }
 
+/* DTLS-SRTP (RFC 5764): the only profile offered or accepted, and the
+ * length of its keying material, 2 * (16-byte key + 12-byte salt). */
+static const char srtp_profile[] = "SRTP_AEAD_AES_128_GCM";
+#define SRTP_KEYING_MATERIAL_LEN 56
+
+/* Prints the negotiated profile and the RFC 5764 §4.2 exporter output for
+ * the harness to compare with browntls's. */
+static void report_srtp(SSL *ssl, const char *role)
+{
+    SRTP_PROTECTION_PROFILE *profile = SSL_get_selected_srtp_profile(ssl);
+    if (profile == NULL || strcmp(profile->name, srtp_profile) != 0)
+        fail("expected the DTLS-SRTP profile SRTP_AEAD_AES_128_GCM");
+    unsigned char keys[SRTP_KEYING_MATERIAL_LEN];
+    static const char label[] = "EXTRACTOR-dtls_srtp";
+    if (SSL_export_keying_material(ssl, keys, sizeof(keys), label, sizeof(label) - 1,
+                                   NULL, 0, 0) != 1)
+        fail("export DTLS-SRTP keying material");
+    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\",\"keying_material\":\"",
+           role, profile->name);
+    for (size_t i = 0; i < sizeof(keys); ++i)
+        printf("%02x", keys[i]);
+    puts("\"}");
+}
+
 static void shutdown_peer(SSL *ssl, int server)
 {
     /* Server sends first; client reads that alert before acknowledging it. */
@@ -137,8 +161,9 @@ int main(int argc, char **argv)
 {
     if ((argc != 4 && argc != 5) ||
         (strcmp(argv[1], "server") && strcmp(argv[1], "client")))
-        fail("usage: openssl-dtls server|client HOST PORT [session-id|ticket]");
-    const char *mechanism = argc == 5 ? argv[4] : NULL;
+        fail("usage: openssl-dtls server|client HOST PORT [session-id|ticket|srtp]");
+    int srtp = argc == 5 && strcmp(argv[4], "srtp") == 0;
+    const char *mechanism = argc == 5 && !srtp ? argv[4] : NULL;
     if (mechanism && strcmp(mechanism, "session-id") && strcmp(mechanism, "ticket"))
         fail("unknown resumption mechanism");
     int tickets = mechanism && strcmp(mechanism, "ticket") == 0;
@@ -167,6 +192,9 @@ int main(int argc, char **argv)
             fail("set mTLS session context");
         SSL_CTX_sess_set_cache_size(ctx, 4);
     }
+    /* OpenSSL returns 0 on success here. */
+    if (srtp && SSL_CTX_set_tlsext_use_srtp(ctx, srtp_profile) != 0)
+        fail("enable DTLS-SRTP");
     snprintf(file, sizeof(file), "%sca.pem", path);
     if (SSL_CTX_load_verify_locations(ctx, file, NULL) != 1)
         fail("load test CA");
@@ -204,6 +232,8 @@ int main(int argc, char **argv)
             SSL_get_extms_support(ssl) != 1 || SSL_session_reused(ssl) != (index == 1) ||
             SSL_get_verify_result(ssl) != X509_V_OK || SSL_get0_peer_certificate(ssl) == NULL)
             fail("expected verified mTLS DTLS 1.2 ECDSA/GCM with EMS and handshake kind");
+        if (srtp)
+            report_srtp(ssl, argv[1]);
         if (server) {
             expect_data(ssl, request);
             send_data(ssl, reply);

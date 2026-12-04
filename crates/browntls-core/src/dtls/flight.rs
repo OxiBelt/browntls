@@ -24,12 +24,17 @@ use crate::msgs::enums::AlertLevel;
 
 #[cfg(test)]
 mod output_limit_tests;
+mod timer;
+#[cfg(test)]
+mod transmission_tests;
 
-/// The first retransmission timeout (RFC 9147 §5.8.2).
-pub(super) const INITIAL_TIMEOUT: Duration = Duration::from_secs(1);
+pub(super) use timer::INITIAL_TIMEOUT;
+use timer::MAX_TIMEOUT;
 
-/// The retransmission timeout doubles up to this (RFC 9147 §5.8.2).
-const MAX_TIMEOUT: Duration = Duration::from_secs(60);
+/// RFC 9147 §5.8.3: at most this many records of handshake fragments go
+/// out in one transmission (a new flight, a timer expiry, an ACK that
+/// acknowledged something); the rest waits for the next.
+pub(super) const MAX_BURST: usize = 10;
 
 /// How many consecutive timeouts without any acknowledgement end the
 /// connection: about five minutes with the default timers.
@@ -89,6 +94,10 @@ pub(super) struct Outgoing {
     deadline: Option<Duration>,
     /// Timeouts since the last acknowledgement.
     retransmissions: u32,
+    /// A repetition by the peer, which anyone can forge, sent the flight
+    /// again since the last counted timeout: the next expiry counts even
+    /// if it would only release records the burst limit held back.
+    repeated: bool,
     /// The peer sent a message since our last flight: the next message of
     /// the main handshake we queue starts a new flight.
     flight_closed: bool,
@@ -102,6 +111,21 @@ pub(super) struct Outgoing {
     /// The peer closed before our last flight was completely sent: it is
     /// sent once, then abandoned.
     pub(super) sending_last: bool,
+    /// Records of handshake fragments this transmission may still carry
+    /// (RFC 9147 §5.8.3).
+    burst: usize,
+    /// The largest datagram after a back-off (`super::pmtu`), if smaller
+    /// than the configured MTU.
+    pub(super) backed_off_mtu: Option<usize>,
+    /// The time of the input being processed.
+    now: Duration,
+    /// When fragments not sent before last went out, while nothing was
+    /// retransmitted (Karn's rule: `timer`).
+    sent_at: Option<Duration>,
+    /// Nothing was retransmitted since everything was last acknowledged.
+    clean: bool,
+    /// The round-trip time of the last clean exchange.
+    rtt: Option<Duration>,
 }
 
 impl Outgoing {
@@ -115,11 +139,18 @@ impl Outgoing {
             timeout: initial_timeout,
             deadline: None,
             retransmissions: 0,
+            repeated: false,
             flight_closed: true,
             flight_started_this_input: false,
             abandoned: false,
             closing: false,
             sending_last: false,
+            burst: MAX_BURST,
+            backed_off_mtu: None,
+            now: Duration::ZERO,
+            sent_at: None,
+            clean: true,
+            rtt: None,
         }
     }
 
@@ -137,8 +168,9 @@ impl Outgoing {
         self.timeout
     }
 
-    pub(super) fn begin_input(&mut self) {
+    pub(super) fn begin_input(&mut self, now: Duration) {
         self.flight_started_this_input = false;
+        self.now = now;
     }
 
     /// Whether a flight of the main handshake awaits acknowledgement.
@@ -182,23 +214,26 @@ impl Outgoing {
     }
 
     /// The peer sent the next message of the main handshake, so it has
-    /// our flight (RFC 9147 §7).
-    pub(super) fn flight_acknowledged_implicitly(&mut self) {
+    /// our flight (RFC 9147 §7). Only a protected message (`authenticated`)
+    /// gives a round-trip time sample.
+    pub(super) fn flight_acknowledged_implicitly(&mut self, authenticated: bool) {
         self.flight_closed = true;
         let before = self.messages.len();
         self.retain_messages(|m| m.post_handshake);
         if self.messages.len() != before {
-            self.progress();
+            self.progress(authenticated);
         }
     }
 
     /// Forgets the post-handshake messages of type `typ`, which the
     /// peer's answer acknowledged implicitly (RFC 9147 §7.1).
+    /// The answer may wait for the application (a certificate to choose):
+    /// it gives no round-trip time sample.
     pub(super) fn acknowledged_implicitly(&mut self, typ: HandshakeType) {
         let before = self.messages.len();
         self.retain_messages(|m| !(m.post_handshake && m.typ == u8::from(typ)));
         if self.messages.len() != before {
-            self.progress();
+            self.progress(false);
         }
     }
 
@@ -207,16 +242,47 @@ impl Outgoing {
         for message in self.messages.iter_mut().filter(|m| !m.post_handshake) {
             message.pending = message.unacked.clone();
         }
+        self.repeated = true;
+        self.retransmitting();
     }
 
-    /// Something was acknowledged: the timers start over.
-    fn progress(&mut self) {
+    /// Schedules every unacknowledged part of every message for sending
+    /// again, as a new transmission.
+    pub(super) fn retransmit_all(&mut self) {
+        for message in &mut self.messages {
+            message.pending = message.unacked.clone();
+        }
+        self.retransmitting();
+    }
+
+    /// Something is sent again: a new transmission, and no round-trip
+    /// time sample until everything is acknowledged (Karn's rule).
+    fn retransmitting(&mut self) {
+        self.clean = false;
+        self.burst = MAX_BURST;
+    }
+
+    /// Something was acknowledged: the timers start over (RFC 6298 §5.3),
+    /// and more may be sent. Once everything is, the timeout becomes 1.5
+    /// times the round-trip time (`timer`).
+    fn progress(&mut self, sample: bool) {
         self.retransmissions = 0;
+        self.repeated = false;
+        self.burst = MAX_BURST;
         if self.messages.is_empty() {
             self.sent.clear();
             self.deadline = None;
-            self.timeout = self.initial_timeout;
+            self.settle_timer(sample);
+        } else if self.deadline.is_some() {
+            self.deadline = Some(self.now.saturating_add(self.timeout));
         }
+    }
+
+    /// Whether a ClientHello awaits acknowledgement: it is not backed off
+    /// to smaller datagrams on timeouts (`super::pmtu`).
+    fn holds_client_hello(&self) -> bool {
+        let hello = u8::from(HandshakeType::ClientHello);
+        self.messages.iter().any(|m| m.typ == hello)
     }
 
     /// Whether no handshake message is queued any more: the connection
@@ -258,8 +324,11 @@ impl Dtls {
             out.flight_closed = false;
             out.flight_started_this_input = true;
             out.retransmissions = 0;
+            out.repeated = false;
             out.deadline = None;
         }
+        // A new message is a new transmission (RFC 9147 §5.8.3).
+        out.burst = MAX_BURST;
         let message_seq = out.next_send_seq;
         let Some(next) = message_seq.checked_add(1) else {
             // RFC 9147 §5.2: message_seq does not wrap.
@@ -346,6 +415,7 @@ impl Dtls {
         if self.broken {
             return Err(Error::EncryptError);
         }
+        self.fit_backed_off_mtu();
         self.check_cid_mtu(self.settings.mtu)?;
         if self.amplification_blocked() {
             // RFC 9147 §5.1: nothing more until the client sends more or
@@ -358,7 +428,7 @@ impl Dtls {
         }
         let start = out.len();
         let mtu = self.datagram_limit();
-        let limited = mtu < self.settings.mtu;
+        let limited = mtu < self.output_mtu();
         let space = |out: &Vec<u8>| mtu.saturating_sub(out.len() - start);
 
         if self.ack_due.is_some_and(|due| due <= now) {
@@ -367,6 +437,9 @@ impl Dtls {
         }
 
         let wrote = self.write_fragments(out, start)?;
+        if wrote {
+            self.out.note_sent(now);
+        }
         if wrote && self.out.deadline.is_none() && !self.is_hrr_only() && !self.out.sending_last {
             self.out.deadline = Some(now + self.out.timeout);
         }
@@ -504,12 +577,17 @@ impl Dtls {
     }
 
     /// Writes pending handshake fragments, one per record, until the
-    /// datagram is full. Returns whether any was written.
+    /// datagram is full or the transmission has its records (RFC 9147
+    /// §5.8.3). Returns whether any was written.
     fn write_fragments(&mut self, out: &mut Vec<u8>, start: usize) -> Result<bool, Error> {
         let mtu = self.datagram_limit();
+        let capped = self.burst_capped();
         let mut wrote = false;
         let mut index = 0;
         while index < self.out.messages.len() {
+            if capped && self.out.burst == 0 {
+                break;
+            }
             let message = &self.out.messages[index];
             let Some(range) = message.pending.first().cloned() else {
                 index += 1;
@@ -557,6 +635,7 @@ impl Dtls {
             let message_seq = message.message_seq;
             let number = self.seal_record(out, epoch, ContentType::Handshake, &content)?;
             remove_range(&mut self.out.messages[index].pending, &piece);
+            self.out.burst = self.out.burst.saturating_sub(1);
             self.out.sent.push_back(SentRecord {
                 number,
                 message_seq,
@@ -569,6 +648,30 @@ impl Dtls {
             wrote = true;
         }
         Ok(wrote)
+    }
+
+    /// Whether the burst limit applies (RFC 9147 §5.8.3): with DTLS 1.3
+    /// ACKs, which let what is held back go on the next ACK. Without them
+    /// (DTLS 1.2), a flight would never get past its first records, and a
+    /// flight all of whose messages are unprotected (a ClientHello, a
+    /// HelloRetryRequest) cannot be acknowledged by the protected ACK that
+    /// alone counts; a last flight sent once, and one that a queued alert
+    /// (close_notify) must follow, go out whole.
+    fn burst_capped(&self) -> bool {
+        self.uses_acknowledgements()
+            && !self.out.sending_last
+            && self.alerts.is_empty()
+            && self.out.messages.iter().any(|m| m.epoch != 0)
+    }
+
+    /// Whether the burst limit holds back part of what is to be sent.
+    fn held_back(&self) -> bool {
+        self.out.burst == 0 && self.out.has_pending() && self.burst_capped()
+    }
+
+    /// Whether handshake fragments can be written now.
+    fn has_sendable(&self) -> bool {
+        self.out.has_pending() && (self.out.burst > 0 || !self.burst_capped())
     }
 
     /// A server's flight of a HelloRetryRequest alone is not retransmitted
@@ -633,6 +736,7 @@ impl Dtls {
             .filter(|s| s.number < newest && !s.retry_scheduled)
         {
             sent.retry_scheduled = true;
+            self.out.clean = false;
             if let Some(message) = self
                 .out
                 .messages
@@ -648,7 +752,7 @@ impl Dtls {
                 }
             }
         }
-        self.out.progress();
+        self.out.progress(true);
         self.switch_write_epoch_when_acknowledged();
         self.prune_write_epochs();
     }
@@ -666,12 +770,29 @@ impl Dtls {
 
     /// Acts on expired timers: an ACK that is due is left for the next
     /// datagram, and on a retransmission timeout everything unacknowledged
-    /// is sent again with the timeout doubled (RFC 9147 §5.8.2).
+    /// is sent again with the timeout doubled (RFC 9147 §5.8.2). An expiry
+    /// while the burst limit holds part of the flight back only releases
+    /// it, unless a repetition by the peer sent the flight again since the
+    /// last counted expiry. From the third retransmission on, each one
+    /// backs off to smaller datagrams (`super::pmtu`).
     pub(crate) fn handle_timeout(&mut self, now: Duration) -> Result<(), Error> {
         if self.out.deadline.is_none_or(|deadline| deadline > now) {
             return Ok(());
         }
         self.out.deadline = None;
+        if self.held_back() && !self.out.repeated {
+            // The peer has not acknowledged the first part of the flight
+            // yet: the rest goes now, which retransmits nothing, so the
+            // timeout neither doubles nor counts towards giving up or
+            // backing off. The next expiry retransmits. This happens at
+            // most once per ten records of the flight between counted
+            // expiries: a peer's repetition, which restarts the flight
+            // from its first record, makes the next expiry count, or
+            // forged repetitions could hold the flight there for ever.
+            self.out.burst = MAX_BURST;
+            return Ok(());
+        }
+        self.out.repeated = false;
         self.out.retransmissions += 1;
         if self.out.retransmissions > MAX_RETRANSMISSIONS
             && (self.out.closing || (self.is_v12() && self.holds_last_flight()))
@@ -689,8 +810,10 @@ impl Dtls {
             ));
         }
         self.out.timeout = (self.out.timeout * 2).min(MAX_TIMEOUT);
-        for message in &mut self.out.messages {
-            message.pending = message.unacked.clone();
+        self.out.retransmit_all();
+        if self.out.retransmissions > super::pmtu::BACK_OFF_AFTER && !self.out.holds_client_hello()
+        {
+            self.back_off_mtu(usize::MAX);
         }
         Ok(())
     }
@@ -701,7 +824,7 @@ impl Dtls {
             return false;
         }
         !self.alerts.is_empty()
-            || self.out.has_pending()
+            || self.has_sendable()
             || (self.ack_due.is_some_and(|due| due <= now) && !self.acks.is_empty())
     }
 }

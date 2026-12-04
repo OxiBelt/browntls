@@ -815,11 +815,17 @@ impl UdpServer {
                 }
             }
             flush(&mut entry.conn, &mut self.out, now, |datagram| {
-                // A datagram that cannot be sent is as good as lost.
-                if let Err(err) = socket.send_to(datagram, entry.active) {
-                    debug!("DTLS: could not send a datagram: {err}");
+                match socket.send_to(datagram, entry.active) {
+                    // The connection backs off to smaller datagrams.
+                    Err(err) if super::is_datagram_too_big(&err) => Err(err),
+                    // Any other datagram that cannot be sent is as good as
+                    // lost.
+                    Err(err) => {
+                        debug!("DTLS: could not send a datagram: {err}");
+                        Ok(())
+                    }
+                    Ok(_) => Ok(()),
                 }
-                Ok(())
             })
         })();
         self.cids.replace(peer, entry.conn.local_connection_ids());

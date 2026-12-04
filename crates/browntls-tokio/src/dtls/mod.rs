@@ -76,3 +76,62 @@ fn poll_send_datagram(
         Poll::Pending => Poll::Pending,
     }
 }
+
+/// Sends `out` like [`poll_send_datagram`]. A datagram the socket refuses
+/// as too big (`EMSGSIZE`) is never sent and is dropped. When it is the
+/// connection's own output (`protocol`, from `write_datagram`) and
+/// `too_big`, the connection's `datagram_too_big`, backs that output off
+/// to a smaller size and writes it again (RFC 9147 §4.4), the send counts
+/// as done; otherwise (application data, or nothing smaller left) the
+/// error is returned.
+fn poll_send_output(
+    out: &mut Vec<u8>,
+    protocol: bool,
+    too_big: impl FnOnce(usize) -> bool,
+    send: impl FnOnce(&[u8]) -> Poll<io::Result<usize>>,
+) -> Poll<io::Result<()>> {
+    match poll_send_datagram(out, send) {
+        Poll::Ready(Err(err)) if browntls_core::dtls::is_datagram_too_big(&err) => {
+            let len = out.len();
+            out.clear();
+            if protocol && too_big(len) {
+                Poll::Ready(Ok(()))
+            } else {
+                Poll::Ready(Err(err))
+            }
+        }
+        other => other,
+    }
+}
+
+/// What the socket answers to a send, in tests that cannot make a real
+/// socket refuse a datagram or hold it back.
+#[cfg(test)]
+#[cfg_attr(
+    not(any(feature = "native", feature = "rustcrypto")),
+    allow(dead_code, reason = "only the tests with a provider use the hook")
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum SendHook {
+    /// The socket answers.
+    #[default]
+    Off,
+    /// The socket is not ready (no wakeup follows).
+    Pending,
+    /// The socket refuses every datagram as too big.
+    TooBig,
+}
+
+#[cfg(test)]
+impl SendHook {
+    fn answer(self) -> Option<Poll<io::Result<usize>>> {
+        match self {
+            Self::Off => None,
+            Self::Pending => Some(Poll::Pending),
+            Self::TooBig => Some(Poll::Ready(Err(too_big_tests::too_big_error()?))),
+        }
+    }
+}
+
+#[cfg(test)]
+mod too_big_tests;

@@ -21,7 +21,8 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
-use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram};
+use super::{IO_BURST, MAX_DATAGRAM, io_error, poll_send_datagram, poll_send_output};
+use admission::address_bytes;
 use event::Input;
 pub use event::ServerEvent;
 
@@ -114,6 +115,8 @@ pub struct UdpServer {
     start: Instant,
     timer: Option<Pin<Box<Sleep>>>,
     buf: Vec<u8>,
+    #[cfg(test)]
+    pub(super) send_hook: super::SendHook,
 }
 
 struct Peer {
@@ -137,6 +140,13 @@ struct Peer {
     // Never call write_datagram or send while this is nonempty. It is
     // already sealed and belongs to the association until sent or removed.
     out: Vec<u8>,
+    // `out` came from write_datagram, not from send: protocol output,
+    // which backs off when the socket refuses it as too big.
+    out_protocol: bool,
+    // Application data from `out` that the socket refused as too big: it
+    // was dropped and the association kept. `send_to` returns the error of
+    // its own datagram; one left from a cancelled call is discarded.
+    refused: Option<io::Error>,
     active: SocketAddr,
     paths: Option<UdpPathValidation>,
     probe: Option<(SocketAddr, Vec<u8>)>,
@@ -218,6 +228,8 @@ impl UdpServer {
             start: Instant::now(),
             timer: None,
             buf: vec![0; MAX_DATAGRAM],
+            #[cfg(test)]
+            send_hook: super::SendHook::Off,
         })
     }
 
@@ -292,35 +304,6 @@ impl UdpServer {
             .read_timeout
             .and_then(|timeout| Instant::now().checked_add(timeout));
         poll_fn(|cx| self.poll_next_event(cx, deadline)).await
-    }
-
-    /// Sends one whole application datagram to an established peer.
-    /// Oversized plaintext returns `InvalidInput` without sealing it.
-    ///
-    /// Once sealed, ciphertext survives cancellation and is sent by the
-    /// next operation. Calling `send_to` again submits a new datagram;
-    /// cancellation cannot tell the caller whether the old one was sent.
-    pub async fn send_to(&mut self, data: &[u8], peer: SocketAddr) -> io::Result<()> {
-        poll_fn(|cx| self.poll_flushed(cx, peer, false)).await?;
-        let entry = self.peers.get_mut(&peer).ok_or_else(not_connected)?;
-        if entry
-            .conn
-            .max_application_data()
-            .is_some_and(|max| data.len() > max)
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "application data does not fit one DTLS datagram",
-            ));
-        }
-        if let Err(err) = entry.conn.send(data, &mut entry.out) {
-            // An error may have appended an incomplete record. Only a
-            // successful sealing operation produces transport output.
-            entry.out.clear();
-            self.fail(peer, err.clone());
-            return Err(io_error(err));
-        }
-        poll_fn(|cx| self.poll_flushed(cx, peer, false)).await
     }
 
     /// Asks an established peer for a certificate after the handshake
@@ -888,6 +871,7 @@ impl UdpServer {
                 }
             }
             if entry.out.is_empty() {
+                entry.out_protocol = true;
                 if let Err(err) = entry.conn.write_datagram(&mut entry.out, now) {
                     entry.out.clear();
                     // A connection that failed while writing (its output
@@ -912,11 +896,25 @@ impl UdpServer {
                 entry.serviced_timeout = None;
             }
             if !entry.out.is_empty() {
-                match poll_send_datagram(&mut entry.out, |out| {
+                let too_big = |len| entry.conn.datagram_too_big(len);
+                match poll_send_output(&mut entry.out, entry.out_protocol, too_big, |out| {
+                    #[cfg(test)]
+                    if let Some(answer) = self.send_hook.answer() {
+                        return answer;
+                    }
                     self.socket.poll_send_to(cx, out, entry.active)
                 }) {
                     Poll::Ready(Ok(())) => {
                         entry.serviced_timeout = None;
+                        *budget -= 1;
+                    }
+                    Poll::Ready(Err(err))
+                        if !entry.out_protocol
+                            && browntls_core::dtls::is_datagram_too_big(&err) =>
+                    {
+                        // Application data too big for the path: dropped,
+                        // and the association stays (`send_to`).
+                        entry.refused = Some(err);
                         *budget -= 1;
                     }
                     Poll::Ready(Err(err)) => {
@@ -943,23 +941,6 @@ impl UdpServer {
         }
         Ok(())
     }
-}
-
-fn address_bytes(peer: SocketAddr) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(23);
-    match peer {
-        SocketAddr::V4(peer) => {
-            bytes.push(4);
-            bytes.extend_from_slice(&peer.ip().octets());
-        }
-        SocketAddr::V6(peer) => {
-            bytes.push(6);
-            bytes.extend_from_slice(&peer.ip().octets());
-            bytes.extend_from_slice(&peer.scope_id().to_be_bytes());
-        }
-    }
-    bytes.extend_from_slice(&peer.port().to_be_bytes());
-    bytes
 }
 
 /// Why a handshake that reported early data ended before completing.
@@ -992,5 +973,6 @@ impl fmt::Debug for UdpServer {
 mod admission;
 mod event;
 mod key_update;
+mod send;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

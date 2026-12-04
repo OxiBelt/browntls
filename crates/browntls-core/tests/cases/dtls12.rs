@@ -305,6 +305,30 @@ mod dtls12_cases {
     }
 
     #[test]
+    fn dtls12_application_data_gives_no_round_trip_time_sample() {
+        let chain = server_chain(KeyType::EcdsaP256);
+        let client = Arc::new(client_config(&chain));
+        let server = Arc::new(dtls_server_config(&chain));
+        let mut pair = make_pair(&client, &server, dtls::Versions::V1_2, dtls::Versions::V1_2);
+        let mut sim = Sim::perfect();
+        pair.run(&mut sim, |client, server| {
+            !client.handshaking() && !server.handshaking()
+        })
+        .unwrap();
+        assert_v12(&pair);
+        // The server's last flight is kept until the client's application
+        // data acknowledges it, which comes whenever the application sends.
+        assert!(pair.server.next_timeout().is_some());
+        let before = pair.server.rtt_estimate();
+        let later = sim.now + Duration::from_millis(500);
+        let mut data = Vec::new();
+        pair.client.send(b"late", &mut data).unwrap();
+        pair.server.read_datagram(&mut data, later).unwrap();
+        assert_eq!(pair.server.next_timeout(), None);
+        assert_eq!(pair.server.rtt_estimate(), before);
+    }
+
+    #[test]
     fn stateless_acceptor_binds_the_cookie_to_the_address() {
         let chain = server_chain(KeyType::EcdsaP256);
         let config = Arc::new(dtls_server_config(&chain));

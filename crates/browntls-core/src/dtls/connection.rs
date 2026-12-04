@@ -103,7 +103,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let mut state = self.core.take_state()?;
         let mut received = Received::default();
         self.dtls_mut().note_received_datagram(datagram.len());
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let mut at = 0;
         loop {
             let common = &mut self.core.common_state;
@@ -330,6 +330,12 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// Appends the next datagram to send to `out`; returns whether there
     /// was one. Call it until it returns `false`.
     ///
+    /// One transmission carries at most ten records of handshake messages
+    /// (RFC 9147 §5.8.3): the rest of a larger DTLS 1.3 flight follows only
+    /// after the peer's ACK is read or a timer fires, so a caller must keep
+    /// reading datagrams and calling [`Self::handle_timeout`] once
+    /// [`Self::next_timeout`] has passed, on a clock that advances.
+    ///
     /// This works after the connection failed too, to send its alert.
     pub fn write_datagram(&mut self, out: &mut Vec<u8>, now: Duration) -> Result<bool, Error> {
         self.check_output_limit()?;
@@ -371,7 +377,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.core.common_state.has_received_close_notify
     }
 
-    /// Whether [`Self::write_datagram`] has something to send at `now`.
+    /// Whether [`Self::write_datagram`] has something to send at `now`: not
+    /// what the ten-record limit of a transmission holds back until the
+    /// next ACK or timer.
     pub fn wants_write(&self, now: Duration) -> bool {
         self.dtls().wants_write(now)
     }
@@ -540,7 +548,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     ) -> Result<(), Error> {
         self.core.resolve_peer_revocation(id, response)?;
         let state = self.core.take_state()?;
-        self.dtls_mut().begin_input();
+        self.dtls_mut().begin_input(now);
         let state = self.deliver_handshake(state)?;
         self.core.state = Ok(state);
         self.after_input(now)

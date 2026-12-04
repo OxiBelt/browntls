@@ -235,6 +235,58 @@ mod authz {
     }
 
     #[test]
+    fn a_client_offering_tls13_too_exchanges_data_over_tls12() {
+        let p = pki();
+        let (mut c, mut s) = connect(
+            p.client(&BOTH, client_authz()),
+            p.server(&TLS12, server_authz()),
+        );
+        let f = handshake(&mut c, &mut s);
+        assert_eq!(
+            extension(&f.server_hello, false, EXT_SERVER_AUTHZ),
+            Some(vec![1, 0])
+        );
+        assert_eq!(
+            c.protocol_version(),
+            Some(browntls_core::ProtocolVersion::TLSv1_2)
+        );
+        assert_eq!(c.peer_authorization_data(), [server_ac()]);
+        assert_eq!(s.peer_authorization_data(), [client_saml()]);
+    }
+
+    #[test]
+    fn answers_in_a_resumed_server_hello_are_ignored() {
+        // The server takes no part, so the session is resumable. A
+        // resumed ServerHello that nonetheless answers both extensions
+        // (the client offered them again) is not refused: an abbreviated
+        // handshake has no SupplementalData, and the resumed session keeps
+        // the original's (empty) authorization (RFC 5878 §2).
+        let p = pki();
+        let client = Arc::new(p.client(&TLS12, client_authz()));
+        let server = Arc::new(p.server(&TLS12, AuthzConfig::default()));
+        let mut c = ClientConnection::new(client.clone(), server_name()).unwrap();
+        let mut s = ServerConnection::new(server.clone()).unwrap();
+        handshake(&mut c, &mut s);
+        let mut c = ClientConnection::new(client, server_name()).unwrap();
+        let mut s = ServerConnection::new(server).unwrap();
+        let client_hello = take_flight(&mut c);
+        assert!(extension(&client_hello, true, EXT_SERVER_AUTHZ).is_some());
+        give(&mut s, &client_hello);
+        s.process_new_packets().unwrap();
+        let mut server_hello = records(&take_flight(&mut s)).remove(0);
+        assert_eq!(server_hello[5], SERVER_HELLO);
+        add_hello_extension(&mut server_hello, false, EXT_CLIENT_AUTHZ, &[1, 1]);
+        add_hello_extension(&mut server_hello, false, EXT_SERVER_AUTHZ, &[1, 0]);
+        give(&mut c, &server_hello);
+        c.process_new_packets().unwrap();
+        // Waiting for the server's ChangeCipherSpec, with nothing to send
+        // and nothing expected.
+        assert!(take_flight(&mut c).is_empty());
+        assert_eq!(c.handshake_kind(), Some(HandshakeKind::Resumed));
+        assert!(c.peer_authorization_data().is_empty());
+    }
+
+    #[test]
     fn a_session_with_authorization_data_is_not_resumed() {
         let p = pki();
         let client = Arc::new(p.client(&TLS12, client_authz()));

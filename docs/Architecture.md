@@ -1762,7 +1762,19 @@ client is authenticated (RFC 5878 §6): configure only data that may be
 disclosed to any client that offers the format, and to any server whose
 certificate the client accepts. Sessions that exchanged authorization
 data are not resumable (see above), which satisfies the §2 requirement
-that a resumed session use the original authorization.
+that a resumed session use the original authorization. The converse
+remains: a session from a full handshake that agreed on nothing (the
+peer did not take part then, or the configuration changed since) can
+still be resumed by a client and a server that would now agree, and the
+resumed connection carries no data. An empty `peer_authorization_data()`
+therefore means "not provided", never "provided and empty"; an
+application that needs the data must refuse the connection without it.
+An answer to either extension in a resumed ServerHello is ignored, as
+there is no SupplementalData to agree on (the same holds for
+`user_mapping`). The `Debug` output of `AuthorizationData` shows the
+lengths of objects and URLs, not their bytes: a bearer SAML assertion is
+a credential, and a URL can carry one (user information, a pre-signed
+query).
 
 Interoperability: as for user mapping, no peer in the end-to-end matrix
 implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its

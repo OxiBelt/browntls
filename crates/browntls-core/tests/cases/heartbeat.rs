@@ -126,8 +126,7 @@ fn the_client_offers_its_mode_only_when_configured() {
         }
     }
     // The default configuration sends nothing.
-    let mut client =
-        ClientConnection::new(Arc::new(client_config(&chain)), server_name()).unwrap();
+    let mut client = ClientConnection::new(Arc::new(client_config(&chain)), server_name()).unwrap();
     let hello = take_flight(&mut client);
     assert!(!hello_extension_types(&hello, true).contains(&EXT_HEARTBEAT));
 }
@@ -165,7 +164,9 @@ fn requests_are_answered_in_both_directions() {
     init_logging();
     for version in versions() {
         let (mut client, mut server) = handshaken(version, Some(ALLOWED), Some(ALLOWED));
-        client.send_heartbeat_request(b"from the client", 16).unwrap();
+        client
+            .send_heartbeat_request(b"from the client", 16)
+            .unwrap();
         assert!(client.heartbeat_request_in_flight());
         transfer(&mut client, &mut server);
         server.process_new_packets().unwrap();
@@ -209,7 +210,10 @@ fn a_second_request_waits_for_the_first_response() {
         client.process_new_packets().unwrap();
         // The response need not be taken before the next request.
         client.send_heartbeat_request(b"two", 16).unwrap();
-        assert_eq!(client.take_heartbeat_response().as_deref(), Some(&b"one"[..]));
+        assert_eq!(
+            client.take_heartbeat_response().as_deref(),
+            Some(&b"one"[..])
+        );
     }
 }
 

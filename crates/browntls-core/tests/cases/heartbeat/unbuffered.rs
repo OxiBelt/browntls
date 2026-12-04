@@ -73,7 +73,13 @@ mod unbuffered_cases {
             assert_eq!(client.peer_heartbeat_mode(), Some(ALLOWED));
 
             // Ours, answered by the buffered server.
-            drive(&mut client, &mut incoming, &mut outgoing, Some(b"unbuffered")).unwrap();
+            drive(
+                &mut client,
+                &mut incoming,
+                &mut outgoing,
+                Some(b"unbuffered"),
+            )
+            .unwrap();
             assert!(client.heartbeat_request_in_flight());
             assert_eq!(
                 drive(&mut client, &mut incoming, &mut outgoing, Some(b"again")),

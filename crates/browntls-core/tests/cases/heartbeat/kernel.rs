@@ -56,7 +56,9 @@ mod kernel_cases {
         client.dangerous_into_kernel_connection().unwrap().1
     }
 
-    fn outputs<D: browntls_core::SideData>(conn: &mut KernelConnection<D>) -> Vec<(ContentType, Vec<u8>)> {
+    fn outputs<D: browntls_core::SideData>(
+        conn: &mut KernelConnection<D>,
+    ) -> Vec<(ContentType, Vec<u8>)> {
         let mut out = Vec::new();
         while let Some(output) = conn.pop_output() {
             match output {

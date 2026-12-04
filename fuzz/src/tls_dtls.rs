@@ -19,7 +19,8 @@
 //! post-handshake client authentication programs instead (see [`pha`]),
 //! those with the `ech` prefix Encrypted Client Hello handshakes (see
 //! [`ech`]), those with the `0rtt` prefix 0-RTT resumptions (see
-//! [`early`]), and those with the `cid_api` prefix connection ID programs.
+//! [`early`]), those with the `cid_api` prefix connection ID programs, and
+//! those with the `srtp` prefix DTLS-SRTP negotiations (see [`srtp`]).
 //!
 //! Checked properties: nothing panics; a connection is refused exactly
 //! when its configuration cannot do DTLS 1.3 (no TLS 1.3, only CCM_8, a
@@ -58,6 +59,7 @@ mod pha;
 mod seeds;
 pub(crate) mod setup;
 pub(crate) mod shape;
+mod srtp;
 #[cfg(test)]
 mod tests;
 
@@ -139,6 +141,10 @@ pub fn run(data: &[u8]) {
     crate::init();
     if let Some(program) = data.strip_prefix(cid_api::PREFIX) {
         cid_api::run(program);
+        return;
+    }
+    if let Some(program) = data.strip_prefix(srtp::PREFIX) {
+        srtp::run(program);
         return;
     }
     if let Some(program) = data.strip_prefix(pha::PREFIX) {

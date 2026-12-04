@@ -87,6 +87,19 @@ socket can be bound. These programs use a fixed address and do not model path
 migration or return routability checks. They select a valid 128 KiB, 1 MiB or
 4 MiB retained-handshake output budget for both peers.
 
+The `tls_dtls` DTLS-SRTP programs (RFC 5764) select DTLS 1.2 or 1.3, either
+provider, the cookie exchange or none, and fuzz-chosen profile lists (known
+and unknown values, repeats), MKIs and MKI acceptance on each side, or SRTP
+off. Settings must refuse exactly the empty, unknown and repeated lists and
+MKIs over 255 bytes. An undamaged handshake must complete with the client's
+first profile the server supports and the MKI echoed only when accepted;
+both sides must then derive equal keys, equal to the exporter with the label
+`EXTRACTOR-dtls_srtp` and no context and split as §4.2 lays them out. Other
+programs XOR fuzz bytes into the client's offer or, in DTLS 1.2, the
+server's answer; a handshake that still completes must end in agreement.
+The Tokio session programs check that `UdpSession::srtp_keying_material`
+is refused when SRTP was not negotiated.
+
 The `tls_dtls` post-handshake authentication programs (RFC 9147 §5.8.4) pick
 either provider, the cookie exchange, no cookie exchange or the `Acceptor`, and
 whether the client offers `post_handshake_auth`. They then interleave

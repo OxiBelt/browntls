@@ -288,8 +288,9 @@ impl Association {
 
     // Clamp short_field payloads to the client's MTU-dependent limit.
     /// The connection calls of the session (through the command queue) and
-    /// of the client: parameters, an exporter, the MTU and, with `spares`,
-    /// spare server CIDs; with `client_cid`, a spare client CID too.
+    /// of the client: parameters, an exporter, SRTP keys (refused), the MTU
+    /// and, with `spares`, spare server CIDs; with `client_cid`, a spare
+    /// client CID too.
     async fn calls(&mut self, spares: bool, client_cid: bool) {
         use browntls_core::dtls::ConnectionIdUsage;
         let parameters = bounded(self.session.parameters()).await.unwrap();
@@ -306,6 +307,14 @@ impl Association {
             .export_keying_material(&mut expected, label, None)
             .unwrap();
         assert_eq!(exported, expected);
+        // Neither side enabled DTLS-SRTP (RFC 5764).
+        assert_eq!(parameters.srtp_protection_profile, None);
+        assert_eq!(parameters.srtp_mki, None);
+        let srtp = self.session.srtp_keying_material();
+        assert_eq!(
+            bounded(srtp).await.unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
         let oversized = self.session.export_keying_material(65_536, label, None);
         assert_eq!(
             bounded(oversized).await.unwrap_err().kind(),

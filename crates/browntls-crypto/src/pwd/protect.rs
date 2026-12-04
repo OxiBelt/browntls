@@ -4,8 +4,8 @@
 //!
 //! | Curve | HKDF hash | AES-SIV key | Protected name |
 //! |---|---|---|---|
-//! | P-256 | SHA-256 | 256 bits (two AES-128 keys) | `x(C)` (32 bytes) `|| V || C` |
-//! | P-521 | SHA-512 | 512 bits (two AES-256 keys) | `x(C)` (66 bytes) `|| V || C` |
+//! | P-256 | SHA-256 | 256 bits (two AES-128 keys) | `x(C)` (32 bytes), `V`, `C` |
+//! | P-521 | SHA-512 | 512 bits (two AES-256 keys) | `x(C)` (66 bytes), `V`, `C` |
 //!
 //! P-384 would need AES-SIV with AES-192 (§4.3: SIV-192 for
 //! `256 < len(p) <= 384`), which this crate does not implement: it is

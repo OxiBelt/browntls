@@ -48,8 +48,13 @@ type A521 = p521::ArithBackends;
 
 /// The length of a base (RFC 8492 §3.4).
 pub const BASE_LEN: usize = dragonfly::BASE_LEN;
-/// The minimum number of hunting-and-pecking rounds, the security
-/// parameter `m` RFC 8492 §7 recommends.
+/// The minimum number of hunting-and-pecking rounds: 40, the value of the
+/// security parameter `m` that RFC 8492 recommends. The RFC's loop
+/// (§4.4.1, `while ((found == 0) || (counter <= m))`) runs `m + 1`
+/// rounds at least; browntls runs `m`. Only the first candidate found
+/// counts, so the element is the same either way; the difference is one
+/// round of timing, which depends on the password only when no element
+/// is found in the first 40 (probability about 2^-40).
 pub const MIN_ITERATIONS: u8 = 40;
 /// The longest field element or scalar, in bytes (P-521).
 pub const MAX_FIELD_LEN: usize = dragonfly::MAX_FIELD_LEN;

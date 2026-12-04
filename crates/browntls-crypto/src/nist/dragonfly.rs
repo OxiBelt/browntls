@@ -20,7 +20,7 @@ use crate::nist::arith::{Arith, choice, field, on_backend, point, public, scalar
 use crate::nist::curve::{Affine, Curve, Fe, fe_pow_pubexp};
 use crate::nist::mont;
 use crate::rand::SecureRandom;
-use crate::zeroize::{zeroize_bytes, zeroize_u64};
+use crate::zeroize::{Zeroizing, zeroize_bytes, zeroize_u64};
 
 /// The PRF label of the hunting-and-pecking loop (RFC 8492 §4.4).
 const LABEL: &[u8] = b"TLS-PWD Hunting And Pecking";
@@ -32,6 +32,15 @@ pub(crate) const MAX_FIELD_LEN: usize = 66;
 const MAX_TMP_LEN: usize = (521usize + 64).div_ceil(8);
 /// The highest value of the one-octet counter.
 const MAX_COUNTER: u8 = u8::MAX;
+
+/// A hash output wiped on drop (`Output` is not `Zeroize`).
+struct WipeOnDrop<T: AsMut<[u8]>>(T);
+
+impl<T: AsMut<[u8]>> Drop for WipeOnDrop<T> {
+    fn drop(&mut self) {
+        zeroize_bytes(self.0.as_mut());
+    }
+}
 
 /// `p - 1`, the modulus of `pwd-value`'s reduction.
 fn p_minus_1<C: Curve<N>, const N: usize>() -> [u64; N] {
@@ -157,8 +166,8 @@ fn is_residue_blinded<A: Arith<N>, const N: usize>(
 ) -> Result<u64, Error> {
     let r = random_nonzero::<A, N>(rng)?;
     let odd = mont::barrier(field::is_odd::<A, N>(&r).mask());
-    let mut num = field::mul::<A, N>(v, &field::square::<A, N>(&r));
-    num = field::mul::<A, N>(&num, &mont::select(odd, qr, qnr));
+    let mut num = Zeroizing(field::mul::<A, N>(v, &field::square::<A, N>(&r)));
+    *num = field::mul::<A, N>(&num, &mont::select(odd, qr, qnr));
     let l = legendre::<A, N>(&num);
     Ok(mont::barrier(
         (odd & is_one::<A, N>(&l)) | (!odd & is_minus_one::<A, N>(&l)),
@@ -194,14 +203,16 @@ pub(crate) fn password_element<A: Arith<N>, H: HashFunction, const N: usize>(
     let mut p_bytes = [0u8; MAX_FIELD_LEN];
     mont::to_be_bytes(&<A::Soft as Curve<N>>::P, &mut p_bytes[..len]);
 
-    let qr = random_with_symbol::<A, N>(rng, true)?;
-    let qnr = random_with_symbol::<A, N>(rng, false)?;
+    // Every secret below is wiped when it goes out of scope, on the early
+    // returns of a failing `rng` too.
+    let qr = Zeroizing(random_with_symbol::<A, N>(rng, true)?);
+    let qnr = Zeroizing(random_with_symbol::<A, N>(rng, false)?);
 
-    let mut current = *base;
+    let mut current = Zeroizing(*base);
     let mut found = 0u64;
-    let mut x = [0u64; N];
-    let mut save = H::Output::zeroed();
-    let mut tmp = [0u8; MAX_TMP_LEN];
+    let mut x = Zeroizing([0u64; N]);
+    let mut save = WipeOnDrop(H::Output::zeroed());
+    let mut tmp = Zeroizing([0u8; MAX_TMP_LEN]);
     let mut counter = 0u8;
     loop {
         // Run at least `min_iterations` rounds; past them, stop as soon
@@ -215,42 +226,43 @@ pub(crate) fn password_element<A: Arith<N>, H: HashFunction, const N: usize>(
         counter += 1;
         // pwd-seed = H(base | counter | p), H = HMAC with a zero key.
         let mut mac = Hmac::<H>::new(&[]);
-        mac.update(&current);
+        mac.update(&*current);
         mac.update(&[counter]);
         mac.update(&p_bytes[..len]);
-        let mut seed = mac.finalize();
-        crate::tls12_prf::prf::<H>(&mut tmp[..tmp_len], seed.as_ref(), LABEL, &[context]);
-        // The first n bits; for P-521 the PRF output has 7 bits more.
-        let mut val = value_from_bits::<A, N>(&tmp[..tmp_len], nbits);
-        let rhs = curve_rhs::<A, N>(&val);
+        let seed = WipeOnDrop(mac.finalize());
+        crate::tls12_prf::prf::<H>(&mut tmp[..tmp_len], seed.0.as_ref(), LABEL, &[context]);
+        // The first n bits (n = len(p) + 64). For P-521 the PRF output
+        // has 7 bits more and this keeps its top 585 bits, the literal
+        // reading (as FIPS 186-4 B.5.1 and hostap's EAP-pwd take bits);
+        // no other TLS-PWD implementation with P-521 exists to confirm it.
+        let val = Zeroizing(value_from_bits::<A, N>(&tmp[..tmp_len], nbits));
+        let rhs = Zeroizing(curve_rhs::<A, N>(&val));
         let residue = is_residue_blinded::<A, N>(&rhs, &qr, &qnr, rng)?;
         let take = mont::barrier(residue & !found);
-        x = mont::select(take, &val, &x);
-        conditional_copy(choice(take), save.as_mut(), seed.as_ref());
+        *x = mont::select(take, &val, &x);
+        conditional_copy(choice(take), save.0.as_mut(), seed.0.as_ref());
         found |= take;
         // Once found, later rounds hash a random base instead.
-        let mut random = [0u8; BASE_LEN];
-        rng.fill(&mut random)?;
-        conditional_copy(choice(found), &mut current, &random);
-        zeroize_bytes(&mut random);
-        zeroize_bytes(seed.as_mut());
-        zeroize_u64(&mut val);
+        let mut random = Zeroizing([0u8; BASE_LEN]);
+        rng.fill(&mut *random)?;
+        conditional_copy(choice(found), &mut *current, &*random);
     }
-    zeroize_bytes(&mut tmp);
-    zeroize_bytes(&mut current);
 
     // y = sqrt(x^3 - 3x + b), the root whose low bit matches the seed's.
-    let rhs = curve_rhs::<A, N>(&x);
+    let rhs = Zeroizing(curve_rhs::<A, N>(&x));
     let Some(y) = field::sqrt::<A, N>(&rhs) else {
         return Err(Error::InvalidKey);
     };
-    let save_odd = u64::from(save.as_ref()[H::OUTPUT_LEN - 1] & 1);
+    let y = Zeroizing(y);
+    let neg_y = Zeroizing(field::neg::<A, N>(&y));
+    let save_odd = u64::from(save.0.as_ref()[H::OUTPUT_LEN - 1] & 1);
     let y_odd = field::is_odd::<A, N>(&y).mask() & 1;
     let same = mont::barrier(mont::zero_mask_u64(save_odd ^ y_odd));
-    let y = mont::select(same, &y, &field::neg::<A, N>(&y));
-    zeroize_bytes(save.as_mut());
-    let pe = Affine { x, y };
-    zeroize_u64(&mut x);
+    // The caller owns (and wipes) the element.
+    let pe = Affine {
+        x: *x,
+        y: mont::select(same, &y, &neg_y),
+    };
     Ok(Hunt {
         pe,
         rounds: counter,
@@ -276,7 +288,7 @@ pub(crate) fn commit<A: Arith<N>, const N: usize>(
     private: &[u64; N],
     mask: &[u64; N],
 ) -> Result<Commit<N>, Error> {
-    let s = scalar::add::<A, N>(private, mask);
+    let s = Zeroizing(scalar::add::<A, N>(private, mask));
     let one = scalar::from_u64::<A, N>(1);
     if public(mont::is_zero(&s) | mont::eq(&s, &one)) {
         return Err(Error::InvalidKey);
@@ -290,7 +302,10 @@ pub(crate) fn commit<A: Arith<N>, const N: usize>(
     if public(inf) {
         return Err(Error::InvalidKey);
     }
-    Ok(Commit { scalar: s, element })
+    Ok(Commit {
+        scalar: *s,
+        element,
+    })
 }
 
 /// Decodes a peer's scalar: big-endian, at most `FIELD_LEN` bytes, with

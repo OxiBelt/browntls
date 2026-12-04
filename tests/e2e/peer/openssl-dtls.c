@@ -117,28 +117,47 @@ static void expect_close(SSL *ssl)
         fail("expected authenticated close_notify");
 }
 
-/* DTLS-SRTP (RFC 5764): the only profile offered or accepted, and the
- * length of its keying material, 2 * (16-byte key + 12-byte salt). */
-static const char srtp_profile[] = "SRTP_AEAD_AES_128_GCM";
-#define SRTP_KEYING_MATERIAL_LEN 56
+/* DTLS-SRTP (RFC 5764): the modes of the final argument, each with the
+ * only profile offered or accepted (OpenSSL's name, and the RFC's, which
+ * the report uses) and its master key and salt lengths. */
+struct srtp_mode {
+    const char *mode;
+    const char *openssl_name, *name;
+    size_t key_len, salt_len;
+};
+static const struct srtp_mode srtp_modes[] = {
+    {"srtp", "SRTP_AEAD_AES_128_GCM", "SRTP_AEAD_AES_128_GCM", 16, 12},
+    {"srtp-cm80", "SRTP_AES128_CM_SHA1_80", "SRTP_AES128_CM_HMAC_SHA1_80", 16, 14},
+};
 
-/* Prints the negotiated profile and the RFC 5764 §4.2 exporter output for
- * the harness to compare with browntls's. */
-static void report_srtp(SSL *ssl, const char *role)
+static void print_hex(const char *name, const unsigned char *bytes, size_t len)
+{
+    printf(",\"%s\":\"", name);
+    for (size_t i = 0; i < len; ++i)
+        printf("%02x", bytes[i]);
+    putchar('"');
+}
+
+/* Prints the negotiated profile, the RFC 5764 §4.2 exporter output and its
+ * client and server master keys and salts for the harness to compare with
+ * browntls's. */
+static void report_srtp(SSL *ssl, const char *role, const struct srtp_mode *srtp)
 {
     SRTP_PROTECTION_PROFILE *profile = SSL_get_selected_srtp_profile(ssl);
-    if (profile == NULL || strcmp(profile->name, srtp_profile) != 0)
-        fail("expected the DTLS-SRTP profile SRTP_AEAD_AES_128_GCM");
-    unsigned char keys[SRTP_KEYING_MATERIAL_LEN];
+    if (profile == NULL || strcmp(profile->name, srtp->openssl_name) != 0)
+        fail("expected the configured DTLS-SRTP profile");
+    unsigned char keys[2 * (16 + 14)];
+    size_t key = srtp->key_len, salt = srtp->salt_len, len = 2 * (key + salt);
     static const char label[] = "EXTRACTOR-dtls_srtp";
-    if (SSL_export_keying_material(ssl, keys, sizeof(keys), label, sizeof(label) - 1,
-                                   NULL, 0, 0) != 1)
+    if (SSL_export_keying_material(ssl, keys, len, label, sizeof(label) - 1, NULL, 0, 0) != 1)
         fail("export DTLS-SRTP keying material");
-    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\",\"keying_material\":\"",
-           role, profile->name);
-    for (size_t i = 0; i < sizeof(keys); ++i)
-        printf("%02x", keys[i]);
-    puts("\"}");
+    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\"", role, srtp->name);
+    print_hex("keying_material", keys, len);
+    print_hex("client_write_master_key", keys, key);
+    print_hex("server_write_master_key", keys + key, key);
+    print_hex("client_write_master_salt", keys + 2 * key, salt);
+    print_hex("server_write_master_salt", keys + 2 * key + salt, salt);
+    puts("}");
 }
 
 static void shutdown_peer(SSL *ssl, int server)
@@ -161,8 +180,11 @@ int main(int argc, char **argv)
 {
     if ((argc != 4 && argc != 5) ||
         (strcmp(argv[1], "server") && strcmp(argv[1], "client")))
-        fail("usage: openssl-dtls server|client HOST PORT [session-id|ticket|srtp]");
-    int srtp = argc == 5 && strcmp(argv[4], "srtp") == 0;
+        fail("usage: openssl-dtls server|client HOST PORT [session-id|ticket|srtp|srtp-cm80]");
+    const struct srtp_mode *srtp = NULL;
+    for (size_t i = 0; argc == 5 && i < sizeof(srtp_modes) / sizeof(srtp_modes[0]); ++i)
+        if (strcmp(argv[4], srtp_modes[i].mode) == 0)
+            srtp = &srtp_modes[i];
     const char *mechanism = argc == 5 && !srtp ? argv[4] : NULL;
     if (mechanism && strcmp(mechanism, "session-id") && strcmp(mechanism, "ticket"))
         fail("unknown resumption mechanism");
@@ -193,7 +215,7 @@ int main(int argc, char **argv)
         SSL_CTX_sess_set_cache_size(ctx, 4);
     }
     /* OpenSSL returns 0 on success here. */
-    if (srtp && SSL_CTX_set_tlsext_use_srtp(ctx, srtp_profile) != 0)
+    if (srtp && SSL_CTX_set_tlsext_use_srtp(ctx, srtp->openssl_name) != 0)
         fail("enable DTLS-SRTP");
     snprintf(file, sizeof(file), "%sca.pem", path);
     if (SSL_CTX_load_verify_locations(ctx, file, NULL) != 1)
@@ -233,7 +255,7 @@ int main(int argc, char **argv)
             SSL_get_verify_result(ssl) != X509_V_OK || SSL_get0_peer_certificate(ssl) == NULL)
             fail("expected verified mTLS DTLS 1.2 ECDSA/GCM with EMS and handshake kind");
         if (srtp)
-            report_srtp(ssl, argv[1]);
+            report_srtp(ssl, argv[1], srtp);
         if (server) {
             expect_data(ssl, request);
             send_data(ssl, reply);

@@ -3,7 +3,9 @@
 //! Each `connection` event then reports `srtp_profile` (or `none`) and,
 //! once negotiated, `srtp_keying_material`: the hex exporter output of
 //! RFC 5764 §4.2, as `openssl s_client -keymatexport EXTRACTOR-dtls_srtp`
-//! prints it.
+//! prints it, and its four parts (`srtp_client_write_master_key`,
+//! `srtp_server_write_master_key`, `srtp_client_write_master_salt`,
+//! `srtp_server_write_master_salt`).
 
 use browntls::SideData;
 use browntls::dtls::{ConnectionCommon, SrtpProtectionProfile, SrtpSettings};
@@ -53,11 +55,25 @@ pub(super) fn fields<D: SideData>(
     let keys = conn
         .srtp_keying_material()
         .map_err(|error| format!("SRTP keys: {error}"))?;
+    let hex = |bytes: &[u8]| Value::from(super::quic_wire::hex(bytes));
     Ok(vec![
         ("srtp_profile", format!("{profile:?}").into()),
+        ("srtp_keying_material", hex(keys.as_bytes())),
         (
-            "srtp_keying_material",
-            super::quic_wire::hex(keys.as_bytes()).into(),
+            "srtp_client_write_master_key",
+            hex(keys.client_write_master_key()),
+        ),
+        (
+            "srtp_server_write_master_key",
+            hex(keys.server_write_master_key()),
+        ),
+        (
+            "srtp_client_write_master_salt",
+            hex(keys.client_write_master_salt()),
+        ),
+        (
+            "srtp_server_write_master_salt",
+            hex(keys.server_write_master_salt()),
         ),
     ])
 }

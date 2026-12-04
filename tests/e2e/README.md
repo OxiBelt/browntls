@@ -455,10 +455,12 @@ included in `--suite all`.
 - DTLS-SRTP (RFC 5764): browntls offers `SRTP_AES128_CM_HMAC_SHA1_80` and
   `SRTP_AEAD_AES_128_GCM` (`--srtp`), and wolfSSL, built with
   `WOLFSSL_SRTP`, offers or accepts only the latter in DTLS 1.3
-  EncryptedExtensions. Both must report `SRTP_AEAD_AES_128_GCM` and the
+  EncryptedExtensions. Both must report `SRTP_AEAD_AES_128_GCM`, the
   same 56 bytes of RFC 5764 §4.2 keying material (exporter label
-  `EXTRACTOR-dtls_srtp`, no context). wolfSSL exports it with
-  `wolfSSL_export_dtls_srtp_keying_material` after `wolfSSL_KeepArrays`.
+  `EXTRACTOR-dtls_srtp`, no context) and the same client and server
+  master keys and salts split from it in the §4.2 order. wolfSSL exports
+  it with `wolfSSL_export_dtls_srtp_keying_material` after
+  `wolfSSL_KeepArrays`.
 
 wolfSSL v5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, not
 even with itself. Its client copies the inner ClientHello at TLS header
@@ -541,10 +543,16 @@ Run the DTLS 1.2 SRTP cases against OpenSSL explicitly:
 python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite openssl --srtp
 ```
 
-This selects two cases, one per browntls role. The OpenSSL peer's final
-argument `srtp` configures `SSL_CTX_set_tlsext_use_srtp` with
-`SRTP_AEAD_AES_128_GCM` only and reports `SSL_export_keying_material`
-output; both sides must report that profile and equal keying material.
+This selects four cases: each browntls role with each of two OpenSSL
+profiles, while browntls offers or accepts both
+`SRTP_AES128_CM_HMAC_SHA1_80` and `SRTP_AEAD_AES_128_GCM`. The OpenSSL
+peer's final argument configures `SSL_CTX_set_tlsext_use_srtp` with one
+profile: `srtp` with `SRTP_AEAD_AES_128_GCM` (56 bytes of keying
+material) and `srtp-cm80` with `SRTP_AES128_CM_HMAC_SHA1_80` (OpenSSL's
+`SRTP_AES128_CM_SHA1_80`, 60 bytes). It reports the RFC 5764 name, the
+`SSL_export_keying_material` output and its four parts; both sides must
+report that profile, equal keying material and equal client and server
+master keys and salts.
 
 The browntls peer uses `--tls 1.2 --dtls12-resumption session-id|ticket` with
 `--connections 2` as client or `--accept 2` as server. It reuses one client

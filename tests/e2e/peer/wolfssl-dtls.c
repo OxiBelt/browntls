@@ -337,27 +337,40 @@ static void check_key_update(const WOLFSSL *ssl)
 }
 
 /* DTLS-SRTP (RFC 5764, SRTP): the only profile offered or accepted, and
- * the length of its keying material, 2 * (16-byte key + 12-byte salt). */
+ * its master key and salt lengths. */
 static const char srtp_profile[] = "SRTP_AEAD_AES_128_GCM";
-#define SRTP_KEYING_MATERIAL_LEN 56
+#define SRTP_KEY_LEN 16
+#define SRTP_SALT_LEN 12
 
-/* Prints the negotiated profile and the RFC 5764 §4.2 exporter output for
- * the harness to compare with browntls's. */
+static void print_hex(const char *name, const unsigned char *bytes, size_t len)
+{
+    printf(",\"%s\":\"", name);
+    for (size_t i = 0; i < len; ++i)
+        printf("%02x", bytes[i]);
+    putchar('"');
+}
+
+/* Prints the negotiated profile, the RFC 5764 §4.2 exporter output and its
+ * client and server master keys and salts for the harness to compare with
+ * browntls's. */
 static void report_srtp(WOLFSSL *ssl, const char *role)
 {
     const WOLFSSL_SRTP_PROTECTION_PROFILE *profile = wolfSSL_get_selected_srtp_profile(ssl);
     if (profile == NULL || strcmp(profile->name, srtp_profile) != 0)
         fail("expected the DTLS-SRTP profile SRTP_AEAD_AES_128_GCM");
-    unsigned char keys[SRTP_KEYING_MATERIAL_LEN];
+    unsigned char keys[2 * (SRTP_KEY_LEN + SRTP_SALT_LEN)];
     size_t len = sizeof(keys);
     if (wolfSSL_export_dtls_srtp_keying_material(ssl, keys, &len) != WOLFSSL_SUCCESS ||
         len != sizeof(keys))
         fail("export DTLS-SRTP keying material");
-    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\",\"keying_material\":\"",
-           role, profile->name);
-    for (size_t i = 0; i < len; ++i)
-        printf("%02x", keys[i]);
-    puts("\"}");
+    printf("{\"event\":\"srtp\",\"role\":\"%s\",\"profile\":\"%s\"", role, profile->name);
+    print_hex("keying_material", keys, len);
+    print_hex("client_write_master_key", keys, SRTP_KEY_LEN);
+    print_hex("server_write_master_key", keys + SRTP_KEY_LEN, SRTP_KEY_LEN);
+    print_hex("client_write_master_salt", keys + 2 * SRTP_KEY_LEN, SRTP_SALT_LEN);
+    print_hex("server_write_master_salt", keys + 2 * SRTP_KEY_LEN + SRTP_SALT_LEN,
+              SRTP_SALT_LEN);
+    puts("}");
 }
 
 int main(int argc, char **argv)

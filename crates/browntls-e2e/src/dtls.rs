@@ -27,7 +27,9 @@ pub(super) fn client(options: &Options) -> Result<()> {
     if options.srtp.is_some()
         && (options.async_io || options.dtls_rebind.is_some() || !options.reference_ids.is_empty())
     {
-        return Err("--srtp needs the blocking adapter and no --dtls-rebind".into());
+        return Err(
+            "--srtp needs the blocking adapter, no --dtls-rebind and no --reference-id".into(),
+        );
     }
     check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.connections)?;
@@ -281,7 +283,9 @@ pub(super) fn server(options: &Options) -> Result<()> {
     if options.srtp.is_some()
         && (options.async_io || options.dtls_rebind.is_some() || !options.reference_ids.is_empty())
     {
-        return Err("--srtp needs the blocking adapter and no --dtls-rebind".into());
+        return Err(
+            "--srtp needs the blocking adapter, no --dtls-rebind and no --reference-id".into(),
+        );
     }
     check_post_handshake_auth(options)?;
     let count = exchange_count(options, options.accept)?;

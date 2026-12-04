@@ -66,7 +66,7 @@ const AUTHENTICATE: u8 = 0x20;
 fn provider() -> Arc<CryptoProvider> {
     static PROVIDER: OnceLock<Arc<CryptoProvider>> = OnceLock::new();
     PROVIDER
-        .get_or_init(|| Arc::new(browntls_core::crypto::native::default_provider()))
+        .get_or_init(|| Arc::new(crate::native_provider()))
         .clone()
 }
 

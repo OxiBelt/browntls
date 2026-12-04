@@ -475,7 +475,7 @@ fn supplemental_data_never_with_pwd() {
             AuthzConfig::new(vec![ac.clone()], &[AuthzDataFormat::SamlAssertion]).unwrap();
         (client_config, server_config)
     };
-    for typ in [7, 8] {
+    for typ in [6, 7, 8] {
         let (client_config, server_config) = configs();
         let (mut c, mut s) = connect(client_config, server_config);
         give(&mut s, &take_flight(&mut c));

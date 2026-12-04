@@ -149,7 +149,7 @@ impl CompleteClientHelloHandling {
     pub(super) fn handle_client_hello(
         mut self,
         cx: &mut ServerContext<'_>,
-        // `None` for plain SRP only (RFC 5054 §2.7).
+        // `None` for plain SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492) only.
         server_key: Option<ActiveCertifiedKey<'_>>,
         chm: &Message<'_>,
         client_hello: &ClientHelloPayload,
@@ -238,10 +238,11 @@ impl CompleteClientHelloHandling {
         }
 
         // RFC 4680 §3: supplemental data, in a full handshake over a
-        // stream only, and never with a plain SRP suite, whose flight has
-        // no Certificate (RFC 5054 §2.7) and so no place for the client's
-        // check. A session that carried some is not resumable: an
-        // abbreviated handshake carries none (RFC 5878 §2).
+        // stream only, and never with a plain SRP or TLS-PWD suite, whose
+        // flight has no Certificate (RFC 5054 §2.7, RFC 8492) and so no
+        // place for the client's check. A session that carried some is
+        // not resumable: an abbreviated handshake carries none (RFC 5878
+        // §2).
         if !cx.common.is_dtls() && server_key.is_some() {
             cx.data.supplemental = crate::supplemental::server::negotiate(
                 cx.common,

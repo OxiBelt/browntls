@@ -1216,7 +1216,10 @@ CBC suite is on offer, and the server acknowledges it only when it selects a
 CBC suite. By default neither side uses a CBC suite without it (RFC 9325 §4.2):
 a server with `allow_mac_then_encrypt` unset does not select a CBC suite for
 a client that did not offer the extension, and a client with it unset refuses
-a CBC suite the server selected without acknowledging it. The MAC-then-encrypt
+a CBC suite the server selected without acknowledging it. DTLS 1.2 uses the
+CBC suites with Encrypt-then-MAC only, whatever `allow_mac_then_encrypt`
+says, with the RFC 9146 §5.2 MAC for records with a connection ID (see
+[DTLS 1.2](DTLS12.md#cbc-suites-with-encrypt-then-mac)). The MAC-then-encrypt
 transform is implemented, for the opt-in, in time independent of the padding
 (`browntls_crypto::tls_cbc`): a fixed number of hash compressions per record
 length and a constant-time padding check, the Lucky Thirteen countermeasure.
@@ -3778,9 +3781,10 @@ record and handshake details describe DTLS 1.3.
   order the peer gave them (RFC 9147 §9); it returns `false` without a
   spare and keeps the current ID when the spare leaves no room at the MTU.
   The peer keeps accepting every ID it issued. DTLS 1.2 uses the RFC 9146
-  type-25
-  header and AEAD authentication data, without connection ID rotation.
-  Both built-in providers support either CID direction for DTLS 1.2.
+  type-25 header and AEAD authentication data (§5.3), or the
+  Encrypt-then-MAC MAC input of §5.2 for the native provider's CBC suites,
+  without connection ID rotation. Both built-in providers support either
+  CID direction for DTLS 1.2.
 - Path validation: `Settings::with_return_routability_checks` opts into
   RFC 9853 with CID. A new address can become active after a fresh,
   authenticated record advances the receiving sequence and the peer
@@ -4252,7 +4256,11 @@ with Zknd when present and with the portable code on Zkne-only CPUs.
 
 `browntls_crypto::tls_cbc` implements the TLS 1.2 CBC record transform
 (RFC 5246 MAC-then-encrypt and RFC 7366 encrypt-then-MAC, with HMAC-SHA1,
-HMAC-SHA256 or HMAC-SHA384) over a `CbcBlockCipher` trait. For
+HMAC-SHA256 or HMAC-SHA384) over a `CbcBlockCipher` trait.
+`RecordKey::seal_prefixed` and `open_prefixed` run encrypt-then-MAC with a
+caller-built MAC input in place of `seq_num || type || version`, for DTLS
+1.2 records with a connection ID (RFC 9146 §5.2); they refuse
+MAC-then-encrypt keys. For
 MAC-then-encrypt, the padding check and the record MAC are constant time with
 respect to the padding (the Lucky Thirteen countermeasure): the number of hash
 compressions depends only on the record length.

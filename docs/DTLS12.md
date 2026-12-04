@@ -3,8 +3,10 @@
 DTLS endpoints default to DTLS 1.3. The existing `tls12` compile feature
 also enables the DTLS 1.2 certificate handshake adapter. It uses the shared
 TLS 1.2 certificate verification and ECDHE handshake states and the selected
-provider's AES-GCM or ChaCha20-Poly1305 record algorithms. It adds no
-primitive, dependency or unsafe code.
+provider's AES-GCM or ChaCha20-Poly1305 record algorithms, and the native
+provider's ECDHE AES-CBC suites with Encrypt-then-MAC only (see
+[CBC suites](#cbc-suites-with-encrypt-then-mac)). It adds no primitive,
+dependency or unsafe code.
 
 An endpoint opts in through `dtls::Versions`:
 
@@ -54,7 +56,7 @@ DTLS 1.2 uses the following protocol boundaries:
   waits for the shared handshake state to expect CCS, including after
   certificate verification pauses. The protected Finished uses epoch one.
 - Record protection passes `(epoch << 48) | record_sequence` and the wire
-  DTLS version to the existing AEAD interface. Sequence consumption,
+  DTLS version to the existing AEAD or CBC interface. Sequence consumption,
   confidentiality limits, failed authentication limits, replay rejection,
   datagram MTU limits and bounded handshake reassembly remain explicit.
   `dtls::Settings::with_record_size_limit` optionally limits protected
@@ -78,6 +80,52 @@ DTLS 1.2 uses the following protocol boundaries:
   application sends. Without
   ACKs, a flight is never limited to ten records per transmission: the peer
   could not ask for the rest.
+
+## CBC suites with Encrypt-then-MAC
+
+The ECDHE AES-CBC suites of TLS 1.2 (AES-128 and AES-256 with HMAC-SHA1,
+HMAC-SHA256 or HMAC-SHA384, ECDSA and RSA) are also DTLS 1.2 suites, with
+Encrypt-then-MAC (RFC 7366) and nothing else. They exist in the native
+provider only; the RustCrypto provider has no CBC suite, so its DTLS 1.2
+stays AEAD-only. They keep the non-preferred tier of the TLS 1.2 list: a
+browntls server picks one only when the client shares no AEAD suite,
+whatever the client's order. Remove them from the provider's
+`cipher_suites` to rule them out.
+
+- Negotiation: a DTLS 1.2 client offering a CBC suite sends
+  `encrypt_then_mac`. A server selects a CBC suite only for a client that
+  sent it, and acknowledges it then. A client fails a handshake whose
+  ServerHello selects a CBC suite without it (`handshake_failure`,
+  `PeerIncompatible::EncryptThenMacExtensionRequired`). A server that has
+  only CBC suites in common with a client that did not send it fails with
+  `PeerIncompatible::NoCipherSuitesInCommon`. `allow_mac_then_encrypt` has
+  no effect on DTLS: MAC-then-encrypt is never used, so neither are the
+  RFC 6347 MAC-then-encrypt record nor the RFC 9146 §5.1 MAC.
+- Resumption: the suite of a resumed session is selected again under the
+  same rule, so a resumed CBC session uses Encrypt-then-MAC as its full
+  handshake did; renegotiation is never performed.
+- Records: each record carries a fresh random IV, then the ciphertext of
+  the content and its block padding, then the MAC over
+  `epoch || sequence_number || type || version || length || IV ||
+  ciphertext`, where `length` is that of `IV || ciphertext` (RFC 6347
+  §4.1.2.1, RFC 7366 §3 as corrected by its verified erratum 4212). With a
+  connection ID, the `DTLSCiphertext.length` of RFC 9146 §5.2 is read the
+  same way, without the MAC, as mbedTLS does. The MAC is checked before
+  decryption, in constant time, and the padding check is constant time too.
+  A record that fails either check, or is too short, misaligned or longer than
+  2^14 + 2048 bytes, is discarded silently (RFC 6347 §4.1.2.7) and counts
+  toward the same failure ceiling as an AEAD record; only an authenticated
+  record enters the replay window. The keys allow 2^24 records, the last
+  kept for the close_notify.
+- Connection IDs: a type-25 record encrypts the `DTLSInnerPlaintext`
+  (content, real type, zero padding) and its MAC input is that of RFC 9146
+  §5.2: eight `0xff` bytes, `tls12_cid`, the CID length, `tls12_cid`,
+  version, epoch, sequence number, CID, the length of `IV || ciphertext`,
+  then the IV and ciphertext. The inner plaintext is at most 2^14 bytes.
+  An empty CID means none: such records keep the RFC 6347 MAC.
+- Datagram room: block padding makes a record grow in 16-byte steps, so
+  `max_application_data` finds the largest content whose record fits the
+  datagram size.
 
 ## Session resumption
 
@@ -162,7 +210,13 @@ client. Session ID and ticket resumption also run over the blocking UDP
 adapters (`dtls_udp_restart.rs`) and the Tokio adapters
 (`crates/browntls-tokio/tests/dtls_restart.rs`), as does a DTLS 1.2 client
 restarted on its address, which replaces its association once its new
-handshake completes (RFC 6347 §4.2.8). Existing
+handshake completes (RFC 6347 §4.2.8).
+`dtls12_cbc.rs` covers every CBC suite with and without connection IDs,
+the record layout, the datagram room, damaged and truncated records,
+resumption, the AEAD preference and the refusals without
+`encrypt_then_mac`; on the RustCrypto target it checks that the provider
+has no CBC suite. Unit tests in the native provider check the record MACs
+against independently built inputs. Existing
 DTLS 1.3 cases remain in both targets. On a DTLS 1.2-only endpoint the stateless
 acceptor can challenge an initial ClientHello split across datagrams before
 allocating peer state. This supports large certificate-bound session tickets.
@@ -175,8 +229,12 @@ cover mutual certificate authentication with OpenSSL in both roles, with
 1.2-only and mixed-version browntls endpoints, ECDSA P-256, AES-128-GCM,
 application data and authenticated closure. Additional cases exercise
 OpenSSL session IDs and tickets and bilateral CID negotiation with wolfSSL.
+No external peer checks the CBC suites over DTLS yet, with or without a
+CID.
 
 Protocol references: [RFC 6347](https://www.rfc-editor.org/rfc/rfc6347),
 [RFC 5077](https://www.rfc-editor.org/rfc/rfc5077),
-[RFC 7627](https://www.rfc-editor.org/rfc/rfc7627), and
-[RFC 7905](https://www.rfc-editor.org/rfc/rfc7905).
+[RFC 7366](https://www.rfc-editor.org/rfc/rfc7366),
+[RFC 7627](https://www.rfc-editor.org/rfc/rfc7627),
+[RFC 7905](https://www.rfc-editor.org/rfc/rfc7905), and
+[RFC 9146](https://www.rfc-editor.org/rfc/rfc9146).

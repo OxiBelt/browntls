@@ -14,6 +14,12 @@
 //!
 //! The block cipher is abstracted by [`CbcBlockCipher`].
 //!
+//! [`RecordKey::seal_prefixed`] and [`RecordKey::open_prefixed`] apply the
+//! encrypt-then-MAC transform with a caller-built MAC input in place of
+//! `seq_num || type || version`, for records whose MAC input differs only
+//! there: DTLS 1.2 records with a connection ID (RFC 9146, section 5.2).
+//! They refuse MAC-then-encrypt keys.
+//!
 //! # Decryption and timing (Lucky Thirteen)
 //!
 //! [`RecordKey::open`] returns the same [`Error::DecryptFailed`] for every
@@ -298,18 +304,28 @@ impl<C: CbcBlockCipher> core::fmt::Debug for RecordKey<C> {
     }
 }
 
-/// `seq_num || type || version` followed by a big-endian 16-bit length.
-fn header(seq: u64, content_type: u8, version: [u8; 2], len: usize) -> [u8; HEADER_LEN] {
-    let mut h = [0u8; HEADER_LEN];
+/// `seq_num || type || version`: the MAC input before the length.
+fn mac_prefix(seq: u64, content_type: u8, version: [u8; 2]) -> [u8; HEADER_LEN - 2] {
+    let mut h = [0u8; HEADER_LEN - 2];
     h[..8].copy_from_slice(&seq.to_be_bytes());
     h[8] = content_type;
-    h[9..11].copy_from_slice(&version);
+    h[9..].copy_from_slice(&version);
+    h
+}
+
+/// A big-endian 16-bit record length.
+fn length_field(len: usize) -> [u8; 2] {
     debug_assert!(len <= MAX_FRAGMENT_LEN);
     // Lengths are bounded by `MAX_FRAGMENT_LEN` < 2^16.
     #[allow(clippy::cast_possible_truncation)]
-    {
-        h[11..].copy_from_slice(&(len as u16).to_be_bytes());
-    }
+    (len as u16).to_be_bytes()
+}
+
+/// `seq_num || type || version` followed by a big-endian 16-bit length.
+fn header(seq: u64, content_type: u8, version: [u8; 2], len: usize) -> [u8; HEADER_LEN] {
+    let mut h = [0u8; HEADER_LEN];
+    h[..HEADER_LEN - 2].copy_from_slice(&mac_prefix(seq, content_type, version));
+    h[HEADER_LEN - 2..].copy_from_slice(&length_field(len));
     h
 }
 
@@ -494,15 +510,63 @@ impl<C: CbcBlockCipher> RecordKey<C> {
                 self.cipher.cbc_encrypt(iv, &mut buf[IV_LEN..]);
             }
             MacOrder::EncryptThenMac => {
-                let enc_end = total - h;
-                fill_padding(&mut buf[content_end..enc_end]);
-                self.cipher.cbc_encrypt(iv, &mut buf[IV_LEN..enc_end]);
-                let hdr = header(seq, content_type, version, enc_end);
-                let (head, tag) = buf.split_at_mut(enc_end);
-                with_key!(&self.mac, k => k.mac(&[&hdr, head], tag));
+                let prefix = mac_prefix(seq, content_type, version);
+                self.seal_etm(&prefix, iv, buf, plaintext_len);
             }
         }
         Ok(total)
+    }
+
+    /// Protects one record in place with encrypt-then-MAC, whose MAC input
+    /// is `mac_prefix || length || IV || ciphertext` (`length` is that of
+    /// `IV || ciphertext`, big-endian in two bytes, as in RFC 7366 with its
+    /// verified erratum 4212; the `DTLSCiphertext.length` of RFC 9146,
+    /// section 5.2 is read the same way, without the MAC). With
+    /// `mac_prefix = seq_num || type || version` this is
+    /// [`seal`](Self::seal); RFC 9146, section 5.2 gives the prefix of a
+    /// DTLS 1.2 record with a connection ID:
+    /// `seq_num_placeholder || tls12_cid || cid_length || tls12_cid ||
+    /// version || epoch || sequence_number || cid`.
+    ///
+    /// The buffer, IV and lengths are those of [`seal`](Self::seal).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for a MAC-then-encrypt key (no prefixed
+    /// MAC-then-encrypt transform exists here), and the errors of
+    /// [`seal`](Self::seal).
+    pub fn seal_prefixed(
+        &self,
+        mac_prefix: &[u8],
+        iv: &[u8; 16],
+        buf: &mut [u8],
+        plaintext_len: usize,
+    ) -> Result<usize, Error> {
+        if self.order != MacOrder::EncryptThenMac {
+            return Err(Error::Unsupported);
+        }
+        if plaintext_len > MAX_PLAINTEXT_LEN {
+            return Err(Error::InvalidLength);
+        }
+        let total = self.sealed_len(plaintext_len);
+        let Some(buf) = buf.get_mut(..total) else {
+            return Err(Error::InvalidLength);
+        };
+        buf[..IV_LEN].copy_from_slice(iv);
+        self.seal_etm(mac_prefix, iv, buf, plaintext_len);
+        Ok(total)
+    }
+
+    /// Encrypt-then-MAC over exactly `sealed_len(plaintext_len)` bytes of
+    /// `buf`, whose IV and plaintext are in place.
+    fn seal_etm(&self, prefix: &[u8], iv: &[u8; 16], buf: &mut [u8], plaintext_len: usize) {
+        let h = self.mac_len();
+        let enc_end = buf.len() - h;
+        fill_padding(&mut buf[IV_LEN + plaintext_len..enc_end]);
+        self.cipher.cbc_encrypt(iv, &mut buf[IV_LEN..enc_end]);
+        let len = length_field(enc_end);
+        let (head, tag) = buf.split_at_mut(enc_end);
+        with_key!(&self.mac, k => k.mac(&[prefix, &len, head], tag));
     }
 
     /// Opens one record in place.
@@ -528,24 +592,30 @@ impl<C: CbcBlockCipher> RecordKey<C> {
     ) -> Result<Range<usize>, Error> {
         let r = match self.order {
             MacOrder::MacThenEncrypt => self.open_mte(seq, content_type, version, buf),
-            MacOrder::EncryptThenMac => self.open_etm(seq, content_type, version, buf),
+            MacOrder::EncryptThenMac => self.open_etm(&mac_prefix(seq, content_type, version), buf),
         };
-        match r {
-            Some(range) if range.len() <= MAX_PLAINTEXT_LEN => Ok(range),
-            _ => {
-                zeroize_bytes(buf);
-                Err(Error::DecryptFailed)
-            }
-        }
+        opened(r, buf)
     }
 
-    fn open_etm(
-        &self,
-        seq: u64,
-        content_type: u8,
-        version: [u8; 2],
-        buf: &mut [u8],
-    ) -> Option<Range<usize>> {
+    /// Opens one encrypt-then-MAC record in place, authenticating
+    /// `mac_prefix || length || IV || ciphertext` (see
+    /// [`seal_prefixed`](Self::seal_prefixed)). The MAC is checked before
+    /// anything is decrypted.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] for a MAC-then-encrypt key, leaving `buf`
+    /// unchanged; otherwise the errors of [`open`](Self::open), after which
+    /// `buf` is wiped.
+    pub fn open_prefixed(&self, mac_prefix: &[u8], buf: &mut [u8]) -> Result<Range<usize>, Error> {
+        if self.order != MacOrder::EncryptThenMac {
+            return Err(Error::Unsupported);
+        }
+        let r = self.open_etm(mac_prefix, buf);
+        opened(r, buf)
+    }
+
+    fn open_etm(&self, prefix: &[u8], buf: &mut [u8]) -> Option<Range<usize>> {
         let h = self.mac_len();
         let len = buf.len();
         if !(IV_LEN + BLOCK + h..=MAX_FRAGMENT_LEN).contains(&len)
@@ -555,10 +625,10 @@ impl<C: CbcBlockCipher> RecordKey<C> {
         }
         let enc_end = len - h;
         // Authenticate the public IV and ciphertext before decrypting.
-        let hdr = header(seq, content_type, version, enc_end);
+        let length = length_field(enc_end);
         let mut tag = [0u8; MAX_MAC_LEN];
         let (body, received) = buf.split_at_mut(enc_end);
-        with_key!(&self.mac, k => k.mac(&[&hdr, body], &mut tag[..h]));
+        with_key!(&self.mac, k => k.mac(&[prefix, &length, body], &mut tag[..h]));
         if !ct::eq(&tag[..h], received) {
             return None;
         }
@@ -633,6 +703,18 @@ impl<C: CbcBlockCipher> RecordKey<C> {
     }
 }
 
+/// The result of opening a record: the plaintext range, or
+/// [`Error::DecryptFailed`] with `buf` wiped.
+fn opened(r: Option<Range<usize>>, buf: &mut [u8]) -> Result<Range<usize>, Error> {
+    match r {
+        Some(range) if range.len() <= MAX_PLAINTEXT_LEN => Ok(range),
+        _ => {
+            zeroize_bytes(buf);
+            Err(Error::DecryptFailed)
+        }
+    }
+}
+
 /// Fills `pad` (padding plus length byte, at most 256 bytes) with its
 /// length minus one.
 fn fill_padding(pad: &mut [u8]) {
@@ -683,6 +765,109 @@ mod tests {
         ct_mac_matches::<Sha1>();
         ct_mac_matches::<Sha256>();
         ct_mac_matches::<Sha384>();
+    }
+
+    #[test]
+    fn prefixed_etm_matches_independent_hmac() {
+        use crate::cbc::AesCbcKey;
+
+        let prefix: std::vec::Vec<u8> = (0..30u8).map(|i| i ^ 0xa5).collect();
+        let iv = [7u8; 16];
+        for (alg, mac_key) in [
+            (MacAlgorithm::HmacSha1, [3u8; 20].as_slice()),
+            (MacAlgorithm::HmacSha256, [4u8; 32].as_slice()),
+            (MacAlgorithm::HmacSha384, [5u8; 48].as_slice()),
+        ] {
+            let key = |order| {
+                RecordKey::new(AesCbcKey::new(&[9u8; 16]).unwrap(), alg, mac_key, order).unwrap()
+            };
+            let etm = key(MacOrder::EncryptThenMac);
+            for n in [0usize, 1, 15, 16, 31, 300] {
+                let plain: std::vec::Vec<u8> = (0..n).map(|i| i as u8).collect();
+                let total = etm.sealed_len(n);
+                let mut buf = std::vec![0u8; total];
+                buf[IV_LEN..IV_LEN + n].copy_from_slice(&plain);
+                assert_eq!(etm.seal_prefixed(&prefix, &iv, &mut buf, n), Ok(total));
+                // RFC 7366 section 3 with the caller's prefix in place of
+                // the sequence number, type and version.
+                let h = alg.mac_len();
+                let body = &buf[..total - h];
+                let len = (body.len() as u16).to_be_bytes();
+                let want: std::vec::Vec<u8> = match alg {
+                    MacAlgorithm::HmacSha1 => {
+                        let mut m = Hmac::<Sha1>::new(mac_key);
+                        m.update(&prefix);
+                        m.update(&len);
+                        m.update(body);
+                        m.finalize().as_ref().to_vec()
+                    }
+                    MacAlgorithm::HmacSha256 => {
+                        let mut m = Hmac::<Sha256>::new(mac_key);
+                        m.update(&prefix);
+                        m.update(&len);
+                        m.update(body);
+                        m.finalize().as_ref().to_vec()
+                    }
+                    MacAlgorithm::HmacSha384 => {
+                        let mut m = Hmac::<Sha384>::new(mac_key);
+                        m.update(&prefix);
+                        m.update(&len);
+                        m.update(body);
+                        m.finalize().as_ref().to_vec()
+                    }
+                };
+                assert_eq!(&buf[total - h..], &want[..]);
+
+                // The TLS prefix reproduces `seal` and `open`.
+                let tls = mac_prefix(9, 23, [0xfe, 0xfd]);
+                let mut a = std::vec![0u8; total];
+                a[IV_LEN..IV_LEN + n].copy_from_slice(&plain);
+                let mut b = a.clone();
+                etm.seal(9, 23, [0xfe, 0xfd], &iv, &mut a, n).unwrap();
+                etm.seal_prefixed(&tls, &iv, &mut b, n).unwrap();
+                assert_eq!(a, b);
+                assert_eq!(
+                    etm.open(9, 23, [0xfe, 0xfd], &mut b),
+                    Ok(IV_LEN..IV_LEN + n)
+                );
+                assert_eq!(etm.open_prefixed(&tls, &mut a), Ok(IV_LEN..IV_LEN + n));
+                assert_eq!(&a[IV_LEN..IV_LEN + n], &plain[..]);
+
+                let mut opened = buf.clone();
+                assert_eq!(
+                    etm.open_prefixed(&prefix, &mut opened),
+                    Ok(IV_LEN..IV_LEN + n)
+                );
+                assert_eq!(&opened[IV_LEN..IV_LEN + n], &plain[..]);
+                // Another prefix, or any changed byte, fails and wipes.
+                let mut wrong = buf.clone();
+                assert_eq!(
+                    etm.open_prefixed(&prefix[1..], &mut wrong),
+                    Err(Error::DecryptFailed)
+                );
+                assert!(wrong.iter().all(|&b| b == 0));
+                for i in 0..buf.len() {
+                    let mut bad = buf.clone();
+                    bad[i] ^= 1;
+                    assert_eq!(
+                        etm.open_prefixed(&prefix, &mut bad),
+                        Err(Error::DecryptFailed)
+                    );
+                }
+            }
+            // No prefixed MAC-then-encrypt transform.
+            let mte = key(MacOrder::MacThenEncrypt);
+            let mut buf = std::vec![1u8; 128];
+            assert_eq!(
+                mte.seal_prefixed(&prefix, &iv, &mut buf, 1),
+                Err(Error::Unsupported)
+            );
+            assert_eq!(
+                mte.open_prefixed(&prefix, &mut buf),
+                Err(Error::Unsupported)
+            );
+            assert!(buf.iter().all(|&b| b == 1));
+        }
     }
 
     #[test]

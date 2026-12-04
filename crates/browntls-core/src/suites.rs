@@ -86,14 +86,14 @@ impl SupportedCipherSuite {
     }
 
     /// DTLS 1.3 needs record number protection (and excludes CCM_8).
-    /// DTLS 1.2 accepts the existing ECDHE AEAD suites only.
+    /// DTLS 1.2 accepts the ECDHE suites: AEAD ones, and block cipher ones
+    /// with Encrypt-then-MAC only (RFC 7366), which the handshake requires
+    /// of both peers whenever it selects one.
     pub(crate) fn usable_for_dtls(&self) -> bool {
         match self {
             Self::Tls13(_) => self.usable_for_quic(),
             #[cfg(feature = "tls12")]
-            Self::Tls12(suite) => {
-                suite.kx == KeyExchangeAlgorithm::ECDHE && !suite.record.is_block_cipher()
-            }
+            Self::Tls12(suite) => suite.kx == KeyExchangeAlgorithm::ECDHE,
         }
     }
 

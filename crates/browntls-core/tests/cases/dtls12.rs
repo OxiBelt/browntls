@@ -611,4 +611,5 @@ mod dtls12_cases {
 
     include!("dtls12_resumption.rs");
     include!("dtls12_combos.rs");
+    include!("dtls12_cbc.rs");
 }

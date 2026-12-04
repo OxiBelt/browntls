@@ -16,10 +16,15 @@ impl CommonState {
     ) {
         let pair = secrets.make_cipher_pair(side, order);
         if let Some(dtls) = &mut self.dtls {
+            // The handshake never selects MAC-then-encrypt over DTLS; should
+            // it, the connection keeps no record protection and fails.
+            let mac_then_encrypt = secrets.suite().record.is_block_cipher()
+                && order == crate::crypto::cipher::Tls12MacOrder::MacThenEncrypt;
             dtls.prepare_v12(
                 pair.enc,
                 pair.dec,
                 secrets.suite().common.confidentiality_limit,
+                mac_then_encrypt,
             );
             return;
         }

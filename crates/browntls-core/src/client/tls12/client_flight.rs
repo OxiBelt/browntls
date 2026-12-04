@@ -30,6 +30,9 @@ impl State<ClientConnectionData> for ExpectServerDone {
             }
         }
         st.transcript.add_message(&m);
+        if cx.common.openpgp.is_some() {
+            return super::openpgp::verify_server(st, cx);
+        }
 
         // Plain SRP (RFC 5054 §2.7) and TLS-PWD (RFC 8492): the password
         // authenticates the server, which sent no Certificate and an
@@ -103,32 +106,44 @@ impl State<ClientConnectionData> for ExpectServerDone {
 }
 
 impl ExpectServerDone {
-    fn finish_client_flight(
+    pub(super) fn finish_client_flight(
         self,
         cx: &mut ClientContext<'_>,
         sig_verified: HandshakeSignatureValid,
     ) -> NextStateOrError {
         let mut st = self;
         let cert_verified = ServerCertVerified::assertion();
-        // A plain SRP server sends no certificate (RFC 5054 §2.7).
+        // A plain SRP server sends no certificate (RFC 5054 §2.7), and an
+        // OpenPGP one no X.509 chain (`CommonState::peer_openpgp` names it).
+        let openpgp = cx.common.openpgp.is_some();
         let chain = core::mem::take(&mut st.server_cert.cert_chain);
-        cx.common.peer_certificates = (!is_certless(st.suite)).then_some(chain);
+        cx.common.peer_certificates = (!is_certless(st.suite) && !openpgp).then_some(chain);
 
         // 3. Our SupplementalData (RFC 4680 §3), then our certificate (or
-        //    the URLs of RFC 6066 §5), if requested.
+        //    the URLs of RFC 6066 §5, or an OpenPGP certificate of RFC
+        //    6091), if requested. A user mapping hint (RFC 4681) maps an
+        //    X.509 client certificate, so none goes with an OpenPGP one.
         let entries = crate::supplemental::client::entries(
             &st.config,
             &mut cx.data.supplemental,
-            matches!(st.client_auth, Some(ClientAuthDetails::Verify { .. })),
+            !openpgp && matches!(st.client_auth, Some(ClientAuthDetails::Verify { .. })),
         );
         crate::supplemental::handshake::emit(cx.common, &mut st.transcript, entries);
         if let Some(client_auth) = st.client_auth.take() {
-            st.client_auth = Some(super::certificate_url::emit_client_certificate(
-                &mut st.transcript,
-                client_auth,
-                st.hello.certificate_url_accepted,
-                cx.common,
-            ));
+            st.client_auth = Some(match openpgp {
+                true => super::openpgp::emit_client_certificate(
+                    &mut st.transcript,
+                    client_auth,
+                    &st.config,
+                    cx.common,
+                ),
+                false => super::certificate_url::emit_client_certificate(
+                    &mut st.transcript,
+                    client_auth,
+                    st.hello.certificate_url_accepted,
+                    cx.common,
+                ),
+            });
         }
 
         // 4. Our key exchange, and the master secret.

@@ -224,6 +224,15 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
     ::sha1::Sha1::digest(data).into()
 }
 
+/// SHA-1 and SHA-2 for OpenPGP fingerprints and signatures
+/// ([`crate::openpgp`]).
+pub const OPENPGP_HASHES: crate::openpgp::OpenPgpHashes = crate::openpgp::OpenPgpHashes {
+    sha1,
+    sha256: |data| <::sha2::Sha256 as ::sha2::Digest>::digest(data).into(),
+    sha384: |data| <::sha2::Sha384 as ::sha2::Digest>::digest(data).into(),
+    sha512: |data| <::sha2::Sha512 as ::sha2::Digest>::digest(data).into(),
+};
+
 /// The provider's random source and key loader.
 #[derive(Debug)]
 pub struct RustCrypto;

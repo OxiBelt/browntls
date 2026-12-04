@@ -400,6 +400,10 @@ pub struct ClientConfig {
     /// Privacy (RFC 5878 §6): the data travels in the clear, to any server
     /// that asks for its format and has a certificate this client accepts.
     pub authz: crate::supplemental::AuthzConfig,
+
+    /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
+    /// (the default) offers X.509 only. See [`crate::openpgp`].
+    pub openpgp: Option<Arc<crate::openpgp::OpenPgpClientConfig>>,
 }
 
 impl ClientConfig {

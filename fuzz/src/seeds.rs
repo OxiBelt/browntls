@@ -139,6 +139,11 @@ pub const TARGETS: &[Target] = &[
         crate::tls_dtls_udp::seeds,
     ),
     ("tls_auth", crate::tls_auth::run, crate::tls_auth::seeds),
+    (
+        "tls_openpgp",
+        crate::tls_openpgp::run,
+        crate::tls_openpgp::seeds,
+    ),
     ("tls_codec", crate::tls_codec::run, crate::tls_codec::seeds),
     ("tls_tokio", crate::tls_tokio::run, crate::tls_tokio::seeds),
     (

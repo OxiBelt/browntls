@@ -330,6 +330,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tls_openpgp"
+path = "fuzz_targets/tls_openpgp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tls_codec"
 path = "fuzz_targets/tls_codec.rs"
 test = false

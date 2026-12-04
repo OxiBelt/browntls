@@ -159,7 +159,7 @@ impl ClientConnection {
     /// Whether our user mapping hint
     /// ([`ClientConfig::user_mapping_hint`](crate::ClientConfig::user_mapping_hint),
     /// RFC 4681) went out: a TLS 1.2 server agreed in a full handshake and
-    /// we sent a client certificate. Meaningful once our certificate is
+    /// we sent an X.509 client certificate. Meaningful once our certificate is
     /// sent.
     pub fn user_mapping_hint_sent(&self) -> bool {
         self.inner.core.data.user_mapping_hint_sent()

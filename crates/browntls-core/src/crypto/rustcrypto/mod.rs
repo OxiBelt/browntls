@@ -253,14 +253,15 @@ impl KeyProvider for RustCrypto {
 }
 
 /// The cipher suites enabled by [`default_provider`], in preference order:
-/// the three TLS 1.3 AEAD suites. Every other suite is opt-in, from
-/// [`ALL_CIPHER_SUITES`] or [`cipher_suite`]; the TLS 1.2 suites also need
-/// TLS 1.2 in the configuration's versions and a key exchange group TLS 1.2
-/// can use ([`COMPAT_KX_GROUPS`]).
+/// the three TLS 1.3 AEAD suites `TLS13_AES_256_GCM_SHA384`,
+/// `TLS13_CHACHA20_POLY1305_SHA256` and `TLS13_AES_128_GCM_SHA256`. Every
+/// other suite is opt-in, from [`ALL_CIPHER_SUITES`] or [`cipher_suite`];
+/// the TLS 1.2 suites also need TLS 1.2 in the configuration's versions
+/// and a key exchange group TLS 1.2 can use ([`COMPAT_KX_GROUPS`]).
 pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
 ];
 
 /// Every certificate-authenticated cipher suite this provider implements,
@@ -268,8 +269,8 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
 /// apart, in [`TLS12_PSK_CIPHER_SUITES`].
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
     #[cfg(feature = "tls12")]
     tls12::TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384,
     #[cfg(feature = "tls12")]
@@ -427,8 +428,8 @@ mod tests {
             suites,
             [
                 crate::CipherSuite::TLS13_AES_256_GCM_SHA384,
-                crate::CipherSuite::TLS13_AES_128_GCM_SHA256,
                 crate::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                crate::CipherSuite::TLS13_AES_128_GCM_SHA256,
             ]
         );
         let groups: alloc::vec::Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();

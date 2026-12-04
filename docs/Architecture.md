@@ -649,8 +649,9 @@ the application installs one explicitly.
 ### Algorithm tiers (native provider)
 
 The defaults are small: TLS 1.3 alone (`DEFAULT_VERSIONS`), its three AEAD
-suites `TLS_AES_256_GCM_SHA384`, `TLS_AES_128_GCM_SHA256` and
-`TLS_CHACHA20_POLY1305_SHA256` (`DEFAULT_CIPHER_SUITES`) and the
+suites `TLS_AES_256_GCM_SHA384`, `TLS_CHACHA20_POLY1305_SHA256` and
+`TLS_AES_128_GCM_SHA256` (`DEFAULT_CIPHER_SUITES`, in that preference
+order) and the
 X25519MLKEM768 group alone (`DEFAULT_KX_GROUPS`, RFC 10024). They apply to
 TLS, DTLS (DTLS 1.3 alone) and QUIC, with or without client certificates.
 Every other version, suite and group is opt-in (see
@@ -663,7 +664,7 @@ negotiated when a peer shares nothing earlier.
 
 | Kind | Default | Preferred (opt-in order) | Non-preferred tier (opt-in) | `ALL_*` lists only |
 |---|---|---|---|---|
-| TLS 1.3 suites | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
+| TLS 1.3 suites | AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM | AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
 | TLS 1.2 suites | none (TLS 1.2 is not enabled) | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
 | Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the other ML-KEM groups and P-521 |
 | Signature schemes | the preferred and non-preferred schemes | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `mldsa44`, `mldsa65`, `mldsa87` after every default scheme (TLS 1.3 only, experimental: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-opt-in-experimental)); `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |

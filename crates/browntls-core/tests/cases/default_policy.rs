@@ -31,8 +31,8 @@ const X25519MLKEM768_CLIENT_SHARE: usize = 1216;
 /// The suites of `DEFAULT_CIPHER_SUITES`, in their order.
 const DEFAULT_SUITES: [CipherSuite; 3] = [
     CipherSuite::TLS13_AES_256_GCM_SHA384,
-    CipherSuite::TLS13_AES_128_GCM_SHA256,
     CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+    CipherSuite::TLS13_AES_128_GCM_SHA256,
 ];
 
 /// The provider's defaults, untouched.

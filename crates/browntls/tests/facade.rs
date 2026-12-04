@@ -266,8 +266,8 @@ fn native_provider_is_nameable() {
         suites,
         [
             browntls::CipherSuite::TLS13_AES_256_GCM_SHA384,
-            browntls::CipherSuite::TLS13_AES_128_GCM_SHA256,
             browntls::CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+            browntls::CipherSuite::TLS13_AES_128_GCM_SHA256,
         ]
     );
     let groups: Vec<_> = provider.kx_groups.iter().map(|g| g.name()).collect();

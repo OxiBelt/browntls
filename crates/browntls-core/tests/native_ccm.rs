@@ -529,10 +529,11 @@ fn ccm_is_chosen_only_when_nothing_preferred_is_shared() {
     let ccm = cs::TLS13_AES_128_CCM_SHA256;
     let preferred = [
         cs::TLS13_AES_256_GCM_SHA384,
-        cs::TLS13_AES_128_GCM_SHA256,
         cs::TLS13_CHACHA20_POLY1305_SHA256,
+        cs::TLS13_AES_128_GCM_SHA256,
     ];
-    // The default order puts CCM after every preferred TLS 1.3 suite.
+    // The order of every suite puts CCM after every preferred TLS 1.3
+    // suite.
     let tls13: Vec<_> = defaults
         .iter()
         .filter(|s| s.tls13().is_some())

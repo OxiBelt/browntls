@@ -414,7 +414,8 @@ impl KeyProvider for Native {
 
 /// The cipher suites enabled by [`default_provider`], in preference order:
 /// the three TLS 1.3 AEAD suites `TLS13_AES_256_GCM_SHA384`,
-/// `TLS13_AES_128_GCM_SHA256` and `TLS13_CHACHA20_POLY1305_SHA256`.
+/// `TLS13_CHACHA20_POLY1305_SHA256` and `TLS13_AES_128_GCM_SHA256`, which
+/// also open [`ALL_CIPHER_SUITES`] in that order.
 ///
 /// Every other suite is opt-in: add it to the provider's `cipher_suites`
 /// from [`ALL_CIPHER_SUITES`] or [`cipher_suite`].
@@ -437,8 +438,8 @@ impl KeyProvider for Native {
 /// AEAD suite is shared. Their keys cannot be exported for kernel TLS.
 pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
 ];
 
 /// Every certificate-authenticated cipher suite this provider implements,
@@ -460,8 +461,8 @@ pub static DEFAULT_CIPHER_SUITES: &[SupportedCipherSuite] = &[
 /// [`cipher_suite::ALL_PWD_CIPHER_SUITES`]).
 pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls13::TLS13_AES_256_GCM_SHA384,
-    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_CHACHA20_POLY1305_SHA256,
+    tls13::TLS13_AES_128_GCM_SHA256,
     tls13::TLS13_AES_128_CCM_SHA256,
     tls13::TLS13_AES_128_CCM_8_SHA256,
     #[cfg(feature = "tls12")]
@@ -794,8 +795,8 @@ mod tests {
             suites,
             [
                 CipherSuite::TLS13_AES_256_GCM_SHA384,
-                CipherSuite::TLS13_AES_128_GCM_SHA256,
                 CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
+                CipherSuite::TLS13_AES_128_GCM_SHA256,
             ]
         );
         assert!(ALL_CIPHER_SUITES.starts_with(&p.cipher_suites));

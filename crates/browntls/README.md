@@ -37,7 +37,7 @@ application that depends on `browntls`.
 RFC 9852 requires a new protocol that uses TLS to make TLS 1.3 its default.
 The browntls defaults are TLS 1.3 alone (DTLS 1.3 alone for DTLS), the
 three TLS 1.3 AEAD suites (`TLS_AES_256_GCM_SHA384`,
-`TLS_AES_128_GCM_SHA256`, `TLS_CHACHA20_POLY1305_SHA256`) and the
+`TLS_CHACHA20_POLY1305_SHA256`, `TLS_AES_128_GCM_SHA256`) and the
 X25519MLKEM768 key exchange group alone (RFC 10024), with or without client
 certificates. `ClientConfig::builder()` already gives that policy; an
 application can also list the version itself, so that its policy does not

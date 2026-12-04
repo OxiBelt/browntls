@@ -13,9 +13,16 @@ fn psk_only_handshake_sends_no_certificate() {
     );
     do_handshake(&mut client, &mut server).unwrap();
     // The server prefers AES-256-GCM-SHA384, but must pick a suite the
-    // SHA-256 PSK can be used with (RFC 9846 §4.3.11).
-    assert_eq!(suite_of(&client), CipherSuite::TLS13_AES_128_GCM_SHA256);
-    assert_eq!(suite_of(&server), CipherSuite::TLS13_AES_128_GCM_SHA256);
+    // SHA-256 PSK can be used with (RFC 9846 §4.3.11): the first SHA-256
+    // suite of its order, ChaCha20-Poly1305.
+    assert_eq!(
+        suite_of(&client),
+        CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+    );
+    assert_eq!(
+        suite_of(&server),
+        CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
+    );
     assert_eq!(client.external_psk_identity(), Some(&b"client-1"[..]));
     assert_eq!(server.external_psk_identity(), Some(&b"client-1"[..]));
     assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));

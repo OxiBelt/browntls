@@ -27,3 +27,4 @@ include!("cases/dtls_exported_authenticators.rs");
 include!("cases/dtls_cid.rs");
 
 include!("cases/dtls_rrc.rs");
+include!("cases/dtls_srtp.rs");

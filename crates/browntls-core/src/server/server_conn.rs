@@ -604,6 +604,8 @@ pub struct ServerConnectionData {
     pub(crate) post_handshake_auth_offered: bool,
     /// The most recent post-handshake client authentication, if any.
     pub(crate) post_handshake_auth: Option<PostHandshakeAuthStatus>,
+    /// The QUIC layer's say in accepting 0-RTT (RFC 9001 §4.6.3).
+    pub(crate) zero_rtt_check: crate::quic::ZeroRttCheck,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846

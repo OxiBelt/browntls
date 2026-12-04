@@ -310,3 +310,110 @@ fn server_without_early_data_offers_no_zero_rtt() {
     let client = b_client(&client_config);
     assert!(client.conn.zero_rtt().is_none());
 }
+
+/// RFC 9001 §4.6.3: the QUIC layer decides on 0-RTT with the state it
+/// stored with the session, after TLS found nothing against it.
+#[test]
+fn zero_rtt_check_sees_the_stored_session_and_can_refuse() {
+    use std::sync::Mutex;
+
+    #[derive(Debug, PartialEq)]
+    struct Seen {
+        resumption_data: Vec<u8>,
+        transport_parameters: Vec<u8>,
+        alpn: Option<Vec<u8>>,
+        server_name: Option<String>,
+    }
+    type Log = Arc<Mutex<Vec<Seen>>>;
+
+    const STORED: &[u8] = b"flow control limits and HTTP/3 settings";
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (client_config, server_config) = zero_rtt_configs(&chain);
+    // A server that stores `STORED` with its tickets, answers the check
+    // with `accept` and logs what it saw; `reject` refuses 0-RTT first.
+    let server_conn = |accept: bool, reject: bool, log: &Log| {
+        let mut conn = bq::ServerConnection::new(
+            server_config.clone(),
+            bq::Version::V1,
+            SERVER_PARAMS.to_vec(),
+        )
+        .unwrap();
+        conn.set_resumption_data(STORED);
+        if reject {
+            conn.reject_early_data();
+        }
+        let log = log.clone();
+        conn.set_zero_rtt_check(move |attempt| {
+            log.lock().unwrap().push(Seen {
+                resumption_data: attempt.resumption_data().to_vec(),
+                transport_parameters: attempt.transport_parameters().to_vec(),
+                alpn: attempt.alpn_protocol().map(<[u8]>::to_vec),
+                server_name: attempt.server_name().map(str::to_owned),
+            });
+            accept
+        });
+        Peer::new(bq::Connection::Server(conn))
+    };
+
+    // A full handshake never asks.
+    let log = Log::default();
+    let mut client = b_client(&client_config);
+    let mut server = server_conn(true, false, &log);
+    handshake(&mut client, &mut server).unwrap();
+    assert!(log.lock().unwrap().is_empty());
+
+    for accept in [true, false] {
+        let log = Log::default();
+        let mut client = b_client(&client_config);
+        let client_early = client.conn.zero_rtt().expect("0-RTT keys from the ticket");
+        let mut server = server_conn(accept, false, &log);
+        pump(&mut client, &mut server).unwrap();
+        assert_eq!(
+            *log.lock().unwrap(),
+            [Seen {
+                resumption_data: STORED.to_vec(),
+                transport_parameters: CLIENT_PARAMS.to_vec(),
+                alpn: Some(ALPN.to_vec()),
+                server_name: Some("localhost".to_owned()),
+            }]
+        );
+        match server.conn.zero_rtt() {
+            Some(server_early) => {
+                assert!(accept, "refused 0-RTT has keys");
+                assert_dirs_match(&client_early, &server_early, "0-RTT");
+            }
+            None => assert!(!accept, "accepted 0-RTT has no keys"),
+        }
+        handshake(&mut client, &mut server).unwrap();
+        assert!(client.conn.resumed() && server.conn.resumed());
+        assert_eq!(client.conn.early_accepted(), accept);
+        assert_eq!(server.conn.early_accepted(), accept);
+        if !accept {
+            // The refused 0-RTT keys are gone on the client too.
+            assert!(client.conn.zero_rtt().is_none());
+        }
+        assert_full_handshake(&mut client, &mut server);
+        // Asked once only.
+        assert_eq!(log.lock().unwrap().len(), 1);
+    }
+
+    // After `reject_early_data`, TLS refuses on its own: no question.
+    let log = Log::default();
+    let mut client = b_client(&client_config);
+    let mut server = server_conn(true, true, &log);
+    handshake(&mut client, &mut server).unwrap();
+    assert!(client.conn.resumed() && !client.conn.early_accepted());
+    assert!(log.lock().unwrap().is_empty());
+
+    // Nor is there one when the client resumes without offering 0-RTT.
+    let mut no_early = (*client_config).clone();
+    no_early.enable_early_data = false;
+    let log = Log::default();
+    let mut client = b_client(&Arc::new(no_early));
+    assert!(client.conn.zero_rtt().is_none());
+    let mut server = server_conn(true, false, &log);
+    handshake(&mut client, &mut server).unwrap();
+    assert!(client.conn.resumed() && server.conn.resumed());
+    assert!(!server.conn.early_accepted());
+    assert!(log.lock().unwrap().is_empty());
+}

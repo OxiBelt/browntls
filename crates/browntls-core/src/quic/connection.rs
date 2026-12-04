@@ -1,5 +1,6 @@
 //! The QUIC-TLS connection types.
 
+use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
@@ -314,6 +315,28 @@ impl ServerConnection {
     /// Refuses 0-RTT on this connection; call before the ClientHello is read.
     pub fn reject_early_data(&mut self) {
         self.inner.core.data.reject_early_data();
+    }
+
+    /// Lets the QUIC layer decide on 0-RTT with what it remembered with the
+    /// session (RFC 9001 §4.6.2, §4.6.3); call before the ClientHello is
+    /// read.
+    ///
+    /// `check` runs at most once, while the ClientHello is processed, and
+    /// only when TLS would accept 0-RTT: the client resumes a session that
+    /// allows early data, with the same suite and ALPN protocol, and
+    /// [`Self::reject_early_data`] was not called. It sees the session's
+    /// resumption data ([`Self::set_resumption_data`] on the connection
+    /// that issued the ticket) and the client's transport parameters;
+    /// returning false rejects 0-RTT, and the handshake goes on as a
+    /// resumption without early data, so the client must send again what it
+    /// sent in 0-RTT packets. Without a check, every 0-RTT attempt TLS would
+    /// accept is accepted. The closure must be `Sync` (as well as `Send`)
+    /// so that the connection stays `Sync`.
+    pub fn set_zero_rtt_check<F>(&mut self, check: F)
+    where
+        F: FnOnce(&super::ZeroRttAttempt<'_>) -> bool + Send + Sync + 'static,
+    {
+        self.inner.core.data.zero_rtt_check.set(Box::new(check));
     }
 
     /// Whether 0-RTT was accepted, once the ClientHello was processed.

@@ -3779,9 +3779,17 @@ supported.
 - 0-RTT: a server allows it only with `max_early_data_size` 0 or `u32::MAX`
   (§4.6.1), and a client refuses a ticket announcing any other early data
   size. A server exposes 0-RTT keys only when it accepted early data; a
-  client drops them after a HelloRetryRequest or a refusal. Whether to
-  accept 0-RTT is decided before the stored resumption data is visible, and
-  needs stateful session storage, as for TLS.
+  client drops them after a HelloRetryRequest or a refusal. 0-RTT needs
+  stateful session storage, as for TLS. The QUIC layer has the last word
+  (§4.6.2, §4.6.3): `quic::ServerConnection::set_zero_rtt_check` takes a
+  closure that runs once, while the ClientHello is processed and only when
+  TLS would accept 0-RTT, with a `quic::ZeroRttAttempt` holding the
+  resumption data stored with the session (where the QUIC implementation
+  keeps the transport parameters and application settings that 0-RTT
+  depends on, RFC 9000 §7.4.1), the client's transport parameters, the
+  ALPN protocol and the server name; returning false rejects 0-RTT and the
+  resumption goes on without it. `reject_early_data` still refuses before
+  anything is known.
 - Errors: the first fatal alert is available from `alert`, and
   `crypto_error_code` maps it to CRYPTO_ERROR `0x0100 + alert` (§4.8).
   The violations RFC 9001 makes a PROTOCOL_VIOLATION (data left over at a

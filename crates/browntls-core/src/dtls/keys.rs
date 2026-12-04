@@ -83,11 +83,15 @@ impl RecordKeys {
         Some(Self {
             packet,
             sn: alg.header_protection_key(expand_key(b"sn")),
-            confidentiality_limit: suite.common.confidentiality_limit,
+            // RFC 9147 §4.2.1: the keys must be replaced before the 48-bit
+            // record sequence number wraps, whatever the AEAD allows
+            // (ChaCha20-Poly1305 sets no limit of its own).
+            confidentiality_limit: suite.common.confidentiality_limit.min(wire::MAX_SEQ + 1),
         })
     }
 
-    /// How many records these keys may protect (RFC 9147 §4.5.3).
+    /// How many records these keys may protect (RFC 9147 §4.5.3), at most
+    /// the 2^48 record sequence numbers of an epoch (§4.2.1).
     pub(crate) fn confidentiality_limit(&self) -> u64 {
         self.confidentiality_limit
     }

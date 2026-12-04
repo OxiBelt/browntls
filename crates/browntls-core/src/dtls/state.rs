@@ -197,6 +197,9 @@ pub(crate) struct Dtls {
     /// protection); the connection cannot continue.
     pub(super) broken: bool,
     pub(super) output_limit_exceeded: bool,
+    /// Failed decryptions approach the integrity limit of the current
+    /// receiving keys: ask the peer to update them (`integrity`).
+    pub(crate) peer_key_update_wanted: bool,
 }
 
 impl Dtls {
@@ -236,15 +239,18 @@ impl Dtls {
             saw_handshake: false,
             broken: false,
             output_limit_exceeded: false,
+            peer_key_update_wanted: false,
         }
     }
 
     /// A server only, before anything is processed: the handshake
     /// continues a stateless HelloRetryRequest (RFC 9147 §5.1), so the
-    /// ClientHello to come has `message_seq` 1 and so has our ServerHello.
-    pub(crate) fn continue_after_stateless_retry(&mut self) {
-        self.reassembler.set_next_receive_seq(1);
-        self.out.set_next_send_seq(1);
+    /// ClientHello to come has `message_seq` 1 and so has our ServerHello;
+    /// after DTLS 1.2 HelloVerifyRequests, the `message_seq` of the
+    /// ClientHello that answered the last one.
+    pub(crate) fn continue_after_stateless_retry(&mut self, message_seq: u16) {
+        self.reassembler.set_next_receive_seq(message_seq);
+        self.out.set_next_send_seq(message_seq);
     }
 
     /// The peer's transport address as the caller gave it (opaque bytes),
@@ -378,6 +384,8 @@ impl Dtls {
             None => HANDSHAKE_EPOCH,
         };
         self.end_early_read(epoch);
+        // New keys of the peer's: no update of ours is needed for the old.
+        self.peer_key_update_wanted = false;
         self.read.push(ReadEpoch {
             epoch,
             keys,
@@ -584,11 +592,7 @@ impl Dtls {
         }
         let expected = read.window.highest().map_or(0, |h| h.saturating_add(1));
         let Some(opened) = read.keys.open(record, seq, body, expected) else {
-            read.failures += 1;
-            if read.failures > read.keys.integrity_limit() {
-                return Err(Error::DecryptError);
-            }
-            return Ok(Incoming::Handled);
+            return self.authentication_failed(index);
         };
         if !read.window.is_new(opened.seq) {
             return Ok(Incoming::Handled);

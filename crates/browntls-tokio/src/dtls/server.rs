@@ -634,7 +634,11 @@ impl UdpServer {
             .acceptor
             .accept(&mut self.buf[..len], &address_bytes(peer), &mut out, now)
         {
-            Ok(Accepted::Retry) if self.retry.is_none() => self.retry = Some((peer, out)),
+            // A cookie challenge, or the alert refusing a bad cookie
+            // (RFC 9147 §5.1): one datagram, no larger than the received one.
+            Ok(Accepted::Retry | Accepted::Rejected) if self.retry.is_none() => {
+                self.retry = Some((peer, out));
+            }
             Ok(Accepted::Connection(conn)) => self.admit(peer, *conn, false, now),
             // An accepted ECH offer's connection keeps the HPKE context for
             // the second ClientHello (RFC 9849 §7.1): it is kept apart from

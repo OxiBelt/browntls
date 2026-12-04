@@ -111,6 +111,8 @@ pub enum ServerEvent {
 /// A client's first ClientHello
 /// gets a HelloRetryRequest with a cookie and leaves no state behind (see
 /// [`Acceptor`]); a connection exists only for a client that answered it.
+/// One whose cookie is not valid gets the acceptor's stateless answer (an
+/// `illegal_parameter` alert, or a fresh HelloVerifyRequest for DTLS 1.2).
 /// Handshakes that do not complete within the handshake timeout are
 /// dropped, and when the handshake limit is reached a new one replaces
 /// the oldest.
@@ -623,9 +625,11 @@ impl UdpServer {
             .acceptor
             .accept(datagram, &address_bytes(&peer), &mut self.out, now);
         match accepted {
-            Ok(Accepted::Retry) => {
+            // A cookie challenge, or the alert refusing a bad cookie
+            // (RFC 9147 §5.1): one datagram, no larger than the received one.
+            Ok(Accepted::Retry | Accepted::Rejected) => {
                 if let Err(err) = self.socket.send_to(&self.out, peer) {
-                    debug!("DTLS: could not send a HelloRetryRequest: {err}");
+                    debug!("DTLS: could not answer a ClientHello: {err}");
                 }
             }
             Ok(Accepted::Connection(conn)) => self.admit(peer, *conn, false, now),

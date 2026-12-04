@@ -19,6 +19,7 @@ include!("cases/dtls_post_handshake_auth.rs");
 include!("cases/dtls_pha_combos.rs");
 
 include!("cases/dtls_attacks.rs");
+include!("cases/dtls_cookie.rs");
 
 include!("cases/dtls12.rs");
 include!("cases/dtls_exported_authenticators.rs");

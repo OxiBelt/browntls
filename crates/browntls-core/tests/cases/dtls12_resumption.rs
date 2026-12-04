@@ -411,11 +411,12 @@ mod resumption_cases {
         client.read_datagram(&mut retry, now).unwrap();
         let mut second = Vec::new();
         client.write_datagram(&mut second, now).unwrap();
+        // Another address gets a fresh challenge, still before any lookup.
         assert!(matches!(
             acceptor
                 .accept(&mut second.clone(), b"other", &mut Vec::new(), now)
                 .unwrap(),
-            dtls::Accepted::Ignored
+            dtls::Accepted::Retry
         ));
         assert_eq!(counted.gets.load(Ordering::SeqCst), 0);
         let dtls::Accepted::Connection(server) = acceptor

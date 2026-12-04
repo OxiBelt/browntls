@@ -303,9 +303,7 @@ fn peer(input: &mut Input<'_>) {
         let server = Server::from_exponent_be(group, &v, &a_e).unwrap();
         server.premaster_secret(&peer, &mut out)
     };
-    if peer.len() > len {
-        assert_eq!(res, Err(Error::InvalidKey));
-    } else if &value % &n == BigUint::ZERO {
+    if peer.len() > len || &value % &n == BigUint::ZERO {
         assert_eq!(res, Err(Error::InvalidKey));
     } else if let Ok(stripped) = res {
         assert!(stripped <= len);

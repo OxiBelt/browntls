@@ -522,6 +522,15 @@ fn malformed_certificates() {
         .unwrap();
     mpi[0].1[at + 1] = 0x04;
     assert!(parse(&join(&mpi)).is_err());
+    // RSA keys with a zero modulus or a zero exponent.
+    for body in [
+        &[4, 0, 0, 0, 1, 1, 0, 0, 0, 1, 1][..],
+        &[4, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0][..],
+    ] {
+        let mut packet = vec![0xc6, u8::try_from(body.len()).unwrap()];
+        packet.extend_from_slice(body);
+        assert!(matches!(parse(&packet), Err(OpenPgpError::Malformed(_))));
+    }
     // Too large, too many packets.
     let mut big = p2.clone();
     big.push((60, vec![0; MAX_CERTIFICATE_LEN]));

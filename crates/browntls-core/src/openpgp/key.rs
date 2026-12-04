@@ -123,8 +123,13 @@ fn parse_material(
         algorithm::RSA => {
             let n = r.mpi()?;
             let e = r.mpi()?;
-            let bits = n.len() * 8 - n.first().map_or(8, |b| b.leading_zeros() as usize);
-            if !(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits) || e.is_empty() {
+            // A zero modulus or exponent is no key at all.
+            let (Some(&top), false) = (n.first(), e.is_empty()) else {
+                return Err(OpenPgpError::Malformed("RSA key material"));
+            };
+            // `mpi` returns canonical values: `top` is not zero.
+            let bits = (n.len() - 1) * 8 + (8 - top.leading_zeros() as usize);
+            if !(RSA_MIN_BITS..=RSA_MAX_BITS).contains(&bits) {
                 (PublicKeyAlgorithm::Other(algorithm_id), None)
             } else {
                 let key = wrap_in_sequence(&[der_uint(n), der_uint(e)].concat());

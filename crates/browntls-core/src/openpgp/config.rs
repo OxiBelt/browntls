@@ -187,7 +187,8 @@ pub struct OpenPgpServerConfig {
     /// 6091 §3.4).
     pub client_verifier: Option<Arc<dyn OpenPgpVerifier>>,
     /// Whether a client that sends `empty_cert` is refused
-    /// (handshake_failure, RFC 6091 §3.5).
+    /// (handshake_failure, RFC 6091 §3.5). It is refused as well when the
+    /// X.509 client verifier makes client authentication mandatory.
     pub client_auth_mandatory: bool,
     /// Finds a client certificate sent as a fingerprint.
     pub fingerprint_resolver: Option<Arc<dyn ResolvesOpenPgpFingerprint>>,

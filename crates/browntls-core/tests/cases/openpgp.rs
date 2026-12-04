@@ -434,6 +434,38 @@ fn server_keeps_x509_client_authentication() {
 }
 
 #[test]
+fn mandatory_x509_client_authentication_stays_mandatory() {
+    init_logging();
+    let setup = Setup::new(KeyType::EcdsaP256);
+    let x509_client = client_chain(KeyType::EcdsaP256);
+    for x509_mandatory in [true, false] {
+        let mut theirs = setup.server_openpgp();
+        theirs.client_verifier = Some(setup.client.pinned());
+        // Left optional in the OpenPGP settings.
+        theirs.client_auth_mandatory = false;
+        let x509: Arc<dyn ClientCertVerifier> =
+            PinnedClientVerifier::new(&x509_client, x509_mandatory);
+        let mut ours = setup.client_openpgp();
+        ours.offer_x509 = false;
+        let (mut client, mut server) = connect(
+            setup.client(&TLS12, Some(ours)),
+            setup.server(&TLS12, Some(x509), Some(theirs)),
+        );
+        if x509_mandatory {
+            // The client sends empty_cert: refused as an X.509 client
+            // without a certificate would be.
+            let (server_err, client_err) = failure(&mut client, &mut server);
+            assert_eq!(server_err, Error::NoCertificatesPresented);
+            assert_eq!(client_err, alert(ALERT_HANDSHAKE_FAILURE));
+        } else {
+            do_handshake(&mut client, &mut server).unwrap();
+            assert!(client.peer_openpgp().is_some());
+            assert!(server.peer_openpgp().is_none());
+        }
+    }
+}
+
+#[test]
 fn unsolicited_cert_type_is_refused() {
     init_logging();
     let setup = Setup::new(KeyType::EcdsaP256);

@@ -177,6 +177,17 @@ pub(super) fn requested_schemes(
     }
 }
 
+/// Whether an OpenPGP client must authenticate: when the OpenPGP settings
+/// say so, and also when the X.509 client verifier makes client
+/// authentication mandatory, so that selecting OpenPGP never relaxes it.
+fn client_auth_mandatory(config: &ServerConfig) -> bool {
+    config
+        .openpgp
+        .as_ref()
+        .is_some_and(|o| o.client_auth_mandatory)
+        || (config.verifier.offer_client_auth() && config.verifier.client_auth_mandatory())
+}
+
 /// Takes the client's Certificate message: `empty_cert` goes on without
 /// client authentication unless it is mandatory (handshake_failure,
 /// §3.5); a certificate must validate and satisfy the client verifier,
@@ -193,7 +204,7 @@ pub(super) fn accept_client_certificate(
     };
     let client_cert = match (payload, &ours.client_verifier) {
         (OpenPgpCertificatePayload::Empty, _) | (_, None) => {
-            if ours.client_auth_mandatory {
+            if client_auth_mandatory(&st.config) {
                 return Err(cx.common.send_fatal_alert(
                     AlertDescription::HandshakeFailure,
                     Error::NoCertificatesPresented,

@@ -311,8 +311,33 @@ impl CompleteServerHelloHandling {
             &mut self.hello,
             &server_hello.extensions,
         )?;
+        // RFC 4680 §3: supplemental data, in a full handshake only. Never
+        // with a plain SRP suite: its flight has no Certificate, so no
+        // place to check the server's SupplementalData; an answer is
+        // refused below.
+        if !cx.common.is_dtls() && !is_plain_srp(suite) {
+            cx.data.supplemental = crate::supplemental::client::negotiate(
+                cx.common,
+                &self.config,
+                &server_hello.extensions,
+            )?;
+        }
         // RFC 5054 §2.7: a plain SRP server sends no Certificate.
         if is_plain_srp(suite) {
+            // Nor does it agree on supplemental data, which would have no
+            // place to be checked: an answer is refused as unsolicited.
+            if server_hello
+                .extensions
+                .supplemental
+                .types()
+                .next()
+                .is_some()
+            {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::UnsupportedExtension,
+                    PeerMisbehaved::UnsolicitedServerHelloExtension,
+                ));
+            }
             return Ok(Box::new(ExpectServerKx {
                 config: self.config,
                 session_id: server_hello.session_id,

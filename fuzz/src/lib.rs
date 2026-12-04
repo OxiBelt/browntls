@@ -54,6 +54,7 @@ pub mod tls_openpgp;
 pub mod tls_psk;
 pub mod tls_quic;
 pub mod tls_srp;
+pub mod tls_supplemental;
 pub mod tls_tokio;
 pub mod tls_tokio_unbuffered;
 pub mod tls_unbuffered;

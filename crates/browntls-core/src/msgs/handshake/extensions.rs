@@ -399,6 +399,9 @@ pub(crate) struct ServerExtensions {
     pub(crate) unknown: Vec<ExtensionType>,
     /// RFC 9973 `tls_cert_with_extern_psk` (ServerHello): an empty extension.
     pub(crate) cert_with_extern_psk: Option<()>,
+    /// RFC 4681, RFC 5878: the extensions that negotiate supplemental data
+    /// (TLS 1.2 ServerHello), bodies as received.
+    pub(crate) supplemental: crate::supplemental::extensions::SupplementalExtensions,
 }
 
 impl ServerExtensions {
@@ -507,6 +510,7 @@ impl ServerExtensions {
             self.cert_with_extern_psk.is_some(),
             ExtensionType::TlsCertWithExternPsk,
         );
+        out.extend(self.supplemental.types());
         out.extend(self.unknown.iter().copied());
         out
     }
@@ -553,6 +557,7 @@ impl Codec<'_> for ServerExtensions {
         if self.truncated_hmac.is_some() {
             encode_extension(ExtensionType::TruncatedHMAC, out, |_| {});
         }
+        self.supplemental.encode(out);
         if self.session_ticket_ack.is_some() {
             encode_extension(ExtensionType::SessionTicket, out, |_| {});
         }
@@ -658,6 +663,9 @@ impl Codec<'_> for ServerExtensions {
                 ExtensionType::ClientCertificateUrl => out.client_certificate_url = Some(()),
                 ExtensionType::TrustedCAKeys => out.trusted_ca_keys_ack = Some(()),
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
+                ExtensionType::UserMapping
+                | ExtensionType::ClientAuthz
+                | ExtensionType::ServerAuthz => out.supplemental.read(typ, body)?,
                 ExtensionType::SessionTicket => out.session_ticket_ack = Some(()),
                 ExtensionType::StatusRequest => out.status_request_ack = Some(()),
                 ExtensionType::StatusRequestV2 => {

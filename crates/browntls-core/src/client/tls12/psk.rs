@@ -51,6 +51,9 @@ impl CompleteServerHelloHandling {
             || ext.cached_info.is_some()
             || ext.server_certificate_type.is_some()
             || ext.client_certificate_type.is_some()
+            // RFC 4680: SupplementalData needs a server Certificate to
+            // follow (RFC 4681, RFC 5878), so none is agreed on here.
+            || ext.supplemental.types().next().is_some()
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::UnsupportedExtension,

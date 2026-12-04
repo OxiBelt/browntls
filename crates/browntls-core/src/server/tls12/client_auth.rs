@@ -39,6 +39,15 @@ pub(super) struct ExpectCertificate {
 
 impl State<ServerConnectionData> for ExpectCertificate {
     fn handle(mut self: Box<Self>, cx: &mut ServerContext<'_>, m: Message<'_>) -> NextStateOrError {
+        // RFC 4680 §3: the client's SupplementalData comes first.
+        if crate::supplemental::handshake::intercept(
+            cx.common,
+            &mut cx.data.supplemental,
+            &m,
+            &mut self.transcript,
+        )? {
+            return Ok(self);
+        }
         if self.certificate_url
             && let MessagePayload::Handshake {
                 parsed: HandshakeMessagePayload(HandshakePayload::CertificateUrl(urls)),

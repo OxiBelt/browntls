@@ -156,6 +156,32 @@ impl ClientConnection {
         self.inner.core.data.trusted_ca_keys_acknowledged
     }
 
+    /// Whether our user mapping hint
+    /// ([`ClientConfig::user_mapping_hint`](crate::ClientConfig::user_mapping_hint),
+    /// RFC 4681) went out: a TLS 1.2 server agreed in a full handshake and
+    /// we sent a client certificate. Meaningful once our certificate is
+    /// sent.
+    pub fn user_mapping_hint_sent(&self) -> bool {
+        self.inner.core.data.user_mapping_hint_sent()
+    }
+
+    /// The server's authorization data (RFC 5878), when
+    /// [`ClientConfig::authz`](crate::ClientConfig::authz) accepted a format
+    /// the server provides in a TLS 1.2 full handshake. Empty until the
+    /// handshake is complete. This crate neither verifies nor fetches it:
+    /// see [`AuthorizationData`](crate::supplemental::AuthorizationData).
+    ///
+    /// Empty means "not provided": a resumed connection carries no data,
+    /// and can resume a session whose full handshake agreed on none even
+    /// when both sides would agree now. Refuse the connection if the data
+    /// is required.
+    pub fn peer_authorization_data(&self) -> &[crate::supplemental::AuthorizationData] {
+        self.inner
+            .core
+            .data
+            .peer_authorization_data(&self.inner.core.common_state)
+    }
+
     /// See [`crate::ConnectionCommon::dangerous_extract_secrets`].
     pub fn dangerous_extract_secrets(self) -> Result<crate::suites::ExtractedSecrets, Error> {
         self.inner.dangerous_extract_secrets()

@@ -360,6 +360,39 @@ pub struct ClientConfig {
     /// [`RevocationPolicy`]: crate::revocation::RevocationPolicy
     /// [`RevocationPolicy::check_full_chain`]: crate::revocation::RevocationPolicy::check_full_chain
     pub enable_status_request_v2: bool,
+    /// A user mapping hint to send a TLS 1.2 server (RFC 4681,
+    /// `user_mapping`). `None` (the default) offers nothing.
+    ///
+    /// With a hint and a client certificate, a ClientHello that offers TLS
+    /// 1.2 over a stream (not DTLS, QUIC or an ECH offer) lists the
+    /// `upn_domain_hint` type. If the server answers in a full handshake,
+    /// the hint goes out in a SupplementalData message before the client
+    /// certificate, once the server's certificate verified, and only when
+    /// a certificate is sent;
+    /// [`ClientConnection::user_mapping_hint_sent`](crate::ClientConnection::user_mapping_hint_sent)
+    /// says whether it did. Such a session is not resumed.
+    ///
+    /// Privacy (RFC 4681 §5): the hint travels in the clear, to any server
+    /// that asks for it and has a certificate this client accepts.
+    pub user_mapping_hint: Option<crate::supplemental::UpnDomainHint>,
+
+    /// Authorization data to send a TLS 1.2 server and formats to take from
+    /// it (RFC 5878, `client_authz` and `server_authz`). The default sends
+    /// and takes nothing, and offers neither extension.
+    ///
+    /// A ClientHello that offers TLS 1.2 over a stream (not DTLS, QUIC or
+    /// an ECH offer) lists the formats of the data provided in
+    /// `client_authz` and the formats accepted in `server_authz`. If the
+    /// server takes a format in a full handshake, the entries of that
+    /// format go out in a SupplementalData message after the server's
+    /// certificate verified; if it promises data, it must send some (RFC
+    /// 5878 §4), and
+    /// [`ClientConnection::peer_authorization_data`](crate::ClientConnection::peer_authorization_data)
+    /// reports it. Such a session is not resumed.
+    ///
+    /// Privacy (RFC 5878 §6): the data travels in the clear, to any server
+    /// that asks for its format and has a certificate this client accepts.
+    pub authz: crate::supplemental::AuthzConfig,
 
     /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
     /// (the default) offers X.509 only. See [`crate::openpgp`].
@@ -666,6 +699,9 @@ pub struct ClientConnectionData {
     /// The configuration, for exported authenticators (RFC 9261).
     pub(crate) config: Arc<ClientConfig>,
     pub(crate) authenticators: crate::exported_authenticator::AuthenticatorState,
+    /// Supplemental data (RFC 4680) agreed on and received in TLS 1.2.
+    #[cfg(feature = "tls12")]
+    pub(crate) supplemental: crate::supplemental::handshake::SupplementalState,
 }
 
 impl ClientConnectionData {
@@ -690,6 +726,8 @@ impl ClientConnectionData {
             transparency: Default::default(),
             config,
             authenticators: Default::default(),
+            #[cfg(feature = "tls12")]
+            supplemental: Default::default(),
         }
     }
 }

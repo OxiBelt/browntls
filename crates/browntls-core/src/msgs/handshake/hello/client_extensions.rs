@@ -119,6 +119,9 @@ pub(crate) struct ClientExtensions {
     pub(crate) preshared_key: Option<PresharedKeyOffer>,
     /// RFC 9973 `tls_cert_with_extern_psk`: an empty extension.
     pub(crate) cert_with_extern_psk: Option<()>,
+    /// RFC 4681, RFC 5878: the extensions that negotiate supplemental data
+    /// (TLS 1.2), bodies as received.
+    pub(crate) supplemental: crate::supplemental::extensions::SupplementalExtensions,
 }
 
 impl ClientExtensions {
@@ -251,6 +254,9 @@ impl ClientExtensions {
             self.encrypted_client_hello.is_some(),
             ExtensionType::EncryptedClientHello,
         );
+        for typ in self.supplemental.types() {
+            add(true, typ);
+        }
         for unknown in &self.unknown {
             add(true, *unknown);
         }
@@ -343,6 +349,7 @@ impl ClientExtensions {
         if let Some(srp) = &self.srp {
             encode_extension(ExtensionType::SRP, out, |b| srp.encode(b));
         }
+        self.supplemental.encode(out);
         if let Some(ticket) = &self.session_ticket {
             encode_extension(ExtensionType::SessionTicket, out, |b| match ticket {
                 ClientSessionTicket::Request => {}
@@ -517,6 +524,9 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::TruncatedHMAC => out.truncated_hmac = Some(()),
                 ExtensionType::SRP => out.srp = Some(Payload::read(body).into_owned()),
+                ExtensionType::UserMapping
+                | ExtensionType::ClientAuthz
+                | ExtensionType::ServerAuthz => out.supplemental.read(typ, body)?,
                 ExtensionType::SessionTicket => {
                     out.session_ticket = Some(if body.any_left() {
                         ClientSessionTicket::Offer(Payload::read(body).into_owned())

@@ -732,4 +732,5 @@ fn malformed_certificate_message_is_decode_error() {
 }
 
 include!("openpgp/suites.rs");
+include!("openpgp/supplemental.rs");
 include!("openpgp/unbuffered.rs");

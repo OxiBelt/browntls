@@ -424,6 +424,31 @@ pub struct ServerConfig {
     /// off. A malformed `status_request_v2` is refused with `decode_error`.
     /// Resumed handshakes send no certificate and answer neither.
     pub enable_status_request_v2: bool,
+    /// Whether to accept a client's user mapping hint (RFC 4681,
+    /// `user_mapping`). Off by default.
+    ///
+    /// When on, a full TLS 1.2 handshake over a stream that sends a
+    /// CertificateRequest answers a client's `user_mapping` offer of the
+    /// `upn_domain_hint` type, and the client may then send a
+    /// [`UpnDomainHint`](crate::supplemental::UpnDomainHint), reported by
+    /// [`ServerConnection::user_mapping_hint`](crate::ServerConnection::user_mapping_hint).
+    /// Such a session is not resumable. The hint is unauthenticated (RFC
+    /// 4681 §5): authenticate the user by the certificate alone.
+    pub accept_user_mapping: bool,
+
+    /// Authorization data to send TLS 1.2 clients and formats to take from
+    /// them (RFC 5878, `client_authz` and `server_authz`). The default
+    /// sends and takes nothing, and answers neither extension.
+    ///
+    /// In a full TLS 1.2 handshake over a stream, the server answers the
+    /// formats of a client's `client_authz` it accepts, and then requires
+    /// authorization data of them from the client (`bad_certificate`
+    /// without any, RFC 5878 §4), reported by
+    /// [`ServerConnection::peer_authorization_data`](crate::ServerConnection::peer_authorization_data);
+    /// and the formats of its `server_authz` it provides, whose entries it
+    /// sends directly after its ServerHello, before any authentication
+    /// (RFC 5878 §6). Such a session is not resumable.
+    pub authz: crate::supplemental::AuthzConfig,
 
     /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
     /// (the default) ignores the extension, as an X.509-only server may
@@ -662,6 +687,9 @@ pub struct ServerConnectionData {
     /// handshake starts or from the resumed session; reported once the
     /// handshake has completed.
     pub(crate) srp_username: Option<alloc::string::String>,
+    /// Supplemental data (RFC 4680) agreed on and received in TLS 1.2.
+    #[cfg(feature = "tls12")]
+    pub(crate) supplemental: crate::supplemental::handshake::SupplementalState,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846

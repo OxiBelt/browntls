@@ -77,6 +77,15 @@ struct ExpectCertificate {
 
 impl State<ClientConnectionData> for ExpectCertificate {
     fn handle(mut self: Box<Self>, cx: &mut ClientContext<'_>, m: Message<'_>) -> NextStateOrError {
+        // RFC 4680 §3: the server's SupplementalData comes first.
+        if crate::supplemental::handshake::intercept(
+            cx.common,
+            &mut cx.data.supplemental,
+            &m,
+            &mut self.transcript,
+        )? {
+            return Ok(self);
+        }
         // RFC 7924 §4.1: the chain may be restored from the cached_info
         // store; the transcript has the message as sent.
         // RFC 6091 §3.3: an OpenPGP certificate in place of the chain.
@@ -679,8 +688,10 @@ impl ExpectFinished {
         {
             return;
         }
-        // An OpenPGP session would resume without its peer's certificate.
-        if cx.common.openpgp.is_some() {
+        // RFC 5878 §2: an abbreviated handshake cannot carry supplemental
+        // data, so a session that had some is not resumed; an OpenPGP
+        // session would resume without its peer's certificate.
+        if !cx.data.supplemental.allows_resumption() || cx.common.openpgp.is_some() {
             return;
         }
         // Without a replacement, keep the original ticket and its expiry.

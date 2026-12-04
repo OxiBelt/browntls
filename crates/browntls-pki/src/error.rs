@@ -52,6 +52,8 @@ pub enum Error {
     InvalidCertValidity,
     /// A CRL number is invalid.
     InvalidCrlNumber,
+    /// An intermediate certificate maps `anyPolicy` (RFC 5280 §6.1.4 (a)).
+    InvalidPolicyMapping,
     /// An IP address name constraint has an invalid mask.
     InvalidNetworkMaskConstraint,
     /// A certificate serial number is invalid.
@@ -95,6 +97,9 @@ pub enum Error {
     PathLenConstraintViolated,
     /// The required extended key usage is absent.
     RequiredEkuNotFound,
+    /// An explicit policy is required and no acceptable policy is valid
+    /// for the path (RFC 5280 §6.1.3 (f), §6.1.5).
+    RequiredPolicyNotFound,
     /// The signature algorithm in the certificate does not match the
     /// `TBSCertificate` signature field.
     SignatureAlgorithmMismatch,
@@ -155,6 +160,7 @@ impl Error {
             Self::EmptyEkuExtension => 245,
             Self::RequiredEkuNotFound => 240,
             Self::NameConstraintViolation => 230,
+            Self::RequiredPolicyNotFound | Self::InvalidPolicyMapping => 225,
             Self::PathLenConstraintViolated => 220,
             Self::CaUsedAsEndEntity
             | Self::EndEntityUsedAsCa
@@ -253,6 +259,11 @@ mod tests {
                 < Error::InvalidSignatureForPublicKey.rank()
         );
         assert!(!Error::KeyUsageNotPermittedForPublicKey.is_fatal());
+        // Policy failures describe an otherwise valid path, below its
+        // names and above its shape.
+        assert!(Error::RequiredPolicyNotFound.rank() < Error::NameConstraintViolation.rank());
+        assert!(Error::InvalidPolicyMapping.rank() > Error::PathLenConstraintViolated.rank());
+        assert!(!Error::RequiredPolicyNotFound.is_fatal());
         assert!(Error::MaximumSignatureChecksExceeded.is_fatal());
         assert!(!Error::UnknownIssuer.is_fatal());
     }

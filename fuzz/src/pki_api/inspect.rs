@@ -489,6 +489,38 @@ pub(super) fn cert_inspect_op(input: &mut Input<'_>) {
         check_name_constraints(&nc, fuzzed);
     }
 
+    // Policy extensions: the identifiers and pairs as encoded, each
+    // decoded extension present exactly when the model finds it.
+    assert_eq!(
+        cert.certificate_policies().map(|p| p.collect::<Vec<_>>()),
+        value_of(ext_oid::CERTIFICATE_POLICIES).map(|v| {
+            elements(v)
+                .into_iter()
+                .map(|(_, info)| elements(info)[0].1)
+                .collect()
+        })
+    );
+    assert_eq!(
+        cert.policy_mappings().map(|m| m.collect::<Vec<_>>()),
+        value_of(ext_oid::POLICY_MAPPINGS).map(|v| {
+            elements(v)
+                .into_iter()
+                .map(|(_, pair)| {
+                    let oids = elements(pair);
+                    (oids[0].1, oids[1].1)
+                })
+                .collect()
+        })
+    );
+    assert_eq!(
+        cert.policy_constraints().is_some(),
+        find(ext_oid::POLICY_CONSTRAINTS).is_some()
+    );
+    assert_eq!(
+        cert.inhibit_any_policy().is_some(),
+        find(ext_oid::INHIBIT_ANY_POLICY).is_some()
+    );
+
     // Names: the issuer and subject round-trip; the signed parts are the
     // whole certificate's.
     for name in [cert.issuer(), cert.subject()] {

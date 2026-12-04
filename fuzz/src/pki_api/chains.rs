@@ -8,11 +8,13 @@ use browntls_core::SignatureScheme;
 use browntls_core::crypto::{WebPkiSupportedAlgorithms, native, rustcrypto};
 use browntls_pki::{
     BorrowedCertRevocationList, CertRevocationList, CertificateDer, CrlsRequired, EndEntityCert,
-    Error, ExpirationPolicy, KeyUsage, OwnedCertRevocationList, RawPublicKeyEntity,
+    Error, ExpirationPolicy, KeyUsage, OwnedCertRevocationList, PolicyOptions, RawPublicKeyEntity,
     RevocationCheckDepth, RevocationOptionsBuilder, RevocationReason,
     SignatureVerificationAlgorithm, SubjectPublicKeyInfoDer, TrustAnchor, UnixTime,
     UnknownStatusPolicy, VerifiedPath, anchor_from_trusted_cert,
 };
+
+use browntls_pki::policy::ANY_POLICY;
 
 use super::{tlv, unix_date};
 use crate::input::Input;
@@ -292,6 +294,25 @@ pub(super) fn path_op(input: &mut Input<'_>) {
         enforce_expiry: input.bool(),
     };
     let callback = input.choose(4);
+    // Policy inputs: none (`verify_for_usage`), the defaults, or chosen.
+    // The fixtures carry no policy extensions, so only a required
+    // explicit policy changes the outcome: it fails every path.
+    let policy_choice = input.choose(3);
+    let policy_flags = input.byte();
+    let private: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x86, 0x8d, 0x1f, 0x01];
+    // A set with `anyPolicy` means any policy, as the default does.
+    let acceptable_policies: Vec<&[u8]> = match policy_flags >> 3 & 3 {
+        0 => vec![ANY_POLICY],
+        1 => Vec::new(),
+        2 => vec![private],
+        _ => vec![private, ANY_POLICY],
+    };
+    let policy_options = PolicyOptions::new()
+        .with_acceptable_policies(&acceptable_policies)
+        .require_explicit_policy(policy_flags & 1 != 0)
+        .inhibit_policy_mapping(policy_flags & 2 != 0)
+        .inhibit_any_policy(policy_flags & 4 != 0);
+    let explicit_required = policy_choice == 2 && policy_flags & 1 != 0;
 
     let mut crls: Vec<CertRevocationList<'_>> = Vec::new();
     let mut modelled = true;
@@ -359,15 +380,32 @@ pub(super) fn path_op(input: &mut Input<'_>) {
         assert!(corrupted);
         return;
     };
-    let result = ee.verify_for_usage(
-        &algs,
-        &anchors,
-        &intermediates,
-        secs(time),
-        key_usage,
-        options,
-        (callback != 0).then_some(&verify_path as _),
-    );
+    let callback_arg = (callback != 0).then_some(&verify_path as _);
+    let result = match policy_choice {
+        0 => ee.verify_for_usage(
+            &algs,
+            &anchors,
+            &intermediates,
+            secs(time),
+            key_usage,
+            options,
+            callback_arg,
+        ),
+        choice => ee.verify_for_usage_with_policies(
+            &algs,
+            &anchors,
+            &intermediates,
+            secs(time),
+            key_usage,
+            options,
+            callback_arg,
+            &if choice == 1 {
+                PolicyOptions::default()
+            } else {
+                policy_options
+            },
+        ),
+    };
 
     // The model.
     let has = |bit: u8, mask: u8| mask >> bit & 1 != 0;
@@ -430,6 +468,7 @@ pub(super) fn path_op(input: &mut Input<'_>) {
             && (!c.via_intermediate || valid(&int) && key_usage.is_required_if_present() && int_sig)
             && revoked_ok
             && (callback != 2 && (callback != 3 || c.via_intermediate))
+            && !explicit_required
     };
     let passing: Vec<Candidate> = candidates.iter().copied().filter(passes).collect();
 
@@ -448,6 +487,13 @@ pub(super) fn path_op(input: &mut Input<'_>) {
                 "{taken:?} not in {passing:?}"
             );
             assert_eq!(callback != 0, calls.get() > 0);
+            // No certificate of the fixtures has policies.
+            let policies = path.policies();
+            assert!(policies.is_empty());
+            assert_eq!(policies.len(), 0);
+            assert_eq!(policies.iter().count(), 0);
+            assert!(!policies.contains(ANY_POLICY));
+            assert_eq!(format!("{policies:?}"), "{}");
         }
         Err(e) => assert!(
             !modelled || passing.is_empty(),

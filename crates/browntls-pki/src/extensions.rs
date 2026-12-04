@@ -13,6 +13,10 @@
 //! | `nameConstraints` (§4.2.1.10) | [`Cert::name_constraints`] | [`NameConstraints`] |
 //! | `extKeyUsage` (§4.2.1.12) | [`Cert::extended_key_usage`] | [`KeyPurposeIdIter`] |
 //! | `cRLDistributionPoints` (§4.2.1.13) | [`Cert::crl_distribution_points`] | [`CrlDistributionPoints`] |
+//! | `certificatePolicies` (§4.2.1.4) | [`Cert::certificate_policies`] | [`CertificatePolicies`] |
+//! | `policyMappings` (§4.2.1.5) | [`Cert::policy_mappings`] | [`PolicyMappings`] |
+//! | `policyConstraints` (§4.2.1.11) | [`Cert::policy_constraints`] | [`PolicyConstraints`] |
+//! | `inhibitAnyPolicy` (§4.2.1.14) | [`Cert::inhibit_any_policy`] | `u8` |
 //!
 //! Each of these is decoded and validated when the certificate is parsed
 //! (a malformed value or a second instance rejects the certificate), except
@@ -20,7 +24,9 @@
 //! extensions, including the RFC 9345 `DelegationUsage` flag (see
 //! [`EndEntityCert::has_delegation_usage`]), are available through
 //! [`Cert::extensions`] and [`Cert::extension`] as undecoded
-//! [`Extension`]s; [`oid`] has the identifiers of the decoded ones.
+//! [`Extension`]s; [`oid`] has the identifiers of the decoded ones. The
+//! policy extensions of a certificate parsed as a trust anchor are not
+//! decoded: path validation ignores them (see [`policy`]).
 //!
 //! [`Cert`]: crate::Cert
 //! [`Cert::subject_key_identifier`]: crate::Cert::subject_key_identifier
@@ -31,10 +37,18 @@
 //! [`Cert::name_constraints`]: crate::Cert::name_constraints
 //! [`Cert::extended_key_usage`]: crate::Cert::extended_key_usage
 //! [`Cert::crl_distribution_points`]: crate::Cert::crl_distribution_points
+//! [`Cert::certificate_policies`]: crate::Cert::certificate_policies
+//! [`Cert::policy_mappings`]: crate::Cert::policy_mappings
+//! [`Cert::policy_constraints`]: crate::Cert::policy_constraints
+//! [`Cert::inhibit_any_policy`]: crate::Cert::inhibit_any_policy
+//! [`CertificatePolicies`]: crate::policy::CertificatePolicies
+//! [`PolicyMappings`]: crate::policy::PolicyMappings
+//! [`PolicyConstraints`]: crate::policy::PolicyConstraints
 //! [`Cert::extensions`]: crate::Cert::extensions
 //! [`Cert::extension`]: crate::Cert::extension
 //! [`EndEntityCert::has_delegation_usage`]: crate::EndEntityCert::has_delegation_usage
 //! [`GeneralNames`]: crate::name::GeneralNames
+//! [`policy`]: crate::policy
 
 use core::fmt;
 
@@ -66,10 +80,18 @@ pub mod oid {
     pub const NAME_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x1e];
     /// `id-ce-cRLDistributionPoints` (2.5.29.31).
     pub const CRL_DISTRIBUTION_POINTS: &[u8] = &[0x55, 0x1d, 0x1f];
+    /// `id-ce-certificatePolicies` (2.5.29.32).
+    pub const CERTIFICATE_POLICIES: &[u8] = &[0x55, 0x1d, 0x20];
+    /// `id-ce-policyMappings` (2.5.29.33).
+    pub const POLICY_MAPPINGS: &[u8] = &[0x55, 0x1d, 0x21];
     /// `id-ce-authorityKeyIdentifier` (2.5.29.35).
     pub const AUTHORITY_KEY_IDENTIFIER: &[u8] = &[0x55, 0x1d, 0x23];
+    /// `id-ce-policyConstraints` (2.5.29.36).
+    pub const POLICY_CONSTRAINTS: &[u8] = &[0x55, 0x1d, 0x24];
     /// `id-ce-extKeyUsage` (2.5.29.37).
     pub const EXT_KEY_USAGE: &[u8] = &[0x55, 0x1d, 0x25];
+    /// `id-ce-inhibitAnyPolicy` (2.5.29.54).
+    pub const INHIBIT_ANY_POLICY: &[u8] = &[0x55, 0x1d, 0x36];
     /// `DelegationUsage` (1.3.6.1.4.1.44363.44, RFC 9345 §4.2).
     pub const DELEGATION_USAGE: &[u8] = &[0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xda, 0x4b, 0x2c];
 }

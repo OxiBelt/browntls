@@ -15,6 +15,7 @@ use tokio::sync::oneshot;
 
 use super::super::{MAX_DATAGRAM, io_error};
 use super::{Request, UdpSession, driver_gone};
+use crate::heartbeat::heartbeat_error;
 
 /// What a session's connection negotiated, and its current datagram size
 /// and connection IDs, as [`UdpSession::parameters`] found them.
@@ -72,6 +73,12 @@ pub(super) enum Call {
     },
     Rotate(oneshot::Sender<io::Result<bool>>),
     SrtpKeys(oneshot::Sender<io::Result<SrtpKeyingMaterial>>),
+    Heartbeat {
+        payload: Vec<u8>,
+        padding: usize,
+        result: oneshot::Sender<io::Result<()>>,
+    },
+    TakeHeartbeat(oneshot::Sender<Option<Vec<u8>>>),
 }
 
 impl Call {
@@ -127,6 +134,19 @@ impl Call {
             }
             Self::SrtpKeys(result) => {
                 let _ = result.send(conn.srtp_keying_material().map_err(io_error));
+            }
+            Self::Heartbeat {
+                payload,
+                padding,
+                result,
+            } => {
+                let _ = result.send(
+                    conn.send_heartbeat_request(&payload, padding)
+                        .map_err(heartbeat_error),
+                );
+            }
+            Self::TakeHeartbeat(result) => {
+                let _ = result.send(conn.take_heartbeat_response());
             }
         }
     }
@@ -223,6 +243,41 @@ impl UdpSession {
     /// `InvalidData`.
     pub async fn srtp_keying_material(&self) -> io::Result<SrtpKeyingMaterial> {
         self.call(Call::SrtpKeys).await?
+    }
+
+    /// Sends a HeartbeatRequest (RFC 6520 §3) of `payload` and `padding`
+    /// random bytes (at least 16; the connection's
+    /// `send_heartbeat_request`), through the command queue like
+    /// [`Self::parameters`]. The event server sends the request and
+    /// retransmits it on the DTLS timer while the driver runs, until its
+    /// response arrives; [`Self::take_heartbeat_response`] then returns the
+    /// payload. Ten transmissions without an answer end the session; a
+    /// request larger than the path MTU is a probe, abandoned after three.
+    /// A payload over 65,535 bytes, and a request the connection refuses
+    /// (not negotiated, not allowed by the client, one in flight, padding
+    /// too short, too large), are `InvalidInput` and leave the session
+    /// open.
+    pub async fn send_heartbeat_request(&self, payload: &[u8], padding: usize) -> io::Result<()> {
+        if payload.len() > MAX_DATAGRAM {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "heartbeat payload exceeds the session command byte cap",
+            ));
+        }
+        let payload = payload.to_vec();
+        self.call(|result| Call::Heartbeat {
+            payload,
+            padding,
+            result,
+        })
+        .await?
+    }
+
+    /// The payload of the response to the last heartbeat request, once it
+    /// arrived, taken (the connection's `take_heartbeat_response`), through
+    /// the command queue like [`Self::parameters`].
+    pub async fn take_heartbeat_response(&self) -> io::Result<Option<Vec<u8>>> {
+        self.call(Call::TakeHeartbeat).await
     }
 
     async fn call<T>(&self, call: impl FnOnce(oneshot::Sender<T>) -> Call) -> io::Result<T> {

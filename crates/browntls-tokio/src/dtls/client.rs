@@ -26,6 +26,7 @@ use super::{
 
 mod cid;
 mod exported;
+mod heartbeat;
 mod old_path;
 
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.

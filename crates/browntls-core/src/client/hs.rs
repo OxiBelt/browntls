@@ -847,26 +847,28 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
     }
 }
 
-/// The encoding of a handshake message, header included.
 /// Whether a ClientHello to `server_name` may offer `suite`: a TLS 1.2 PSK
 /// suite only with a key usable there and strong enough for the suite
-/// (see [`crate::psk::tls12`]); every other suite.
+/// (see [`crate::psk::tls12`]); another TLS 1.2 suite only without
+/// `require_external_psk`, which it could not meet; every TLS 1.3 suite.
 pub(super) fn may_offer_suite(
     config: &ClientConfig,
     server_name: &ServerName<'_>,
     suite: &SupportedCipherSuite,
 ) -> bool {
     #[cfg(feature = "tls12")]
-    if let SupportedCipherSuite::Tls12(inner) = suite
-        && inner.psk.is_some()
-    {
-        return crate::psk::tls12::client_key(&config.tls12_psks, server_name)
-            .is_some_and(|psk| psk.strong_enough_for(inner));
+    if let SupportedCipherSuite::Tls12(inner) = suite {
+        return match inner.psk {
+            Some(_) => crate::psk::tls12::client_key(&config.tls12_psks, server_name)
+                .is_some_and(|psk| psk.strong_enough_for(inner)),
+            None => !config.require_external_psk,
+        };
     }
     let _ = (config, server_name, suite);
     true
 }
 
+/// The encoding of a handshake message, header included.
 fn handshake_bytes<'a>(m: &'a Message<'_>) -> &'a [u8] {
     match &m.payload {
         MessagePayload::Handshake { encoded, .. } => encoded.bytes(),

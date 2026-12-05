@@ -53,11 +53,11 @@ const IO_BURST: usize = 32;
 /// an expired timer back.
 const READS_AHEAD: usize = IO_BURST / 2;
 
-/// Whether the task spent its Tokio budget: a socket then returns `Pending`
-/// even with datagrams waiting. A read ahead of an expired timer yields
-/// instead of taking `Pending` for an empty socket (the next poll has a
-/// fresh budget), whatever the `coop` feature says: Tokio's sockets always
-/// take part.
+/// Whether the task spent its Tokio budget: Tokio's sockets and channels
+/// then return `Pending` even with datagrams waiting. A read ahead of an
+/// expired timer yields instead of taking `Pending` for an empty transport
+/// (the next poll has a fresh budget), whatever the `coop` feature says:
+/// Tokio's resources always take part.
 fn budget_spent() -> bool {
     !tokio::task::coop::has_budget_remaining()
 }

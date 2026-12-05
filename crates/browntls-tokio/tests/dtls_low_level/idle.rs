@@ -62,7 +62,10 @@ async fn with_spent_budget<F: Future>(operation: F) -> F::Output {
     let mut first = true;
     poll_fn(|cx| {
         if std::mem::take(&mut first) {
-            while tokio::task::coop::has_budget_remaining() {
+            for _ in 0..1024 {
+                if !tokio::task::coop::has_budget_remaining() {
+                    break;
+                }
                 let mut unit = pin!(tokio::task::coop::consume_budget());
                 assert!(unit.as_mut().poll(cx).is_ready());
             }

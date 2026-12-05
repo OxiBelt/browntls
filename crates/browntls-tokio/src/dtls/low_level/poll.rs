@@ -182,9 +182,12 @@ where
                         continue;
                     }
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                    // A spent budget hides what waits: yield, and read on
-                    // first in the next poll.
+                    // A spent Tokio budget hides what waits: yield, and
+                    // read on first in the next poll. Counted like a read,
+                    // so that a caller that always polls with a spent
+                    // budget cannot hold the timer back for ever.
                     Poll::Pending if budget_spent() => {
+                        self.reads_ahead += 1;
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
                     }

@@ -1,7 +1,9 @@
 //! A Tokio DTLS `UdpClient` that nobody polled for a while reads what
 //! arrived meanwhile before it acts on a retransmission timer that expired
 //! in that time, against a low-level server driven by hand over loopback
-//! UDP (paused time).
+//! UDP. Time runs, but jumps ahead at points the test chooses: paused time
+//! that advances by itself while real sockets wait is not reliable on
+//! every supported Tokio release.
 #![cfg(all(feature = "dtls", any(feature = "native", feature = "rustcrypto")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -19,10 +21,21 @@ use browntls_core::version::TLS13;
 use browntls_tokio::dtls::{Recv, UdpClient};
 use common::{Pki, localhost};
 use tokio::net::UdpSocket;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 
-/// Far beyond a KeyUpdate's give-up time (paused time).
-const IDLE_LIMIT: Duration = Duration::from_secs(3600);
+/// How long any one step that waits for the network may take.
+const LIMIT: Duration = Duration::from_secs(10);
+
+/// Moves Tokio's clock, which the client's clock follows, to `at` after
+/// `origin`, without waiting.
+async fn advance_to(origin: Instant, at: Duration) {
+    tokio::time::pause();
+    let now = origin.elapsed();
+    if at > now {
+        tokio::time::advance(at - now).await;
+    }
+    tokio::time::resume();
+}
 
 /// A server connection driven by hand over a connected socket.
 struct Peer {
@@ -48,7 +61,10 @@ impl Peer {
     /// application data.
     async fn read(&mut self) -> Vec<Vec<u8>> {
         let mut input = vec![0; 65_535];
-        let len = self.socket.recv(&mut input).await.unwrap();
+        let len = timeout(LIMIT, self.socket.recv(&mut input))
+            .await
+            .expect("a datagram")
+            .unwrap();
         let received = self
             .conn
             .read_datagram(&mut input[..len], self.start.elapsed())
@@ -107,7 +123,7 @@ async fn pair(pki: &Pki) -> (UdpClient, Peer, Instant) {
         socket: server_socket,
         start: Instant::now(),
     };
-    // Time is paused: the client's clock starts at this very instant.
+    // The client's clock starts at most a moment after this.
     let origin = Instant::now();
     let mut client = UdpClient::new(
         Arc::new(pki.client_config(&TLS13)),
@@ -115,42 +131,60 @@ async fn pair(pki: &Pki) -> (UdpClient, Peer, Instant) {
         client_socket,
     )
     .unwrap();
-    let (handshake, ()) = tokio::join!(client.complete_handshake(), peer.handshake());
+    let (handshake, ()) = timeout(LIMIT, async {
+        tokio::join!(client.complete_handshake(), peer.handshake())
+    })
+    .await
+    .unwrap();
     handshake.unwrap();
     // The client reads the ACK of its Finished ahead of this.
     peer.send(b"ready").await;
     let mut buf = [0; 64];
+    client.set_timeout(Some(LIMIT));
     assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(5));
     (client, peer, origin)
 }
 
-/// How long a client retransmits a KeyUpdate that is never acknowledged
-/// before it gives up.
-async fn key_update_give_up(pki: &Pki) -> Duration {
-    let (mut client, peer, _) = pair(pki).await;
-    client.refresh_traffic_keys().await.unwrap();
-    let started = Instant::now();
-    client.set_timeout(Some(IDLE_LIMIT));
-    // The peer is kept, unread: its socket stays open.
+/// Lets the client's next timer expire and the client act on it, its
+/// retransmission lost; returns the error that ended the client, if any.
+async fn expire_once(client: &mut UdpClient, origin: Instant) -> io::Result<()> {
+    let due = client.connection().next_timeout().unwrap();
+    advance_to(origin, due + Duration::from_millis(10)).await;
+    client.set_timeout(Some(Duration::from_millis(1)));
     let mut buf = [0; 64];
-    let err = client.recv(&mut buf).await.unwrap_err();
-    assert_eq!(err.kind(), io::ErrorKind::InvalidData);
-    drop(peer);
-    started.elapsed()
+    match client.recv(&mut buf).await {
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => Ok(()),
+        Err(err) => Err(err),
+        Ok(received) => panic!("unexpected {received:?}"),
+    }
+}
+
+/// How many expiries of a KeyUpdate's timer a client takes before it gives
+/// up, its retransmissions lost.
+async fn key_update_give_up(pki: &Pki) -> usize {
+    let (mut client, _peer, origin) = pair(pki).await;
+    client.refresh_traffic_keys().await.unwrap();
+    for expiries in 1..64 {
+        if let Err(err) = expire_once(&mut client, origin).await {
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+            return expiries;
+        }
+    }
+    panic!("the client never gave up");
 }
 
 /// The client's KeyUpdate goes unacknowledged until a second before it
 /// would give up. The server's ACK then arrives while nobody polls the
 /// client, and its last retransmission timer expires: the ACK that waits
 /// must count, not the timer.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_ack_that_arrived_while_idle_beats_an_expired_timer() {
     ack_while_idle(0, false).await;
 }
 
 /// As above, when the task spent its Tokio budget before the client's
 /// next operation: the socket then hides the ACK, which must still count.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn an_ack_beats_an_expired_timer_after_a_spent_budget() {
     ack_while_idle(0, true).await;
     ack_while_idle(1, true).await;
@@ -159,7 +193,7 @@ async fn an_ack_beats_an_expired_timer_after_a_spent_budget() {
 /// As above, with datagrams of application data ahead of the ACK, up to
 /// the 16 datagrams an expired timer waits for: each receive returns one,
 /// and the next one reads on.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn data_ahead_of_the_ack_is_returned_before_the_timer() {
     ack_while_idle(1, false).await;
     ack_while_idle(15, false).await;
@@ -171,7 +205,10 @@ async fn with_spent_budget<F: Future>(operation: F) -> F::Output {
     let mut first = true;
     poll_fn(|cx| {
         if std::mem::take(&mut first) {
-            while tokio::task::coop::has_budget_remaining() {
+            for _ in 0..1024 {
+                if !tokio::task::coop::has_budget_remaining() {
+                    break;
+                }
                 let mut unit = pin!(tokio::task::coop::consume_budget());
                 assert!(unit.as_mut().poll(cx).is_ready());
             }
@@ -182,70 +219,62 @@ async fn with_spent_budget<F: Future>(operation: F) -> F::Output {
 }
 
 async fn ack_while_idle(data_first: usize, spent_budget: bool) {
-    timeout(IDLE_LIMIT * 2, async {
-        let pki = Pki::new();
-        let give_up = key_update_give_up(&pki).await;
+    let pki = Pki::new();
+    let give_up = key_update_give_up(&pki).await;
 
-        let (mut client, mut peer, origin) = pair(&pki).await;
-        client.refresh_traffic_keys().await.unwrap();
-        let started = Instant::now();
-        client.set_timeout(Some(give_up - Duration::from_secs(1)));
-        let mut buf = [0; 64];
-        let err = client.recv(&mut buf).await.unwrap_err();
-        assert_eq!(err.kind(), io::ErrorKind::TimedOut);
-        // The next expiry is the one that gives up.
-        let now = origin.elapsed();
-        let due = client.connection().next_timeout().unwrap();
-        assert!(due > now && due - now <= Duration::from_secs(1));
+    let (mut client, mut peer, origin) = pair(&pki).await;
+    client.refresh_traffic_keys().await.unwrap();
+    for _ in 1..give_up {
+        expire_once(&mut client, origin).await.unwrap();
+    }
+    // The next expiry is the one that gives up.
+    let last = client.connection().next_timeout().unwrap();
 
-        // The server reads the KeyUpdate and acknowledges it, after data
-        // of its own.
-        for i in 0..data_first {
-            peer.send(format!("data {i}").as_bytes()).await;
-        }
-        assert!(peer.read().await.is_empty());
+    // The server reads the KeyUpdate and acknowledges it, after data of
+    // its own.
+    for i in 0..data_first {
+        peer.send(format!("data {i}").as_bytes()).await;
+    }
+    assert!(peer.read().await.is_empty());
 
-        // Nobody polls the client past that expiry.
-        sleep(Duration::from_secs(2)).await;
-        assert!(started.elapsed() > give_up);
-        client.set_timeout(Some(Duration::from_secs(10)));
-        for i in 0..data_first {
-            let received = if spent_budget && i == 0 {
-                with_spent_budget(client.recv(&mut buf)).await
-            } else {
-                client.recv(&mut buf).await
-            };
-            let Recv::Data(len) = received.unwrap() else {
-                panic!("expected data");
-            };
-            assert_eq!(&buf[..len], format!("data {i}").as_bytes());
-        }
-        if spent_budget && data_first == 0 {
-            with_spent_budget(client.send(b"after idling")).await
+    // Nobody polls the client past that expiry.
+    advance_to(origin, last + Duration::from_secs(1)).await;
+    client.set_timeout(Some(LIMIT));
+    let mut buf = [0; 64];
+    for i in 0..data_first {
+        let received = if spent_budget && i == 0 {
+            with_spent_budget(client.recv(&mut buf)).await
         } else {
-            client.send(b"after idling").await
-        }
-        .unwrap();
-        // The KeyUpdate's retransmissions come first.
-        peer.receive(b"after idling").await;
-        peer.send(b"still here").await;
-        assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(10));
-        assert_eq!(&buf[..10], b"still here");
-    })
-    .await
+            client.recv(&mut buf).await
+        };
+        let Recv::Data(len) = received.unwrap() else {
+            panic!("expected data");
+        };
+        assert_eq!(&buf[..len], format!("data {i}").as_bytes());
+    }
+    if spent_budget && data_first == 0 {
+        with_spent_budget(client.send(b"after idling")).await
+    } else {
+        client.send(b"after idling").await
+    }
     .unwrap();
+    // The KeyUpdate's retransmissions come first.
+    peer.receive(b"after idling").await;
+    peer.send(b"still here").await;
+    assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(10));
+    assert_eq!(&buf[..10], b"still here");
 }
 
 /// Junk waiting on the socket holds an expired retransmission timer back
 /// for a few datagrams only, across polls.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_flood_does_not_hold_an_expired_timer_back() {
-    timeout(IDLE_LIMIT, async {
+    timeout(LIMIT, async {
         let pki = Pki::new();
         let (mut client, mut peer, origin) = pair(&pki).await;
         client.refresh_traffic_keys().await.unwrap();
         let due = client.connection().next_timeout().unwrap();
-        sleep(due - origin.elapsed()).await;
+        advance_to(origin, due + Duration::from_millis(10)).await;
         // More than one poll's I/O budget, even if the socket's receive
         // buffer drops some.
         for _ in 0..1000 {
@@ -269,7 +298,7 @@ async fn a_flood_does_not_hold_an_expired_timer_back() {
         let next = client.connection().next_timeout().unwrap();
         assert!(next > due, "the expired timer was held back");
         // The junk failed nothing.
-        client.set_timeout(Some(Duration::from_secs(10)));
+        client.set_timeout(Some(LIMIT));
         client.send(b"after the flood").await.unwrap();
         peer.receive(b"after the flood").await;
     })
@@ -279,16 +308,16 @@ async fn a_flood_does_not_hold_an_expired_timer_back() {
 
 /// A record kept for a buffer too short to take it holds an expired timer
 /// back for a few calls only.
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn short_buffers_do_not_hold_an_expired_timer_back() {
-    timeout(IDLE_LIMIT, async {
+    timeout(LIMIT, async {
         let pki = Pki::new();
         let (mut client, mut peer, origin) = pair(&pki).await;
         client.refresh_traffic_keys().await.unwrap();
         // A record waits, and the KeyUpdate's timer expires.
         peer.send(b"longer than one byte").await;
         let due = client.connection().next_timeout().unwrap();
-        sleep(due - origin.elapsed()).await;
+        advance_to(origin, due + Duration::from_millis(10)).await;
         let mut short = [0; 1];
         for _ in 0..64 {
             let err = client.recv(&mut short).await.unwrap_err();
@@ -299,6 +328,41 @@ async fn short_buffers_do_not_hold_an_expired_timer_back() {
         let mut buf = [0; 64];
         assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(20));
         assert_eq!(&buf[..20], b"longer than one byte");
+    })
+    .await
+    .unwrap();
+}
+
+/// A caller that polls only with a spent Tokio budget holds an expired
+/// timer back for a few polls only.
+#[tokio::test]
+async fn a_spent_budget_on_every_poll_does_not_hold_an_expired_timer_back() {
+    timeout(LIMIT, async {
+        let pki = Pki::new();
+        let (mut client, _peer, origin) = pair(&pki).await;
+        client.refresh_traffic_keys().await.unwrap();
+        let due = client.connection().next_timeout().unwrap();
+        advance_to(origin, due + Duration::from_millis(10)).await;
+        let mut buf = [0; 64];
+        {
+            let mut recv = pin!(client.recv(&mut buf));
+            for _ in 0..32 {
+                let polled = poll_fn(|cx| {
+                    for _ in 0..1024 {
+                        if !tokio::task::coop::has_budget_remaining() {
+                            break;
+                        }
+                        let mut unit = pin!(tokio::task::coop::consume_budget());
+                        assert!(unit.as_mut().poll(cx).is_ready());
+                    }
+                    Poll::Ready(recv.as_mut().poll(cx))
+                })
+                .await;
+                assert!(polled.is_pending(), "nothing arrived");
+            }
+        }
+        let next = client.connection().next_timeout().unwrap();
+        assert!(next > due, "the expired timer was held back");
     })
     .await
     .unwrap();

@@ -1,6 +1,6 @@
 [package]
 name = "browntls-cli"
-description = "The browntls command-line tool: keys, digests and random bytes"
+description = "The browntls command-line tool: keys, certificates, digests and random bytes"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -16,8 +16,8 @@ path = "src/main.rs"
 # Primitives: key generation, PKCS #8 and SubjectPublicKeyInfo encodings,
 # signatures, hashes and the operating-system random source.
 browntls-crypto = { workspace = true, features = ["std"] }
-# The facade, as an application depends on it: PEM decoding
-# (`browntls::pki_types::pem`).
+# The facade, as an application depends on it: PEM decoding and
+# certificate parsing (`browntls::pki_types`).
 browntls = { path = "../browntls", default-features = false, features = ["std", "native"] }
 # Command-line parsing and shell completion scripts.
 clap = { version = "4.6", default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }

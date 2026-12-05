@@ -1,9 +1,10 @@
 # browntls-cli
 
 `browntls`, the command-line tool of the browntls project. It works with
-keys, digests and random bytes through the project's own libraries:
-`browntls-crypto` for every primitive and the `browntls` facade for PEM
-decoding. It is unpublished, like the rest of the workspace.
+keys, certification requests, certificates, digests and random bytes
+through the project's own libraries: `browntls-crypto` for every primitive
+and the `browntls` facade for PEM decoding and certificate parsing. It is
+unpublished, like the rest of the workspace.
 
 The commands are grouped by the object they act on and take long options,
 in the style of current command-line tools rather than OpenSSL's
@@ -14,6 +15,11 @@ browntls key generate --algorithm p256 -o key.pem --public-out key.pub
 browntls key inspect key.pem --format json
 browntls key sign --key key.pem message.txt -o message.sig
 browntls key verify --key key.pub --signature message.sig message.txt
+browntls cert self-signed --key ca.key --subject "CN=Example Root" --ca -o ca.pem
+browntls csr create --key key.pem --subject CN=example.com \
+    --san example.com,www.example.com -o req.csr
+browntls cert issue --csr req.csr --ca-cert ca.pem --ca-key ca.key --days 90 -o cert.pem
+browntls cert inspect cert.pem
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
 browntls completions bash > /etc/bash_completion.d/browntls
@@ -29,6 +35,10 @@ output.
 | `key public` | The `SubjectPublicKeyInfo` of a key, as PEM or `--der` |
 | `key inspect` | Private or public; type and size; SHA-256 of the `SubjectPublicKeyInfo` in hexadecimal and Base64 (the form of an HTTP public key pin) |
 | `key sign`, `key verify` | ECDSA (DER signature), Ed25519, Ed448, RSA PKCS #1 v1.5 and PSS, ML-DSA; `--hash`, `--rsa-padding`, `--context` |
+| `csr create`, `csr inspect` | PKCS #10 requests with a subject and subject alternative names; inspection checks the signature |
+| `cert self-signed` | A root CA (`--ca`, `--path-len`) or a self-signed leaf |
+| `cert issue` | A certificate for a request, signed by a CA certificate and key |
+| `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
 | `completions` | Completion scripts for bash, zsh, fish, PowerShell and Elvish |
@@ -59,6 +69,52 @@ that does not apply to the key (`--rsa-padding` for an EC key, `--hash`
 for EdDSA or ML-DSA, `--context` for anything but Ed448 and ML-DSA) is an
 error, not ignored.
 
+## Certificates
+
+The encoders are the tool's own (`src/x509/`): `browntls-pki` parses and
+validates certificates but builds none. Before a certificate is written it
+is parsed back with `browntls-pki`'s strict certificate parser; before a
+request is written it is parsed back by the request reader of `csr
+inspect`, signature included.
+
+- Names are given as `CN=example.com, O=Example, C=US` and encoded in that
+  order, one attribute per RDN (OpenSSL's `-subj` order, not the reversed
+  order of an RFC 4514 string). The types are CN, C, ST, L, O, OU, DC, UID,
+  serialNumber and emailAddress; `C` and `serialNumber` are
+  `PrintableString`, `DC` and `emailAddress` `IA5String`, the others
+  `UTF8String`. Control characters are refused.
+- Subject alternative names are `dns:`, `ip:`, `email:` or `uri:` values
+  (a bare value is a DNS name or IP address). DNS names must be in A-label
+  form; a leading `*.` is allowed. A non-CA certificate given no SAN gets
+  its common name as one when that is a DNS name or IP address, since TLS
+  clients match the SANs only.
+- Profiles: a CA gets a critical `basicConstraints` with cA (and
+  `--path-len`) and a critical `keyUsage` of digitalSignature,
+  keyCertSign and cRLSign; another certificate a critical `keyUsage` of
+  digitalSignature and the extended key usages serverAuth and clientAuth
+  unless `--ext-key-usage` says otherwise. Every certificate gets a subject
+  key identifier (RFC 7093 method 1: the first 160 bits of the SHA-256 of
+  the key) and an authority key identifier (the issuer's subject key
+  identifier, or the same computation on its key).
+- Serial numbers are 16 random octets, positive. Validity starts now and
+  lasts `--days` (default 365, or 3650 for a CA), never beyond 9999-12-31;
+  an issued certificate's default validity is cut to end with the CA's, and
+  an explicit `--days` that would outlive the CA is an error.
+- `cert issue` checks the request's signature, that `--ca-key` belongs to
+  `--ca-cert`, that the CA certificate has cA and, if it has a key usage,
+  keyCertSign, that a CA below one with a path length gets a smaller one
+  (by default one less; none below a path length of 0), and that the new
+  certificate does not outlive the CA's. Of the request it uses the
+  subject, the key and the subject alternative names (`--subject` and
+  `--san` replace them); the subject must pass the checks of `--subject`
+  (string values without control characters, within their string type),
+  and other requested extensions are shown by `csr inspect` but not
+  copied.
+- Signature algorithms: ECDSA with SHA-256/384/512, RSA PKCS #1 v1.5 and
+  PSS with SHA-256/384/512, Ed25519, Ed448 and ML-DSA-44/65/87 (RFC 9881),
+  chosen from the signing key as for `key sign` (`--hash`,
+  `--rsa-padding`).
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -69,7 +125,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`) |
+| 1 | A check ran and came out negative (`key verify`, a request signature in `csr inspect`) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
@@ -79,7 +135,12 @@ writer, and `tests/key.rs`, which runs the built binary: every key type
 through generate, inspect, public, sign and verify (also from standard input
 and with Base64 signatures), the scheme options, private file permissions,
 malformed and encrypted keys, digest known answers and the random output
-encodings.
+encodings. `tests/cert.rs` builds a CA and issues a certificate for every
+signing key type, checks the profiles, overrides, DER output and bundles,
+and the refusals of `cert issue`; where an `openssl` binary is installed
+(as on the CI runners) it also checks requests with `openssl req -verify`
+and chains with `openssl verify` (ML-DSA only with an OpenSSL that knows
+it), and has OpenSSL make a request that browntls issues.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

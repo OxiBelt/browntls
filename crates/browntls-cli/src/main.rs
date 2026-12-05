@@ -1,4 +1,5 @@
-//! `browntls`: a command-line tool for keys, digests and random bytes,
+//! `browntls`: a command-line tool for keys, certificates, digests and
+//! random bytes,
 //! built on the browntls libraries.
 //!
 //! Commands are grouped by the object they act on (`browntls key
@@ -16,13 +17,15 @@ mod hash;
 mod io;
 mod key;
 mod output;
+mod x509;
 
 use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-/// browntls: keys, digests and random bytes from the browntls libraries.
+/// browntls: keys, certificates, digests and random bytes from the browntls
+/// libraries.
 #[derive(Parser, Debug)]
 #[command(name = "browntls", version, about, long_about = None)]
 #[command(propagate_version = true, arg_required_else_help = true)]
@@ -36,6 +39,12 @@ enum Command {
     /// Generate, convert, inspect and use private and public keys.
     #[command(subcommand)]
     Key(cmd::key::KeyCommand),
+    /// Create and inspect certification requests (PKCS #10).
+    #[command(subcommand)]
+    Csr(cmd::csr::CsrCommand),
+    /// Create, issue and inspect X.509 certificates.
+    #[command(subcommand)]
+    Cert(cmd::cert::CertCommand),
     /// Compute message digests of files.
     Digest(cmd::digest::DigestArgs),
     /// Print random bytes from the operating system.
@@ -51,6 +60,8 @@ enum Command {
 fn run(cli: Cli) -> error::Result<()> {
     match cli.command {
         Command::Key(command) => cmd::key::run(&command),
+        Command::Csr(command) => cmd::csr::run(&command),
+        Command::Cert(command) => cmd::cert::run(&command),
         Command::Digest(args) => cmd::digest::run(&args),
         Command::Rand(args) => cmd::rand::run(&args),
         Command::Completions { shell } => {

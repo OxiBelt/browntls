@@ -254,6 +254,12 @@ lists the commands, key formats and exit statuses.
   SEC 1 input, `SubjectPublicKeyInfo` output and signing and verification
   of files. Private key files are created with mode 0600 and never
   silently replaced.
+- Certificates: PKCS #10 requests, self-signed and CA-issued
+  certificates and their inspection. The X.509 encoders (names, times,
+  extensions, signature algorithm identifiers) are part of the tool, not of
+  `browntls-pki`, which stays a parser and validator; every certificate
+  the tool writes is parsed back with `browntls-pki` before it is
+  written.
 - Digests and randomness: the hashes of `browntls_crypto::hash::DynHash`
   and the operating-system generator (`browntls_crypto::rand::OsRng`).
 

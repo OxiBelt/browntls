@@ -1,5 +1,8 @@
 //! The subcommands.
 
+pub(crate) mod cert;
+pub(crate) mod certinfo;
+pub(crate) mod csr;
 pub(crate) mod digest;
 pub(crate) mod key;
 pub(crate) mod rand;

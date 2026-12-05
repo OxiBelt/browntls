@@ -36,6 +36,15 @@ pub enum SectionKind {
 }
 
 impl SectionKind {
+    /// Whether the section holds a private key (`PRIVATE KEY`,
+    /// `RSA PRIVATE KEY` or `EC PRIVATE KEY`).
+    fn is_private_key(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateKey | Self::RsaPrivateKey | Self::EcPrivateKey
+        )
+    }
+
     fn from_label(label: &[u8]) -> Option<Self> {
         Some(match label {
             b"CERTIFICATE" => Self::Certificate,
@@ -144,10 +153,30 @@ impl Iterator for Sections<'_> {
 /// # Errors
 ///
 /// Returns [`Error::Base64`] for invalid characters, bad padding or length.
+///
+/// The output may be a private key: on failure, the part decoded so far is
+/// wiped (best effort) before it is freed.
 pub fn base64_decode(input: &[u8]) -> Result<Vec<u8>, Error> {
     let mut out = Vec::with_capacity(input.len() / 4 * 3);
-    base64_decode_to(input, |bytes| out.extend_from_slice(bytes))?;
+    if let Err(e) = base64_decode_to(input, |bytes| out.extend_from_slice(bytes)) {
+        wipe(out);
+        return Err(e);
+    }
     Ok(out)
+}
+
+/// Overwrites `bytes` with zeros (best effort) and frees them.
+fn wipe(mut bytes: Vec<u8>) {
+    bytes.fill(0);
+    core::hint::black_box(bytes.as_slice());
+}
+
+/// Frees a section's DER that no object took, wiping it first (best
+/// effort) if it is a private key.
+fn discard(kind: SectionKind, der: Vec<u8>) {
+    if kind.is_private_key() {
+        wipe(der);
+    }
 }
 
 /// Decodes standard padded Base64 into a caller-provided sink.
@@ -219,7 +248,8 @@ pub fn base64_decode_to(input: &[u8], mut emit: impl FnMut(&[u8])) -> Result<(),
 /// Types that can be decoded from PEM.
 pub trait PemObject: Sized {
     /// Builds the object from a section, or returns `None` if the section kind
-    /// does not apply.
+    /// does not apply. An implementation that declines a private key section
+    /// should wipe its DER (the implementations of this crate do).
     fn from_section(kind: SectionKind, der: Vec<u8>) -> Option<Self>;
 
     /// Decodes the first applicable section in `pem`.
@@ -245,7 +275,9 @@ pub trait PemObject: Sized {
         })
     }
 
-    /// Reads and decodes the first applicable section of a file.
+    /// Reads and decodes the first applicable section of a file. The file's
+    /// contents, which may hold a private key, are wiped (best effort) once
+    /// decoded.
     ///
     /// # Errors
     ///
@@ -253,7 +285,9 @@ pub trait PemObject: Sized {
     #[cfg(feature = "std")]
     fn from_pem_file(path: impl AsRef<std::path::Path>) -> Result<Self, Error> {
         let data = std::fs::read(path).map_err(|e| Error::Io(e.kind()))?;
-        Self::from_pem_slice(&data)
+        let result = Self::from_pem_slice(&data);
+        wipe(data);
+        result
     }
 }
 
@@ -261,7 +295,12 @@ macro_rules! pem_object {
     ($ty:ident, $kind:ident) => {
         impl PemObject for $ty<'static> {
             fn from_section(kind: SectionKind, der: Vec<u8>) -> Option<Self> {
-                (kind == SectionKind::$kind).then(|| Self::from(der))
+                if kind == SectionKind::$kind {
+                    Some(Self::from(der))
+                } else {
+                    discard(kind, der);
+                    None
+                }
             }
         }
     };
@@ -327,5 +366,21 @@ mod tests {
             Err(Error::LabelMismatch)
         );
         let _ = vec![0u8];
+    }
+
+    #[test]
+    fn private_key_kinds() {
+        assert!(SectionKind::PrivateKey.is_private_key());
+        assert!(SectionKind::RsaPrivateKey.is_private_key());
+        assert!(SectionKind::EcPrivateKey.is_private_key());
+        assert!(!SectionKind::Certificate.is_private_key());
+        assert!(!SectionKind::PublicKey.is_private_key());
+        // A key section skipped by a certificate search is wiped, not
+        // returned; the certificate after it is found.
+        let pem = b"-----BEGIN PRIVATE KEY-----\nBAUG\n-----END PRIVATE KEY-----\n\
+            -----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----\n";
+        let cert = CertificateDer::from_pem_slice(pem).unwrap();
+        assert_eq!(cert.as_ref(), &[1, 2, 3]);
+        assert!(base64_decode(b"BAUG!").is_err());
     }
 }

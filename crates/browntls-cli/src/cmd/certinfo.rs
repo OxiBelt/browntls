@@ -21,7 +21,8 @@ const MAX_CERTS: usize = 1000;
 /// Reads every certificate of a PEM file (`CERTIFICATE` blocks), or the
 /// one certificate of a DER file.
 pub(crate) fn load_certs(path: &Path) -> Result<Vec<Vec<u8>>> {
-    let data = io::read_object(path)?;
+    // The file may also hold the private key (a combined PEM file).
+    let data = io::read_secret(path)?;
     certs_from_bytes(&data).context(path.display())
 }
 
@@ -38,6 +39,9 @@ pub(crate) fn certs_from_bytes(data: &[u8]) -> Result<Vec<Vec<u8>>> {
                 return Err(Error::new(format!("more than {MAX_CERTS} certificates")));
             }
             out.push(der);
+        } else {
+            // Possibly a private key of a combined file: wipe it.
+            drop(browntls_crypto::zeroize::Zeroizing(der));
         }
     }
     if out.is_empty() {

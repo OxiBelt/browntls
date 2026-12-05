@@ -5,6 +5,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
+use browntls_crypto::zeroize::Zeroizing;
+
 use crate::error::{Context, Error, Result};
 
 /// The largest key, certificate or similar object read whole into memory.
@@ -25,10 +27,9 @@ pub(crate) fn open(path: &Path) -> Result<Box<dyn Read>> {
     Ok(Box::new(file))
 }
 
-/// Reads all of `path` (at most [`MAX_OBJECT_LEN`] bytes). The buffer is
-/// sized from the file's length first, so that reading a key file does not
-/// leave freed copies of it behind as the buffer grows (standard input
-/// cannot be sized this way).
+/// Reads all of `path` (at most [`MAX_OBJECT_LEN`] bytes), an input that
+/// holds no secret: a certificate, request, CRL or signature. Key files go
+/// through [`read_secret`].
 pub(crate) fn read_object(path: &Path) -> Result<Vec<u8>> {
     let hint = if is_stdio(path) {
         0
@@ -47,6 +48,74 @@ pub(crate) fn read_object(path: &Path) -> Result<Vec<u8>> {
         )));
     }
     Ok(out)
+}
+
+/// The first buffer of [`read_secret`] for standard input.
+const FIRST_SECRET_BUFFER: usize = 16 * 1024;
+
+/// Reads all of `path` (at most [`MAX_OBJECT_LEN`] bytes) for a key file,
+/// leaving no copy behind: the buffer is wiped when dropped, it grows by
+/// copying into a larger buffer and wiping the old one (a file is sized
+/// from its length first, so it usually does not grow), and on Unix
+/// standard input is read through a duplicate of its descriptor, past the
+/// standard library's own input buffer, which is never wiped.
+pub(crate) fn read_secret(path: &Path) -> Result<Zeroizing<Vec<u8>>> {
+    let (mut reader, first): (Box<dyn Read>, usize) = if is_stdio(path) {
+        (raw_stdin()?, FIRST_SECRET_BUFFER)
+    } else {
+        let file = File::open(path).context(path.display())?;
+        let len = file.metadata().map_or(0, |m| m.len().min(MAX_OBJECT_LEN));
+        // One byte more, to see the end of the file without growing.
+        (Box::new(file), usize::try_from(len).unwrap_or(0) + 1)
+    };
+    let limit = usize::try_from(MAX_OBJECT_LEN).unwrap_or(usize::MAX);
+    let mut buf = Zeroizing(vec![0u8; first]);
+    let mut len = 0;
+    loop {
+        if len == buf.len() {
+            if len > limit {
+                return Err(Error::new(format!(
+                    "{}: larger than {MAX_OBJECT_LEN} bytes",
+                    path.display()
+                )));
+            }
+            // The old buffer is wiped as it is dropped.
+            let mut bigger = Zeroizing(vec![0u8; (len * 2).min(limit + 1)]);
+            bigger[..len].copy_from_slice(&buf[..len]);
+            buf = bigger;
+        }
+        match reader.read(&mut buf[len..]) {
+            Ok(0) => break,
+            Ok(n) => len += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(Error::from(e).context(path.display())),
+        }
+    }
+    if len > limit {
+        return Err(Error::new(format!(
+            "{}: larger than {MAX_OBJECT_LEN} bytes",
+            path.display()
+        )));
+    }
+    // What lies past the length is wiped with the rest on drop.
+    buf.truncate(len);
+    Ok(buf)
+}
+
+/// Standard input without the standard library's buffer: a duplicate of
+/// its descriptor on Unix.
+#[cfg(unix)]
+fn raw_stdin() -> Result<Box<dyn Read>> {
+    use std::os::fd::AsFd;
+    let fd = io::stdin().as_fd().try_clone_to_owned()?;
+    Ok(Box::new(File::from(fd)))
+}
+
+/// Standard input (buffered by the standard library elsewhere than on
+/// Unix).
+#[cfg(not(unix))]
+fn raw_stdin() -> Result<Box<dyn Read>> {
+    Ok(Box::new(io::stdin().lock()))
 }
 
 /// Where a command writes its result.
@@ -86,7 +155,7 @@ impl Output {
     /// then removed first so that it does not keep wider permissions.
     pub(crate) fn write_secret(&self, data: &[u8]) -> Result<()> {
         let Some(path) = &self.path else {
-            return write_stdout(data);
+            return write_stdout_secret(data);
         };
         if self.force {
             match fs::remove_file(path) {
@@ -118,6 +187,28 @@ fn exists_error(path: &Path, e: io::Error) -> Error {
     } else {
         Error::from(e).context(path.display())
     }
+}
+
+/// Writes secret `data` to standard output. On Unix it bypasses the
+/// standard library's output buffer, which keeps a copy of what passes
+/// through it and is never wiped, by writing to a duplicate of the
+/// descriptor (after flushing what is already buffered).
+#[cfg(unix)]
+fn write_stdout_secret(data: &[u8]) -> Result<()> {
+    use std::os::fd::AsFd;
+    let stdout = io::stdout();
+    let mut lock = stdout.lock();
+    lock.flush()?;
+    let mut out = File::from(lock.as_fd().try_clone_to_owned()?);
+    out.write_all(data)?;
+    Ok(())
+}
+
+/// Writes secret `data` to standard output (through the standard
+/// library's buffer elsewhere than on Unix).
+#[cfg(not(unix))]
+fn write_stdout_secret(data: &[u8]) -> Result<()> {
+    write_stdout(data)
 }
 
 /// Writes `data` to standard output.

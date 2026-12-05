@@ -143,6 +143,32 @@ fn private_key_files() {
 }
 
 #[test]
+fn private_keys_through_the_standard_streams() {
+    let tmp = TempDir::new("key-stdio");
+    let dir = tmp.dir();
+    // Written to standard output (past its buffer, on Unix).
+    let pem = ok(dir, "key generate -a ed25519");
+    let pem_text = String::from_utf8(pem.clone()).unwrap();
+    assert!(pem_text.starts_with("-----BEGIN PRIVATE KEY-----\n"));
+    assert!(pem_text.ends_with("-----END PRIVATE KEY-----\n"));
+    std::fs::write(tmp.path("k.pem"), &pem).unwrap();
+    let from_file = text(ok(dir, "key inspect k.pem"));
+    // Read from standard input behind 40 KiB of text, so that the
+    // buffer grows twice.
+    let mut input = vec![b'#'; 40 * 1024];
+    input.push(b'\n');
+    input.extend_from_slice(&pem);
+    let from_stdin = text(ok_with_stdin(dir, "key inspect -", &input));
+    assert_eq!(from_stdin, from_file);
+    // More than 16 MiB is refused.
+    let big = vec![b'#'; (16 << 20) + 1];
+    let out = common::run_in(dir, "key inspect -", &big);
+    assert_eq!(out.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("larger than"), "{stderr}");
+}
+
+#[test]
 fn bad_inputs() {
     let tmp = TempDir::new("bad");
     let dir = tmp.dir();

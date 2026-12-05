@@ -19,9 +19,6 @@ use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime
 use crate::error::{Error, Result};
 use crate::output::Format;
 
-/// How long an echo or HTTP connection may stay idle.
-const IDLE_TIMEOUT: Duration = Duration::from_secs(300);
-
 /// The longest HTTP request head read.
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
 
@@ -72,6 +69,17 @@ pub(crate) struct ServeArgs {
     /// Seconds allowed for each handshake.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
     timeout: u64,
+    /// Seconds an echo or HTTP connection may wait for the client (at
+    /// most a day): for each read or write of `--reply echo`, and for the
+    /// whole request head of `--reply http`, which a client trickling
+    /// bytes cannot extend (`--reply stdio` has no limit).
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 60,
+        value_parser = clap::value_parser!(u64).range(1..=86_400)
+    )]
+    idle_timeout: u64,
 }
 
 /// Runs `browntls serve`.
@@ -94,6 +102,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
             acceptor,
             reply: args.reply,
             handshake_timeout: Duration::from_secs(args.timeout),
+            idle_timeout: Duration::from_secs(args.idle_timeout),
         });
         if args.once {
             let (sock, peer) = listener.accept().await?;
@@ -162,9 +171,19 @@ struct Connection {
     acceptor: TlsAcceptor,
     reply: Reply,
     handshake_timeout: Duration,
+    idle_timeout: Duration,
 }
 
 impl Connection {
+    /// Waits for `io` up to the idle timeout.
+    async fn idle<T>(&self, io: impl Future<Output = std::io::Result<T>>) -> Result<T> {
+        match tokio::time::timeout(self.idle_timeout, io).await {
+            Ok(Ok(value)) => Ok(value),
+            Ok(Err(e)) => Err(Error::new(format!("connection failed: {e}"))),
+            Err(_) => Err(Error::new("connection idle for too long")),
+        }
+    }
+
     /// Serves one connection and logs its result to standard error.
     async fn serve(&self, sock: TcpStream, peer: SocketAddr) -> Result<()> {
         let result = self.serve_inner(sock, peer).await;
@@ -187,26 +206,30 @@ impl Connection {
             Reply::Echo => {
                 let mut buf = vec![0; 16 * 1024];
                 loop {
-                    let n = idle(tls.read(&mut buf)).await?;
+                    let n = self.idle(tls.read(&mut buf)).await?;
                     if n == 0 {
                         break;
                     }
-                    idle(tls.write_all(&buf[..n])).await?;
-                    idle(tls.flush()).await?;
+                    self.idle(tls.write_all(&buf[..n])).await?;
+                    self.idle(tls.flush()).await?;
                 }
                 close(&mut tls).await;
                 Ok(())
             }
             Reply::Http => {
-                read_request_head(&mut tls).await?;
+                // One deadline for the whole head: a client sending a byte
+                // at a time cannot extend it.
+                tokio::time::timeout(self.idle_timeout, read_request_head(&mut tls))
+                    .await
+                    .map_err(|_| Error::new("no complete HTTP request head in time"))??;
                 let body = session_report(tls.get_ref().1).render(Format::Text);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                idle(tls.write_all(response.as_bytes())).await?;
-                idle(tls.flush()).await?;
+                self.idle(tls.write_all(response.as_bytes())).await?;
+                self.idle(tls.flush()).await?;
                 close(&mut tls).await;
                 Ok(())
             }
@@ -231,15 +254,6 @@ fn summary(state: &browntls::CommonState) -> String {
     format!("{version} {suite} ALPN {alpn} client certificate {client_cert}")
 }
 
-/// Waits for `io` up to the idle timeout.
-async fn idle<T>(io: impl Future<Output = std::io::Result<T>>) -> Result<T> {
-    match tokio::time::timeout(IDLE_TIMEOUT, io).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(e)) => Err(Error::new(format!("connection failed: {e}"))),
-        Err(_) => Err(Error::new("connection idle for too long")),
-    }
-}
-
 /// Reads an HTTP request head (up to the blank line) and discards it.
 async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(tls: &mut S) -> Result<()> {
     let mut head = Vec::new();
@@ -248,7 +262,10 @@ async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(tls: &mut S) -> Resu
         if head.len() > MAX_REQUEST_HEAD {
             return Err(Error::new("HTTP request head too long"));
         }
-        let n = idle(tls.read(&mut buf)).await?;
+        let n = tls
+            .read(&mut buf)
+            .await
+            .map_err(|e| Error::new(format!("connection failed: {e}")))?;
         if n == 0 {
             return Err(Error::new(
                 "connection closed before the end of the request head",

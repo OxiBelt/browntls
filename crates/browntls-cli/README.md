@@ -198,8 +198,15 @@ given roots (`--client-auth-optional` also accepts clients without one).
 answers one HTTP/1.1 request with the session report as plain text, and
 `--reply stdio` relays standard I/O for a single connection. With `--once`
 it serves one connection and exits with its result; otherwise it serves up
-to `--max-connections` at a time, each with a handshake timeout and a
-five-minute idle timeout.
+to `--max-connections` at a time. `--timeout` (10 seconds by default)
+bounds each handshake and `--idle-timeout` (60 seconds by default, at
+most a day) the wait for the client after it: each read or write of an
+echo connection, and the whole request head of an HTTP one, so that a
+client sending a byte at a time cannot hold an HTTP connection open. An
+echo connection that keeps sending within the idle timeout keeps its
+slot; `--max-connections` bounds how many such clients are served. A
+connection that times out is closed without `close_notify`. Standard I/O
+relaying has no idle limit.
 
 A handshake that fails because the peer's certificate was refused exits
 with status 1, like `cert verify`; other failures exit with status 2.
@@ -239,8 +246,9 @@ required and optional client authentication with the HTTP reply, refused
 server and client certificates (status 1), `--insecure` against a
 server it could not verify, standard I/O relaying closed
 from either side, the TLS 1.2 suite selection (against `openssl s_client`
-where installed) and option errors. The path where a peer closes without
-`close_notify` has no test: neither tool nor OpenSSL closes that way.
+where installed), the idle timeout of an echo connection and of an HTTP
+request head sent a byte at a time (which also has `connect` see a server
+close without `close_notify`, reported as an error) and option errors.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

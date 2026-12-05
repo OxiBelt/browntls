@@ -2,6 +2,7 @@
 //! trying out peers and configurations, over Tokio and `browntls::tokio`.
 
 pub(crate) mod connect;
+mod insecure;
 pub(crate) mod serve;
 
 use std::path::{Path, PathBuf};

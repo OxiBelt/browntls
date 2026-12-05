@@ -225,6 +225,43 @@ fn refused_server_certificates_are_negative() {
 }
 
 #[test]
+fn insecure_skips_the_certificate_check_with_a_warning() {
+    let tmp = TempDir::new("tls-insecure");
+    let dir = tmp.dir();
+    pki(dir);
+    // No trust anchor and a name the certificate does not hold.
+    let server = Server::start(dir, "");
+    let line = format!(
+        "connect {} --server-name example.com --insecure --handshake-only \
+         --save-certs peer.pem",
+        server.addr
+    );
+    let out = run_in(dir, &line, b"");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert!(stderr.contains("warning: --insecure"), "{stderr}");
+    assert!(
+        stdout.contains("Server certificate: not verified (--insecure)"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("CN=localhost"), "{stdout}");
+    let saved = std::fs::read_to_string(dir.join("peer.pem")).unwrap();
+    assert_eq!(saved.matches("BEGIN CERTIFICATE").count(), 1);
+    assert_eq!(server.wait(), Some(0));
+
+    // Data mode: the warning is printed even with -q.
+    let server = Server::start(dir, "");
+    let line = format!("connect {} --insecure -q", server.addr);
+    let out = run_in(dir, &line, b"ping");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(out.stdout, b"ping");
+    assert!(stderr.contains("warning: --insecure"), "{stderr}");
+    assert_eq!(server.wait(), Some(0));
+}
+
+#[test]
 fn option_errors() {
     let tmp = TempDir::new("tls-options");
     let dir = tmp.dir();
@@ -238,6 +275,10 @@ fn option_errors() {
         (
             "connect localhost --roots root.pem --alpn ,",
             "must be 1 to 255 bytes",
+        ),
+        (
+            "connect localhost --roots root.pem --insecure",
+            "cannot be used with",
         ),
     ] {
         let out = run_in(dir, line, b"");

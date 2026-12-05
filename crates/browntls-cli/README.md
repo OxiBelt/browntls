@@ -170,8 +170,15 @@ without post-quantum key exchange (OpenSSL before 3.5, for example).
 `connect HOST[:PORT]` (port 443 by default; `[::1]:443` for IPv6) checks
 the server's certificate against `--roots`, or against `SSL_CERT_FILE` or
 the first system CA bundle found, and the host name (or `--server-name`)
-against its subject alternative names. There is deliberately no option to
-skip the check; trust a private CA with `--roots` instead. `--cert` and
+against its subject alternative names. `--insecure` skips that check
+(chain, validity and name) for testing: anyone on the network path can
+then impersonate the server. The server's handshake signature is still
+checked against the key of the certificate it sent, a warning is printed
+to standard error (also with `-q`), and the report says the certificate
+was not verified. A client certificate given with `--cert` is then
+presented to whoever answers, impersonator included. Trust a private CA
+with `--roots` where possible;
+`--insecure` and `--roots` exclude each other. `--cert` and
 `--key` present a client certificate. After the handshake it prints the
 session report (protocol, cipher suite, key exchange, ALPN, handshake kind
 and the peer's certificates) to standard error, or with `--handshake-only`
@@ -229,7 +236,8 @@ CRLs at both depths, with unknown status, and against `openssl crl`.
 `tests/tls.rs` runs `connect` against `serve --once` over loopback: echo
 with the defaults, a TLS 1.2 handshake report with ALPN and a saved chain,
 required and optional client authentication with the HTTP reply, refused
-server and client certificates (status 1), standard I/O relaying closed
+server and client certificates (status 1), `--insecure` against a
+server it could not verify, standard I/O relaying closed
 from either side, the TLS 1.2 suite selection (against `openssl s_client`
 where installed) and option errors. The path where a peer closes without
 `close_notify` has no test: neither tool nor OpenSSL closes that way.

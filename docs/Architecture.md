@@ -38,6 +38,7 @@ browntls            the crate applications depend on; no code of its own:
 | `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`); with `dtls`, DTLS over Tokio UDP sockets and over any datagram transport (`browntls_tokio::dtls::low_level`) | Forbidden |
 | `browntls-ktls` | Hands buffered connections to Linux kernel TLS and drives what follows (`KtlsStream`; `AsyncKtlsStream` on Tokio sockets with the `tokio` feature) | Denied crate-wide; allowed only in `src/sys.rs`: the kernel TLS socket options, `sendmsg`/`recvmsg` control messages, `sendfile` and the other system calls listed under [Linux kernel TLS](#linux-kernel-tls-browntls-ktls) |
 | `browntls` | The crate applications depend on: re-exports `browntls-core` at its root and, by feature, `browntls-tokio` as `browntls::tokio` and `browntls-ktls` as `browntls::ktls`; no code of its own (see [Facade crate](#facade-crate-browntls)) | Forbidden |
+| `browntls-cli` | The `browntls` command-line tool (unpublished binary; see [Command-line tool](#command-line-tool-browntls-cli)) | Forbidden by the workspace lint |
 
 `browntls-pki` performs no cryptography: signatures are checked through the
 `SignatureVerificationAlgorithm` trait supplied by the active provider. This
@@ -234,6 +235,27 @@ needs Linux kernel TLS into `browntls-ktls`; the facade changes only when
 one of them gains or loses a feature, or when another crate joins it as a
 module. Its `src/lib.rs` carries the crate documentation, the re-exports and
 the doctest hook for the README.
+
+### Command-line tool (`browntls-cli`)
+
+`crates/browntls-cli` builds the `browntls` binary. It is an application of
+the libraries, not part of them: it depends on `browntls-crypto` for
+primitives and on the `browntls` facade (default features off; `std`,
+`native`) for PEM decoding, and adds no code that another crate uses.
+Commands are grouped by object and verb (`browntls key generate`,
+`browntls key sign`) with long options parsed by `clap`; inputs default to
+standard input, reports print as text or JSON, and `browntls completions`
+writes shell completion scripts. The [README](../crates/browntls-cli/README.md)
+lists the commands, key formats and exit statuses.
+
+- Keys: generation of every signature key type of `browntls-crypto`
+  (ECDSA P-256/384/521, Ed25519, Ed448, RSA and RSA-PSS, ML-DSA-44/65/87),
+  PKCS #8 output (ML-DSA in the RFC 9881 seed form), PKCS #8, PKCS #1 and
+  SEC 1 input, `SubjectPublicKeyInfo` output and signing and verification
+  of files. Private key files are created with mode 0600 and never
+  silently replaced.
+- Digests and randomness: the hashes of `browntls_crypto::hash::DynHash`
+  and the operating-system generator (`browntls_crypto::rand::OsRng`).
 
 ### Certificate service identity
 

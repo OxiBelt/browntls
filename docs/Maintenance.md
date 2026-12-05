@@ -4,11 +4,11 @@
 
 browntls has a Cargo workspace (`browntls-crypto`, `browntls-pki`,
 `browntls-core`, `browntls-tokio`, `browntls-ktls`, the facade `browntls` that
-re-exports the last three, and the unpublished test tools `browntls-e2e` and
-`browntls-entropy`) described in [Architecture](Architecture.md), with no
-published releases. The [contributor guide](../CONTRIBUTING.md) owns workflow
-and commit rules; the [security policy](../SECURITY.md) owns disclosure and
-support.
+re-exports the last three, the unpublished command-line tool `browntls-cli`
+and the unpublished test tools `browntls-e2e` and `browntls-entropy`)
+described in [Architecture](Architecture.md), with no published releases.
+The [contributor guide](../CONTRIBUTING.md) owns workflow and commit rules;
+the [security policy](../SECURITY.md) owns disclosure and support.
 
 These conventions adapt [OxiBelt](https://github.com/OxiBelt/OxiBelt)'s
 separation of contributor policy, agent orientation, technical documentation,
@@ -90,6 +90,23 @@ runtime dependencies (`safe-to-deploy`), are reached only when a feature is
 enabled, and run under the length limits described in
 [Architecture](Architecture.md#certificate-compression-rfc-8879) and under the
 `cert_decompress` fuzz target. None has a `cargo vet` audit yet.
+
+### Command-line tool dependencies
+
+`browntls-cli` parses its command line with `clap` (with `clap_builder`,
+`clap_lex`, `strsim` for suggestions, the `anstream`/`anstyle` family and
+`colorchoice` for coloured help, `is_terminal_polyfill`, `utf8parse`,
+`once_cell_polyfill`, and `anstyle-wincon` on Windows), derives the parser
+with the `clap_derive` procedural macro (`heck`, and the `proc-macro2`,
+`quote` and `syn` crates the workspace already uses), and writes completion
+scripts with `clap_complete`. All are MIT or Apache-2.0 (`strsim` MIT
+only), from crates.io, and on the allow list; the `wrap_help` feature is
+left off so that `terminal_size` and its system-call layer are not pulled
+in. They are dependencies of the unpublished binary only: no library crate
+depends on them, and they handle the tool's own arguments, not peer or file
+data. The `browntls` binary reads keys and other inputs with the workspace's
+own parsers (`browntls-crypto`, `browntls-pki`). None has a `cargo vet`
+audit yet.
 
 ### RustCrypto ML-DSA dependency
 

@@ -10,7 +10,9 @@ use browntls_core::ServerConnection;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::TlsStream;
-use crate::common::{HandshakeFailure, Stream, StreamState, coop, joint_waker};
+use crate::common::{
+    HandshakeFailure, Stream, StreamState, coop, joint_waker, poll_post_handshake,
+};
 
 /// A stream returned while its handshake is in progress, because the
 /// client's early data was accepted.
@@ -76,9 +78,10 @@ impl EarlyPhase {
     }
 }
 
-/// Completes the handshake, flushes what it queued (the tickets) and ends
-/// the early phase (`*slot` becomes `None`). A handshake failure is kept and
-/// reported by every later call.
+/// Completes the handshake, writes what it queued (the tickets) as far as
+/// the transport takes them now, and ends the early phase (`*slot` becomes
+/// `None`): the stream's operations write the rest. A handshake failure is
+/// kept and reported by every later call.
 pub(crate) fn poll_finish<IO>(
     slot: &mut Option<EarlyPhase>,
     io: &mut IO,
@@ -111,8 +114,11 @@ where
             Poll::Pending => return Poll::Pending,
         }
     }
-    ready!(Pin::new(&mut stream).poll_flush(cx))?;
-    st.need_flush = false;
+    // The tickets need not be out first: see `poll_post_handshake`.
+    if let Poll::Ready(Err(err)) = poll_post_handshake(&mut stream, st, cx) {
+        early.fail(&err);
+        return Poll::Ready(Err(err));
+    }
     early.wake_reader();
     *slot = None;
     Poll::Ready(Ok(()))

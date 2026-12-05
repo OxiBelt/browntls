@@ -21,11 +21,11 @@ use std::ops::{DerefMut, Range};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use browntls_core::SideData;
 use browntls_core::unbuffered::{
     ConnectionState, EncodeError, EncodeTlsData, EncryptError, InsufficientSizeError,
     UnbufferedConnectionCommon, UnbufferedStatus, WriteTraffic,
 };
+use browntls_core::{ProtocolVersion, SideData};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::TlsStream;
@@ -295,6 +295,14 @@ where
         !matches!(queued, Ok(Queued::Revocation))
     }
 
+    /// Whether the handshake, complete, may end with records still queued:
+    /// a TLS 1.3 server's are only its tickets (the client had our whole
+    /// flight before it sent its Finished), which the peer needs for
+    /// nothing before its own handshake ends.
+    fn leaves_post_handshake_records(&self) -> bool {
+        self.server && self.conn.protocol_version() == Some(ProtocolVersion::TLSv1_3)
+    }
+
     /// The unwritten bytes of records that reads encoded for the peer.
     fn control_backlog(&self) -> usize {
         self.control_bytes.min(self.outgoing.len())
@@ -419,6 +427,19 @@ where
                 // before anything else. No received byte is processed here:
                 // what follows the peer's last flight is the stream's.
                 self.encode_queued()?;
+                if self.leaves_post_handshake_records() {
+                    // Only the tickets are: they go out as far as the
+                    // transport takes them now, and the stream's
+                    // operations write the rest (reads as answers). A peer
+                    // that writes before it reads (a client's request)
+                    // then waits for our reads, not for a transport too
+                    // small for the tickets.
+                    if self.poll_write_out(cx)?.is_ready() {
+                        let _ = self.poll_flush_io(cx)?;
+                    }
+                    self.answering = !self.outgoing.is_empty() || self.need_flush;
+                    return Poll::Ready(Ok(()));
+                }
                 ready!(self.poll_write_out(cx))?;
                 ready!(self.poll_flush_io(cx))?;
                 return Poll::Ready(Ok(()));

@@ -530,6 +530,17 @@ impl TlsAcceptor {
     /// once the handshake completes, or sooner for a connection with early
     /// data when [`early_data`](Self::early_data) is on.
     ///
+    /// It does not wait for the session tickets a TLS 1.3 server sends
+    /// after the handshake to be written: those the transport does not take
+    /// at once go out with the stream's next read (as answers to the peer),
+    /// write, flush or shutdown. A client that writes its request before it
+    /// reads anything would otherwise keep a transport smaller than the
+    /// tickets full, and both peers would wait to write. Reads stop taking
+    /// input, as for any answers they owe, while more than 16 KiB of
+    /// records wait (a few hundred tickets): such a client still waits
+    /// then. Unwritten tickets are TLS bytes the stream holds: flush it
+    /// before [`TlsStream::into_inner`], or use [`TlsStream::into_parts`].
+    ///
     /// Bound the handshake's duration (with [`tokio::time::timeout`], say):
     /// a client that stops sending holds the future, and the transport, for
     /// as long as the transport stays open.
@@ -571,7 +582,7 @@ impl TlsAcceptor {
         match parts {
             Ok((mut conn, received)) => {
                 f(&mut conn);
-                let mut stream = TlsStream::new(
+                let mut stream = TlsStream::new_server(
                     stream,
                     conn,
                     Incoming::with_received(received),

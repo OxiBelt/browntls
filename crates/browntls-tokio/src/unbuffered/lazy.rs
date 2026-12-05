@@ -318,8 +318,12 @@ where
         match self.accepted.into_connection(config) {
             Ok(mut conn) => {
                 f(&mut conn);
-                let mut stream =
-                    TlsStream::new(self.io, conn, self.incoming, self.revocation.for_stream());
+                let mut stream = TlsStream::new_server(
+                    self.io,
+                    conn,
+                    self.incoming,
+                    self.revocation.for_stream(),
+                );
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }

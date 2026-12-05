@@ -11,7 +11,7 @@ use browntls_core::crypto::hpke::Hpke;
 use browntls_core::ech::EchServerConfig;
 use browntls_core::ech::pem::{EchPem, EchPemError};
 use browntls_core::server::AcceptedAlert;
-use browntls_core::{ServerConfig, ServerConnection};
+use browntls_core::{ProtocolVersion, ServerConfig, ServerConnection};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::common::{self, IoSession, MidHandshake, RevocationSource, StreamState, coop};
@@ -145,6 +145,20 @@ impl TlsAcceptor {
     /// Accepts a TLS connection over `stream`. The returned future resolves
     /// once the handshake completes, or sooner for a connection with early
     /// data when [`early_data`](Self::early_data) is on.
+    ///
+    /// It does not wait for the session tickets a TLS 1.3 server sends
+    /// after the handshake to be written: those the transport does not take
+    /// at once go out with the stream's next read (as answers to the peer),
+    /// write, flush or shutdown. A client that writes its request before it
+    /// reads anything would otherwise keep a transport smaller than the
+    /// tickets full, and both peers would wait to write. Reads stop taking
+    /// input, as for any answers they owe, while more ticket bytes wait
+    /// than the connection's buffer limit (at most 64 KiB) allows: with a
+    /// small [`ConnectionCommon::set_buffer_limit`] or many tickets, such a
+    /// client still waits. To hand the transport over (`into_inner`), flush
+    /// the stream first if the tickets must reach the client.
+    ///
+    /// [`ConnectionCommon::set_buffer_limit`]: browntls_core::ConnectionCommon::set_buffer_limit
     ///
     /// Bound the handshake's duration (with [`tokio::time::timeout`], say):
     /// a client that stops sending holds the future, and the transport, for
@@ -480,6 +494,11 @@ impl<IO> IoSession for TlsStream<IO> {
 
     fn early_phase_reached(session: &mut ServerConnection) -> bool {
         session.early_data().is_some()
+    }
+
+    fn leaves_post_handshake_records(session: &ServerConnection) -> bool {
+        // The client had our whole flight before it sent its Finished.
+        session.protocol_version() == Some(ProtocolVersion::TLSv1_3)
     }
 
     fn refs(&self) -> (&IO, &ServerConnection) {

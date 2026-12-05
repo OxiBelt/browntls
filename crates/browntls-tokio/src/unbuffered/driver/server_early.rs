@@ -128,8 +128,9 @@ where
         Poll::Ready(Ok(()))
     }
 
-    /// Completes the handshake, writes and flushes what it queued (the
-    /// tickets) and ends the early phase. A handshake failure is kept and
+    /// Completes the handshake, writes what it queued (the tickets) as far
+    /// as the transport takes them now (the stream's operations write the
+    /// rest) and ends the early phase. A handshake failure is kept and
     /// reported by every later call. Wakes a read and a write that may wait
     /// on the phase: this poll may have taken over their registrations in
     /// the transport.
@@ -215,8 +216,9 @@ where
                 waker.wake();
             }
             match result {
-                // Complete, and what it queued written and flushed: the
-                // phase is over.
+                // Complete, and what it queued written as far as the
+                // transport takes it (the tickets left go out with later
+                // operations): the phase is over.
                 Ok(()) if !self.conn.is_handshaking() => self.server_early = None,
                 Ok(()) => {}
                 Err(err) => {

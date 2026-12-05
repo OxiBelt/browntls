@@ -3,7 +3,8 @@
 //! demultiplexer of the test's own built on `dtls::Acceptor`, and pairs on
 //! an in-memory network that loses, duplicates and reorders datagrams or
 //! holds sends back, or refuses datagrams over a size as too big, and
-//! exported authenticators (RFC 9261) through `get_mut`.
+//! exported authenticators (RFC 9261) through `get_mut`, and a driver
+//! that nobody polled while its peer's ACK arrived.
 #![cfg(all(feature = "dtls", any(feature = "native", feature = "rustcrypto")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -16,6 +17,8 @@ mod demux;
 mod early;
 #[path = "dtls_low_level/exported.rs"]
 mod exported;
+#[path = "dtls_low_level/idle.rs"]
+mod idle;
 #[path = "dtls_low_level/net.rs"]
 mod net;
 #[path = "dtls_low_level/too_big.rs"]

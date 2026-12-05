@@ -17,6 +17,10 @@ use super::super::wait::{Wait, transient};
 use super::super::{IO_BURST, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
 
+/// Datagrams read after a timer expired, before acting on it, while more
+/// are waiting (see `DtlsDriver::poll_run`).
+const READS_AHEAD: usize = IO_BURST / 2;
+
 /// What an operation waits for before it returns.
 #[derive(Clone, Copy)]
 pub(super) enum Goal {
@@ -159,12 +163,43 @@ where
             wait.check(now)?;
             // Even a send-only caller must service elapsed retransmission
             // and ACK timers before considering the operation complete.
-            if self.conn.next_timeout().is_some_and(|timer| timer <= now) {
+            // Datagrams that already arrived go first, though: one may be
+            // the ACK that ends a retransmission, which a driver nobody
+            // polled for a while would otherwise count towards giving up
+            // on a peer that answered in time. At most `READS_AHEAD`
+            // datagrams read, across operations, so that a flood cannot
+            // hold an expired timer back.
+            let expired = self.conn.next_timeout().is_some_and(|timer| timer <= now);
+            if !expired {
+                self.reads_ahead = 0;
+            }
+            let ahead = expired && self.reads_ahead < READS_AHEAD;
+            if ahead && self.received.is_empty() {
                 if budget == 0 {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
                 }
                 budget -= 1;
+                match self.poll_read(cx) {
+                    Poll::Ready(Ok(())) => {
+                        self.reads_ahead += 1;
+                        continue;
+                    }
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => {}
+                }
+            }
+            // A receive returns data read so first; the next one reads on.
+            // Other operations cannot read past unread data: they act on
+            // the timer.
+            let deliver_first = ahead && !self.received.is_empty() && matches!(goal, Goal::Receive);
+            if expired && !deliver_first {
+                if budget == 0 {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                budget -= 1;
+                self.reads_ahead = 0;
                 if let Err(error) = self.conn.handle_timeout(now) {
                     self.failure = Some(error);
                 }
@@ -218,54 +253,64 @@ where
                 return Poll::Pending;
             }
             budget -= 1;
-            // No plaintext range refers to `input` here (checked above):
-            // this read may overwrite it.
-            let base = self.input.as_ptr();
-            let mut input = ReadBuf::new(&mut self.input);
-            match self.transport.poll_recv(cx, &mut input) {
+            // No plaintext range refers to `input` here (checked above).
+            match self.poll_read(cx) {
                 Poll::Pending => {
                     wait.poll_wake(cx, self.origin, self.conn.next_timeout());
                     return Poll::Pending;
                 }
-                Poll::Ready(Err(error)) if transient(&error) => continue,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => {
-                    // A transport may replace the `ReadBuf` it was lent;
-                    // only a datagram written into `input` is accepted.
-                    let filled = input.filled();
-                    let len = filled.len();
-                    let in_place = std::ptr::eq(filled.as_ptr(), base);
-                    let now = self.now();
-                    let Some(datagram) = self.input.get_mut(..len).filter(|_| in_place) else {
-                        return Poll::Ready(Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "datagram transport filled a buffer other than the one lent",
-                        )));
-                    };
-                    match self.conn.read_datagram(datagram, now) {
-                        Ok(received) => {
-                            self.received.extend(received.app_data().iter().cloned());
-                            // Early data is copied out at once: the next
-                            // read of the handshake overwrites `input`. The
-                            // cap counts the records queued here, whatever
-                            // their size; `max_early_data_size` bounds the
-                            // bytes. The connection counts a record past the
-                            // cap as accepted, so it fails the driver rather
-                            // than being dropped.
-                            for range in received.early_data() {
-                                if self.early.len() >= MAX_EARLY_DATAGRAMS {
-                                    self.fail_early_overflow();
-                                    break;
-                                }
-                                if let Some(data) = datagram.get(range.clone()) {
-                                    self.early.push_back(data.to_vec());
-                                }
-                            }
-                        }
-                        Err(error) => self.failure = Some(error),
+                Poll::Ready(result) => result?,
+            }
+        }
+    }
+
+    /// Reads one datagram from the transport and processes it. `Ready(Ok)`
+    /// also stands for a transient transport error: the caller loops on.
+    /// The caller checks that no plaintext range refers to `input`.
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        // No plaintext range refers to `input` (see above): this read may
+        // overwrite it.
+        let base = self.input.as_ptr();
+        let mut input = ReadBuf::new(&mut self.input);
+        match self.transport.poll_recv(cx, &mut input) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(error)) if transient(&error) => return Poll::Ready(Ok(())),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {}
+        }
+        // A transport may replace the `ReadBuf` it was lent; only a
+        // datagram written into `input` is accepted.
+        let filled = input.filled();
+        let len = filled.len();
+        let in_place = std::ptr::eq(filled.as_ptr(), base);
+        let now = self.now();
+        let Some(datagram) = self.input.get_mut(..len).filter(|_| in_place) else {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "datagram transport filled a buffer other than the one lent",
+            )));
+        };
+        match self.conn.read_datagram(datagram, now) {
+            Ok(received) => {
+                self.received.extend(received.app_data().iter().cloned());
+                // Early data is copied out at once: the next read of the
+                // handshake overwrites `input`. The cap counts the records
+                // queued here, whatever their size; `max_early_data_size`
+                // bounds the bytes. The connection counts a record past the
+                // cap as accepted, so it fails the driver rather than being
+                // dropped.
+                for range in received.early_data() {
+                    if self.early.len() >= MAX_EARLY_DATAGRAMS {
+                        self.fail_early_overflow();
+                        break;
+                    }
+                    if let Some(data) = datagram.get(range.clone()) {
+                        self.early.push_back(data.to_vec());
                     }
                 }
             }
+            Err(error) => self.failure = Some(error),
         }
+        Poll::Ready(Ok(()))
     }
 }

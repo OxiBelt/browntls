@@ -261,6 +261,88 @@ fn insecure_skips_the_certificate_check_with_a_warning() {
     assert_eq!(server.wait(), Some(0));
 }
 
+/// Starts `connect` to `addr` with standard input held open.
+fn client_with_open_input(dir: &Path, addr: &str) -> Child {
+    let line = format!("connect {addr} --server-name localhost --roots root.pem -q");
+    Command::new(env!("CARGO_BIN_EXE_browntls"))
+        .args(line.split_whitespace())
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+/// Waits up to 20 s for `client` and returns its exit status and standard
+/// error.
+fn client_result(mut client: Child) -> (Option<i32>, String) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while client.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < deadline, "the client did not exit");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let out = client.wait_with_output().unwrap();
+    (
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn idle_echo_connections_are_closed() {
+    let tmp = TempDir::new("tls-idle-echo");
+    let dir = tmp.dir();
+    pki(dir);
+    let server = Server::start(dir, "--idle-timeout 1");
+    let started = Instant::now();
+    let client = client_with_open_input(dir, &server.addr);
+    let (code, log) = server.finish();
+    assert_eq!(code, Some(2), "{log}");
+    assert!(log.contains("connection idle for too long"), "{log}");
+    assert!(started.elapsed() < Duration::from_secs(15));
+    // The server gave up without close_notify, which the client reports
+    // as possible truncation.
+    let (code, stderr) = client_result(client);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(stderr.contains("without close_notify"), "{stderr}");
+}
+
+#[test]
+fn a_trickled_http_request_head_does_not_extend_the_deadline() {
+    let tmp = TempDir::new("tls-idle-http");
+    let dir = tmp.dir();
+    pki(dir);
+    let server = Server::start(dir, "--reply http --idle-timeout 1");
+    let mut client = client_with_open_input(dir, &server.addr);
+    let mut input = client.stdin.take().unwrap();
+    // A byte every 100 ms keeps each read well inside the idle timeout;
+    // the head as a whole still runs out of time.
+    let started = Instant::now();
+    let trickle = std::thread::spawn(move || {
+        for byte in b"GET / HTTP/1.1\r\nX-Slow: "
+            .iter()
+            .chain([b'a'; 400].iter())
+        {
+            if input.write_all(&[*byte]).is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    });
+    let (code, log) = server.finish();
+    let elapsed = started.elapsed();
+    assert_eq!(code, Some(2), "{log}");
+    assert!(
+        log.contains("no complete HTTP request head in time"),
+        "{log}"
+    );
+    assert!(elapsed < Duration::from_secs(15), "{elapsed:?}");
+    let (code, stderr) = client_result(client);
+    assert_eq!(code, Some(2), "{stderr}");
+    trickle.join().unwrap();
+}
+
 #[test]
 fn option_errors() {
     let tmp = TempDir::new("tls-options");
@@ -279,6 +361,10 @@ fn option_errors() {
         (
             "connect localhost --roots root.pem --insecure",
             "cannot be used with",
+        ),
+        (
+            "serve --cert server.pem --key server.key --idle-timeout 0",
+            "--idle-timeout",
         ),
     ] {
         let out = run_in(dir, line, b"");

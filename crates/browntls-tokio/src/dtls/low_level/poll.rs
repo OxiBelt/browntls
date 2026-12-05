@@ -14,12 +14,8 @@ use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
 use super::super::wait::{Wait, transient};
-use super::super::{IO_BURST, io_error, poll_send_output};
+use super::super::{IO_BURST, READS_AHEAD, budget_spent, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
-
-/// Datagrams read after a timer expired, before acting on it, while more
-/// are waiting (see `DtlsDriver::poll_run`).
-const READS_AHEAD: usize = IO_BURST / 2;
 
 /// What an operation waits for before it returns.
 #[derive(Clone, Copy)]
@@ -186,6 +182,15 @@ where
                         continue;
                     }
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    // A spent Tokio budget hides what waits: yield, and
+                    // read on first in the next poll. Counted like a read,
+                    // so that a caller that always polls with a spent
+                    // budget cannot hold the timer back for ever.
+                    Poll::Pending if budget_spent() => {
+                        self.reads_ahead += 1;
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     Poll::Pending => {}
                 }
             }

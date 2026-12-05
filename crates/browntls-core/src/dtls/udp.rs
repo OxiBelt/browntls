@@ -66,8 +66,9 @@ const READS_AHEAD: usize = 16;
 /// UDP, does not deliver lost or replayed application data.
 ///
 /// A timer that expired between calls waits until up to 16 datagrams that
-/// already arrived are read, so that a server's ACK that came in time is
-/// not counted as missing.
+/// already arrived are read (besides what waits on a socket replaced
+/// within the last three seconds), so that a server's ACK that came in time
+/// is not counted as missing.
 ///
 /// A client whose configuration offers post-handshake authentication
 /// (`ClientConfig::enable_post_handshake_auth` and client credentials)
@@ -463,7 +464,8 @@ impl UdpClient {
     /// Sets how long [`Self::recv`] and the handshake wait for the server;
     /// `None` (the default) waits as long as the connection does. Even a
     /// zero timeout reads what arrives within a moment of the deadline, up
-    /// to 64 datagrams.
+    /// to 64 datagrams, besides those already waiting that are read ahead
+    /// of a retransmission timer that expired.
     pub fn set_read_timeout(&mut self, timeout: Option<Duration>) {
         self.read_timeout = timeout;
     }
@@ -693,6 +695,9 @@ impl UdpClient {
     /// longer due; returns whether it read any. The socket stays in
     /// blocking mode outside this call.
     fn read_ahead(&mut self, now: Duration) -> io::Result<bool> {
+        // What `process` sends meanwhile (RRC replies, a fatal alert) is
+        // best effort, as always: a full send buffer now loses it rather
+        // than blocking.
         self.socket.set_nonblocking(true)?;
         let mut result = Ok(false);
         for _ in 0..READS_AHEAD {

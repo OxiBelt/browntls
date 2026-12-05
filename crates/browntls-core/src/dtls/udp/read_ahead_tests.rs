@@ -50,11 +50,14 @@ fn a_flood_does_not_hold_an_expired_timer_back() {
     let mut buf = [0; 2048];
     let len = peer.recv(&mut buf).unwrap();
     assert!(len > 100 && buf[0] == 22, "a ClientHello");
-    // Only the datagrams read ahead were taken: the rest still wait.
-    client.socket.set_nonblocking(true).unwrap();
-    let mut left = 0;
-    while client.socket.recv(&mut buf).is_ok() {
-        left += 1;
+    // Only the datagrams read ahead were taken: the rest still wait, and
+    // the socket is back in blocking mode.
+    let wait = Duration::from_millis(200);
+    client.socket.set_read_timeout(Some(wait)).unwrap();
+    for _ in 0..READS_AHEAD {
+        assert_eq!(client.socket.recv(&mut buf).unwrap(), 40);
     }
-    assert_eq!(left, READS_AHEAD);
+    let started = Instant::now();
+    assert!(client.socket.recv(&mut buf).is_err());
+    assert!(started.elapsed() >= wait / 2, "a non-blocking socket");
 }

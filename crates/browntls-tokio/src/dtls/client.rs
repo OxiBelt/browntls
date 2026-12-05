@@ -21,8 +21,8 @@ use tokio::time::Instant;
 
 use super::wait::{Wait, transient};
 use super::{
-    IO_BURST, MAX_DATAGRAM, READS_AHEAD, Recv, check_key_update, io_error, poll_send_datagram,
-    poll_send_output,
+    IO_BURST, MAX_DATAGRAM, READS_AHEAD, Recv, budget_spent, check_key_update, io_error,
+    poll_send_datagram, poll_send_output,
 };
 
 mod cid;
@@ -668,6 +668,12 @@ impl UdpClient {
                         continue;
                     }
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    // A spent budget hides what waits: yield, and read on
+                    // first in the next poll.
+                    Poll::Pending if budget_spent() => {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     Poll::Pending => {}
                 }
             }

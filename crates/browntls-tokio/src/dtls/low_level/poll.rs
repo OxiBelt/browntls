@@ -14,7 +14,7 @@ use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
 use super::super::wait::{Wait, transient};
-use super::super::{IO_BURST, READS_AHEAD, io_error, poll_send_output};
+use super::super::{IO_BURST, READS_AHEAD, budget_spent, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
 
 /// What an operation waits for before it returns.
@@ -182,6 +182,12 @@ where
                         continue;
                     }
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    // A spent budget hides what waits: yield, and read on
+                    // first in the next poll.
+                    Poll::Pending if budget_spent() => {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
                     Poll::Pending => {}
                 }
             }

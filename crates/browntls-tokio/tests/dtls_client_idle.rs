@@ -145,7 +145,15 @@ async fn key_update_give_up(pki: &Pki) -> Duration {
 /// must count, not the timer.
 #[tokio::test(start_paused = true)]
 async fn an_ack_that_arrived_while_idle_beats_an_expired_timer() {
-    ack_while_idle(0).await;
+    ack_while_idle(0, false).await;
+}
+
+/// As above, when the task spent its Tokio budget before the client's
+/// next operation: the socket then hides the ACK, which must still count.
+#[tokio::test(start_paused = true)]
+async fn an_ack_beats_an_expired_timer_after_a_spent_budget() {
+    ack_while_idle(0, true).await;
+    ack_while_idle(1, true).await;
 }
 
 /// As above, with datagrams of application data ahead of the ACK, up to
@@ -153,11 +161,27 @@ async fn an_ack_that_arrived_while_idle_beats_an_expired_timer() {
 /// and the next one reads on.
 #[tokio::test(start_paused = true)]
 async fn data_ahead_of_the_ack_is_returned_before_the_timer() {
-    ack_while_idle(1).await;
-    ack_while_idle(15).await;
+    ack_while_idle(1, false).await;
+    ack_while_idle(15, false).await;
 }
 
-async fn ack_while_idle(data_first: usize) {
+/// Polls `operation` first right after spending the task's Tokio budget.
+async fn with_spent_budget<F: Future>(operation: F) -> F::Output {
+    let mut operation = pin!(operation);
+    let mut first = true;
+    poll_fn(|cx| {
+        if std::mem::take(&mut first) {
+            while tokio::task::coop::has_budget_remaining() {
+                let mut unit = pin!(tokio::task::coop::consume_budget());
+                assert!(unit.as_mut().poll(cx).is_ready());
+            }
+        }
+        operation.as_mut().poll(cx)
+    })
+    .await
+}
+
+async fn ack_while_idle(data_first: usize, spent_budget: bool) {
     timeout(IDLE_LIMIT * 2, async {
         let pki = Pki::new();
         let give_up = key_update_give_up(&pki).await;
@@ -186,12 +210,22 @@ async fn ack_while_idle(data_first: usize) {
         assert!(started.elapsed() > give_up);
         client.set_timeout(Some(Duration::from_secs(10)));
         for i in 0..data_first {
-            let Recv::Data(len) = client.recv(&mut buf).await.unwrap() else {
+            let received = if spent_budget && i == 0 {
+                with_spent_budget(client.recv(&mut buf)).await
+            } else {
+                client.recv(&mut buf).await
+            };
+            let Recv::Data(len) = received.unwrap() else {
                 panic!("expected data");
             };
             assert_eq!(&buf[..len], format!("data {i}").as_bytes());
         }
-        client.send(b"after idling").await.unwrap();
+        if spent_budget && data_first == 0 {
+            with_spent_budget(client.send(b"after idling")).await
+        } else {
+            client.send(b"after idling").await
+        }
+        .unwrap();
         // The KeyUpdate's retransmissions come first.
         peer.receive(b"after idling").await;
         peer.send(b"still here").await;
@@ -217,6 +251,9 @@ async fn a_flood_does_not_hold_an_expired_timer_back() {
         for _ in 0..1000 {
             peer.socket.send(&[0x2f; 40]).await.unwrap();
         }
+        // A fresh budget for the receive: a spent one would stop its reads
+        // before the bound does.
+        tokio::task::yield_now().await;
         // Two polls of a receive: the first reads junk ahead of the timer,
         // acts on it and reads on until its I/O budget is spent, the
         // second reads on.

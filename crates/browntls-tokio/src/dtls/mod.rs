@@ -53,6 +53,15 @@ const IO_BURST: usize = 32;
 /// an expired timer back.
 const READS_AHEAD: usize = IO_BURST / 2;
 
+/// Whether the task spent its Tokio budget: a socket then returns `Pending`
+/// even with datagrams waiting. A read ahead of an expired timer yields
+/// instead of taking `Pending` for an empty socket (the next poll has a
+/// fresh budget), whatever the `coop` feature says: Tokio's sockets always
+/// take part.
+fn budget_spent() -> bool {
+    !tokio::task::coop::has_budget_remaining()
+}
+
 /// Refuses a KeyUpdate where the version has none (DTLS 1.2).
 fn check_key_update(conn: &browntls_core::CommonState) -> io::Result<()> {
     match conn.protocol_version() {

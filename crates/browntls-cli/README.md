@@ -1,9 +1,10 @@
 # browntls-cli
 
 `browntls`, the command-line tool of the browntls project. It works with
-keys, certification requests, certificates, digests and random bytes
-through the project's own libraries: `browntls-crypto` for every primitive
-and the `browntls` facade for PEM decoding and certificate parsing. It is
+keys, certification requests, certificates, digests and random bytes, and
+makes and accepts TLS connections, through the project's own libraries:
+`browntls-crypto` for every primitive and the `browntls` facade for PEM
+decoding, certificate parsing and TLS (`browntls::tokio`). It is
 unpublished, like the rest of the workspace.
 
 The commands are grouped by the object they act on and take long options,
@@ -24,6 +25,8 @@ browntls cert verify cert.pem --roots ca.pem --hostname example.com
 browntls crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert cert.pem -o ca.crl
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
+browntls connect example.com --handshake-only
+browntls serve --listen [::]:8443 --cert cert.pem --key key.pem --reply http
 browntls completions bash > /etc/bash_completion.d/browntls
 ```
 
@@ -45,6 +48,8 @@ output.
 | `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
+| `connect` | A TLS client: reports the session, then carries standard input to the server and its data to standard output |
+| `serve` | A TLS server that echoes, answers HTTP requests with a session report, or relays standard I/O |
 | `completions` | Completion scripts for bash, zsh, fish, PowerShell and Elvish |
 
 ## Keys
@@ -149,6 +154,49 @@ octets); the result is parsed back and its signature verified before it
 is written. The `cert verify` report says which revocation policy was
 applied.
 
+## TLS connections
+
+`connect` and `serve` use `browntls::tokio` with the library's defaults:
+TLS 1.3 only, the three TLS 1.3 AEAD suites and the X25519MLKEM768 key
+exchange only. `--tls-version 1.2,1.3` adds TLS 1.2 with its AEAD suites
+(AES-GCM and ChaCha20-Poly1305) and the classical groups, which it needs;
+`--all-suites` also enables the provider's non-preferred suites (TLS 1.3
+AES-CCM and AES-CCM-8, and the TLS 1.2 AES-CBC suites, HMAC-SHA1
+included) for testing old peers; `--compat-groups` adds the
+classical groups (X25519, P-256, P-384, X448, FFDHE) to TLS 1.3, for peers
+without post-quantum key exchange (OpenSSL before 3.5, for example).
+`--alpn` offers or accepts application protocols in preference order.
+
+`connect HOST[:PORT]` (port 443 by default; `[::1]:443` for IPv6) checks
+the server's certificate against `--roots`, or against `SSL_CERT_FILE` or
+the first system CA bundle found, and the host name (or `--server-name`)
+against its subject alternative names. There is deliberately no option to
+skip the check; trust a private CA with `--roots` instead. `--cert` and
+`--key` present a client certificate. After the handshake it prints the
+session report (protocol, cipher suite, key exchange, ALPN, handshake kind
+and the peer's certificates) to standard error, or with `--handshake-only`
+to standard output and closes; `--save-certs` writes the server's chain as
+PEM. In data mode the end of standard input sends `close_notify`, and the
+command ends when the server's `close_notify` arrives, which it answers
+with its own even while standard input is still open; a server that
+closes the connection without one is reported as an error, since the data
+may be truncated. `--timeout` bounds connecting and the handshake.
+
+`serve` listens on `--listen` (default `127.0.0.1:4433`; port 0 picks one)
+and prints `listening on ADDRESS` to standard error, then a line for each
+connection: its address and the negotiated version, suite and ALPN, or why
+it failed. `--client-ca` requires client certificates issued under the
+given roots (`--client-auth-optional` also accepts clients without one).
+`--reply echo` (the default) sends back what it receives, `--reply http`
+answers one HTTP/1.1 request with the session report as plain text, and
+`--reply stdio` relays standard I/O for a single connection. With `--once`
+it serves one connection and exits with its result; otherwise it serves up
+to `--max-connections` at a time, each with a handshake timeout and a
+five-minute idle timeout.
+
+A handshake that fails because the peer's certificate was refused exits
+with status 1, like `cert verify`; other failures exit with status 2.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -159,7 +207,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a refused peer certificate in `connect` and `serve`) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
@@ -178,9 +226,17 @@ it), and has OpenSSL make a request that browntls issues. `tests/verify.rs`
 validates a root, intermediate and leaf chain (host names, purposes,
 validity time), a chain for every signature algorithm, and revocation with
 CRLs at both depths, with unknown status, and against `openssl crl`.
+`tests/tls.rs` runs `connect` against `serve --once` over loopback: echo
+with the defaults, a TLS 1.2 handshake report with ALPN and a saved chain,
+required and optional client authentication with the HTTP reply, refused
+server and client certificates (status 1), standard I/O relaying closed
+from either side, the TLS 1.2 suite selection (against `openssl s_client`
+where installed) and option errors. The path where a peer closes without
+`close_notify` has no test: neither tool nor OpenSSL closes that way.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL
 (PKCS #8, SEC 1 and PKCS #1 keys made by OpenSSL; ECDSA, EdDSA and RSA
-signatures verified by OpenSSL) was checked by hand when it was written and
-is not part of CI.
+signatures verified by OpenSSL) and of `connect` and `serve` with OpenSSL's
+`s_server` and `s_client` was checked by hand when it was written and is
+not part of CI.

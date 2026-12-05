@@ -1,6 +1,5 @@
-//! `browntls`: a command-line tool for keys, certificates, digests and
-//! random bytes,
-//! built on the browntls libraries.
+//! `browntls`: a command-line tool for keys, certificates, digests,
+//! random bytes and TLS connections, built on the browntls libraries.
 //!
 //! Commands are grouped by the object they act on (`browntls key
 //! generate`, `browntls key inspect`), take long `--options`, read `-` as
@@ -24,8 +23,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser, Subcommand};
 use clap_complete::Shell;
 
-/// browntls: keys, certificates, digests and random bytes from the browntls
-/// libraries.
+/// browntls: keys, certificates, digests, random bytes and TLS connections
+/// from the browntls libraries.
 #[derive(Parser, Debug)]
 #[command(name = "browntls", version, about, long_about = None)]
 #[command(propagate_version = true, arg_required_else_help = true)]
@@ -52,6 +51,11 @@ enum Command {
     Digest(cmd::digest::DigestArgs),
     /// Print random bytes from the operating system.
     Rand(cmd::rand::RandArgs),
+    /// Connect to a TLS server, show the session and exchange data.
+    Connect(cmd::tls::connect::ConnectArgs),
+    /// Accept TLS connections and echo, answer HTTP or relay standard
+    /// I/O.
+    Serve(cmd::tls::serve::ServeArgs),
     /// Print a shell completion script.
     Completions {
         /// The shell.
@@ -68,6 +72,8 @@ fn run(cli: Cli) -> error::Result<()> {
         Command::Crl(command) => cmd::crl::run(&command),
         Command::Digest(args) => cmd::digest::run(&args),
         Command::Rand(args) => cmd::rand::run(&args),
+        Command::Connect(args) => cmd::tls::connect::run(&args),
+        Command::Serve(args) => cmd::tls::serve::run(&args),
         Command::Completions { shell } => {
             let mut out = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "browntls", &mut out);

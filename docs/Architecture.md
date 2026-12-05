@@ -241,7 +241,8 @@ the doctest hook for the README.
 `crates/browntls-cli` builds the `browntls` binary. It is an application of
 the libraries, not part of them: it depends on `browntls-crypto` for
 primitives and on the `browntls` facade (default features off; `std`,
-`native`) for PEM decoding, and adds no code that another crate uses.
+`native`, `tls12`, `tokio`) for PEM decoding and TLS connections, and adds
+no code that another crate uses.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
 standard input, reports print as text or JSON, and `browntls completions`
@@ -268,6 +269,15 @@ lists the commands, key formats and exit statuses.
   CRLs for it.
 - Digests and randomness: the hashes of `browntls_crypto::hash::DynHash`
   and the operating-system generator (`browntls_crypto::rand::OsRng`).
+- TLS: `browntls connect` and `browntls serve` are a client and a server
+  over `browntls::tokio` on a one-thread Tokio runtime, with the library's
+  defaults (TLS 1.3, X25519MLKEM768, the default verifiers) unless options
+  enable TLS 1.2 (AEAD suites only, unless `--all-suites`) or the
+  classical groups. They report the negotiated
+  session and carry data between the connection and standard I/O (or echo
+  it, or answer HTTP requests with the report); they add no protocol
+  behaviour of their own, and there is no option that turns off
+  certificate verification.
 
 ### Certificate service identity
 

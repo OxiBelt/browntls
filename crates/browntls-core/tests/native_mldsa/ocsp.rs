@@ -26,7 +26,7 @@ use crate::ml_dsa::{Key, SETS, Set};
 use crate::ocsp_wire as wire;
 use crate::x509::{CertSpec, ext_key_usage, extension, key_usage, ku, name};
 use crate::{
-    Chain, Impl, Issuer, MlKey, NOW, Purpose, UNSUPPORTED, build_chain, default_provider, now,
+    Chain, Impl, Issuer, MlKey, NOW, Purpose, UNSUPPORTED, build_chain, classical_provider, now,
     opt_in_provider,
 };
 
@@ -132,7 +132,7 @@ fn staple_signed_by_an_ml_dsa_ca() {
             assert!(verify(&chain, opt_in_provider(), &[]).is_err(), "{what}");
             // The default table fails on the path before the staple.
             assert_eq!(
-                verify(&chain, default_provider(), &staple),
+                verify(&chain, classical_provider(), &staple),
                 Err(UNSUPPORTED),
                 "{what}"
             );
@@ -160,7 +160,7 @@ fn staple_signed_by_an_ml_dsa_delegated_responder_under_a_classical_ca() {
             // The path is classical: with the default table only the
             // response signature is unsupported, and the staple is invalid.
             assert_eq!(
-                verify(&chain, default_provider(), &staple),
+                verify(&chain, classical_provider(), &staple),
                 Err(INVALID_STAPLE),
                 "{what}"
             );
@@ -194,7 +194,7 @@ fn classical_delegated_responder_certified_by_an_ml_dsa_ca() {
     let staple = response(&chain, "responder", certs).signed_by(pair);
     assert_eq!(verify(&chain, opt_in_provider(), &staple), Ok(()));
     assert_eq!(
-        verify(&chain, default_provider(), &staple),
+        verify(&chain, classical_provider(), &staple),
         Err(UNSUPPORTED)
     );
 }
@@ -251,7 +251,7 @@ fn server_staple_resolver() {
         )))
     );
     assert_eq!(
-        resolver(&chain, &ee, staple, default_provider()).err(),
+        resolver(&chain, &ee, staple, classical_provider()).err(),
         Some(UNSUPPORTED)
     );
 
@@ -274,7 +274,7 @@ fn server_staple_resolver() {
             .is_some()
     );
     assert_eq!(
-        resolver(&chain, &ee, staple, default_provider()).err(),
+        resolver(&chain, &ee, staple, classical_provider()).err(),
         Some(INVALID_STAPLE)
     );
 }

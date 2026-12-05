@@ -162,7 +162,7 @@ pub(super) fn load(p: usize, k: usize) -> Option<Arc<dyn SigningKey>> {
                 key.name
             );
         }
-        // The ML-DSA opt-in loader loads every key the default one does.
+        // The ML-DSA loader loads every key the classical one does.
         let opt_in = native::KEY_PROVIDER_WITH_ML_DSA
             .load_private_key(key.der())
             .expect("the opt-in loader loads it");
@@ -243,7 +243,7 @@ pub(super) fn fuzzed_key(input: &mut Input<'_>) {
         let _ = rustcrypto::sign::any_eddsa_type(pkcs8);
         fuzzed_ml_dsa_key(pkcs8);
     }
-    // The opt-in loader loads what the default one loads.
+    // The ML-DSA loader loads what the classical one loads.
     if native::sign::any_supported_type(&der).is_ok() {
         assert!(
             native::KEY_PROVIDER_WITH_ML_DSA
@@ -348,10 +348,11 @@ fn fuzzed_ml_dsa_key(pkcs8: &PrivatePkcs8KeyDer<'_>) {
     assert_eq!(own.len(), 1, "{own:?}");
 }
 
-/// The ML-DSA fixtures load only through the opt-in loaders and sign with
-/// their own scheme only; the signatures verify under the TLS 1.3 rules
-/// with the opt-in table, and neither under the TLS 1.2 rules nor with the
-/// default table. The RustCrypto provider loads them too, and its
+/// The ML-DSA fixtures load only through the ML-DSA loaders (the
+/// providers' defaults) and sign with their own scheme only; the
+/// signatures verify under the TLS 1.3 rules with the ML-DSA table, which
+/// is the default one, and neither under the TLS 1.2 rules nor with the
+/// classical table. The RustCrypto provider loads them too, and its
 /// signatures verify with either provider's opt-in table. Once per
 /// process: ML-DSA signing is slow next to the other operations.
 fn ml_dsa_fixtures() {
@@ -370,7 +371,10 @@ fn ml_dsa_fixtures() {
             let spki = key.public_key().expect("public key");
             let dss = DigitallySignedStruct::new(scheme, signer.sign(msg).expect("signing"));
             assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &opt_in).is_ok());
-            assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &algs(0)).is_err());
+            // The provider's defaults have ML-DSA; the classical table not.
+            assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &algs(0)).is_ok());
+            let classical = native::SUPPORTED_SIG_ALGS;
+            assert!(verify_tls13_signature_with_raw_key(msg, &spki, &dss, &classical).is_err());
             assert!(verify_tls12_signature_with_raw_key(msg, &spki, &dss, &opt_in).is_err());
             let rustcrypto_key = rustcrypto::sign::any_ml_dsa_type(&pkcs8).expect("an ML-DSA key");
             let signer = rustcrypto_key

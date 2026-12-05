@@ -15,11 +15,13 @@
 //! fresh randomness; RSA signing uses CRT with blinding and a fault check.
 //!
 //! ML-DSA keys ([`MlDsaSigningKey`], loaded by [`any_ml_dsa_type`]) sign
-//! TLS 1.3 handshakes as `draft-ietf-tls-mldsa-06` specifies. That is an
-//! Internet-Draft, so they are an experimental opt-in:
-//! [`any_supported_type`] and the provider's
-//! [`KEY_PROVIDER`](super::KEY_PROVIDER) do not load them;
-//! [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA) does.
+//! TLS 1.3 handshakes as `draft-ietf-tls-mldsa-06` specifies (an
+//! Internet-Draft approved by the IESG, not yet an RFC). The provider's
+//! default key loader,
+//! [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA), loads
+//! them; [`any_supported_type`] and
+//! [`KEY_PROVIDER`](super::KEY_PROVIDER), the loader without ML-DSA, do
+//! not.
 //!
 //! An RSA key restricted to PKCS #1 v1.5
 //! ([`RsaPkcs1LegacySigningKey`], loaded by [`any_rsa_pkcs1_legacy_type`])
@@ -54,9 +56,11 @@ const UNSUPPORTED_PSS_PARAMETERS: &str = "unsupported RSASSA-PSS key parameters:
     SHA-256, SHA-384 or SHA-512 with MGF1 over the same hash, a minimum salt length of at \
     most the digest length and trailer field 1 can sign in TLS";
 
-/// Loads any private key the default provider signs with: ECDSA (PKCS #8
+/// Loads any classical private key the provider signs with: ECDSA (PKCS #8
 /// or SEC 1), Ed25519 or Ed448 (PKCS #8) or RSA (PKCS #8 or PKCS #1). Not
-/// ML-DSA, which is an explicit opt-in ([`any_ml_dsa_type`]).
+/// ML-DSA, which [`any_ml_dsa_type`] loads (the default key loader,
+/// [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA), tries
+/// both).
 ///
 /// A PKCS #8 key that fits no loader fails with one generic message, except
 /// an `id-RSASSA-PSS` key whose parameters are well formed but unsupported

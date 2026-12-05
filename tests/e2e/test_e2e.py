@@ -312,7 +312,8 @@ class CommandTest(unittest.TestCase):
         sc = self.scenario("tls13-mldsa65-client-auth")
         for role in e2e.ROLES:
             args = e2e.browntls_args(sc, role)
-            self.assertIn("--ml-dsa", args)
+            # The library defaults: no option turns ML-DSA on.
+            self.assertNotIn("--ml-dsa", args)
             self.assertIn(e2e.pki("mldsa65", f"{role}.key"), args)
         server = e2e.peer_server_command(sc, "openssl")
         self.assertEqual(server[server.index("-sigalgs") + 1], "mldsa65")

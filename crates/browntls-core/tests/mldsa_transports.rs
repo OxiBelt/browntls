@@ -1,13 +1,13 @@
 //! ML-DSA TLS 1.3 authentication (`draft-ietf-tls-mldsa-06`, the native
-//! provider's opt-in) on the transports other than the buffered TLS
+//! provider's ML-DSA support) on the transports other than the buffered TLS
 //! connection: QUIC-TLS (RFC 9001), DTLS 1.3 (RFC 9147, with fragmentation,
 //! loss and retransmission of the large flights) and DTLS 1.2 (which never
 //! uses ML-DSA), the unbuffered connection API, and a connection handed to
 //! kernel TLS (`browntls_core::kernel`, through a userspace stand-in).
 //! The unbuffered API also carries post-handshake client authentication
-//! and the refusals of a peer without the opt-in; with the `rustcrypto`
+//! and the refusals of a peer with ML-DSA turned off; with the `rustcrypto`
 //! feature, QUIC and the unbuffered API also connect the RustCrypto
-//! provider's opt-in on the server to a native client.
+//! provider's ML-DSA support on the server to a native client.
 //!
 //! Every handshake checks the `CertificateVerify` scheme through a
 //! recording verifier. Certificates and keys are derived at run time from

@@ -1,21 +1,21 @@
 // Shared cases: TLS 1.3 authentication with ML-DSA keys
 // (`draft-ietf-tls-mldsa-06`) between a browntls client and server, over
 // the in-memory record layer with `ClientConnection` and
-// `ServerConnection`. Included by the target of each provider that has the
-// opt-in (`tests/mldsa_tls13_native.rs` for the native provider).
+// `ServerConnection`. Included by the target of each provider that has
+// ML-DSA (`tests/mldsa_tls13_native.rs` for the native provider).
 //
 // Contract with the including target, which declares at its root:
 //
 // * `mod prov` (provider-specific), with:
-//   - `fn provider() -> CryptoProvider`: the provider as it comes, without
-//     any ML-DSA opt-in;
-//   - `fn provider_with_ml_dsa() -> CryptoProvider`: both ML-DSA opt-ins,
-//     the TLS 1.3 handshake signature table as
-//     `signature_verification_algorithms` and the ML-DSA key loader as
-//     `key_provider`;
+//   - `fn provider() -> CryptoProvider`: the provider with ML-DSA turned
+//     off, the classical `SUPPORTED_SIG_ALGS` and key loader;
+//   - `fn provider_with_ml_dsa() -> CryptoProvider`: the provider as it
+//     comes (`default_provider`), whose defaults are the TLS 1.3 handshake
+//     signature table with ML-DSA as `signature_verification_algorithms`
+//     and the ML-DSA key loader as `key_provider`;
 //   - `fn provider_with_ml_dsa_certificates() -> CryptoProvider`: the
 //     X.509-only ML-DSA table (certificate paths only, no TLS scheme) and
-//     the default key loader;
+//     the classical key loader;
 //   - everything `tests/common/mod.rs` needs from `prov` (one of
 //     `tests/providers/*.rs` re-exported: `default_provider`,
 //     `SUPPORTED_SIG_ALGS`, `SIGNS_RSA`, `NAME`).
@@ -74,7 +74,7 @@ fn arc(provider: CryptoProvider) -> Arc<CryptoProvider> {
     Arc::new(provider)
 }
 
-/// The default provider with only the key loader opt-in: it signs with
+/// The classical provider with only the ML-DSA key loader: it signs with
 /// ML-DSA keys but neither offers nor verifies ML-DSA signatures.
 fn provider_with_ml_dsa_keys_only() -> CryptoProvider {
     let mut provider = prov::provider();
@@ -366,7 +366,7 @@ fn handshake(client: &mut ClientConnection, server: &mut ServerConnection) -> Re
 }
 
 /// A full TLS 1.3 handshake with `server` authenticating to an opt-in
-/// client, and `client` (if any) to an opt-in server with mandatory client
+/// client, and `client` (if any) to an ML-DSA server with mandatory client
 /// authentication. Returns the connections and both recorders.
 fn ml_dsa_handshake(
     server: &Identity,
@@ -405,3 +405,4 @@ include!("mldsa_tls13/features.rs");
 include!("mldsa_tls13/side_mechanisms.rs");
 include!("mldsa_tls13/scheme_order.rs");
 include!("mldsa_tls13/cross_config.rs");
+include!("mldsa_tls13/defaults.rs");

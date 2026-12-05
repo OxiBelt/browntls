@@ -3,7 +3,7 @@
 //! ECDSA end entity is accepted, the `CertificateVerify` signature stays
 //! classical, and an ML-DSA end entity cannot authenticate the handshake,
 //! because this table neither offers nor accepts the TLS ML-DSA schemes.
-//! TLS 1.3 authentication with ML-DSA keys is the separate opt-in
+//! TLS 1.3 authentication with ML-DSA keys is the default table
 //! `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` (with
 //! `native::KEY_PROVIDER_WITH_ML_DSA`), tested in `mldsa_tls13_native.rs`.
 
@@ -22,7 +22,9 @@ use browntls_core::{
 
 use crate::common::{SchemeRecordingServerVerifier, do_handshake, do_handshake_until_error};
 use crate::ml_dsa::{Key, Set};
-use crate::{Chain, Impl, Issuer, MlKey, Purpose, build_chain, default_provider, opt_in_provider};
+use crate::{
+    Chain, Impl, Issuer, MlKey, Purpose, build_chain, classical_provider, opt_in_provider,
+};
 
 fn server_name() -> ServerName<'static> {
     ServerName::try_from("example.com").unwrap()
@@ -75,7 +77,7 @@ fn ml_dsa_ca_chain_with_an_ecdsa_end_entity() {
     };
     let private_key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pair.serialize_der()));
     let server = || {
-        ServerConfig::builder_with_provider(default_provider())
+        ServerConfig::builder_with_provider(classical_provider())
             .with_protocol_versions(&[&TLS13])
             .unwrap()
             .with_no_client_auth()
@@ -83,8 +85,8 @@ fn ml_dsa_ca_chain_with_an_ecdsa_end_entity() {
             .unwrap()
     };
 
-    // The opt-in client: the verifier advertises what the default one
-    // does, and accepts the chain.
+    // The X.509-only client: the verifier advertises what the classical
+    // one does, and accepts the chain.
     let inner = opt_in_verifier(&chain);
     let default_schemes = native::SUPPORTED_SIG_ALGS.supported_schemes();
     assert_eq!(inner.supported_verify_schemes(), default_schemes);
@@ -96,7 +98,7 @@ fn ml_dsa_ca_chain_with_an_ecdsa_end_entity() {
     assert_eq!(client.peer_certificates().unwrap().len(), 2);
 
     // The default client refuses the chain: its table has no ML-DSA.
-    let default_client = ClientConfig::builder_with_provider(default_provider())
+    let default_client = ClientConfig::builder_with_provider(classical_provider())
         .with_protocol_versions(&[&TLS13])
         .unwrap()
         .with_root_certificates(chain.roots())
@@ -136,7 +138,7 @@ fn rfc9881_key_usage_violation_in_a_handshake() {
     let Key::P256(pair) = &ee_key else {
         unreachable!()
     };
-    let server = ServerConfig::builder_with_provider(default_provider())
+    let server = ServerConfig::builder_with_provider(classical_provider())
         .with_protocol_versions(&[&TLS13])
         .unwrap()
         .with_no_client_auth()
@@ -160,7 +162,7 @@ fn rfc9881_key_usage_violation_in_a_handshake() {
 
 /// An ML-DSA-65 handshake signing key with the TLS code point of
 /// `draft-ietf-tls-mldsa`, made here rather than loaded, so that the test
-/// does not depend on the TLS 1.3 opt-in key loader.
+/// does not depend on the TLS 1.3 ML-DSA key loader.
 #[derive(Debug)]
 struct MlDsaHandshakeKey(Arc<MlKey>);
 
@@ -192,7 +194,7 @@ impl Signer for MlDsaSigner {
 /// With the X.509-only table, an ML-DSA end entity cannot sign
 /// `CertificateVerify`: the client does not offer the ML-DSA schemes, and
 /// a client that names one anyway has no algorithm to verify it with. (The
-/// TLS 1.3 opt-in table offers and verifies them.)
+/// TLS 1.3 ML-DSA table offers and verifies them.)
 #[test]
 fn an_ml_dsa_end_entity_cannot_sign_certificate_verify() {
     let root = MlKey::new(Set::MlDsa65, "root");
@@ -204,7 +206,7 @@ fn an_ml_dsa_end_entity_cannot_sign_certificate_verify() {
         Purpose::Server,
     );
     let server = || {
-        ServerConfig::builder_with_provider(default_provider())
+        ServerConfig::builder_with_provider(classical_provider())
             .with_protocol_versions(&[&TLS13])
             .unwrap()
             .with_no_client_auth()

@@ -417,7 +417,7 @@ fn server_failure(pair: &mut Pair) -> Error {
     server_error
 }
 
-/// A DTLS 1.3 client without the opt-in offers no ML-DSA scheme: the
+/// A DTLS 1.3 client with ML-DSA turned off offers no ML-DSA scheme: the
 /// server finds none to sign with and fails with handshake_failure. The
 /// same with a classical server key and a client offering no scheme that
 /// key can sign with.
@@ -429,7 +429,7 @@ fn server_failure(pair: &mut Pair) -> Error {
 #[test]
 fn dtls13_client_without_the_opt_in_fails() {
     let setup = Setup::new(Set::MlDsa87, false);
-    let provider = browntls_core::crypto::native::default_provider();
+    let provider = crate::identity::without_ml_dsa();
     let client = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(&[&TLS13])
         .unwrap()
@@ -508,7 +508,7 @@ fn dtls13_post_handshake_auth_with_ml_dsa_87_over_small_datagrams() {
     pair.exchange(&mut net);
 }
 
-/// A server whose client verifier lacks the opt-in lists no ML-DSA scheme
+/// A server whose client verifier has ML-DSA turned off lists no ML-DSA scheme
 /// in its post-handshake CertificateRequest. The ML-DSA client cannot sign
 /// with any listed scheme and answers with an empty Certificate, which a
 /// verifier that does not make client authentication mandatory records
@@ -518,7 +518,7 @@ fn dtls13_post_handshake_auth_without_the_opt_in_is_declined() {
     let client_id = Identity::new(Set::MlDsa87, Purpose::Client);
     let inner = WebPkiClientVerifier::builder_with_provider(
         client_id.chain.roots(),
-        Arc::new(browntls_core::crypto::native::default_provider()),
+        Arc::new(crate::identity::without_ml_dsa()),
     )
     .allow_unauthenticated()
     .build()
@@ -607,7 +607,7 @@ mod dtls12 {
         SETS.iter().any(|set| schemes.contains(&scheme(*set)))
     }
 
-    /// An opt-in client limited to DTLS 1.2 against a server whose only key
+    /// An ML-DSA client limited to DTLS 1.2 against a server whose only key
     /// is ML-DSA: the ClientHello lists no ML-DSA scheme (it does not offer
     /// DTLS 1.3) and the server has no TLS 1.2 credential to use.
     #[test]

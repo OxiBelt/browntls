@@ -1,6 +1,6 @@
 //! ML-DSA identities (`root -> intermediate -> end entity`, every key of
 //! one parameter set) and the TLS 1.3 configurations of both sides with the
-//! native provider's ML-DSA opt-in (`draft-ietf-tls-mldsa-06`).
+//! native provider's ML-DSA support (`draft-ietf-tls-mldsa-06`).
 //!
 //! Certificates come from `native_mldsa/support.rs`; the end entity's
 //! private key is the RFC 9881 §6 PKCS #8 `seed` form of the same FIPS 204
@@ -36,8 +36,9 @@ pub(crate) fn server_name() -> ServerName<'static> {
     ServerName::try_from("example.com").unwrap()
 }
 
-/// The native provider with both halves of the opt-in: the TLS 1.3
-/// verification table and the key provider that loads ML-DSA keys.
+/// The native provider with both halves of ML-DSA, which are its defaults:
+/// the TLS 1.3 verification table and the key provider that loads ML-DSA
+/// keys. (Named for the time they were an opt-in.)
 pub(crate) fn opt_in() -> Arc<CryptoProvider> {
     // The test shim's provider: every suite and the compatibility groups,
     // so that the DTLS 1.2 and retry cases stay reachable.
@@ -45,6 +46,16 @@ pub(crate) fn opt_in() -> Arc<CryptoProvider> {
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
     provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
     Arc::new(provider)
+}
+
+/// The native provider's defaults with ML-DSA turned off: the classical
+/// verification table and key loader: the peer without ML-DSA of the
+/// refusal cases.
+pub(crate) fn without_ml_dsa() -> CryptoProvider {
+    let mut provider = native::default_provider();
+    provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
+    provider.key_provider = native::KEY_PROVIDER;
+    provider
 }
 
 /// The PKCS #8 `seed` form of the key `MlKey::new(set, label)` holds.

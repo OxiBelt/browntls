@@ -1,10 +1,10 @@
 //! ML-DSA (FIPS 204) signing keys for TLS 1.3 authentication
-//! (`draft-ietf-tls-mldsa-06`), and the opt-in key provider and algorithm
-//! table that enable it.
+//! (`draft-ietf-tls-mldsa-06`), and the key provider and algorithm table
+//! that enable it, which are the provider's defaults.
 //!
 //! The key type and loader are re-exported from [`super::sign`], the
-//! provider items from [`super`] (the `native` module), which documents what
-//! opting in means.
+//! provider items from [`super`] (the `native` module), which documents
+//! what they enable and how to turn ML-DSA off.
 
 use alloc::boxed::Box;
 use alloc::vec;
@@ -75,7 +75,8 @@ fn sign_with<P: ParameterSet>(
 }
 
 /// An ML-DSA-44, ML-DSA-65 or ML-DSA-87 signing key for TLS 1.3
-/// (`draft-ietf-tls-mldsa-06`, an Internet-Draft: experimental).
+/// (`draft-ietf-tls-mldsa-06`, an Internet-Draft approved by the IESG, not
+/// yet an RFC).
 ///
 /// It signs only with the scheme of its parameter set (`mldsa44`,
 /// `mldsa65` or `mldsa87`, code points 0x0904 to 0x0906), and only when the
@@ -102,9 +103,9 @@ fn sign_with<P: ParameterSet>(
 /// `browntls_crypto::mldsa`), on the thread that drives the handshake. The
 /// private key is zeroised on drop.
 ///
-/// Load one with [`any_ml_dsa_type`]; [`KEY_PROVIDER`](super::KEY_PROVIDER)
-/// does not load ML-DSA keys,
-/// [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA) does.
+/// Load one with [`any_ml_dsa_type`] or with the default key loader,
+/// [`KEY_PROVIDER_WITH_ML_DSA`](super::KEY_PROVIDER_WITH_ML_DSA);
+/// [`KEY_PROVIDER`](super::KEY_PROVIDER) does not load ML-DSA keys.
 pub struct MlDsaSigningKey {
     key: Key,
     spki: SubjectPublicKeyInfoDer<'static>,
@@ -169,7 +170,7 @@ impl Debug for MlDsaSigner {
 /// including the §8.2 consistency check of the `both` form).
 ///
 /// The key signs TLS 1.3 handshakes as [`MlDsaSigningKey`] describes
-/// (`draft-ietf-tls-mldsa-06`, experimental).
+/// (`draft-ietf-tls-mldsa-06`).
 /// [`any_supported_type`](sign::any_supported_type) does not call this.
 ///
 /// Every failure is one generic error.
@@ -196,12 +197,13 @@ pub fn any_ml_dsa_type(der: &PrivatePkcs8KeyDer<'_>) -> Result<Arc<dyn SigningKe
 #[derive(Debug)]
 pub struct NativeWithMlDsa;
 
-/// [`KEY_PROVIDER`](super::KEY_PROVIDER) that also loads ML-DSA-44, -65 and
-/// -87 private keys (RFC 9881 PKCS #8) for TLS 1.3 authentication: an
-/// explicit opt-in to `draft-ietf-tls-mldsa-06`, an Internet-Draft, not a
-/// published RFC. See [`MlDsaSigningKey`] for what such a key does, and the
-/// [module documentation](super#ml-dsa-in-tls-13-opt-in-experimental) for
-/// the whole opt-in.
+/// The provider's default key loader: [`KEY_PROVIDER`](super::KEY_PROVIDER)
+/// that also loads ML-DSA-44, -65 and -87 private keys (RFC 9881 PKCS #8)
+/// for TLS 1.3 authentication (`draft-ietf-tls-mldsa-06`, an
+/// Internet-Draft approved by the IESG, not yet an RFC). See
+/// [`MlDsaSigningKey`] for what such a key does, and the
+/// [module documentation](super#ml-dsa-in-tls-13-default) for ML-DSA in
+/// the defaults and how to turn it off.
 ///
 /// A key is first loaded as [`KEY_PROVIDER`](super::KEY_PROVIDER) loads it
 /// ([`sign::any_supported_type`]); a PKCS #8 key that fails there is tried
@@ -271,23 +273,25 @@ static MAPPING_WITH_ML_DSA: [(SignatureScheme, &[&dyn SignatureVerificationAlgor
 /// [`VERIFICATION_ALG_MAPPING`] followed by
 /// [`ML_DSA_VERIFICATION_ALG_MAPPING`]: the TLS scheme mapping of
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], computed at compile time so
-/// that every default scheme stays ahead of the ML-DSA ones, in the
-/// default order.
+/// that every classical scheme stays ahead of the ML-DSA ones, in its
+/// order.
 #[allow(clippy::type_complexity)]
 pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
     SignatureScheme,
     &[&dyn SignatureVerificationAlgorithm],
 )] = &MAPPING_WITH_ML_DSA;
 
+/// The provider's default verification table:
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with ML-DSA for
 /// certificate paths (RFC 9881) and for TLS 1.3 handshake signatures
 /// (`draft-ietf-tls-mldsa-06`): `all` is
 /// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is
 /// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
 ///
-/// This is an explicit, experimental opt-in: the draft is not a published
-/// RFC (its code points are registered with "Recommended: N"), and the
-/// provider's defaults do not include ML-DSA. On top of what
+/// The draft is approved by the IESG but not yet a published RFC, and its
+/// code points are registered with "Recommended: N";
+/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA off. On
+/// top of what
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA)
 /// does for X.509 validation, a provider or verifier using this table:
 ///
@@ -393,9 +397,13 @@ mod tests {
             assert!(debug.contains(P::NAME), "{debug}");
             assert!(debug.len() < 120, "{debug}");
 
-            // The opt-in provider loads it, the default one does not.
+            // The ML-DSA loader, which the default provider uses, loads
+            // it; the classical one does not.
             let der = PrivateKeyDer::Pkcs8(der.clone_key());
             assert!(KEY_PROVIDER.load_private_key(der.clone_key()).is_err());
+            let defaults = crate::crypto::native::default_provider().key_provider;
+            let loaded = defaults.load_private_key(der.clone_key()).unwrap();
+            assert_eq!(loaded.public_key().unwrap().as_ref(), spki.as_ref());
             let loaded = KEY_PROVIDER_WITH_ML_DSA.load_private_key(der).unwrap();
             assert_eq!(loaded.public_key().unwrap().as_ref(), spki.as_ref());
         }

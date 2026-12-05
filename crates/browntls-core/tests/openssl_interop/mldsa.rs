@@ -1,6 +1,6 @@
 //! TLS 1.3 authentication with ML-DSA (`draft-ietf-tls-mldsa-06`, schemes
 //! `mldsa44`, `mldsa65` and `mldsa87`, code points 0x0904 to 0x0906) against
-//! OpenSSL 3.5 or later, through the native provider's opt-in
+//! OpenSSL 3.5 or later, through the native provider's defaults
 //! (`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, `KEY_PROVIDER_WITH_ML_DSA`).
 //!
 //! The CA and both end entities use one parameter set, and OpenSSL
@@ -10,8 +10,8 @@
 //! `CertificateVerify` it received ("Peer signature type" in `s_client`,
 //! "Signature type" for the client's in `s_server`), which the cases check;
 //! browntls has no accessor for the negotiated signature scheme. Negative
-//! cases show that nothing is negotiated without the opt-in, with classical
-//! schemes only, or in TLS 1.2 (§3 of the draft: TLS 1.3 only).
+//! cases show that nothing is negotiated with ML-DSA turned off, with
+//! classical schemes only, or in TLS 1.2 (§3 of the draft: TLS 1.3 only).
 //!
 //! The cases need an OpenSSL that lists the three schemes in
 //! `openssl list -tls-signature-algorithms` (OpenSSL 3.5 or later; 3.0 has
@@ -101,11 +101,23 @@ fn openssl_with_ml_dsa_or_skip() -> Option<&'static Path> {
 
 // ---------------------------------------------------------------- helpers
 
-/// The native provider with both halves of the ML-DSA opt-in.
+/// The native provider with its default signature tables, which include
+/// ML-DSA, and the compat suites and groups.
 fn ml_dsa_provider() -> Arc<CryptoProvider> {
+    let provider = compat_provider();
+    assert_eq!(
+        provider.signature_verification_algorithms.mapping.len(),
+        native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.mapping.len()
+    );
+    Arc::new(provider)
+}
+
+/// The native provider with ML-DSA turned off: the classical signature
+/// tables and key provider.
+fn classical_provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
-        signature_verification_algorithms: native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13,
-        key_provider: native::KEY_PROVIDER_WITH_ML_DSA,
+        signature_verification_algorithms: native::SUPPORTED_SIG_ALGS,
+        key_provider: native::KEY_PROVIDER,
         ..compat_provider()
     })
 }
@@ -165,7 +177,7 @@ struct Side<'a> {
 }
 
 impl Side<'_> {
-    /// The opt-in provider with every protocol version of the build.
+    /// The default provider with every protocol version of the build.
     fn opt_in(client_auth: bool) -> Self {
         Self {
             provider: ml_dsa_provider(),
@@ -402,7 +414,7 @@ fn refused(result: Result<(), String>, reason: &str) {
 
 // ------------------------------------------------------------ positive cases
 
-/// browntls client (opt-in) against `s_server -sigalgs <scheme>` with an
+/// browntls client (defaults) against `s_server -sigalgs <scheme>` with an
 /// ML-DSA certificate, with and without client authentication. s_server
 /// lists the schemes the ClientHello offered and, with client
 /// authentication, the scheme of the client's `CertificateVerify`.
@@ -447,7 +459,7 @@ fn browntls_client_with_openssl_server_ml_dsa() {
     run_all(cases);
 }
 
-/// `s_client -sigalgs <scheme>` against a browntls server (opt-in) holding
+/// `s_client -sigalgs <scheme>` against a browntls server (defaults) holding
 /// the ML-DSA key OpenSSL generated, with and without client
 /// authentication. s_client reports the scheme of the server's
 /// `CertificateVerify` and, with client authentication, the schemes of the
@@ -567,17 +579,18 @@ fn openssl_client_with_browntls_server_ml_dsa_key_forms() {
 
 // ------------------------------------------------------------ negative cases
 
-/// Without the opt-in, a browntls client offers no ML-DSA scheme, so an
-/// ML-DSA-only `s_server` has nothing to sign with, and the default key
-/// provider does not load the ML-DSA key OpenSSL wrote.
+/// With ML-DSA turned off, a browntls client offers no ML-DSA scheme, so
+/// an ML-DSA-only `s_server` has nothing to sign with, and the classical key
+/// provider does not load the ML-DSA key OpenSSL wrote. The default key
+/// provider does.
 #[test]
-fn ml_dsa_needs_the_opt_in() {
+fn ml_dsa_turned_off_is_refused() {
     let Some(openssl) = openssl_with_ml_dsa_or_skip() else {
         return;
     };
     let pki = pki(openssl, KeyType::MlDsa65);
     let side = Side {
-        provider: Arc::new(compat_provider()),
+        provider: classical_provider(),
         ..Side::opt_in(false)
     };
     let (result, _, tls_error) = browntls_client(openssl, &pki, &[], &side);
@@ -588,14 +601,19 @@ fn ml_dsa_needs_the_opt_in() {
         Some(Error::AlertReceived(AlertDescription::HandshakeFailure))
     );
 
-    let (chain, key) = pki.chain("server");
-    let err = ServerConfig::builder_with_provider(Arc::new(native::default_provider()))
-        .with_protocol_versions(browntls_core::DEFAULT_VERSIONS)
-        .unwrap()
-        .with_no_client_auth()
-        .with_single_cert(chain, key)
-        .expect_err("the default key provider loaded an ML-DSA key");
-    eprintln!("default key provider: {err}");
+    let server_config = |provider: Arc<CryptoProvider>| {
+        let (chain, key) = pki.chain("server");
+        ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(browntls_core::DEFAULT_VERSIONS)
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+    };
+    let err = server_config(classical_provider())
+        .expect_err("the classical key provider loaded an ML-DSA key");
+    eprintln!("classical key provider: {err}");
+    server_config(Arc::new(native::default_provider()))
+        .expect("the default key provider refused the ML-DSA key");
 }
 
 /// `s_client` offering classical schemes only cannot complete a handshake
@@ -635,11 +653,11 @@ fn openssl_tls12_client_and_ml_dsa_browntls_server() {
     refused(result, "NoCipherSuitesInCommon");
 }
 
-/// A browntls client (opt-in) offering TLS 1.2 only cannot use an ML-DSA-only
-/// `s_server -tls1_2`: OpenSSL uses no ML-DSA certificate in TLS 1.2 (it
-/// reports no shared cipher suite) and sends handshake_failure. (That a
-/// ClientHello without TLS 1.3 lists no ML-DSA scheme is checked without
-/// OpenSSL, in `mldsa_tls13_only_rules`.)
+/// A browntls client (defaults) offering TLS 1.2 only cannot use an
+/// ML-DSA-only `s_server -tls1_2`: OpenSSL uses no ML-DSA certificate in
+/// TLS 1.2 (it reports no shared cipher suite) and sends handshake_failure.
+/// (That a ClientHello without TLS 1.3 lists no ML-DSA scheme is checked
+/// without OpenSSL, in `mldsa_tls13_only_rules`.)
 #[cfg(feature = "tls12")]
 #[test]
 fn browntls_tls12_client_and_ml_dsa_openssl_server() {

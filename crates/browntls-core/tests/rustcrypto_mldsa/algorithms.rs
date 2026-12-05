@@ -176,15 +176,20 @@ fn identifiers_and_debug() {
 }
 
 #[test]
-fn defaults_have_no_ml_dsa_and_no_scheme_maps_to_it() {
+fn classical_tables_have_no_ml_dsa_and_no_scheme_maps_to_it() {
     let is_ml_dsa = |a: &&dyn SignatureVerificationAlgorithm| {
         SETS.iter()
             .any(|s| a.public_key_alg_id() == s.alg_id() || a.signature_alg_id() == s.alg_id())
     };
     assert!(!rustcrypto::SUPPORTED_SIG_ALGS.all.iter().any(is_ml_dsa));
+    // The provider as it comes has ML-DSA, for X.509 and for TLS 1.3.
     let provider = rustcrypto::default_provider();
     let algs = provider.signature_verification_algorithms;
-    assert!(!algs.all.iter().any(is_ml_dsa));
+    assert_eq!(algs.all.iter().filter(|a| is_ml_dsa(a)).count(), 3);
+    assert_eq!(
+        algs.supported_schemes(),
+        rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.supported_schemes()
+    );
     assert_eq!(
         rustcrypto::ALL_VERIFICATION_ALGS_WITH_ML_DSA
             .iter()

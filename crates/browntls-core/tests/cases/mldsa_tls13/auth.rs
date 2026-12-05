@@ -19,8 +19,8 @@ fn server_authenticates_with_each_parameter_set() {
     }
 }
 
-/// The server needs only the key loader opt-in to sign; the client needs
-/// only the verification opt-in to verify.
+/// The server needs only the ML-DSA key loader to sign; the client needs
+/// only the ML-DSA verification table to verify.
 #[test]
 fn each_side_needs_only_its_own_opt_in() {
     let server = server_id(Alg::Ml(Set::MlDsa65));

@@ -1,5 +1,6 @@
 //! Certificate path validation with ML-DSA certificates: through the
-//! library's verifiers with the opt-in and the default tables, and through
+//! library's verifiers with the ML-DSA, default and classical tables, and
+//! through
 //! `browntls_pki` with chains signed by each implementation.
 
 use browntls_core::crypto::native;
@@ -11,26 +12,30 @@ use browntls_pki::{
 use crate::ml_dsa::{Key, ML_DSA_ALGS, SETS, Set};
 use crate::x509::{Signed, flip, ku};
 use crate::{
-    BAD_SIGNATURE, Chain, Impl, Issuer, MlKey, Purpose, UNSUPPORTED, build_chain, default_provider,
-    now, opt_in_provider, other_pki_error,
+    BAD_SIGNATURE, Chain, Impl, Issuer, MlKey, Purpose, UNSUPPORTED, build_chain,
+    classical_provider, now, opt_in_provider, other_pki_error,
 };
 
 /// Checks a chain with an ML-DSA signature somewhere: accepted with the
-/// opt-in table, unsupported with the default one, for both verifiers.
+/// X.509-only ML-DSA table and with the provider's defaults, unsupported
+/// with the classical table, for both verifiers.
 fn check_opt_in_only(server: &Chain, client: &Chain, what: &str) {
+    let defaults = std::sync::Arc::new(native::default_provider());
+    for provider in [opt_in_provider(), defaults] {
+        assert_eq!(
+            server.verify_server(provider.clone(), &[]),
+            Ok(()),
+            "{what}"
+        );
+        assert_eq!(client.verify_client(provider), Ok(()), "{what}");
+    }
     assert_eq!(
-        server.verify_server(opt_in_provider(), &[]),
-        Ok(()),
-        "{what}"
-    );
-    assert_eq!(client.verify_client(opt_in_provider()), Ok(()), "{what}");
-    assert_eq!(
-        server.verify_server(default_provider(), &[]),
+        server.verify_server(classical_provider(), &[]),
         Err(UNSUPPORTED),
         "{what}"
     );
     assert_eq!(
-        client.verify_client(default_provider()),
+        client.verify_client(classical_provider()),
         Err(UNSUPPORTED),
         "{what}"
     );
@@ -91,7 +96,7 @@ fn mixed_parameter_sets_and_a_classical_anchor() {
         Purpose::Server,
     );
     assert_eq!(chain.verify_server(opt_in_provider(), &[]), Ok(()));
-    assert_eq!(chain.verify_server(default_provider(), &[]), Ok(()));
+    assert_eq!(chain.verify_server(classical_provider(), &[]), Ok(()));
 }
 
 /// Flips a bit of the signature of a certificate built by
@@ -175,7 +180,7 @@ fn rfc9881_key_usage_violation_on_an_intermediate() {
     // keyEncipherment is not, for an ML-DSA key: the path fails with
     // `browntls_pki::Error::KeyUsageNotPermittedForPublicKey`, reported as
     // `CertificateError::Other` (alert `certificate_unknown`).
-    for provider in [opt_in_provider(), default_provider()] {
+    for provider in [opt_in_provider(), classical_provider()] {
         assert_eq!(
             other_pki_error(chain(forbidden).verify_server(provider, &[])),
             PkiError::KeyUsageNotPermittedForPublicKey
@@ -249,7 +254,7 @@ fn all_ml_dsa_chains_across_implementations() {
             // The same chain through the library's verifier.
             assert_eq!(chain.verify_server(opt_in_provider(), &[]), Ok(()));
             assert_eq!(
-                chain.verify_server(default_provider(), &[]),
+                chain.verify_server(classical_provider(), &[]),
                 Err(UNSUPPORTED)
             );
             // The end entity's key verifies a signature by either
@@ -271,8 +276,9 @@ fn all_ml_dsa_chains_across_implementations() {
     }
 }
 
-/// The default RustCrypto provider has no ML-DSA algorithm (its own opt-in
-/// table is tested in `rustcrypto_mldsa.rs`).
+/// The RustCrypto provider with ML-DSA turned off (its classical
+/// `SUPPORTED_SIG_ALGS`) has no ML-DSA algorithm; as it comes, it accepts
+/// ML-DSA chains (its own tables are tested in `rustcrypto_mldsa.rs`).
 #[cfg(feature = "rustcrypto")]
 #[test]
 fn rustcrypto_provider_rejects_ml_dsa_chains() {
@@ -285,9 +291,16 @@ fn rustcrypto_provider_rejects_ml_dsa_chains() {
     let root = Issuer::MlDsa(&root, Impl::Native);
     let server = build_chain(root, &[], &ee, Purpose::Server);
     let client = build_chain(root, &[], &ee, Purpose::Client);
-    let provider = || Arc::new(rustcrypto::default_provider());
+    let provider = || {
+        let mut provider = rustcrypto::default_provider();
+        provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS;
+        Arc::new(provider)
+    };
     assert_eq!(server.verify_server(provider(), &[]), Err(UNSUPPORTED));
     assert_eq!(client.verify_client(provider()), Err(UNSUPPORTED));
+    let defaults = || Arc::new(rustcrypto::default_provider());
+    assert_eq!(server.verify_server(defaults(), &[]), Ok(()));
+    assert_eq!(client.verify_client(defaults()), Ok(()));
     assert!(
         !rustcrypto::SUPPORTED_SIG_ALGS
             .all
@@ -333,7 +346,7 @@ fn signature_labelled_with_another_parameter_set() {
             }
             .der(),
         };
-        for provider in [opt_in_provider(), default_provider()] {
+        for provider in [opt_in_provider(), classical_provider()] {
             assert_eq!(
                 relabelled.verify_server(provider, &[]),
                 Err(UNSUPPORTED),

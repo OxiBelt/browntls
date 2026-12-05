@@ -1,9 +1,9 @@
 // Cases included by `cases/mldsa_tls13.rs`, which holds the imports and the
-// shared helpers: resumption across configurations with and without the
-// opt-in that share a client session store or a server ticketer.
+// shared helpers: resumption across configurations with and without
+// ML-DSA that share a client session store or a server ticketer.
 
 /// A session from an ML-DSA handshake, in a client session store shared
-/// with a second configuration without the opt-in: the second
+/// with a second configuration with ML-DSA turned off: the second
 /// configuration does not offer it (a stored session is bound to the
 /// verifier that checked it), so it makes a full handshake, which fails
 /// against the ML-DSA-only server. The first configuration still resumes.
@@ -59,13 +59,13 @@ fn client_session_store_shared_with_a_config_without_the_opt_in() {
     exchange(&mut c, &mut s);
 }
 
-/// A ticket issued after ML-DSA mutual authentication, presented to a
-/// second server configuration that shares the ticketer but whose client
-/// verifier has no opt-in (and so could not verify the client's chain or
-/// signature in a full handshake): the server resumes, without consulting
-/// that verifier, and restores the client's ML-DSA chain from the ticket.
-/// A configuration's client verifier is not part of what a ticket is
-/// checked against; sharing a ticketer shares the authentication.
+/// A ticket issued after ML-DSA mutual authentication, presented to a second
+/// server configuration that shares the ticketer but whose client verifier has
+/// ML-DSA turned off (and so could not verify the client's chain or signature
+/// in a full handshake): the server resumes, without consulting that verifier,
+/// and restores the client's ML-DSA chain from the ticket. A configuration's
+/// client verifier is not part of what a ticket is checked against; sharing a
+/// ticketer shares the authentication.
 #[test]
 fn ticket_after_ml_dsa_mutual_auth_to_a_config_without_the_opt_in() {
     let server = server_id(Alg::Ml(Set::MlDsa65));

@@ -178,7 +178,7 @@ fn quic_hello_retry_request_with_ml_dsa_server_authentication() {
 fn quic_client_without_the_opt_in_gets_handshake_failure() {
     let setup = Setup::new(Set::MlDsa65, false);
     // The client offers the default schemes only: no ML-DSA.
-    let provider = browntls_core::crypto::native::default_provider();
+    let provider = crate::identity::without_ml_dsa();
     let client = ClientConfig::builder_with_provider(Arc::new(provider))
         .with_protocol_versions(TLS13_ONLY)
         .unwrap()

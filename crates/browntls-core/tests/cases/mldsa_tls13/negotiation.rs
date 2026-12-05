@@ -1,9 +1,9 @@
 // Cases included by `cases/mldsa_tls13.rs`, which holds the imports and the
-// shared helpers: what a peer without the opt-in (or with part of it) gets,
-// the key loaders, and choosing between a classical and an ML-DSA key.
+// shared helpers: what a peer with ML-DSA turned off (or with part of ML-DSA)
+// gets, the key loaders, and choosing between a classical and an ML-DSA key.
 
 /// An ML-DSA-only server against clients that do not offer its scheme: a
-/// client without the opt-in, one with the X.509-only table, and one that
+/// client with ML-DSA turned off, one with the X.509-only table, and one that
 /// offers only the other two ML-DSA schemes. The server finds no scheme its
 /// key can sign with, and says `handshake_failure`.
 #[test]
@@ -48,9 +48,9 @@ fn ml_dsa_only_server_against_clients_without_its_scheme() {
     }
 }
 
-/// The default key loader refuses ML-DSA keys and the opt-in one loads
-/// them as well as every classical key the default one loads; so does a
-/// server configuration built with each.
+/// The classical key loader refuses ML-DSA keys and the ML-DSA one (the
+/// default) loads them as well as every classical key the classical one
+/// loads; so does a server configuration built with each.
 #[test]
 fn key_loaders() {
     let default = prov::provider();
@@ -110,7 +110,7 @@ fn key_loaders() {
 }
 
 /// A client with an ML-DSA certificate against a server whose client
-/// verifier lacks the opt-in: the CertificateRequest lists no ML-DSA
+/// verifier has ML-DSA turned off: the CertificateRequest lists no ML-DSA
 /// scheme, so the client has nothing to sign with and sends an empty
 /// Certificate. Mandatory client authentication then fails with
 /// `certificate_required` (RFC 9846 §4.5.1); optional client
@@ -168,8 +168,9 @@ impl browntls_core::server::ResolvesServerCert for FirstUsable {
 }
 
 /// A server holding an ML-DSA and an ECDSA certified key, preferring
-/// ML-DSA: an opt-in client gets ML-DSA, a default client ECDSA, and a
-/// TLS 1.2-only client (even with the opt-in table) ECDSA over TLS 1.2.
+/// ML-DSA: an ML-DSA client gets ML-DSA, a client with ML-DSA turned off
+/// ECDSA, and a TLS 1.2-only client (even with the ML-DSA table) ECDSA over
+/// TLS 1.2.
 #[test]
 fn server_with_ml_dsa_and_classical_keys() {
     let ml = server_id(Alg::Ml(Set::MlDsa65));
@@ -225,7 +226,7 @@ fn server_with_ml_dsa_and_classical_keys() {
 }
 
 /// An ML-DSA-only server that also offers TLS 1.2, against a TLS 1.2-only
-/// client with the opt-in table: the key has no TLS 1.2 signature
+/// client with the ML-DSA table: the key has no TLS 1.2 signature
 /// algorithm, so no TLS 1.2 cipher suite is usable with it.
 #[cfg(feature = "tls12")]
 #[test]
@@ -296,10 +297,10 @@ fn certified_key_consistency() {
     }
 }
 
-/// The opt-in key loader: an ML-DSA PKCS #8 key in the `both` form whose
+/// The ML-DSA key loader: an ML-DSA PKCS #8 key in the `both` form whose
 /// seed and expanded key disagree (RFC 9881 §8.2) fails with an error that
 /// names ML-DSA, while bytes that name no ML-DSA algorithm fail as with the
-/// default loader.
+/// classical loader.
 #[test]
 fn opt_in_loader_errors() {
     use browntls_crypto::mldsa::{self, MlDsa65, PrivateKeyFormat};

@@ -226,7 +226,7 @@ impl Identity {
         Arc::new(roots)
     }
 
-    /// The library's server verifier for this root, with the opt-in table,
+    /// The library's server verifier for this root, with the ML-DSA table,
     /// recording the scheme of each handshake signature.
     pub fn server_verifier(&self) -> Arc<Recorder<WebPkiServerVerifier>> {
         let inner = WebPkiServerVerifier::builder_with_provider(self.roots(), opt_in())
@@ -248,7 +248,8 @@ impl Identity {
     }
 }
 
-/// The native provider with both halves of the ML-DSA opt-in.
+/// The native provider with both halves of ML-DSA, which are its defaults
+/// (set explicitly here, as an application that pins them would).
 pub fn opt_in() -> Arc<CryptoProvider> {
     let mut provider = native::default_provider();
     provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;

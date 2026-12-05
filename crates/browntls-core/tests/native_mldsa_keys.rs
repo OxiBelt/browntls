@@ -349,24 +349,28 @@ fn a_certificate_issued_by_the_loaded_key_validates_under_the_c3_anchor() {
                     Ok(()),
                     "{set:?}, {subject_key:?}"
                 );
-                // The default table has no ML-DSA algorithm.
+                // The classical table has no ML-DSA algorithm.
                 assert_eq!(
                     verify(native::SUPPORTED_SIG_ALGS.all),
                     Err(browntls_pki::Error::UnsupportedSignatureAlgorithm)
                 );
 
                 // The same through the verifier of a provider with the
-                // opt-in table, and refused by the default provider.
+                // X.509-only table and of the default provider, and
+                // refused by a provider with the classical table.
                 let mut roots = RootCertStore::empty();
                 roots.add(anchor_der.clone()).unwrap();
                 let roots = Arc::new(roots);
                 let mut provider = native::default_provider();
                 provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
+                let mut classical = native::default_provider();
+                classical.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
                 let name = ServerName::try_from("example.com").unwrap();
                 for (provider, expected) in [
                     (Arc::new(provider), Ok(())),
+                    (Arc::new(native::default_provider()), Ok(())),
                     (
-                        Arc::new(native::default_provider()),
+                        Arc::new(classical),
                         Err(Error::InvalidCertificate(
                             CertificateError::UnsupportedSignatureAlgorithm,
                         )),

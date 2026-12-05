@@ -89,8 +89,6 @@ pub(crate) struct Options {
     pub(crate) tls12_psk_identity: Option<String>,
     pub(crate) zstd_cert_compression: bool,
     pub(crate) key_log: bool,
-    /// The native provider's ML-DSA TLS 1.3 opt-in (`--ml-dsa`).
-    pub(crate) ml_dsa: bool,
     /// RFC 6961 on either side (`--status-request-v2`).
     pub(crate) status_request_v2: bool,
     /// Server: DER OCSP responses for the chain, in chain order
@@ -155,7 +153,6 @@ impl Options {
                 "--heartbeat" if matches!(command, "client" | "server") => Some(&mut o.heartbeat),
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
-                "--ml-dsa" => Some(&mut o.ml_dsa),
                 "--status-request-v2" => Some(&mut o.status_request_v2),
                 "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
                 _ => None,
@@ -280,8 +277,8 @@ impl Options {
         Ok(o)
     }
 
-    /// The native provider restricted to the requested suites and groups,
-    /// with the ML-DSA opt-in when requested.
+    /// The native provider restricted to the requested suites and groups.
+    /// Its defaults include TLS 1.3 authentication with ML-DSA keys.
     ///
     /// The library defaults are TLS 1.3 suites and X25519MLKEM768 alone. A
     /// run that enables TLS 1.2 (`--tls 1.2`) opts in as an application
@@ -297,11 +294,6 @@ impl Options {
         {
             provider.cipher_suites = native::ALL_CIPHER_SUITES.to_vec();
             provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
-        }
-        if self.ml_dsa {
-            provider.signature_verification_algorithms =
-                native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
-            provider.key_provider = native::KEY_PROVIDER_WITH_ML_DSA;
         }
         if !self.suites.is_empty() {
             provider.cipher_suites.clone_from(&self.suites);

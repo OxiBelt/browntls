@@ -112,9 +112,13 @@ fn check<P: ParameterSet>(
         assert!(debug.contains(name), "{debug}");
         assert!(debug.len() < 120, "{debug}");
 
-        // The opt-in provider loads it, the default one does not.
+        // The ML-DSA loader, which the default provider uses, loads it;
+        // the classical one does not.
         let der = PrivateKeyDer::Pkcs8(der.clone_key());
         assert!(RustCrypto.load_private_key(der.clone_key()).is_err());
+        let defaults = crate::crypto::rustcrypto::default_provider().key_provider;
+        let loaded = defaults.load_private_key(der.clone_key()).unwrap();
+        assert_eq!(loaded.public_key().unwrap().as_ref(), spki.as_ref());
         let loaded = KEY_PROVIDER_WITH_ML_DSA.load_private_key(der).unwrap();
         assert_eq!(loaded.public_key().unwrap().as_ref(), spki.as_ref());
     }
@@ -279,8 +283,8 @@ fn garbage_fails_with_the_default_loader_error() {
 }
 
 /// A PKCS #8 key that names ML-DSA and is refused gets the ML-DSA loader's
-/// error from the opt-in key provider, as in the native provider; anything
-/// else the default loader's.
+/// error from the ML-DSA key provider, as in the native provider; anything
+/// else the classical loader's.
 #[test]
 fn a_refused_ml_dsa_key_gets_the_ml_dsa_error() {
     let mut der = pkcs8::<MlDsa65>(alg_id::ML_DSA_65, &[4; 32], Form::Both);
@@ -401,4 +405,29 @@ fn mapping_extends_the_default_mapping() {
         assert_eq!(algs[0].signature_alg_id(), expected);
     }
     assert!(!SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.fips());
+}
+
+/// The default key loader fails a PKCS #8 key that it cannot load, and that
+/// does not name ML-DSA, on a small stack, as `RustCrypto` does: the large
+/// frame of the ML-DSA loader is not entered (an X25519 key here, which no
+/// loader signs with).
+#[cfg(feature = "std")]
+#[test]
+fn default_loader_refuses_other_keys_on_a_small_stack() {
+    let mut der = vec![
+        0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22, 0x04,
+        0x20,
+    ];
+    der.extend_from_slice(&[0x42; 32]);
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der));
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let loader = crate::crypto::rustcrypto::default_provider().key_provider;
+            assert!(loader.load_private_key(key.clone_key()).is_err());
+            assert!(RustCrypto.load_private_key(key).is_err());
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

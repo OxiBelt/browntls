@@ -95,13 +95,14 @@ enabled, and run under the length limits described in
 
 The `rustcrypto` feature of `browntls-core` makes `ml-dsa` (FIPS 204, from
 the RustCrypto signatures repository, `Apache-2.0 OR MIT`, locked at 0.1.2)
-an optional runtime dependency. It backs the RustCrypto provider's opt-in
+an optional runtime dependency. It backs the RustCrypto provider's
 ML-DSA verification of certificate, CRL and OCSP signatures (RFC 9881; see
-[Architecture](Architecture.md#ml-dsa-certificate-verification-rustcrypto-provider-opt-in))
-and, with the separate opt-in `rustcrypto::KEY_PROVIDER_WITH_ML_DSA` and
+[Architecture](Architecture.md#ml-dsa-certificate-verification-rustcrypto-provider))
+and, through `rustcrypto::KEY_PROVIDER_WITH_ML_DSA` and
 `rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, the signing and
-verification of TLS 1.3 handshake signatures (`draft-ietf-tls-mldsa-06`,
-experimental), so it now handles private keys. The default `native`
+verification of TLS 1.3 handshake signatures (`draft-ietf-tls-mldsa-06`),
+so it handles private keys. Both are in the RustCrypto provider's
+defaults. The default `native`
 provider uses `browntls_crypto::mldsa` for both and does not use the crate
 at run time; it stays a dev-dependency there as the independent oracle of
 the native tests, with or without `rustcrypto`.

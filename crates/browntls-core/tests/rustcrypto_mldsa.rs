@@ -10,7 +10,7 @@
 //! key is derived at run time from a fixed label, and nothing secret is
 //! committed.
 //!
-//! The TLS 1.3 opt-in of `draft-ietf-tls-mldsa-06`
+//! The TLS 1.3 support of `draft-ietf-tls-mldsa-06`, in the defaults
 //! (`rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`,
 //! `rustcrypto::KEY_PROVIDER_WITH_ML_DSA`) is checked against the native
 //! provider's: both load and refuse the same RFC 9881 private keys, verify
@@ -69,14 +69,19 @@ pub fn native_alg(set: Set) -> &'static dyn SignatureVerificationAlgorithm {
     }
 }
 
-/// The RustCrypto provider with the ML-DSA opt-in table.
+/// The RustCrypto provider with the X.509-only ML-DSA table.
 pub fn opt_in_provider() -> Arc<CryptoProvider> {
     let mut provider = rustcrypto::default_provider();
     provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA;
     Arc::new(provider)
 }
 
-/// The RustCrypto provider as it comes.
-pub fn default_provider() -> Arc<CryptoProvider> {
-    Arc::new(rustcrypto::default_provider())
+/// The RustCrypto provider with ML-DSA turned off: the classical
+/// verification table and key loader. (The provider as it comes has
+/// ML-DSA, `rustcrypto::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`.)
+pub fn classical_provider() -> Arc<CryptoProvider> {
+    let mut provider = rustcrypto::default_provider();
+    provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS;
+    provider.key_provider = &rustcrypto::RustCrypto;
+    Arc::new(provider)
 }

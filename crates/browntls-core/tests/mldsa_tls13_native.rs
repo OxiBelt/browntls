@@ -1,7 +1,7 @@
 //! TLS 1.3 authentication with ML-DSA keys (`draft-ietf-tls-mldsa-06`)
 //! between a browntls client and server, with the native provider's
-//! opt-in: `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` and
-//! `native::KEY_PROVIDER_WITH_ML_DSA`.
+//! defaults, `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` and
+//! `native::KEY_PROVIDER_WITH_ML_DSA`, and with ML-DSA turned off.
 //!
 //! This target runs the cases in `cases/mldsa_tls13.rs`, which reach the
 //! provider only through the `prov` module below (the contract is at the
@@ -16,31 +16,33 @@
 #[path = "providers/native.rs"]
 mod native_prov;
 
-/// The provider under test, with the ML-DSA opt-ins.
+/// The provider under test, with and without ML-DSA.
 mod prov {
     #![allow(dead_code, unreachable_pub, unused_imports)]
 
     pub use crate::native_prov::*;
     use browntls_core::crypto::CryptoProvider;
 
-    /// The provider as it comes: no ML-DSA.
+    /// The provider with ML-DSA turned off: the classical verification
+    /// table and key loader.
     pub fn provider() -> CryptoProvider {
-        default_provider()
-    }
-
-    /// Both ML-DSA opt-ins: TLS 1.3 handshake signatures (and ML-DSA
-    /// certificate paths) verified, ML-DSA private keys loaded.
-    pub fn provider_with_ml_dsa() -> CryptoProvider {
         let mut provider = default_provider();
-        provider.signature_verification_algorithms = SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
-        provider.key_provider = KEY_PROVIDER_WITH_ML_DSA;
+        provider.signature_verification_algorithms = SUPPORTED_SIG_ALGS;
+        provider.key_provider = KEY_PROVIDER;
         provider
     }
 
-    /// The X.509-only ML-DSA opt-in: ML-DSA certificate paths verified, no
+    /// The provider as it comes, which has ML-DSA: TLS 1.3 handshake
+    /// signatures (and ML-DSA certificate paths) verified, ML-DSA private
+    /// keys loaded.
+    pub fn provider_with_ml_dsa() -> CryptoProvider {
+        default_provider()
+    }
+
+    /// The X.509-only ML-DSA table: ML-DSA certificate paths verified, no
     /// TLS signature scheme added, no ML-DSA private key loaded.
     pub fn provider_with_ml_dsa_certificates() -> CryptoProvider {
-        let mut provider = default_provider();
+        let mut provider = provider();
         provider.signature_verification_algorithms = SUPPORTED_SIG_ALGS_WITH_ML_DSA;
         provider
     }

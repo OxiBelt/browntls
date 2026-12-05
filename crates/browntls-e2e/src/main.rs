@@ -25,7 +25,7 @@
 //!         --async (buffered Tokio), --unbuffered (unbuffered Tokio),
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
-//!         --ml-dsa, --key-update, --heartbeat,
+//!         --key-update, --heartbeat,
 //!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`)
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
@@ -102,9 +102,10 @@
 //! ClientHello, a server in its TLS 1.3 CertificateRequest and
 //! NewSessionTicket messages); `--ticket-request` sends the RFC 9149
 //! extension; `--padding` pads the ClientHello to at least N bytes (RFC
-//! 7685). `--ml-dsa` opts into TLS 1.3 authentication with ML-DSA keys
-//! (`draft-ietf-tls-mldsa-06`): it verifies and offers the `mldsa44`,
-//! `mldsa65` and `mldsa87` schemes and loads ML-DSA private keys. `--async`
+//! 7685). TLS 1.3 authentication with ML-DSA keys
+//! (`draft-ietf-tls-mldsa-06`) needs no option: the native provider's
+//! defaults verify and offer the `mldsa44`, `mldsa65` and `mldsa87`
+//! schemes and load ML-DSA private keys. `--async`
 //! runs TLS connections through the buffered `browntls-tokio`
 //! adapters and `--unbuffered` through its unbuffered adapters, both on a
 //! single-threaded Tokio runtime. For DTLS, `--async` selects the Tokio

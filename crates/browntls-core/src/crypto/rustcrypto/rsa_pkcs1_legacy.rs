@@ -8,7 +8,7 @@
 
 use browntls_pki::SignatureVerificationAlgorithm;
 
-use super::{SUPPORTED_SIG_ALGS, verify};
+use super::{ALL_VERIFICATION_ALGS_WITH_ML_DSA, VERIFICATION_ALG_MAPPING_WITH_ML_DSA, verify};
 use crate::crypto::verify_list::concat;
 use crate::enums::SignatureScheme;
 use crate::webpki::WebPkiSupportedAlgorithms;
@@ -43,12 +43,13 @@ pub static RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING: &[(
 
 #[allow(clippy::type_complexity)]
 static MAPPING_WITH_RSA_PKCS1_LEGACY: [(SignatureScheme, &[&dyn SignatureVerificationAlgorithm]);
-    SUPPORTED_SIG_ALGS.mapping.len() + RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING.len()] = concat(
-    SUPPORTED_SIG_ALGS.mapping,
-    RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING,
-);
+    VERIFICATION_ALG_MAPPING_WITH_ML_DSA.len() + RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING.len()] =
+    concat(
+        VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+        RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING,
+    );
 
-/// The `mapping` of [`SUPPORTED_SIG_ALGS`] followed by
+/// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`] (the default mapping) followed by
 /// [`RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING`]: the TLS scheme mapping
 /// of [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`], computed at compile
 /// time so that every default scheme stays ahead of the legacy ones, in
@@ -59,10 +60,13 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
     &[&dyn SignatureVerificationAlgorithm],
 )] = &MAPPING_WITH_RSA_PKCS1_LEGACY;
 
-/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with the legacy
-/// RSASSA-PKCS1-v1_5 schemes of RFC 9963 for TLS 1.3 client
-/// authentication: `all` is that of [`SUPPORTED_SIG_ALGS`], `mapping` is
-/// [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`].
+/// The default table,
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
+/// with the legacy RSASSA-PKCS1-v1_5 schemes of RFC 9963 for TLS 1.3
+/// client authentication: `all` is [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`],
+/// `mapping` is [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`]. Opting
+/// in to the legacy schemes keeps ML-DSA as the defaults have it; there is
+/// no table of the legacy schemes with ML-DSA turned off.
 ///
 /// This is an explicit opt-in, for a server whose clients hold RSA keys
 /// that cannot make RSASSA-PSS signatures; RFC 9963 §3 says to leave the
@@ -91,7 +95,7 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
 /// algorithms are the default ones.
 pub static SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY: WebPkiSupportedAlgorithms =
     WebPkiSupportedAlgorithms {
-        all: SUPPORTED_SIG_ALGS.all,
+        all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
         mapping: VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY,
     };
 
@@ -101,15 +105,17 @@ mod tests {
 
     use browntls_pki::alg_id;
 
+    use super::super::{SUPPORTED_SIG_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13};
     use super::*;
     use SignatureScheme as S;
 
     #[test]
     fn table_adds_the_legacy_schemes_after_the_defaults() {
+        let base = &SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13;
         let table = &SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY;
-        let defaults = SUPPORTED_SIG_ALGS.mapping.len();
+        let defaults = base.mapping.len();
         assert_eq!(table.mapping.len(), defaults + 3);
-        for (default, opt_in) in SUPPORTED_SIG_ALGS.mapping.iter().zip(table.mapping) {
+        for (default, opt_in) in base.mapping.iter().zip(table.mapping) {
             assert_eq!(default.0, opt_in.0);
             assert_eq!(default.1.len(), opt_in.1.len());
         }
@@ -126,14 +132,12 @@ mod tests {
             assert!(scheme.is_rsa_pkcs1_legacy());
             assert_eq!(algs.len(), 1);
             assert_eq!(algs[0].public_key_alg_id(), alg_id::RSA_ENCRYPTION);
-            assert!(!SUPPORTED_SIG_ALGS.supported_schemes().contains(scheme));
+            assert!(!base.supported_schemes().contains(scheme));
         }
-        assert_eq!(table.all.len(), SUPPORTED_SIG_ALGS.all.len());
-        assert!(
-            !SUPPORTED_SIG_ALGS
-                .supported_schemes()
-                .iter()
-                .any(S::is_rsa_pkcs1_legacy)
-        );
+        // The default certificate path algorithms, ML-DSA included.
+        assert_eq!(table.all.len(), base.all.len());
+        for table in [&SUPPORTED_SIG_ALGS, base] {
+            assert!(!table.supported_schemes().iter().any(S::is_rsa_pkcs1_legacy));
+        }
     }
 }

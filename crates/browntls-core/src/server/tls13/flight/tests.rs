@@ -208,6 +208,9 @@ fn greased_request_encodes_only_the_eligible_delegated_schemes() {
     assert!(crate::msgs::grease::is_grease_u16(schemes[0].into()));
     assert_eq!(schemes[1..], offer.signature_schemes);
     assert!(schemes.contains(&SignatureScheme::RSA_PSS_SHA256));
+    // The default provider lists ML-DSA, which delegated credentials never
+    // use (no specification defines them there).
+    assert!(schemes.contains(&SignatureScheme::ML_DSA_65));
     let eligible: Vec<_> = schemes[1..]
         .iter()
         .copied()
@@ -217,7 +220,7 @@ fn greased_request_encodes_only_the_eligible_delegated_schemes() {
                 SignatureScheme::RSA_PSS_SHA256
                     | SignatureScheme::RSA_PSS_SHA384
                     | SignatureScheme::RSA_PSS_SHA512
-            )
+            ) && !scheme.is_ml_dsa()
         })
         .collect();
     assert_eq!(received.extensions.delegated_credential, Some(eligible));

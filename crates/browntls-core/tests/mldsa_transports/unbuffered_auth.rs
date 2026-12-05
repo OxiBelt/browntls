@@ -1,15 +1,14 @@
-//! The unbuffered connection API with ML-DSA client identities beyond the
-//! plain handshake: post-handshake client authentication (RFC 9846
-//! §4.6.2) asked for by an unbuffered server and answered by an unbuffered
-//! or a buffered client, a server whose verifier lacks the opt-in (in the
-//! handshake and after it), an ML-DSA-only server against a client without
-//! the opt-in, and, with the RustCrypto provider, both providers in one
-//! connection. The plumbing is that of `unbuffered.rs`.
+//! The unbuffered connection API with ML-DSA client identities beyond the plain
+//! handshake: post-handshake client authentication (RFC 9846 §4.6.2) asked for
+//! by an unbuffered server and answered by an unbuffered or a buffered client,
+//! a server whose verifier has ML-DSA turned off (in the handshake and after
+//! it), an ML-DSA-only server against a client with ML-DSA turned off, and,
+//! with the RustCrypto provider, both providers in one connection. The plumbing
+//! is that of `unbuffered.rs`.
 
 use std::sync::Arc;
 
 use browntls_core::client::UnbufferedClientConnection;
-use browntls_core::crypto::native;
 use browntls_core::server::{
     PostHandshakeAuthStatus, UnbufferedServerConnection, WebPkiClientVerifier,
 };
@@ -43,7 +42,7 @@ fn verifier_without_the_opt_in(
 ) -> Arc<SchemeRecordingClientVerifier> {
     let builder = WebPkiClientVerifier::builder_with_provider(
         client.chain.roots(),
-        Arc::new(native::default_provider()),
+        Arc::new(crate::identity::without_ml_dsa()),
     );
     let builder = match mandatory {
         true => builder,
@@ -200,7 +199,7 @@ fn buffered_client_answers_an_unbuffered_server_with_ml_dsa() {
     assert_eq!(server.conn.peer_certificates().unwrap(), client_id.served());
 }
 
-/// A server whose verifier lacks the opt-in lists no ML-DSA scheme in its
+/// A server whose verifier has ML-DSA turned off lists no ML-DSA scheme in its
 /// post-handshake CertificateRequest, so the ML-DSA client answers with
 /// an empty Certificate: a decline when client authentication is
 /// optional (the connection carries on, without a peer certificate), the
@@ -267,13 +266,13 @@ fn unbuffered_ml_dsa_client_against_a_verifier_without_the_opt_in() {
     }
 }
 
-/// An ML-DSA-only server against a client without the opt-in: the server
+/// An ML-DSA-only server against a client with ML-DSA turned off: the server
 /// finds no scheme its key can sign with and says `handshake_failure`
 /// (as in `cases/mldsa_tls13/negotiation.rs`).
 #[test]
 fn unbuffered_ml_dsa_only_server_against_a_client_without_the_opt_in() {
     let setup = Setup::new(Set::MlDsa65, false);
-    let client = ClientConfig::builder_with_provider(Arc::new(native::default_provider()))
+    let client = ClientConfig::builder_with_provider(Arc::new(crate::identity::without_ml_dsa()))
         .with_protocol_versions(TLS13_ONLY)
         .unwrap()
         .with_root_certificates(setup.server_id.chain.roots())

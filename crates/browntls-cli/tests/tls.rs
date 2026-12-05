@@ -66,6 +66,15 @@ impl Server {
     /// As [`Server::start`], with `stdin` as the server's standard input
     /// (then closed).
     fn start_with_stdin(dir: &Path, extra: &str, stdin: &[u8]) -> Self {
+        let mut server = Self::start_holding_stdin(dir, extra);
+        let mut input = server.child.stdin.take().unwrap();
+        input.write_all(stdin).unwrap();
+        server
+    }
+
+    /// As [`Server::start`], with the server's standard input held open
+    /// until [`Server::finish_with_output`] closes it.
+    fn start_holding_stdin(dir: &Path, extra: &str) -> Self {
         let line =
             format!("serve --listen 127.0.0.1:0 --once --cert server.pem --key server.key {extra}");
         let mut child = Command::new(env!("CARGO_BIN_EXE_browntls"))
@@ -76,7 +85,6 @@ impl Server {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        child.stdin.take().unwrap().write_all(stdin).unwrap();
         let mut stderr = BufReader::new(child.stderr.take().unwrap());
         let mut first = String::new();
         stderr.read_line(&mut first).unwrap();
@@ -99,8 +107,8 @@ impl Server {
         (code, log)
     }
 
-    /// Waits for the server; returns its exit status, standard output and
-    /// log.
+    /// Closes the server's standard input if still open, waits for the
+    /// server and returns its exit status, standard output and log.
     fn finish_with_output(self) -> (Option<i32>, Vec<u8>, String) {
         let out = self.child.wait_with_output().unwrap();
         (out.status.code(), out.stdout, self.log.join().unwrap())
@@ -414,8 +422,10 @@ fn stdio_relay_closes_cleanly_from_either_side() {
     assert_eq!(code, Some(0), "{log}");
 
     // The client's input ends first: the server receives it all and ends
-    // on the client's close_notify.
-    let server = Server::start_with_stdin(dir, "--reply stdio", b"");
+    // on the client's close_notify. The server's input stays open, or its
+    // close_notify could reach the client before the client reads its
+    // input, and the client would end without sending it.
+    let server = Server::start_holding_stdin(dir, "--reply stdio");
     let line = format!(
         "connect {} --server-name localhost --roots root.pem -q",
         server.addr

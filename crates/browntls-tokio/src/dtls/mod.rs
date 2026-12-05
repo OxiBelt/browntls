@@ -47,6 +47,11 @@ pub enum Recv {
 // jumbograms are outside this adapter's contract.
 const MAX_DATAGRAM: usize = 65_535;
 const IO_BURST: usize = 32;
+/// Datagrams read after a retransmission timer expired, before acting on
+/// it, while more are waiting: one may be the ACK that ends the
+/// retransmission. Bounded, across operations, so that a flood cannot hold
+/// an expired timer back.
+const READS_AHEAD: usize = IO_BURST / 2;
 
 /// Refuses a KeyUpdate where the version has none (DTLS 1.2).
 fn check_key_update(conn: &browntls_core::CommonState) -> io::Result<()> {

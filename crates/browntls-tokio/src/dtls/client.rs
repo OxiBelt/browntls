@@ -21,7 +21,8 @@ use tokio::time::Instant;
 
 use super::wait::{Wait, transient};
 use super::{
-    IO_BURST, MAX_DATAGRAM, Recv, check_key_update, io_error, poll_send_datagram, poll_send_output,
+    IO_BURST, MAX_DATAGRAM, READS_AHEAD, Recv, check_key_update, io_error, poll_send_datagram,
+    poll_send_output,
 };
 
 mod cid;
@@ -34,6 +35,12 @@ mod old_path;
 /// Calls borrow the client exclusively. No task runs while it is idle:
 /// drive a handshake or receive to process peer messages and timers. DTLS
 /// preserves application datagrams; it does not reliably deliver them.
+///
+/// A timer that expired while no operation ran waits until up to 16
+/// datagrams that already arrived are read, so that a server's ACK that
+/// came in time is not counted as missing: a receive returns the data among
+/// them one record per call and reads on in the next call, while other
+/// operations act on the timer as soon as data waits unread.
 ///
 /// Cancelling an operation preserves protocol state, received plaintext and
 /// any pending ciphertext in this object. A cancelled `send` may already
@@ -86,6 +93,8 @@ pub struct UdpClient {
     failure: Option<Error>,
     // Bytes sealed as 0-RTT data.
     early_sealed: usize,
+    // Datagrams read while a timer had expired, before acting on it.
+    reads_ahead: usize,
 }
 
 impl UdpClient {
@@ -262,6 +271,7 @@ impl UdpClient {
             closing: false,
             failure: None,
             early_sealed: 0,
+            reads_ahead: 0,
         })
     }
 
@@ -397,10 +407,18 @@ impl UdpClient {
     /// The deadline includes any implicit handshake and protocol writes.
     pub async fn recv(&mut self, buf: &mut [u8]) -> io::Result<Recv> {
         let mut wait = self.wait();
-        self.handshake_until(&mut wait).await?;
+        // After the handshake, the receive itself flushes and acts on
+        // timers: data it reads ahead of an expired timer is returned.
+        if self.conn.is_handshaking() {
+            self.handshake_until(&mut wait).await?;
+        }
         poll_fn(|cx| self.poll_run(cx, &mut wait, Goal::Receive)).await?;
         if let Some(range) = self.received.front() {
             let Some(dest) = buf.get_mut(..range.len()) else {
+                // The record stays and nothing is read past it: counted
+                // like a read ahead, so repeated short buffers cannot hold
+                // an expired timer back for ever.
+                self.reads_ahead = self.reads_ahead.saturating_add(1);
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "buffer shorter than the received DTLS datagram",
@@ -625,12 +643,45 @@ impl UdpClient {
             }
             // Even a send-only caller must service elapsed retransmission
             // and ACK timers before considering the operation complete.
-            if self.conn.next_timeout().is_some_and(|timer| timer <= now) {
+            // Datagrams that already arrived go first, though: one may be
+            // the ACK that ends a retransmission, which a client nobody
+            // polled for a while would otherwise count towards giving up
+            // on a server that answered in time. At most `READS_AHEAD`
+            // datagrams read, across operations, so that a flood cannot
+            // hold an expired timer back.
+            let expired = self.conn.next_timeout().is_some_and(|timer| timer <= now);
+            if !expired {
+                self.reads_ahead = 0;
+            }
+            let ahead = expired && self.reads_ahead < READS_AHEAD;
+            // No plaintext range refers to `input` while `received` is
+            // empty: this read may overwrite it.
+            if ahead && self.received.is_empty() {
                 if budget == 0 {
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
                 }
                 budget -= 1;
+                match self.poll_read(cx) {
+                    Poll::Ready(Ok(())) => {
+                        self.reads_ahead += 1;
+                        continue;
+                    }
+                    Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                    Poll::Pending => {}
+                }
+            }
+            // A receive returns data read so first; the next one reads on.
+            // Other operations cannot read past unread data: they act on
+            // the timer.
+            let deliver_first = ahead && !self.received.is_empty() && matches!(goal, Goal::Receive);
+            if expired && !deliver_first {
+                if budget == 0 {
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                budget -= 1;
+                self.reads_ahead = 0;
                 if let Err(error) = self.conn.handle_timeout(now) {
                     self.failure = Some(error);
                 }
@@ -665,12 +716,7 @@ impl UdpClient {
             // Application data cannot precede handshake completion (0-RTT
             // flows only to the server); the goal check above stops reading
             // while any plaintext ranges remain in this input buffer.
-            if let Some(len) = self.poll_old_socket(cx) {
-                self.process(len, false)?;
-                continue;
-            }
-            let mut input = ReadBuf::new(&mut self.input);
-            match self.socket.poll_recv(cx, &mut input) {
+            match self.poll_read(cx) {
                 Poll::Pending => {
                     wait.poll_wake(
                         cx,
@@ -689,12 +735,27 @@ impl UdpClient {
                     );
                     return Poll::Pending;
                 }
-                Poll::Ready(Err(error)) if transient(&error) => continue,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => {
-                    let len = input.filled().len();
-                    self.process(len, true)?;
-                }
+                Poll::Ready(result) => result?,
+            }
+        }
+    }
+
+    /// Reads one datagram, from the replaced socket first, and processes
+    /// it. `Ready(Ok)` also stands for a transient socket error: the caller
+    /// loops on. The caller checks that no plaintext range refers to
+    /// `input`.
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(len) = self.poll_old_socket(cx) {
+            return Poll::Ready(self.process(len, false));
+        }
+        let mut input = ReadBuf::new(&mut self.input);
+        match self.socket.poll_recv(cx, &mut input) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(error)) if transient(&error) => Poll::Ready(Ok(())),
+            Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
+            Poll::Ready(Ok(())) => {
+                let len = input.filled().len();
+                Poll::Ready(self.process(len, true))
             }
         }
     }

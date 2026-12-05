@@ -22,6 +22,8 @@ mod demux;
 mod heartbeat;
 mod migration;
 mod output;
+#[cfg(all(test, feature = "native"))]
+mod read_ahead_tests;
 mod server;
 
 pub use demux::CidDemux;
@@ -48,6 +50,12 @@ const MIN_WAIT: Duration = Duration::from_millis(1);
 /// once the read timeout has passed.
 const LAST_LOOKS: usize = 64;
 
+/// How many datagrams that already wait on the socket a client reads before
+/// it acts on a retransmission timer that expired: one may be the ACK that
+/// ends the retransmission. Bounded, so that a flood cannot hold an expired
+/// timer back.
+const READS_AHEAD: usize = 16;
+
 /// A DTLS 1.3 client over a UDP socket connected to its server.
 ///
 /// Its calls block: [`Self::connect`] until the handshake completes,
@@ -56,6 +64,10 @@ const LAST_LOOKS: usize = 64;
 /// the connection asks. Each [`Self::send`] is one datagram, and each
 /// [`Self::recv`] returns one: DTLS keeps datagram boundaries and, like
 /// UDP, does not deliver lost or replayed application data.
+///
+/// A timer that expired between calls waits until up to 16 datagrams that
+/// already arrived are read, so that a server's ACK that came in time is
+/// not counted as missing.
 ///
 /// A client whose configuration offers post-handshake authentication
 /// (`ClientConfig::enable_post_handshake_auth` and client credentials)
@@ -625,19 +637,28 @@ impl UdpClient {
         Ok(())
     }
 
-    /// Sends what is queued, acts on a timer that is due, then waits for
-    /// one datagram, or for the next timer or `deadline`, and processes it.
-    /// Returns whether a datagram was read.
+    /// Sends what is queued and acts on a timer that is due, after reading
+    /// the datagrams that already wait (then returns at once); otherwise
+    /// waits for one datagram, or for the next timer or `deadline`, and
+    /// processes it. Returns whether a datagram was read.
     fn wait(&mut self, deadline: Option<Duration>) -> io::Result<bool> {
         self.flush()?;
-        let now = self.now();
-        if let Some(timer) = self.conn.next_timeout()
-            && timer <= now
-        {
-            self.conn.handle_timeout(now).map_err(io_error)?;
-            self.flush()?;
-        }
         self.read_old_socket()?;
+        let now = self.now();
+        if self.timer_expired(now) {
+            // Datagrams that already arrived go first: one may be the ACK
+            // that ends a retransmission, which a client nobody called for
+            // a while would otherwise count towards giving up on a server
+            // that answered in time.
+            let read = self.read_ahead(now)?;
+            if self.timer_expired(now) {
+                self.conn.handle_timeout(now).map_err(io_error)?;
+            }
+            self.flush()?;
+            if read {
+                return Ok(true);
+            }
+        }
         // Past the deadline this waits briefly: the caller's last look.
         let wait = wait_until(
             now,
@@ -660,6 +681,41 @@ impl UdpClient {
         };
         self.process(len, true)?;
         Ok(true)
+    }
+
+    /// Whether a timer of the connection is due at `now`.
+    fn timer_expired(&self, now: Duration) -> bool {
+        self.conn.next_timeout().is_some_and(|timer| timer <= now)
+    }
+
+    /// Reads, without blocking, up to [`READS_AHEAD`] datagrams that
+    /// already wait on the socket, until the timer due at `now` is no
+    /// longer due; returns whether it read any. The socket stays in
+    /// blocking mode outside this call.
+    fn read_ahead(&mut self, now: Duration) -> io::Result<bool> {
+        self.socket.set_nonblocking(true)?;
+        let mut result = Ok(false);
+        for _ in 0..READS_AHEAD {
+            match self.socket.recv(&mut self.buf) {
+                Ok(len) => {
+                    result = self.process(len, true).map(|()| true);
+                    if result.is_err() || !self.timer_expired(now) {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => break,
+                // An ICMP error from an earlier send, say.
+                Err(err) if is_transient(&err) => {}
+                Err(err) => {
+                    result = Err(err);
+                    break;
+                }
+            }
+        }
+        let restored = self.socket.set_nonblocking(false);
+        let read = result?;
+        restored?;
+        Ok(read)
     }
 
     /// Reads what waits on the replaced socket, until its time is up.

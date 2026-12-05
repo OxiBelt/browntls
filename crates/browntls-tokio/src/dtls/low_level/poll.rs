@@ -14,12 +14,8 @@ use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
 use super::super::wait::{Wait, transient};
-use super::super::{IO_BURST, io_error, poll_send_output};
+use super::super::{IO_BURST, READS_AHEAD, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
-
-/// Datagrams read after a timer expired, before acting on it, while more
-/// are waiting (see `DtlsDriver::poll_run`).
-const READS_AHEAD: usize = IO_BURST / 2;
 
 /// What an operation waits for before it returns.
 #[derive(Clone, Copy)]

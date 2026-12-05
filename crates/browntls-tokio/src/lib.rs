@@ -89,6 +89,9 @@
 //! failure alert) writes the answer at once, as far as the transport takes
 //! it without waiting: the peer may wait for it before sending what the
 //! read is waiting for. What is left goes out with the next write or flush.
+//! Reads write the session tickets of a TLS 1.3 server the same way, when
+//! the transport did not take them all before `accept` resolved (see
+//! [`TlsAcceptor::accept`]).
 //!
 //! # Key updates
 //!

@@ -27,7 +27,7 @@ mod handshake;
 mod poll;
 mod revocation;
 pub(crate) use adapter::{SyncReadAdapter, SyncWriteAdapter};
-pub(crate) use handshake::{HandshakeFailure, IoSession, MidHandshake};
+pub(crate) use handshake::{HandshakeFailure, IoSession, MidHandshake, poll_post_handshake};
 pub(crate) use poll::{
     empty_write, poll_fill_buf, poll_flush, poll_read, poll_send_alert, poll_shutdown, poll_write,
     poll_write_vectored,

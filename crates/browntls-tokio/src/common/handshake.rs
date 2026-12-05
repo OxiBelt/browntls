@@ -35,6 +35,14 @@ pub(crate) trait IoSession {
         false
     }
 
+    /// Whether `session`, its handshake complete, may be returned with
+    /// records still queued: true when they are only messages that follow
+    /// the handshake (a TLS 1.3 server's tickets), which the peer needs
+    /// for nothing before its own handshake ends.
+    fn leaves_post_handshake_records(_session: &Self::Session) -> bool {
+        false
+    }
+
     fn refs(&self) -> (&Self::Io, &Self::Session);
     fn parts(&mut self) -> (&mut StreamState, &mut Self::Io, &mut Self::Session);
     fn into_io(self) -> Self::Io;
@@ -179,6 +187,14 @@ where
             }
             if returned_early {
                 st.need_flush = false;
+            } else if IS::leaves_post_handshake_records(tls_stream.session) {
+                // The tickets go out as far as the transport takes them
+                // now, and the stream's operations write the rest: a peer
+                // that writes before it reads (a client's request) waits
+                // for our reads, not for a transport too small for them.
+                if let Poll::Ready(Err(err)) = poll_post_handshake(&mut tls_stream, st, cx) {
+                    return Poll::Ready(Err((err, stream.into_io())));
+                }
             } else {
                 try_poll!(Pin::new(&mut tls_stream).poll_flush(cx));
             }
@@ -186,6 +202,34 @@ where
 
         Poll::Ready(Ok(stream))
     }
+}
+
+/// Writes and flushes the records a completed handshake left queued (a
+/// TLS 1.3 server's tickets) as far as the transport takes them now:
+/// `Pending` when it took not all of them, or did not flush yet. Records
+/// left are the stream's reads to write, as answers to the peer, unless a
+/// write, flush or shutdown writes them first; a transport flush left is
+/// for the next write, flush or shutdown.
+pub(crate) fn poll_post_handshake<IO, C, SD>(
+    stream: &mut Stream<'_, IO, C>,
+    st: &mut StreamState,
+    cx: &mut Context<'_>,
+) -> Poll<io::Result<()>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
+    SD: SideData,
+{
+    let poll = Pin::new(&mut *stream).poll_flush(cx);
+    match poll {
+        Poll::Ready(Ok(())) => st.need_flush = false,
+        Poll::Ready(Err(_)) => {}
+        Poll::Pending => {
+            st.need_flush = true;
+            st.answering = stream.session.wants_write();
+        }
+    }
+    poll
 }
 
 impl<IO, C, SD> Stream<'_, IO, C>

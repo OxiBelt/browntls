@@ -24,9 +24,8 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// flight is still arriving, and a few larger ones.
 const CAPACITIES: [usize; 8] = [1, 2, 3, 4, 5, 6, 7, 16];
 
-/// An acceptor that sends no TLS 1.3 tickets: `accept` resolves once
-/// they are written, and this file's clients read only after the
-/// handshake.
+/// An acceptor that sends no TLS 1.3 tickets: this file is about the
+/// handshake; `small_transport_tickets.rs` covers the tickets.
 fn acceptor(pki: &Pki, version: &'static SupportedProtocolVersion) -> TlsAcceptor {
     let mut config = pki.server_config(version);
     config.send_tls13_tickets = 0;
@@ -107,8 +106,8 @@ async fn handshake_over_small_transports_handing_partial_reads_and_writes() {
     }
 }
 
-/// The server speaks first, so the client reads the tickets that `accept`
-/// waits to write.
+/// The server speaks first: the client reads the tickets before the
+/// greeting, whether `accept` or the greeting's write wrote them.
 #[tokio::test]
 async fn tickets_reach_a_client_that_reads_first() {
     let pki = Pki::new();

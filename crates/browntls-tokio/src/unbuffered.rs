@@ -173,6 +173,10 @@ pub struct TlsStream<IO, C> {
     moved: bool,
     /// The answers to the connection's certificate status queries.
     revocation: PeerRevocation,
+    /// A server stream: once a TLS 1.3 handshake is complete, the records
+    /// it left queued (the tickets) need not be out before the stream is
+    /// returned.
+    server: bool,
 }
 
 /// A [`TlsStream`] from [`TlsConnector`].
@@ -205,6 +209,15 @@ impl<IO, C> TlsStream<IO, C> {
             control_bytes: 0,
             moved: false,
             revocation,
+            server: false,
+        }
+    }
+
+    /// [`Self::new`] for a server stream.
+    fn new_server(io: IO, conn: C, incoming: Incoming, revocation: PeerRevocation) -> Self {
+        Self {
+            server: true,
+            ..Self::new(io, conn, incoming, revocation)
         }
     }
 

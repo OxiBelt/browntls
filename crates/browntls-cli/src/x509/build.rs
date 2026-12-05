@@ -114,3 +114,67 @@ pub(crate) fn request(
     ]);
     sign_structure(&tbs, algorithm, signer, &options)
 }
+
+/// `cRLNumber` (RFC 5280 §5.2.3).
+const OID_CRL_NUMBER: &[u8] = &[0x55, 0x1d, 0x14];
+
+/// The fields of a CRL to issue.
+#[derive(Clone, Debug)]
+pub(crate) struct CrlFields {
+    /// The DER issuer `Name`.
+    pub(crate) issuer: Vec<u8>,
+    /// `thisUpdate`, in Unix seconds.
+    pub(crate) this_update: u64,
+    /// `nextUpdate`, in Unix seconds.
+    pub(crate) next_update: u64,
+    /// The serial numbers of the revoked certificates as the contents of
+    /// their DER INTEGERs (as a certificate encodes them, so that a
+    /// relying party's byte comparison matches), with their revocation
+    /// times in Unix seconds.
+    pub(crate) revoked: Vec<(Vec<u8>, u64)>,
+    /// The CRL number's big-endian magnitude.
+    pub(crate) number: Vec<u8>,
+    /// The issuer's key identifier.
+    pub(crate) authority_key_id: Vec<u8>,
+}
+
+/// Encodes and signs a version 2 CRL (RFC 5280 §5) with the
+/// `authorityKeyIdentifier` and `cRLNumber` extensions RFC 5280 requires
+/// of a conforming CA.
+pub(crate) fn crl(
+    fields: &CrlFields,
+    signer: &PrivateKey,
+    options: &SignOptions,
+) -> Result<Vec<u8>> {
+    let (algorithm, options) = sigalg::for_key(&signer.public_key(), options)?;
+    let mut parts: Vec<Vec<u8>> = vec![
+        der::unsigned_integer(&[1]),
+        der::tlv(der::tag::SEQUENCE, algorithm),
+        fields.issuer.clone(),
+        DateTime::from_unix(fields.this_update).to_der()?,
+        DateTime::from_unix(fields.next_update).to_der()?,
+    ];
+    if !fields.revoked.is_empty() {
+        let mut entries = Vec::with_capacity(fields.revoked.len());
+        for (serial, when) in &fields.revoked {
+            entries.push(der::sequence(&[
+                &der::tlv(der::tag::INTEGER, serial),
+                &DateTime::from_unix(*when).to_der()?,
+            ]));
+        }
+        let refs: Vec<&[u8]> = entries.iter().map(Vec::as_slice).collect();
+        parts.push(der::sequence(&refs));
+    }
+    let number = der::sequence(&[
+        &der::oid(OID_CRL_NUMBER),
+        &der::octet_string(&der::unsigned_integer(&fields.number)),
+    ]);
+    let extensions = der::sequence(&[
+        &super::ext::authority_key_identifier(&fields.authority_key_id),
+        &number,
+    ]);
+    parts.push(der::tlv(0xa0, &extensions));
+    let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
+    let tbs = der::sequence(&refs);
+    sign_structure(&tbs, algorithm, signer, &options)
+}

@@ -26,6 +26,8 @@ pub(crate) enum CertCommand {
     Issue(IssueArgs),
     /// Show the contents of certificates.
     Inspect(InspectArgs),
+    /// Validate a certificate path to trusted roots, as TLS clients do.
+    Verify(super::verify::VerifyArgs),
 }
 
 /// Default validity of a certificate that is not a CA's, in days.
@@ -120,6 +122,7 @@ pub(crate) fn run(command: &CertCommand) -> Result<()> {
         CertCommand::SelfSigned(args) => self_signed(args),
         CertCommand::Issue(args) => issue(args),
         CertCommand::Inspect(args) => inspect(args),
+        CertCommand::Verify(args) => super::verify::run(args),
     }
 }
 

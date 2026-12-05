@@ -1,0 +1,255 @@
+//! `browntls cert verify` and `browntls crl` end to end.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+mod common;
+
+use std::path::Path;
+
+use common::{TempDir, fails, ok, text};
+
+/// Writes the standard output of `line` to `name` in `dir`.
+fn ok_to(dir: &Path, name: &str, line: &str) {
+    std::fs::write(dir.join(name), ok(dir, line)).unwrap();
+}
+
+/// A root, an intermediate and a leaf for example.com, with keys.
+fn pki(dir: &Path) {
+    ok(dir, "key generate -a ed25519 -o root.key");
+    ok(dir, "key generate -a p384 -o int.key");
+    ok(dir, "key generate -o leaf.key");
+    ok(dir, "key generate -o client.key");
+    ok_to(
+        dir,
+        "root.pem",
+        "cert self-signed -k root.key -s CN=Root --ca --days 3650",
+    );
+    ok(dir, "csr create -k int.key -s CN=Intermediate -o int.csr");
+    ok_to(
+        dir,
+        "int.pem",
+        "cert issue --csr int.csr --ca-cert root.pem --ca-key root.key --ca --path-len 0 --days 1000",
+    );
+    ok(
+        dir,
+        "csr create -k leaf.key -s CN=example.com --san example.com,192.0.2.7 -o leaf.csr",
+    );
+    ok_to(
+        dir,
+        "leaf.pem",
+        "cert issue --csr leaf.csr --ca-cert int.pem --ca-key int.key --days 30",
+    );
+    ok(dir, "csr create -k client.key -s CN=client -o client.csr");
+    ok_to(
+        dir,
+        "client.pem",
+        "cert issue --csr client.csr --ca-cert int.pem --ca-key int.key --ext-key-usage client",
+    );
+    let mut chain = std::fs::read(dir.join("leaf.pem")).unwrap();
+    chain.extend(std::fs::read(dir.join("int.pem")).unwrap());
+    std::fs::write(dir.join("chain.pem"), chain).unwrap();
+}
+
+#[test]
+fn paths_names_and_purposes() {
+    let tmp = TempDir::new("verify");
+    let dir = tmp.dir();
+    pki(dir);
+
+    let report = text(ok(
+        dir,
+        "cert verify chain.pem --roots root.pem --hostname example.com",
+    ));
+    assert!(report.starts_with("Status: OK\n"), "{report}");
+    assert!(
+        report.contains("Path:\n  - CN=example.com\n  - CN=Intermediate\n  - CN=Root\n"),
+        "{report}"
+    );
+    ok(
+        dir,
+        "cert verify leaf.pem --roots root.pem --intermediates int.pem --hostname 192.0.2.7",
+    );
+
+    // Without the intermediate, or with another root, there is no path.
+    let err = fails(dir, "cert verify leaf.pem --roots root.pem", 1);
+    assert!(err.contains("UnknownIssuer"), "{err}");
+    let err = fails(
+        dir,
+        "cert verify chain.pem --roots int.pem --roots leaf.pem --hostname nope.example",
+        1,
+    );
+    assert!(err.contains("verification failed"), "{err}");
+    let err = fails(
+        dir,
+        "cert verify chain.pem --roots root.pem --hostname www.example.com",
+        1,
+    );
+    assert!(err.contains("CertNotValidForName"), "{err}");
+
+    // A client certificate is no server certificate.
+    let err = fails(
+        dir,
+        "cert verify client.pem --roots root.pem --intermediates int.pem",
+        1,
+    );
+    assert!(
+        err.contains("RequiredEkuNotFound") || err.contains("Eku"),
+        "{err}"
+    );
+    ok(
+        dir,
+        "cert verify client.pem --roots root.pem --intermediates int.pem --purpose client",
+    );
+
+    // Validity is checked at the chosen time.
+    let err = fails(
+        dir,
+        "cert verify chain.pem --roots root.pem --at 2100-01-01T00:00:00Z",
+        1,
+    );
+    assert!(err.contains("Expired"), "{err}");
+    fails(
+        dir,
+        "cert verify chain.pem --roots root.pem --at 2026-02-30T00:00:00Z",
+        2,
+    );
+
+    let json = text(ok(
+        dir,
+        "cert verify chain.pem --roots root.pem --format json",
+    ));
+    assert!(
+        json.contains("\"path\":[\"CN=example.com\",\"CN=Intermediate\",\"CN=Root\"]"),
+        "{json}"
+    );
+}
+
+#[test]
+fn revocation() {
+    let tmp = TempDir::new("crl");
+    let dir = tmp.dir();
+    pki(dir);
+
+    ok(
+        dir,
+        "crl create --ca-cert int.pem --ca-key int.key --revoke-cert client.pem --revoke 00:0f,0F -o int.crl",
+    );
+    ok(
+        dir,
+        "crl create --ca-cert root.pem --ca-key root.key -o root.crl",
+    );
+    let report = text(ok(dir, "crl inspect int.crl --ca-cert int.pem"));
+    assert!(report.starts_with("Issuer: CN=Intermediate\n"), "{report}");
+    assert!(report.contains("Signature: valid\n"), "{report}");
+    // 00:0f and 0F are the same serial number, listed once.
+    assert_eq!(report.matches("Serial: 0F\n").count(), 1, "{report}");
+    let err = fails(dir, "crl inspect int.crl --ca-cert root.pem", 1);
+    assert!(err.contains("does not verify"), "{err}");
+
+    // The leaf is not listed; with both CRLs the whole chain is covered.
+    let report = text(ok(
+        dir,
+        "cert verify chain.pem --roots root.pem --crl int.crl --crl root.crl",
+    ));
+    assert!(
+        report.contains("Revocation: not revoked (every certificate below"),
+        "{report}"
+    );
+    // Only the intermediate's CRL: the intermediate's status is unknown.
+    let err = fails(
+        dir,
+        "cert verify chain.pem --roots root.pem --crl int.crl",
+        1,
+    );
+    assert!(err.contains("UnknownRevocationStatus"), "{err}");
+    ok(
+        dir,
+        "cert verify chain.pem --roots root.pem --crl int.crl --crl-depth end-entity",
+    );
+    let report = text(ok(
+        dir,
+        "cert verify chain.pem --roots root.pem --crl int.crl --allow-unknown-status",
+    ));
+    assert!(report.contains("(unknown status allowed)"), "{report}");
+
+    // The client certificate is revoked.
+    let line = "cert verify client.pem --roots root.pem --intermediates int.pem --purpose client \
+                --crl int.crl --crl root.crl";
+    let err = fails(dir, line, 1);
+    assert!(err.contains("CertRevoked"), "{err}");
+
+    // Refusals: a key that is not the CA's, and bad serial numbers.
+    let err = fails(dir, "crl create --ca-cert int.pem --ca-key root.key", 2);
+    assert!(err.contains("not the key of"), "{err}");
+    fails(
+        dir,
+        "crl create --ca-cert int.pem --ca-key int.key --revoke 00",
+        2,
+    );
+    fails(
+        dir,
+        "crl create --ca-cert int.pem --ca-key int.key --revoke xyz",
+        2,
+    );
+    let err = fails(
+        dir,
+        "crl create --ca-cert root.pem --ca-key root.key --revoke-cert client.pem",
+        2,
+    );
+    assert!(err.contains("not issued by"), "{err}");
+
+    // OpenSSL agrees, where it is installed.
+    let openssl = |args: &[&str]| {
+        std::process::Command::new("openssl")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .ok()
+    };
+    if let Some(out) = openssl(&["crl", "-in", "int.crl", "-noout", "-CAfile", "int.pem"]) {
+        let msg = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success() && msg.contains("verify OK"), "{msg}");
+    }
+}
+
+#[test]
+fn every_signature_algorithm_verifies() {
+    let tmp = TempDir::new("algs");
+    let dir = tmp.dir();
+    ok(dir, "key generate -o leaf.key");
+    ok(dir, "csr create -k leaf.key -s CN=a.example -o leaf.csr");
+    let algs = [
+        "p256",
+        "p384",
+        "p521",
+        "ed25519",
+        "ed448",
+        "rsa",
+        "rsa-pss",
+        "ml-dsa-44",
+        "ml-dsa-65",
+        "ml-dsa-87",
+    ];
+    for alg in algs {
+        ok(
+            dir,
+            &format!("key generate -a {alg} --bits 2048 -o ca.key --force"),
+        );
+        ok_to(dir, "ca.pem", "cert self-signed -k ca.key -s CN=CA --ca");
+        ok_to(
+            dir,
+            "leaf.pem",
+            "cert issue --csr leaf.csr --ca-cert ca.pem --ca-key ca.key",
+        );
+        ok(
+            dir,
+            "cert verify leaf.pem --roots ca.pem --hostname a.example",
+        );
+        // RSA keys sign with PSS as well.
+        if alg == "rsa" {
+            let line = "cert issue --csr leaf.csr --ca-cert ca.pem --ca-key ca.key --rsa-padding pss --hash sha512";
+            ok_to(dir, "pss.pem", line);
+            ok(dir, "cert verify pss.pem --roots ca.pem");
+        }
+    }
+}

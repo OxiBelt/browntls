@@ -24,6 +24,8 @@ pub(crate) enum Value {
     Num(u64),
     /// A boolean.
     Bool(bool),
+    /// A list.
+    List(Vec<Value>),
     /// A nested report.
     Obj(Report),
 }
@@ -61,6 +63,14 @@ impl Report {
         self.field(name, Value::Bool(value))
     }
 
+    /// Adds a list of strings.
+    pub(crate) fn strs(self, name: &str, values: impl IntoIterator<Item = String>) -> Self {
+        self.field(
+            name,
+            Value::List(values.into_iter().map(Value::Str).collect()),
+        )
+    }
+
     /// Prints the report in `format`, ending with a newline.
     pub(crate) fn render(&self, format: Format) -> String {
         let mut out = String::new();
@@ -94,6 +104,20 @@ fn text_value(value: &Value, out: &mut String, indent: usize) {
         }
         Value::Bool(b) => {
             let _ = writeln!(out, " {}", if *b { "yes" } else { "no" });
+        }
+        Value::List(items) if items.is_empty() => out.push_str(" (none)\n"),
+        Value::List(items) => {
+            out.push('\n');
+            for item in items {
+                let _ = write!(out, "{:width$}-", "", width = indent + 2);
+                match item {
+                    Value::Obj(report) => {
+                        out.push('\n');
+                        report.text(out, indent + 4);
+                    }
+                    other => text_value(other, out, indent + 2),
+                }
+            }
         }
         Value::Obj(report) => {
             out.push('\n');
@@ -159,6 +183,16 @@ fn json_value(value: &Value, out: &mut String) {
             let _ = write!(out, "{n}");
         }
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::List(items) => {
+            out.push('[');
+            for (i, item) in items.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                json_value(item, out);
+            }
+            out.push(']');
+        }
         Value::Obj(report) => json_object(report, out),
     }
 }
@@ -191,6 +225,8 @@ mod tests {
             .num("Bits", 256)
             .bool("Is CA", false)
             .str("Name", "a\"b\nc")
+            .strs("List", ["x".to_owned(), "y".to_owned()])
+            .strs("Empty", [])
             .field("Nested", Value::Obj(Report::new().str("Key", "value")))
     }
 
@@ -199,7 +235,7 @@ mod tests {
         assert_eq!(
             sample().render(Format::Json),
             "{\"algorithm\":\"ECDSA P-256\",\"bits\":256,\"is_ca\":false,\
-             \"name\":\"a\\\"b\\nc\",\"nested\":{\"key\":\"value\"}}\n"
+             \"name\":\"a\\\"b\\nc\",\"list\":[\"x\",\"y\"],\"empty\":[],\"nested\":{\"key\":\"value\"}}\n"
         );
     }
 
@@ -217,7 +253,7 @@ mod tests {
     fn text_layout() {
         let text = sample().render(Format::Text);
         assert!(text.starts_with("Algorithm: ECDSA P-256\nBits: 256\nIs CA: no\n"));
-        assert!(text.contains("Name: a\"b\\u{a}c\n"));
+        assert!(text.contains("Name: a\"b\\u{a}c\nList:\n  - x\n  - y\nEmpty: (none)\n"));
         assert!(text.ends_with("Nested:\n  Key: value\n"));
     }
 }

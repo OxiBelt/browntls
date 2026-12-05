@@ -21,8 +21,9 @@ browntls is in initial development. The workspace contains:
   ([README](crates/browntls-tokio/README.md)).
 - `crates/browntls-ktls`: Linux kernel TLS offload of browntls connections
   ([README](crates/browntls-ktls/README.md)).
-- `crates/browntls-cli`: the `browntls` command-line tool for keys, digests
-  and random bytes ([README](crates/browntls-cli/README.md)).
+- `crates/browntls-cli`: the `browntls` command-line tool for keys,
+  certificates, digests and random bytes
+  ([README](crates/browntls-cli/README.md)).
 - `crates/browntls-e2e` and `crates/browntls-entropy`: unpublished test tools
   (the [Docker end-to-end](tests/e2e/README.md) peer and the
   [entropy checks](crates/browntls-entropy/README.md)).

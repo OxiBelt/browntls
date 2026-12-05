@@ -20,7 +20,7 @@ use clap::ValueEnum;
 use crate::der;
 use crate::error::{Error, Result};
 
-pub(crate) use parse::parse_private_key;
+pub(crate) use parse::{is_pem, parse_private_key};
 pub(crate) use public::{PublicKey, parse_public_key};
 pub(crate) use sign::{RsaPadding, SignOptions};
 

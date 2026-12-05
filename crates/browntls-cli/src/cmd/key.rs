@@ -73,9 +73,10 @@ pub(crate) struct InspectArgs {
     format: Format,
 }
 
-/// Choices about the signature scheme, shared by `sign` and `verify`.
+/// The message hash and RSA padding of a signature, shared by the
+/// commands that sign or verify.
 #[derive(Args, Debug)]
-pub(crate) struct SchemeArgs {
+pub(crate) struct HashPaddingArgs {
     /// Message hash for ECDSA and RSA (default: the curve's hash, or
     /// sha256 for RSA).
     #[arg(long, value_enum)]
@@ -83,6 +84,24 @@ pub(crate) struct SchemeArgs {
     /// RSA padding (default: pkcs1, or pss for an RSA-PSS key).
     #[arg(long, value_enum)]
     rsa_padding: Option<RsaPadding>,
+}
+
+impl HashPaddingArgs {
+    /// The options, without a context string.
+    pub(crate) fn options(&self) -> SignOptions {
+        SignOptions {
+            hash: self.hash,
+            padding: self.rsa_padding,
+            context: Vec::new(),
+        }
+    }
+}
+
+/// Choices about the signature scheme of `key sign` and `key verify`.
+#[derive(Args, Debug)]
+pub(crate) struct SchemeArgs {
+    #[command(flatten)]
+    hash_padding: HashPaddingArgs,
     /// Context string for Ed448 and ML-DSA (UTF-8, at most 255 bytes).
     #[arg(long, default_value = "")]
     context: String,
@@ -91,9 +110,8 @@ pub(crate) struct SchemeArgs {
 impl SchemeArgs {
     fn options(&self) -> SignOptions {
         SignOptions {
-            hash: self.hash,
-            padding: self.rsa_padding,
             context: self.context.as_bytes().to_vec(),
+            ..self.hash_padding.options()
         }
     }
 }

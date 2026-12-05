@@ -123,14 +123,14 @@ async fn pair(pki: &Pki) -> (UdpClient, Peer, Instant) {
         socket: server_socket,
         start: Instant::now(),
     };
-    // The client's clock starts at most a moment after this.
-    let origin = Instant::now();
     let mut client = UdpClient::new(
         Arc::new(pki.client_config(&TLS13)),
         localhost(),
         client_socket,
     )
     .unwrap();
+    // The client's clock started a moment before: it is never behind this.
+    let origin = Instant::now();
     let (handshake, ()) = timeout(LIMIT, async {
         tokio::join!(client.complete_handshake(), peer.handshake())
     })
@@ -149,11 +149,17 @@ async fn pair(pki: &Pki) -> (UdpClient, Peer, Instant) {
 /// retransmission lost; returns the error that ended the client, if any.
 async fn expire_once(client: &mut UdpClient, origin: Instant) -> io::Result<()> {
     let due = client.connection().next_timeout().unwrap();
-    advance_to(origin, due + Duration::from_millis(10)).await;
-    client.set_timeout(Some(Duration::from_millis(1)));
+    advance_to(origin, due).await;
+    client.set_timeout(Some(Duration::from_millis(50)));
     let mut buf = [0; 64];
     match client.recv(&mut buf).await {
-        Err(err) if err.kind() == io::ErrorKind::TimedOut => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::TimedOut => {
+            assert!(
+                client.connection().next_timeout().unwrap() > due,
+                "the timer was not acted on"
+            );
+            Ok(())
+        }
         Err(err) => Err(err),
         Ok(received) => panic!("unexpected {received:?}"),
     }
@@ -274,7 +280,7 @@ async fn a_flood_does_not_hold_an_expired_timer_back() {
         let (mut client, mut peer, origin) = pair(&pki).await;
         client.refresh_traffic_keys().await.unwrap();
         let due = client.connection().next_timeout().unwrap();
-        advance_to(origin, due + Duration::from_millis(10)).await;
+        advance_to(origin, due).await;
         // More than one poll's I/O budget, even if the socket's receive
         // buffer drops some.
         for _ in 0..1000 {
@@ -317,7 +323,7 @@ async fn short_buffers_do_not_hold_an_expired_timer_back() {
         // A record waits, and the KeyUpdate's timer expires.
         peer.send(b"longer than one byte").await;
         let due = client.connection().next_timeout().unwrap();
-        advance_to(origin, due + Duration::from_millis(10)).await;
+        advance_to(origin, due).await;
         let mut short = [0; 1];
         for _ in 0..64 {
             let err = client.recv(&mut short).await.unwrap_err();
@@ -342,7 +348,7 @@ async fn a_spent_budget_on_every_poll_does_not_hold_an_expired_timer_back() {
         let (mut client, _peer, origin) = pair(&pki).await;
         client.refresh_traffic_keys().await.unwrap();
         let due = client.connection().next_timeout().unwrap();
-        advance_to(origin, due + Duration::from_millis(10)).await;
+        advance_to(origin, due).await;
         let mut buf = [0; 64];
         {
             let mut recv = pin!(client.recv(&mut buf));

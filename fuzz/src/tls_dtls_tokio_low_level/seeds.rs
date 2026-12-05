@@ -91,6 +91,22 @@ pub fn seeds() -> Vec<Vec<u8>> {
     }
     seed.extend_from_slice(&[3, 4, 2, 4, 5]); // receives, KeyUpdates
     seeds.push(seed);
+    // After an exchange both ways (the client's timeout settles at 100 ms),
+    // a client KeyUpdate unacknowledged for 100 s (ten receives of the
+    // client), then acknowledged by the server while nobody polls the
+    // client, past its last retransmission timer: the final receives must
+    // read that ACK before the expired timer gives up.
+    let mut seed = vec![0x00, 0x00, 0];
+    for (op, body) in [(0, &b"ping"[..]), (1, b"pong")] {
+        seed.push(op);
+        put_short_field(&mut seed, body);
+    }
+    seed.extend_from_slice(&[2, 3, 4, 4]);
+    seed.extend_from_slice(&[2; 10]);
+    seed.push(1);
+    put_short_field(&mut seed, b"while the client idles");
+    seed.extend_from_slice(&[3, 4]);
+    seeds.push(seed);
     // Loopback UDP, borrowed and owned client sockets.
     for flags in [0x80, 0x93] {
         let mut seed = vec![flags];

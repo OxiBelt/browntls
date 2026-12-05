@@ -78,7 +78,12 @@
 //!   post-handshake CertificateRequests happen while an operation is
 //!   polled. [`DtlsDriver::recv`] is cancellation-safe: while the
 //!   association is otherwise idle, race it (with `tokio::select!`, say)
-//!   against the outgoing work, so that these still run.
+//!   against the outgoing work, so that these still run. A timer that
+//!   expired while nothing was polled waits until up to 16 datagrams that
+//!   already arrived are read, so that a peer's ACK that came in time is
+//!   not counted as missing: a receive returns the data among them one
+//!   record per call and reads on in the next call, while other
+//!   operations act on the timer as soon as data waits unread.
 //!
 //! # Buffers and cancellation
 //!
@@ -188,6 +193,8 @@ pub struct DtlsDriver<T, C> {
     closing: bool,
     // Protocol errors are terminal, even if sending their alert blocks.
     failure: Option<Error>,
+    // Datagrams read while a timer had expired, before acting on it.
+    reads_ahead: usize,
 }
 
 impl<T, C, D> DtlsDriver<T, C>
@@ -237,6 +244,7 @@ where
             early_sealed: 0,
             closing,
             failure: None,
+            reads_ahead: 0,
         }
     }
 }
@@ -406,6 +414,10 @@ where
             return Ok(Recv::Closed);
         };
         let Some(dest) = buf.get_mut(..range.len()) else {
+            // The record stays and nothing is read past it: counted like a
+            // read ahead, so repeated short buffers cannot hold an expired
+            // timer back for ever.
+            self.reads_ahead = self.reads_ahead.saturating_add(1);
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "buffer shorter than the received DTLS datagram",
@@ -474,7 +486,9 @@ where
 
     async fn receive(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
-        if self.received.is_empty() {
+        // After the handshake, the receive itself flushes and acts on
+        // timers: data it reads ahead of an expired timer is returned.
+        if self.received.is_empty() && self.conn.is_handshaking() {
             self.handshake_until(&mut wait).await?;
         }
         poll_fn(|cx| self.poll_run(cx, &mut wait, Goal::Receive)).await

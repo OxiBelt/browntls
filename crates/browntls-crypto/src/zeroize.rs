@@ -161,11 +161,28 @@ impl<const N: usize> Zeroize for [u64; N] {
     }
 }
 
+/// Overwrites `buf`, which may be uninitialised, with zeros using volatile
+/// writes.
+#[cfg(feature = "alloc")]
+#[inline(never)]
+fn zeroize_uninit(buf: &mut [core::mem::MaybeUninit<u8>]) {
+    for b in buf.iter_mut() {
+        // SAFETY: `b` is a valid, aligned, exclusive reference to one byte
+        // of storage; writing a `u8` to it is always allowed.
+        unsafe { core::ptr::write_volatile(b.as_mut_ptr(), 0) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
+/// Wipes the whole allocation, not only the bytes in use: a buffer that
+/// was truncated (an encoder's output trimmed to its length, say) still
+/// holds the old bytes past its length. The vector is left empty, with its
+/// capacity.
 #[cfg(feature = "alloc")]
 impl Zeroize for alloc::vec::Vec<u8> {
     fn zeroize(&mut self) {
-        zeroize_bytes(self.as_mut_slice());
         self.clear();
+        zeroize_uninit(self.spare_capacity_mut());
     }
 }
 
@@ -215,6 +232,19 @@ mod tests {
             if let Self::Small(b) = self {
                 *b = 0;
             }
+        }
+    }
+
+    #[test]
+    fn vectors_are_wiped_past_their_length() {
+        let mut v = alloc::vec![0xa5u8; 64];
+        v.truncate(8);
+        v.zeroize();
+        assert!(v.is_empty());
+        assert_eq!(v.capacity(), 64);
+        for b in v.spare_capacity_mut() {
+            // SAFETY: `zeroize` wrote every byte of the allocation.
+            assert_eq!(unsafe { b.assume_init() }, 0);
         }
     }
 

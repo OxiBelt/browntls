@@ -69,7 +69,15 @@ overwrites an existing file unless `--force` is given; a secret output's
 old file is then removed first, so the new key does not inherit wider
 permissions. Key material read or written is wiped from
 the tool's buffers when it is dropped (best effort, as everywhere in
-`browntls-crypto`).
+`browntls-crypto`): key files and certificate files (which may also hold
+a key) are read into wiped buffers that grow without leaving copies
+behind, key sections of a PEM file that a command skips are wiped, and
+a buffer is wiped in full, past its length too (defence in
+depth: the key encoders write nothing past it). On Unix, a key read
+from standard input or written to standard output bypasses the standard
+library's stream buffers, which are never wiped. Not covered: copies a
+move of a key value leaves on the stack, and the operating system's pipe
+and page buffers.
 
 Signatures use the key's natural scheme unless options say otherwise:
 ECDSA with the curve's hash (SHA-256, SHA-384, SHA-512), RSA with PKCS #1
@@ -229,7 +237,9 @@ bidirectional formatting characters escaped, in both formats.
 `cargo test -p browntls-cli` runs unit tests of the encoders and report
 writer, and `tests/key.rs`, which runs the built binary: every key type
 through generate, inspect, public, sign and verify (also from standard input
-and with Base64 signatures), the scheme options, private file permissions,
+and with Base64 signatures), a private key through standard output and
+back through standard input (with a growing buffer and the size limit),
+the scheme options, private file permissions,
 malformed and encrypted keys, digest known answers and the random output
 encodings. `tests/cert.rs` builds a CA and issues a certificate for every
 signing key type, checks the profiles, overrides, DER output and bundles,

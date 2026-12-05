@@ -166,18 +166,14 @@ pub(crate) fn run(command: &KeyCommand) -> Result<()> {
 
 /// Reads the private key at `path`.
 pub(crate) fn load_private_key(path: &Path) -> Result<PrivateKey> {
-    let data = zeroizing(io::read_object(path)?);
+    let data = io::read_secret(path)?;
     key::parse_private_key(&data).context(path.display())
 }
 
 /// Reads the public key at `path` (or the public half of a private key).
 pub(crate) fn load_public_key(path: &Path) -> Result<PublicKey> {
-    let data = zeroizing(io::read_object(path)?);
+    let data = io::read_secret(path)?;
     key::parse_public_key(&data).context(path.display())
-}
-
-fn zeroizing(data: Vec<u8>) -> browntls_crypto::zeroize::Zeroizing<Vec<u8>> {
-    browntls_crypto::zeroize::Zeroizing(data)
 }
 
 fn generate(args: &GenerateArgs) -> Result<()> {
@@ -219,7 +215,7 @@ pub(crate) fn key_report(public: &PublicKey) -> Result<Report> {
 }
 
 fn inspect(args: &InspectArgs) -> Result<()> {
-    let data = zeroizing(io::read_object(&args.key)?);
+    let data = io::read_secret(&args.key)?;
     let private = key::parse_private_key(&data).ok();
     let public = match &private {
         Some(key) => key.public_key(),

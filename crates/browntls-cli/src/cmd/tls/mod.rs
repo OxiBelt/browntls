@@ -172,8 +172,10 @@ fn chain_and_key(
         .map(CertificateDer::from)
         .collect();
     let private = super::key::load_private_key(key)?;
-    let pkcs8 = private.to_pkcs8_der()?;
-    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8.to_vec()));
+    let mut pkcs8 = private.to_pkcs8_der()?;
+    // Move the encoding rather than copy it: the configuration's key
+    // wipes it when dropped (after the provider has loaded it).
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(std::mem::take(&mut pkcs8.0)));
     Ok((chain, key))
 }
 

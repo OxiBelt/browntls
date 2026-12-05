@@ -5,8 +5,7 @@ use crate::der;
 use crate::error::{Error, Result};
 
 /// Days from 1970-01-01 to the given proleptic Gregorian date (Howard
-/// Hinnant's `days_from_civil`); the tests use it to check the inverse.
-#[cfg(test)]
+/// Hinnant's `days_from_civil`).
 fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
     let y = if m <= 2 { y - 1 } else { y };
     let era = y.div_euclid(400);
@@ -59,7 +58,6 @@ impl DateTime {
     }
 
     /// Seconds after the Unix epoch, if the date is not before it.
-    #[cfg(test)]
     pub(crate) fn to_unix(self) -> Option<u64> {
         let days = days_from_civil(self.year, self.month, self.day);
         let secs = days * 86_400
@@ -67,6 +65,53 @@ impl DateTime {
             + i64::from(self.minute) * 60
             + i64::from(self.second);
         u64::try_from(secs).ok()
+    }
+
+    /// Parses RFC 3339 text in UTC (`2026-12-05T06:00:00Z`; seconds
+    /// required, no fraction, no other offset).
+    pub(crate) fn parse_rfc3339(text: &str) -> Result<Self> {
+        let bad = || {
+            Error::new(format!(
+                "{text:?} is not a UTC time such as 2026-12-05T06:00:00Z"
+            ))
+        };
+        let b = text.as_bytes();
+        if b.len() != 20
+            || b[4] != b'-'
+            || b[7] != b'-'
+            || !matches!(b[10], b'T' | b't')
+            || b[13] != b':'
+            || b[16] != b':'
+            || !matches!(b[19], b'Z' | b'z')
+        {
+            return Err(bad());
+        }
+        let num = |range: std::ops::Range<usize>| -> Result<u32> {
+            let s = &text[range];
+            if !s.bytes().all(|c| c.is_ascii_digit()) {
+                return Err(bad());
+            }
+            s.parse().map_err(|_| bad())
+        };
+        let t = Self {
+            year: i64::from(num(0..4)?),
+            month: num(5..7)?,
+            day: num(8..10)?,
+            hour: num(11..13)?,
+            minute: num(14..16)?,
+            second: num(17..19)?,
+        };
+        // A date that does not survive the round trip does not exist
+        // (such as February 30).
+        let valid = t.hour < 24
+            && t.minute < 60
+            && t.second < 60
+            && (1..=12).contains(&t.month)
+            && t.day >= 1;
+        match t.to_unix() {
+            Some(secs) if valid && Self::from_unix(secs) == t => Ok(t),
+            _ => Err(bad()),
+        }
     }
 
     /// RFC 3339 text in UTC (`2026-12-05T06:00:00Z`).
@@ -117,6 +162,26 @@ mod tests {
         assert_eq!(t.rfc3339(), "9999-12-31T23:59:59Z");
         for secs in [0, 951_782_400, 1_764_910_000, 4_102_444_800, NO_EXPIRY] {
             assert_eq!(DateTime::from_unix(secs).to_unix(), Some(secs));
+        }
+    }
+
+    #[test]
+    fn rfc3339_parsing() {
+        let t = DateTime::parse_rfc3339("2000-02-29T12:34:56Z").ok();
+        assert_eq!(
+            t.map(DateTime::rfc3339).as_deref(),
+            Some("2000-02-29T12:34:56Z")
+        );
+        for bad in [
+            "2001-02-29T00:00:00Z",
+            "2000-13-01T00:00:00Z",
+            "2000-01-01T24:00:00Z",
+            "2000-01-01T00:00:00+01:00",
+            "2000-01-01 00:00:00Z",
+            "1969-12-31T23:59:59Z",
+            "+000-01-01T00:00:00Z",
+        ] {
+            assert!(DateTime::parse_rfc3339(bad).is_err(), "{bad}");
         }
     }
 

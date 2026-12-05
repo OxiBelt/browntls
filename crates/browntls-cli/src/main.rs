@@ -45,6 +45,9 @@ enum Command {
     /// Create, issue and inspect X.509 certificates.
     #[command(subcommand)]
     Cert(cmd::cert::CertCommand),
+    /// Create and inspect certificate revocation lists.
+    #[command(subcommand)]
+    Crl(cmd::crl::CrlCommand),
     /// Compute message digests of files.
     Digest(cmd::digest::DigestArgs),
     /// Print random bytes from the operating system.
@@ -62,6 +65,7 @@ fn run(cli: Cli) -> error::Result<()> {
         Command::Key(command) => cmd::key::run(&command),
         Command::Csr(command) => cmd::csr::run(&command),
         Command::Cert(command) => cmd::cert::run(&command),
+        Command::Crl(command) => cmd::crl::run(&command),
         Command::Digest(args) => cmd::digest::run(&args),
         Command::Rand(args) => cmd::rand::run(&args),
         Command::Completions { shell } => {

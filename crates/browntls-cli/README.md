@@ -20,6 +20,8 @@ browntls csr create --key key.pem --subject CN=example.com \
     --san example.com,www.example.com -o req.csr
 browntls cert issue --csr req.csr --ca-cert ca.pem --ca-key ca.key --days 90 -o cert.pem
 browntls cert inspect cert.pem
+browntls cert verify cert.pem --roots ca.pem --hostname example.com
+browntls crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert cert.pem -o ca.crl
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
 browntls completions bash > /etc/bash_completion.d/browntls
@@ -39,6 +41,8 @@ output.
 | `cert self-signed` | A root CA (`--ca`, `--path-len`) or a self-signed leaf |
 | `cert issue` | A certificate for a request, signed by a CA certificate and key |
 | `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
+| `cert verify` | Path validation to `--roots` with `browntls-pki` (the verifier of TLS connections): signatures, validity at now or `--at`, constraints, purpose, `--hostname`, and revocation with `--crl` |
+| `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
 | `completions` | Completion scripts for bash, zsh, fish, PowerShell and Elvish |
@@ -115,6 +119,36 @@ inspect`, signature included.
   chosen from the signing key as for `key sign` (`--hash`,
   `--rsa-padding`).
 
+## Validation and revocation
+
+`cert verify` builds a path from the first certificate of its input to one
+of the `--roots`, using the other certificates of the input and of
+`--intermediates` as candidate issuers, with
+`browntls_pki::EndEntityCert::verify_for_usage` and the signature
+algorithms of the native provider (ML-DSA included). It checks what TLS
+connections check, with the RFC 5280 §6.1 policy processing defaults;
+`--purpose` names the extended key usage (server and client also accept a
+certificate without the extension), and `--hostname` matches subject
+alternative names only, never the common name. It reports the path, or the
+library's error with exit status 1.
+
+With `--crl`, revocation is checked for every certificate of the path
+except the root (`--crl-depth end-entity` for the leaf only); a
+certificate that no given CRL covers fails unless `--allow-unknown-status`
+is given, and expired CRLs are used unless `--enforce-crl-expiry` is
+given. These are the library's revocation options.
+
+`crl create` writes a version 2 CRL with the `authorityKeyIdentifier` and
+`cRLNumber` extensions (the number defaults to the current Unix time, so it
+increases), revocation entries without reason codes, and a `nextUpdate`
+`--days` ahead (default 7). It checks that `--ca-key` belongs to
+`--ca-cert`, that the CA's key usage (if any) includes cRLSign, and that
+certificates given with `--revoke-cert` were issued by it (their serial
+numbers are copied exactly as encoded, since relying parties compare the
+octets); the result is parsed back and its signature verified before it
+is written. The `cert verify` report says which revocation policy was
+applied.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -125,7 +159,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, a request signature in `csr inspect`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
@@ -140,7 +174,10 @@ signing key type, checks the profiles, overrides, DER output and bundles,
 and the refusals of `cert issue`; where an `openssl` binary is installed
 (as on the CI runners) it also checks requests with `openssl req -verify`
 and chains with `openssl verify` (ML-DSA only with an OpenSSL that knows
-it), and has OpenSSL make a request that browntls issues.
+it), and has OpenSSL make a request that browntls issues. `tests/verify.rs`
+validates a root, intermediate and leaf chain (host names, purposes,
+validity time), a chain for every signature algorithm, and revocation with
+CRLs at both depths, with unknown status, and against `openssl crl`.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

@@ -260,6 +260,12 @@ lists the commands, key formats and exit statuses.
   `browntls-pki`, which stays a parser and validator; every certificate
   the tool writes is parsed back with `browntls-pki` before it is
   written.
+- Validation: `browntls cert verify` runs `browntls-pki`'s path validation
+  with the native provider's signature algorithms and the library's
+  revocation options, so that it reports what a TLS connection with the
+  default verifier would decide about the same chain (apart from the
+  checks of the handshake itself). `browntls crl create` writes version 2
+  CRLs for it.
 - Digests and randomness: the hashes of `browntls_crypto::hash::DynHash`
   and the operating-system generator (`browntls_crypto::rand::OsRng`).
 

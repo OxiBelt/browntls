@@ -276,8 +276,11 @@ lists the commands, key formats and exit statuses.
   classical groups. They report the negotiated
   session and carry data between the connection and standard I/O (or echo
   it, or answer HTTP requests with the report); they add no protocol
-  behaviour of their own, and there is no option that turns off
-  certificate verification.
+  behaviour of their own. `connect --insecure` replaces the server
+  certificate verifier with one that accepts any chain for any name
+  through the library's `dangerous()` builder, but still checks the
+  handshake signature with the presented certificate's key; it warns on
+  standard error and marks the report.
 
 ### Certificate service identity
 

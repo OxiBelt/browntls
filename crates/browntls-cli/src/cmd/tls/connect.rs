@@ -13,7 +13,8 @@ use clap::Args;
 use tokio::net::TcpStream;
 
 use super::{
-    TlsArgs, chain_and_key, handshake_error, pump, roots, runtime, save_peer_certs, session_report,
+    TlsArgs, chain_and_key, handshake_error, insecure, pump, roots, runtime, save_peer_certs,
+    session_report,
 };
 use crate::error::{Error, Result};
 use crate::output::Format;
@@ -36,6 +37,13 @@ pub(crate) struct ConnectArgs {
     /// or the system's CA bundle).
     #[arg(long, value_name = "FILE")]
     roots: Vec<PathBuf>,
+    /// Do not check the server's certificate (chain, validity or name):
+    /// anyone on the network path can impersonate the server. The
+    /// handshake signature is still checked against the certificate's
+    /// key. A warning is printed to standard error. For testing only;
+    /// trust a private CA with `--roots` instead where possible.
+    #[arg(long, conflicts_with = "roots")]
+    insecure: bool,
     /// Client certificate chain (PEM or DER) for client authentication.
     #[arg(long, value_name = "FILE", requires = "key")]
     cert: Option<PathBuf>,
@@ -69,6 +77,9 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     let server_name = ServerName::try_from(name.clone())
         .map_err(|_| Error::new(format!("{name:?} is not a valid server name")))?;
     let config = Arc::new(config(args)?);
+    if args.insecure {
+        eprintln!("{}", insecure::WARNING);
+    }
     let limit = Duration::from_secs(args.timeout);
     let rt = runtime()?;
     let result = rt.block_on(async {
@@ -88,7 +99,11 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         if let Some(path) = &args.save_certs {
             save_peer_certs(state, path)?;
         }
-        let report = session_report(state).render(args.format);
+        let mut report = session_report(state);
+        if args.insecure {
+            report = report.str("Server certificate", "not verified (--insecure)");
+        }
+        let report = report.render(args.format);
         if args.handshake_only {
             crate::io::write_stdout(report.as_bytes())?;
             super::close(&mut tls).await;
@@ -106,10 +121,19 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
 
 /// The client configuration of the options.
 fn config(args: &ConnectArgs) -> Result<ClientConfig> {
-    let builder = ClientConfig::builder_with_provider(args.tls.provider())
+    let provider = args.tls.provider();
+    let versions = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&args.tls.versions())
-        .map_err(|e| Error::new(format!("unusable protocol versions: {e}")))?
-        .with_root_certificates(roots(&args.roots)?);
+        .map_err(|e| Error::new(format!("unusable protocol versions: {e}")))?;
+    let builder = if args.insecure {
+        let verifier =
+            insecure::AcceptAnyServerCertificate::new(provider.signature_verification_algorithms);
+        versions
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+    } else {
+        versions.with_root_certificates(roots(&args.roots)?)
+    };
     let mut config = match (&args.cert, &args.key) {
         (Some(cert), Some(key)) => {
             let (chain, key) = chain_and_key(cert, key)?;

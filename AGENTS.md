@@ -32,8 +32,8 @@ Current layout:
   connections (`KtlsStream`); its `src/sys.rs` is the only other place `unsafe`
   is permitted (kernel TLS system calls).
 - `crates/browntls-cli/`: the `browntls` command-line tool (keys,
-  certificates, digests, random bytes) over `browntls-crypto` and the
-  facade (not published).
+  certificates, digests, random bytes, a TLS client and server) over
+  `browntls-crypto` and the facade (not published).
 - `crates/browntls-e2e/`: command-line TLS peer for the Docker end-to-end tests
   (test tooling, not published).
 - `crates/browntls-entropy/`: statistical entropy checks of generated keys,

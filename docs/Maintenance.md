@@ -108,6 +108,12 @@ data. The `browntls` binary reads keys and other inputs with the workspace's
 own parsers (`browntls-crypto`, `browntls-pki`). None has a `cargo vet`
 audit yet.
 
+`browntls connect` and `browntls serve` add `tokio` (with `rt`, `net`,
+`io-util`, `io-std`, `time`, `macros` and `sync`) and the facade's `tokio`
+and `tls12` features. Tokio and its macro crate are already in the
+workspace through `browntls-tokio` and its tests, so the lock file gains no
+new package.
+
 ### RustCrypto ML-DSA dependency
 
 The `rustcrypto` feature of `browntls-core` makes `ml-dsa` (FIPS 204, from

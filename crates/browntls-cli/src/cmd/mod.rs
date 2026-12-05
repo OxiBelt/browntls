@@ -7,6 +7,7 @@ pub(crate) mod csr;
 pub(crate) mod digest;
 pub(crate) mod key;
 pub(crate) mod rand;
+pub(crate) mod tls;
 pub(crate) mod verify;
 
 use std::path::PathBuf;

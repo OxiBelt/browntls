@@ -299,6 +299,7 @@ dependencies = [
  "browntls-crypto",
  "clap",
  "clap_complete",
+ "tokio",
 ]
 
 [[package]]

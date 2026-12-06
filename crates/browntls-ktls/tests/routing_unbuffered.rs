@@ -237,7 +237,11 @@ where
     match RoutedUnbuffered::new(conn, tcp, parts).unwrap() {
         RoutedUnbuffered::Kernel(mut tls) => {
             assert_eq!(tls.early_data_len(), 0);
-            tls.write_all(up).unwrap();
+            // A record at a time, as the driver writes: each write may be
+            // timed.
+            for chunk in up.chunks(WRITE) {
+                tls.write_all(chunk).unwrap();
+            }
             let down = read_n(&mut tls, down_len).unwrap();
             tls.get_ref().shutdown(Shutdown::Write).unwrap();
             let end = End {

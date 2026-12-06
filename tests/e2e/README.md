@@ -288,8 +288,12 @@ python3 -B tests/e2e/e2e.py build --arch amd64
 python3 -B tests/e2e/boringssl_dc.py --image browntls-e2e:amd64 --build-peer
 ```
 
-This fixture covers TLS 1.3 server authentication. The in-process tests
-cover client credentials, DTLS 1.3 and QUIC-TLS.
+This fixture covers TLS 1.3 server authentication with a browntls client;
+the `delegated-credential-server` scenario of the
+[extension interoperability](#extension-interoperability) runner covers a
+browntls server. The CI job `Extension interoperability` runs both. No
+implementation sends client credentials: the in-process tests cover them,
+DTLS 1.3 and QUIC-TLS.
 
 ## QUIC-TLS interoperability
 
@@ -428,8 +432,9 @@ certificates in the run volume and a run-owned Docker network.
 peers of the main matrix do not implement against an external peer that
 does, each scenario one connection with browntls in one role, on the run's
 own network and with the PKI of `peer/gen-pki.sh` (server name
-`tls-server.test`). browntls must report the scenario's fields, TLS 1.2,
-the request and the reversed reply; the peer must print its own success
+`tls-server.test`). browntls must report the scenario's fields, the
+version (TLS 1.2 unless the scenario says otherwise), the request and the
+reversed reply; the peer must print its own success
 line, which names what it verified. The CI job `Extension
 interoperability` runs every scenario on amd64.
 
@@ -523,6 +528,22 @@ lengths and builds certificates without critical subpackets (see
 [Architecture][openpgp]).
 
 [openpgp]: ../../docs/Architecture.md#openpgp-certificates-rfc-6091
+
+The tlslite-ng peer ([image](peer/tlslite-dc.Dockerfile), program in
+[`peer/tlslite-dc-client.py`](peer/tlslite-dc-client.py)) is the pinned
+tlslite-ng 0.9.0b2 release from PyPI, the first with delegated
+credentials (RFC 9345), as a TLS 1.3 client. Before the scenarios
+`gen-pki.sh --delegated-credentials` writes a second PKI under `/pki/dc`
+whose end-entity certificates carry `DelegationUsage`.
+
+- `delegated-credential-server`: the browntls server
+  (`--delegated-credentials`) issues itself an ECDSA P-256 credential.
+  tlslite-ng checks its scheme against its offer, verifies it with the
+  leaf's key and the CertificateVerify with the credential's key; it does
+  not validate paths, so the leaf must be the PKI's server certificate
+  byte for byte. The control `-missing-refused` shows that the client
+  refuses a server without a credential. BoringSSL checks a browntls
+  client ([below](#tls-13-delegated-credentials-with-boringssl)).
 
 ## DTLS interoperability
 

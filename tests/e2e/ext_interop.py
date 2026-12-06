@@ -23,6 +23,7 @@ from collections.abc import Callable
 from e2e import (
     ARCHES,
     TLS12_PSK_FILE,
+    SHARE,
     TLS12_PSK_IDENTITY,
     DockerError,
     Run,
@@ -60,6 +61,7 @@ class Scenario:
     # A refusal: the peer must fail with this text in its error output and
     # browntls must complete no connection (`record` and `marker` unused).
     peer_error: str | None = None
+    version: str = "TLSv1_2"  # the version browntls must report
 
 
 # Peer images: the Dockerfile under peer/ and what it is.
@@ -70,6 +72,8 @@ PEERS = {
                                  "gnutls", "gnutls-supplemental", frozenset()),
     "gnutls-openpgp": Suite("gnutls-openpgp", "GnuTLS 3.5.18 OpenPGP", "gnutls",
                             "gnutls-openpgp", frozenset()),
+    "tlslite-dc": Suite("tlslite-dc", "tlslite-ng 0.9.0b2 delegated credentials",
+                        "tlslite-ng", "tlslite-dc", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -117,8 +121,21 @@ def openpgp_keys(run: Run) -> None:
                "--out", f"{PGP}/browntls-{role}.pgp", timeout=300)
 
 
+# RFC 9345: a PKI whose end-entity certificates carry DelegationUsage.
+DC_PKI = "/pki/dc"
+
+
+def dc_pki(run: Run) -> None:
+    docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint", "sh",
+           run.peer, "-c", f"sh {SHARE}/gen-pki.sh {DC_PKI} {SERVER_NAME} --delegated-credentials",
+           timeout=600)
+
+
 # Per-peer steps after the PKI.
-PEER_SETUP: dict[str, Callable[[Run], None]] = {"gnutls-openpgp": openpgp_keys}
+PEER_SETUP: dict[str, Callable[[Run], None]] = {
+    "gnutls-openpgp": openpgp_keys,
+    "tlslite-dc": dc_pki,
+}
 
 
 def openpgp_options(role: str) -> tuple[str, ...]:
@@ -275,6 +292,26 @@ SCENARIOS: tuple[Scenario, ...] = (
             ("client", "-fingerprint-from-browntls", ("--openpgp-send-fingerprint",), ()),
         )
     ),
+    # RFC 9345: tlslite-ng accepts the browntls server's delegated
+    # credential (BoringSSL checks the browntls client, boringssl_dc.py).
+    Scenario(
+        "delegated-credential-server", "tlslite-dc", "server",
+        ("--tls", "1.3", "--suite", "TLS13_AES_128_GCM_SHA256", "--group", "X25519",
+         "--delegated-credentials"),
+        ("tlslite-dc-client", SERVER_NAME, str(PORT), f"{DC_PKI}/ecdsa-p256/server.pem"),
+        (("suite", "TLS13_AES_128_GCM_SHA256"), ("peer_certificates", 0)),
+        "verified TLSv1.3 TLS_AES_128_GCM_SHA256, delegated credential "
+        f"ecdsa_secp256r1_sha256 verified under the certificate {DC_PKI}/ecdsa-p256/server.pem",
+        pki=f"{DC_PKI}/ecdsa-p256", version="TLSv1_3",
+    ),
+    # The control: without one, the tlslite-ng client refuses the server.
+    Scenario(
+        "delegated-credential-server-missing-refused", "tlslite-dc", "server",
+        ("--tls", "1.3", "--group", "X25519"),
+        ("tlslite-dc-client", SERVER_NAME, str(PORT), f"{DC_PKI}/ecdsa-p256/server.pem"),
+        (), "", pki=f"{DC_PKI}/ecdsa-p256",
+        peer_error="the server sent no delegated credential",
+    ),
 )
 
 
@@ -308,7 +345,7 @@ def problems(sc: Scenario, brown_out: str, peer_out: str, peer_err: str = "",
         return [f"browntls reported {len(records)} connections"]
     r = records[0]
     sent, received = (REQUEST, REPLY) if sc.role == "client" else (REPLY, REQUEST)
-    expected = (("role", sc.role), ("version", "TLSv1_2"), ("sent", sent),
+    expected = (("role", sc.role), ("version", sc.version), ("sent", sent),
                 ("received", received), *sc.record)
     for key, value in expected:
         if r.get(key) != value:

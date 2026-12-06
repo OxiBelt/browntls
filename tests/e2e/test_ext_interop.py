@@ -14,7 +14,7 @@ def record(sc, **changes):
     """The browntls connection event a passing `sc` reports."""
     sent, received = ((ext_interop.REQUEST, ext_interop.REPLY) if sc.role == "client"
                       else (ext_interop.REPLY, ext_interop.REQUEST))
-    fields = {"event": "connection", "role": sc.role, "version": "TLSv1_2",
+    fields = {"event": "connection", "role": sc.role, "version": sc.version,
               "sent": sent, "received": received, **dict(sc.record), **changes}
     return json.dumps({k: v for k, v in fields.items() if v is not None}) + "\n"
 
@@ -138,6 +138,20 @@ class ExtInteropTest(unittest.TestCase):
             self.assertEqual("-fingerprint-" in sc.name, fingerprint)
         gnutls_sends = cases["openpgp-mutual-browntls-server-fingerprint-from-gnutls"]
         self.assertTrue(gnutls_sends.marker.endswith("own key sent as its fingerprint"))
+
+    def test_delegated_credential_server_and_its_control(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "tlslite-dc"}
+        sc = cases["delegated-credential-server"]
+        self.assertEqual(sc.version, "TLSv1_3")
+        self.assertIn("--delegated-credentials", sc.browntls)
+        # The credential is issued for the DelegationUsage PKI's leaf, the
+        # one the client pins.
+        self.assertEqual(sc.pki, f"{ext_interop.DC_PKI}/ecdsa-p256")
+        self.assertEqual(sc.command[-1], f"{sc.pki}/server.pem")
+        control = cases["delegated-credential-server-missing-refused"]
+        self.assertNotIn("--delegated-credentials", control.browntls)
+        self.assertIsNotNone(control.peer_error)
+        self.assertIs(ext_interop.PEER_SETUP["tlslite-dc"], ext_interop.dc_pki)
 
     def test_peer_setup_runs_after_the_pki(self):
         sc = next(sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp")

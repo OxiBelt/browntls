@@ -64,9 +64,11 @@
 //!   connection: the negotiated parameters, exporters and status accessors
 //!   are there, the buffered connection's reader, writer and I/O methods are
 //!   not. [`TlsStream::into_parts`] returns the buffers too, to go on with
-//!   [`process_tls_records`] by hand or to hand the connection to the
-//!   kernel. One generic [`TlsStream`] serves both sides; there is no enum
-//!   over a client and a server stream.
+//!   [`process_tls_records`] by hand. [`TlsStream::into_kernel_handoff`]
+//!   empties them and readies the connection for the kernel, as for the
+//!   streams at the crate root ([`crate::kernel`]). One generic
+//!   [`TlsStream`] serves both sides; there is no enum over a client and a
+//!   server stream.
 //! * **0-RTT.** A client can opt into early writes with
 //!   [`TlsConnector::early_data`]. It uses the same resend policy and
 //!   acknowledgement as the buffered client. A server that accepts early

@@ -50,8 +50,11 @@
 //!   or unwritten, and both sides read everything, also through a
 //!   connection taken out of its stream with `into_parts`;
 //! * both sides derive the same exporter value;
+//! * a kernel handoff loses no plaintext and reads nothing past a record
+//!   boundary (`handoff.rs`);
 //! * nothing panics, and no poll or pump loops forever.
 
+mod handoff;
 mod model;
 mod seeds;
 mod transport;
@@ -117,9 +120,12 @@ enum Op {
     /// `flags, size`: one read of the server's 0-RTT data through its early
     /// data reader; bit 0 through `poll_fill_buf`.
     ReadEarly,
+    /// `flags`: `into_kernel_handoff` of an unbuffered stream (see
+    /// `handoff.rs`).
+    Handoff,
 }
 
-const OPS: [Op; 18] = [
+const OPS: [Op; 19] = [
     Op::Poll,
     Op::Write,
     Op::Read,
@@ -138,6 +144,7 @@ const OPS: [Op; 18] = [
     Op::Break,
     Op::Reconnect,
     Op::ReadEarly,
+    Op::Handoff,
 ];
 
 /// The bytes a generated write carries.
@@ -238,6 +245,10 @@ fn play(data: &[u8]) -> Option<World> {
             Op::ReadEarly => {
                 let flags = input.byte();
                 world.read_early(flags & 1 != 0, usize::from(input.byte()));
+            }
+            Op::Handoff => {
+                let flags = input.byte();
+                world.handoff(side, flags);
             }
             Op::Reconnect => {
                 let mode = input.array::<2>();

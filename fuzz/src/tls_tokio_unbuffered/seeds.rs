@@ -2,6 +2,7 @@
 //! function of `browntls_tokio::unbuffered`.
 
 use super::Op;
+use super::handoff::{BACK_TO_USERSPACE, DROP_REFUSED, TO_KERNEL};
 use super::world::{CLIENT, SERVER};
 use crate::input::put_short_field;
 
@@ -508,6 +509,71 @@ fn broken_streams() -> Vec<Vec<u8>> {
 /// taken apart, 0-RTT data a server accepts, answers that wait for the
 /// transport, forged records, refusals, and damaged, cut and failing
 /// transports.
+/// What the peer writes before a kernel handoff; seven bytes are read.
+const BEFORE: &[u8] = b"read before the handoff, and after";
+/// What the peer writes after it.
+const AFTER: &[u8] = b"written after the handoff";
+
+/// The flags of the kernel handoff seeds: driven by hand afterwards, back
+/// to userspace, to the kernel, refused and dropped (without secret
+/// extraction), and given up before the first poll.
+const HANDOFF_FLAGS: [u8; 5] = [
+    0xf0,
+    0xf0 | BACK_TO_USERSPACE,
+    0xf0 | TO_KERNEL,
+    0xf0 | DROP_REFUSED,
+    0x00,
+];
+
+/// Kernel handoffs of either side, with and without secret extraction,
+/// with the peer's data read in part, and under every flag; then a server
+/// in its early phase whose handoff is given up while it waits for the
+/// client's Finished and made again later, setting the 0-RTT data aside.
+fn handoffs() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for versions in [1u8, 2] {
+        for extraction in [true, false] {
+            for side in [CLIENT, SERVER] {
+                for flags in HANDOFF_FLAGS {
+                    let auth = if extraction { 4 } else { 0 };
+                    let mut s = header([versions, auth, 0, 0, 0], [0, 0], SMOOTH);
+                    op(&mut s, Op::Pump, 0);
+                    write(&mut s, 1 - side, false, BEFORE);
+                    op(&mut s, Op::Flush, 1 - side);
+                    read(&mut s, side, 0, 7);
+                    op(&mut s, Op::Handoff, side);
+                    s.push(flags);
+                    write(&mut s, 1 - side, false, AFTER);
+                    op(&mut s, Op::Pump, 0);
+                    seeds.push(s);
+                }
+            }
+        }
+    }
+    // TLS 1.3, early data, secret extraction.
+    let mut s = header([0xc1, 4, 0, 0, 0], [0x18, 0x80], SMOOTH);
+    op(&mut s, Op::Pump, 0);
+    write(&mut s, SERVER, false, b"ticket");
+    op(&mut s, Op::Pump, 0);
+    op(&mut s, Op::Reconnect, 0);
+    s.extend([0x18, 0x80]);
+    op(&mut s, Op::Poll, CLIENT);
+    write(&mut s, CLIENT, false, b"early request");
+    op(&mut s, Op::Flush, CLIENT);
+    for _ in 0..16 {
+        op(&mut s, Op::Poll, SERVER);
+    }
+    op(&mut s, Op::Handoff, SERVER);
+    s.push(0x30);
+    op(&mut s, Op::Pump, 0);
+    op(&mut s, Op::Handoff, SERVER);
+    s.push(0xf0);
+    write(&mut s, CLIENT, false, b"later");
+    op(&mut s, Op::Pump, 0);
+    seeds.push(s);
+    seeds
+}
+
 pub fn seeds() -> Vec<Vec<u8>> {
     let mut seeds = exchanges();
     seeds.extend(bulk());
@@ -521,6 +587,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(refusals());
     seeds.extend(broken_handshakes());
     seeds.extend(broken_streams());
+    seeds.extend(handoffs());
     seeds
 }
 
@@ -564,6 +631,44 @@ mod tests {
         assert!(waiting.iter().chain(&fallible).all(|calls| *calls > 0));
         // So did `refresh_traffic_keys` on unbuffered TLS 1.3 clients.
         assert!(stream_key_updates > 0);
+    }
+
+    /// Each handoff seed ends as its flags say, and nothing the peer wrote
+    /// was lost where the side lives on.
+    #[test]
+    fn seeds_hand_streams_over() {
+        let seeds = handoffs();
+        let (cases, early) = seeds.split_at(seeds.len() - 1);
+        let mut i = 0;
+        for _versions in [1u8, 2] {
+            for extraction in [true, false] {
+                for side in [CLIENT, SERVER] {
+                    for flags in HANDOFF_FLAGS {
+                        let world = played(&cases[i]);
+                        let gone = flags & TO_KERNEL != 0 && extraction
+                            || flags & DROP_REFUSED != 0 && !extraction;
+                        let manual = extraction
+                            && flags & (BACK_TO_USERSPACE | TO_KERNEL) == 0
+                            && flags != 0;
+                        let got = &world.received[side];
+                        if gone {
+                            assert!(BEFORE.starts_with(got), "seed {i}");
+                            assert!(matches!(world.sides[side], Side::Gone), "seed {i}");
+                        } else {
+                            assert_eq!(*got, [BEFORE, AFTER].concat(), "seed {i}");
+                        }
+                        assert_eq!(world.stats.manual, u32::from(manual), "seed {i}");
+                        assert!(world.early.is_empty(), "seed {i}");
+                        assert!(!world.notes[side].errored, "seed {i}");
+                        i += 1;
+                    }
+                }
+            }
+        }
+        let world = played(&early[0]);
+        assert_eq!(world.early, b"early request");
+        assert_eq!(world.received[SERVER], b"later");
+        assert_eq!(world.stats.manual, 1);
     }
 
     #[test]

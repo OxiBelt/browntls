@@ -9,7 +9,9 @@
 //! `dangerous_extract_secrets` either fails or, with the checks done by
 //! hand, loses data.
 //!
-//! [`TlsStream::into_kernel_handoff`] drives the stream to that point
+//! [`TlsStream::into_kernel_handoff`] (and the same method of the streams
+//! over unbuffered connections, [`crate::unbuffered::TlsStream`]) drives the
+//! stream to that point
 //! instead: it finishes a client's 0-RTT phase and the handshake of a
 //! server's stream returned before its end, writes and flushes every
 //! queued record, reads exactly up to the next record boundary (the kernel
@@ -67,6 +69,11 @@ pub struct KernelHandoff<S> {
 }
 
 impl<S> KernelHandoff<S> {
+    /// The stream.
+    pub(crate) fn stream(&self) -> &S {
+        &self.stream
+    }
+
     /// The application data received before the handover and not read yet
     /// (0-RTT data a server accepted first): it comes before anything read
     /// afterwards.
@@ -244,15 +251,15 @@ impl<S> fmt::Debug for IntoKernelHandoff<S> {
     }
 }
 
-mod sealed {
+pub(crate) mod sealed {
     use super::*;
 
     /// The plaintext taken out of a connection: accepted 0-RTT data (the
     /// first `early_len` bytes), then the rest.
     #[derive(Default)]
     pub struct Taken {
-        pub(super) data: Vec<u8>,
-        pub(super) early_len: usize,
+        pub(crate) data: Vec<u8>,
+        pub(crate) early_len: usize,
     }
 
     /// Lengths only: the data is application plaintext.

@@ -1,4 +1,5 @@
-//! The TLS 1.2 PSK cipher suites (RFC 4279, RFC 5489, RFC 8442):
+//! The TLS 1.2 PSK cipher suites (RFC 4279, RFC 5487, RFC 5489, RFC 6655,
+//! RFC 7905, RFC 8442):
 //! `--tls12-psk-file FILE --tls12-psk-identity ID`.
 //!
 //! The key comes from the file, never from the command line. With it, the

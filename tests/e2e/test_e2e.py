@@ -368,6 +368,25 @@ class CommandTest(unittest.TestCase):
         psk_plain = self.scenario("tls12-psk-aes256gcm")
         self.assertEqual(psk_plain.expect_group, "none")
         self.assertNotIn("-groups", e2e.peer_server_command(psk_plain, "openssl"))
+        # RFC 7905 and RFC 6655 run against the OpenSSL peers, by OpenSSL
+        # name, the RFC 6655 ones without a group.
+        for name, cipher in (
+            ("tls12-psk-chacha20", "PSK-CHACHA20-POLY1305"),
+            ("tls12-psk-ecdhe-chacha20", "ECDHE-PSK-CHACHA20-POLY1305"),
+            ("tls12-psk-aes128ccm", "PSK-AES128-CCM"),
+            ("tls12-psk-aes256ccm", "PSK-AES256-CCM"),
+            ("tls12-psk-aes128ccm8", "PSK-AES128-CCM8:@SECLEVEL=0"),
+            ("tls12-psk-aes256ccm8", "PSK-AES256-CCM8:@SECLEVEL=0"),
+        ):
+            sc = self.scenario(name)
+            self.assertEqual(sc.requires, frozenset({"tls12-psk"}), name)
+            server = e2e.peer_server_command(sc, "openssl")
+            self.assertEqual(server[server.index("-cipher") + 1], cipher, name)
+            client = e2e.peer_client_command(sc, "openssl")[2]
+            self.assertIn(f"-cipher {cipher}", client, name)
+            args = e2e.browntls_args(sc, "client")
+            self.assertEqual(args[args.index("--suite") + 1], sc.suite, name)
+            self.assertEqual(sc.expect_group == "none", "ECDHE" not in sc.suite, name)
 
     def test_early_data_scenario_commands(self):
         sc = self.scenario("unbuffered-tls13-early-data")

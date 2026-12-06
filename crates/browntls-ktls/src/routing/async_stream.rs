@@ -18,8 +18,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
 use crate::meter::{Meter, records_of};
+use crate::stream::permanent;
 use crate::stream::unsupported;
-use crate::tokio_stream::{AsyncKtlsStream, StreamHandoffError, permanent};
+use crate::tokio_stream::{AsyncKtlsStream, StreamHandoffError};
 
 mod sealed {
     pub trait Sealed {}

@@ -38,6 +38,44 @@ that: a kernel that lacks the suite's cipher (built without it, or
 restricted to approved algorithms) refuses the keys only after they were
 taken out of the connection, which is then lost (`HandoffError::Failed`).
 
+## Unbuffered connections
+
+`KtlsStream::from_unbuffered` takes a connection of `browntls-core`'s
+unbuffered API (`UnbufferedClientConnection` or
+`UnbufferedServerConnection`), its socket, and `UnbufferedParts`: what the
+caller's driver of that connection holds besides it (received TLS bytes not
+processed yet, encoded TLS bytes not written yet, plaintext and accepted
+0-RTT data not read yet; all empty for a fresh connection). It writes the
+encoded bytes, has the connection process the received ones, completes the
+handshake reading record by record, and reads a partial record up to its
+end and no further, so that the kernel starts at a record boundary. The
+plaintext taken on the way comes first out of the stream, accepted 0-RTT
+data in front of it (`early_data_len`, which `KtlsStream::new` sets too).
+
+```rust
+use browntls_ktls::{KtlsStream, UnbufferedHandoffError, UnbufferedParts};
+
+let conn = UnbufferedClientConnection::new(config, server_name)?;
+match KtlsStream::from_unbuffered(conn, tcp, UnbufferedParts::default()) {
+    // The kernel protects the records from here on.
+    Ok(tls) => serve(tls),
+    // Nothing was given to the kernel: `parts` holds what the attempt
+    // took, and the connection goes on in userspace or is handed over again.
+    Err(UnbufferedHandoffError::Refused { conn, socket, parts, error }) => {
+        serve_in_userspace(conn, socket, parts, error)
+    }
+    // The connection is lost.
+    Err(UnbufferedHandoffError::Failed(error)) => Err(error),
+}
+```
+
+A refusal returns the connection, the socket and the parts as the attempt
+left them, so that the call can be made again (after `WouldBlock` on a
+non-blocking socket, or once a certificate status query or a client
+certificate URL the connection waits on is answered). The `Handover` trait
+names the four connection types the crate takes; `AsyncKtlsStream::new`
+accepts any of them once nothing is in flight.
+
 Key logging uses the same `ClientConfig` or `ServerConfig` sink while the
 userspace handshake runs. kTLS does not create a separate sink after handoff;
 see the facade's [key logging](../browntls/README.md#key-logging) section.
@@ -271,14 +309,17 @@ processor time clock; see the invariants at its top.
 
 `cargo test -p browntls-ktls --all-features` runs the handover tests over
 loopback TCP, for `KtlsStream` (`tests/offload.rs`, `tests/zero_copy.rs`,
-`tests/sendfile.rs`) and for `AsyncKtlsStream` (`tests/tokio_offload.rs`,
+`tests/sendfile.rs`, and for unbuffered connections `tests/unbuffered.rs`)
+and for `AsyncKtlsStream` (`tests/tokio_offload.rs`,
 `tests/tokio_zero_copy.rs`, `tests/tokio_fairness.rs`, feature `tokio`),
 and the placement of connections by the routing (`tests/routing.rs`,
 `tests/tokio_routing.rs`); unit tests in `src/backpressure_tests.rs` and
-`src/sigpipe_tests.rs` use the kernel too. Their parts that need the kernel
-are skipped when the `tls` upper layer protocol is not loaded (it is not
-listed in `/proc/sys/net/ipv4/tcp_available_ulp`), unless
-`BROWNTLS_KTLS_REQUIRED=1` is set (CI sets it after `sudo modprobe tls`).
+`src/sigpipe_tests.rs` use the kernel too, and `src/unbuffered_tests.rs`
+checks without it that the drain of an unbuffered connection stops at a
+record boundary. Their parts that need the kernel are skipped when the
+`tls` upper layer protocol is not loaded (it is not listed in
+`/proc/sys/net/ipv4/tcp_available_ulp`), unless `BROWNTLS_KTLS_REQUIRED=1`
+is set (CI sets it after `sudo modprobe tls`).
 
 The tests of `set_rx_expect_no_pad` with a peer that pads need Linux 7.2;
 on an older kernel they check the refusal only and skip the rest, unless

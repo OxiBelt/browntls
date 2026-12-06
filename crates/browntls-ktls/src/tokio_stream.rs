@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use browntls_core::SideData;
 use browntls_core::client::ClientConnectionData;
-use browntls_core::kernel::{KernelConnection, KernelHandoffBlocker};
+use browntls_core::kernel::KernelConnection;
 use browntls_core::server::ServerConnectionData;
 use browntls_tokio::{client, server};
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
@@ -26,7 +26,9 @@ use tokio::net::TcpStream;
 use crate::drain::{Drain, Outcome, Room};
 use crate::engine::{Engine, ReadResult};
 use crate::quiet_close::QuietClose;
-use crate::stream::{HandoffError, Offload, check_record_size, install, refused, unsupported};
+use crate::stream::{
+    HandoffError, Handover, check_record_size, install, permanent, refused, unsupported,
+};
 use crate::sys;
 
 mod zero_copy;
@@ -241,10 +243,13 @@ impl<Data> Unpin for AsyncKtlsStream<Data> {}
 impl<Data: SideData> AsyncKtlsStream<Data> {
     /// Hands `conn` to the kernel on `socket`.
     ///
-    /// `conn` must have nothing in flight: its handshake complete, no
+    /// `conn` is a buffered or an unbuffered connection ([`Handover`]),
+    /// which must have nothing in flight: its handshake complete, no
     /// record queued or partly received, no plaintext unread
     /// (`kernel_handoff_blocker` reports nothing), as
-    /// `into_kernel_handoff` of a `browntls-tokio` stream leaves it.
+    /// `into_kernel_handoff` of a `browntls-tokio` stream leaves it. For an
+    /// unbuffered connection the caller's buffers count too: every
+    /// received byte processed, every encoded byte written.
     /// `received` is the application data taken out of it, which the
     /// stream returns before anything the kernel delivers. Otherwise, and
     /// when the kernel lacks TLS support, everything comes back in
@@ -262,12 +267,12 @@ impl<Data: SideData> AsyncKtlsStream<Data> {
         received: Vec<u8>,
     ) -> Result<Self, HandoffError<C, TcpStream>>
     where
-        C: Offload<Data = Data>,
+        C: Handover<Data = Data>,
     {
-        let ready = match conn.kernel_handoff_blocker() {
+        let ready = match conn.handoff_blocker() {
             Some(blocker) => Err(unsupported(blocker)),
             None => sys::set_ulp_tls(socket.as_fd())
-                .and_then(|()| check_record_size(&conn, socket.as_fd())),
+                .and_then(|()| check_record_size(conn.tx_payload_limit(), socket.as_fd())),
         };
         if let Err(error) = ready {
             return Err(refused(conn, socket, received, error));
@@ -576,7 +581,7 @@ macro_rules! from_stream {
                 };
                 let early_data_len = handoff.early_data_len();
                 let (socket, conn) = handoff.get_ref();
-                if let Err(error) = check_record_size(conn, socket.as_fd()) {
+                if let Err(error) = check_record_size(conn.max_tx_payload_len(), socket.as_fd()) {
                     let (stream, received) = handoff.into_stream();
                     return Err(StreamHandoffError::Refused {
                         stream,
@@ -611,20 +616,6 @@ from_stream!(
     ServerConnectionData,
     "server"
 );
-
-/// Whether driving a stream on cannot clear `blocker`.
-pub(crate) fn permanent(blocker: KernelHandoffBlocker, handshaking: bool) -> bool {
-    match blocker {
-        KernelHandoffBlocker::HandshakeIncomplete => !handshaking,
-        KernelHandoffBlocker::SecretExtractionDisabled
-        | KernelHandoffBlocker::Quic
-        | KernelHandoffBlocker::UnsupportedCipherSuite
-        | KernelHandoffBlocker::Closed
-        | KernelHandoffBlocker::FragmentTooSmall
-        | KernelHandoffBlocker::ReceiveRecordSizeLimit => true,
-        _ => false,
-    }
-}
 
 impl<Data: SideData> AsyncRead for AsyncKtlsStream<Data> {
     fn poll_read(

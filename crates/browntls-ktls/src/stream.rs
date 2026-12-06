@@ -6,7 +6,10 @@ use std::io::{self, Read, Write};
 use std::ops::DerefMut;
 use std::os::fd::{AsFd, BorrowedFd};
 
+use browntls_core::client::{ClientConnectionData, UnbufferedClientConnection};
 use browntls_core::kernel::{KernelConnection, KernelHandoffBlocker};
+use browntls_core::server::{ServerConnectionData, UnbufferedServerConnection};
+use browntls_core::unbuffered::UnbufferedConnectionCommon;
 use browntls_core::{
     ClientConnection, ConnectionCommon, Error, ExtractedSecrets, ServerConnection, SideData,
 };
@@ -14,54 +17,100 @@ use browntls_core::{
 use crate::engine::{Engine, invalid_data, option_error};
 use crate::quiet_close::QuietClose;
 use crate::sys;
+use crate::unbuffered::{self, UnbufferedHandoffError, UnbufferedParts};
 
 mod sealed {
     pub trait Sealed {}
     impl Sealed for browntls_core::ClientConnection {}
     impl Sealed for browntls_core::ServerConnection {}
+    impl Sealed for browntls_core::client::UnbufferedClientConnection {}
+    impl Sealed for browntls_core::server::UnbufferedServerConnection {}
 }
 
-/// A buffered browntls connection that [`KtlsStream::new`] can hand to the
-/// kernel: [`ClientConnection`] or [`ServerConnection`].
-pub trait Offload:
-    sealed::Sealed + DerefMut<Target = ConnectionCommon<Self::Data>> + Sized
-{
+/// A browntls connection that the kernel can take over once nothing of it
+/// is in flight: a buffered [`ClientConnection`] or [`ServerConnection`]
+/// ([`Offload`]), or an unbuffered [`UnbufferedClientConnection`] or
+/// [`UnbufferedServerConnection`].
+///
+/// [`KtlsStream::new`] takes the buffered ones and
+/// [`KtlsStream::from_unbuffered`] the unbuffered ones, each completing the
+/// handshake and draining what is in flight first; `AsyncKtlsStream::new`
+/// (feature `tokio`) takes any of them once nothing is in flight.
+pub trait Handover: sealed::Sealed + Sized {
     /// The connection's side.
     type Data: SideData;
 
-    /// Moves 0-RTT data a server accepted and has not read into `out`.
+    /// `kernel_handoff_blocker`.
     #[doc(hidden)]
-    fn take_early_data(&mut self, out: &mut Vec<u8>) -> io::Result<()>;
+    fn handoff_blocker(&self) -> Option<KernelHandoffBlocker>;
+
+    /// `is_handshaking`.
+    #[doc(hidden)]
+    fn handshaking(&self) -> bool;
+
+    /// `max_tx_payload_len`.
+    #[doc(hidden)]
+    fn tx_payload_limit(&self) -> Option<u16>;
 
     /// `dangerous_into_kernel_connection`.
     #[doc(hidden)]
     fn into_kernel(self) -> Result<(ExtractedSecrets, KernelConnection<Self::Data>), Error>;
 }
 
-impl Offload for ClientConnection {
-    type Data = browntls_core::client::ClientConnectionData;
+/// A buffered browntls connection that [`KtlsStream::new`] can hand to the
+/// kernel: [`ClientConnection`] or [`ServerConnection`].
+pub trait Offload:
+    Handover + DerefMut<Target = ConnectionCommon<<Self as Handover>::Data>>
+{
+    /// Moves 0-RTT data a server accepted and has not read into `out`.
+    #[doc(hidden)]
+    fn take_early_data(&mut self, out: &mut Vec<u8>) -> io::Result<()>;
+}
 
+/// [`Handover`] for a connection type whose methods have the usual names.
+macro_rules! handover {
+    ($conn:ty, $data:ty) => {
+        impl Handover for $conn {
+            type Data = $data;
+
+            fn handoff_blocker(&self) -> Option<KernelHandoffBlocker> {
+                self.kernel_handoff_blocker()
+            }
+
+            fn handshaking(&self) -> bool {
+                self.is_handshaking()
+            }
+
+            fn tx_payload_limit(&self) -> Option<u16> {
+                self.max_tx_payload_len()
+            }
+
+            fn into_kernel(
+                self,
+            ) -> Result<(ExtractedSecrets, KernelConnection<Self::Data>), Error> {
+                self.dangerous_into_kernel_connection()
+            }
+        }
+    };
+}
+
+handover!(ClientConnection, ClientConnectionData);
+handover!(ServerConnection, ServerConnectionData);
+handover!(UnbufferedClientConnection, ClientConnectionData);
+handover!(UnbufferedServerConnection, ServerConnectionData);
+
+impl Offload for ClientConnection {
     fn take_early_data(&mut self, _out: &mut Vec<u8>) -> io::Result<()> {
         Ok(())
-    }
-
-    fn into_kernel(self) -> Result<(ExtractedSecrets, KernelConnection<Self::Data>), Error> {
-        self.dangerous_into_kernel_connection()
     }
 }
 
 impl Offload for ServerConnection {
-    type Data = browntls_core::server::ServerConnectionData;
-
     fn take_early_data(&mut self, out: &mut Vec<u8>) -> io::Result<()> {
         match self.early_data() {
             Some(mut early) => early.read_to_end(out).map(|_| ()),
             None => Ok(()),
         }
-    }
-
-    fn into_kernel(self) -> Result<(ExtractedSecrets, KernelConnection<Self::Data>), Error> {
-        self.dangerous_into_kernel_connection()
     }
 }
 
@@ -185,6 +234,8 @@ pub struct KtlsStream<S, Data> {
     /// while the signal is held: see [`QuietClose`].
     quiet_close: QuietClose,
     engine: Engine<Data>,
+    /// See [`KtlsStream::early_data_len`].
+    early_data_len: usize,
 }
 
 impl<S, Data> Drop for KtlsStream<S, Data> {
@@ -215,6 +266,12 @@ where
     /// connection is lost.
     ///
     /// A refused handover can be tried again on the same socket.
+    ///
+    /// 0-RTT data a server accepted and had not read comes first in what
+    /// the stream returns; [`Self::early_data_len`] tells how much. A
+    /// client that sent 0-RTT data completes its handshake and checks
+    /// `is_early_data_accepted` before the handover: the kernel stream
+    /// does not tell whether the server rejected that data.
     pub fn new<C>(mut conn: C, mut socket: S) -> Result<Self, HandoffError<C, S>>
     where
         C: Offload<Data = Data>,
@@ -233,9 +290,16 @@ where
         }
 
         let mut pending = Vec::new();
+        let mut early_data_len = 0;
         while let Some(blocker) = conn.kernel_handoff_blocker() {
             let step = if transient(blocker, &conn) {
-                drain_step(&mut conn, &mut socket, blocker, &mut pending)
+                drain_step(
+                    &mut conn,
+                    &mut socket,
+                    blocker,
+                    &mut pending,
+                    &mut early_data_len,
+                )
             } else {
                 Err(unsupported(blocker))
             };
@@ -243,16 +307,112 @@ where
                 return Err(refused(conn, socket, pending, error));
             }
         }
-        if let Err(error) = check_record_size(&conn, socket.as_fd()) {
+        if let Err(error) = check_record_size(conn.max_tx_payload_len(), socket.as_fd()) {
             return Err(refused(conn, socket, pending, error));
         }
         match install(conn, socket.as_fd(), pending) {
-            Ok(engine) => Ok(Self {
-                socket,
-                engine,
-                quiet_close: QuietClose::default(),
-            }),
+            Ok(engine) => Ok(Self::with_engine(socket, engine, early_data_len)),
             Err(error) => Err(HandoffError::Failed(error)),
+        }
+    }
+
+    /// Completes the handshake of the unbuffered connection `conn` over
+    /// `socket` if needed, then hands the connection to the kernel.
+    ///
+    /// `parts` holds what the caller's driver of the connection had
+    /// buffered: received TLS bytes not processed yet, encoded TLS bytes
+    /// not written yet, and the plaintext (0-RTT data a server accepted,
+    /// then the rest) not read yet ([`UnbufferedParts`]). A fresh
+    /// connection comes with empty `parts`.
+    ///
+    /// `socket` must be a connected TCP socket, and `conn` must have been
+    /// made with `enable_secret_extraction` set. Before the handover the
+    /// stream writes the encoded records, has the connection process the
+    /// received bytes (its answers to them written as well) and reads
+    /// exactly up to the next record boundary, so that the kernel starts
+    /// with a whole record. While the handshake is not complete it reads
+    /// record by record too, and never past the record it needs.
+    ///
+    /// The plaintext taken on the way, after what `parts` held, is
+    /// returned first by the stream's reads: 0-RTT data a server accepted
+    /// and had not read in front ([`Self::early_data_len`] tells how
+    /// much), then the rest.
+    ///
+    /// When the kernel lacks TLS support (no `tls` module), the connection
+    /// cannot be offloaded, or I/O fails before the keys are installed
+    /// (`WouldBlock` on a non-blocking socket included), the connection,
+    /// the socket and the parts come back in
+    /// [`UnbufferedHandoffError::Refused`], with what the attempt had
+    /// already done recorded in the connection and the parts: the call
+    /// can be made again with them. A connection that waits on a
+    /// certificate status query or a client certificate URL is refused
+    /// with [`io::ErrorKind::Unsupported`]: answer the query and call
+    /// again. A running kernel that lacks the suite's cipher refuses the
+    /// keys only after they were taken out of the connection: that is
+    /// [`UnbufferedHandoffError::Failed`], and the connection is lost.
+    ///
+    /// A server that asked the client for a certificate after the
+    /// handshake waits here for the answer, reading record by record and
+    /// taking the plaintext that comes first, up to 64 KiB of it; then,
+    /// or when the peer closes, the connection is refused. On a blocking
+    /// socket that wait lasts until the client answers: give the socket a
+    /// read timeout, or hand over before asking.
+    ///
+    /// A client handed over before its handshake completed does not learn
+    /// here whether the server accepted its 0-RTT data, and the kernel
+    /// stream cannot tell: a client that sent some completes its handshake
+    /// first and checks `is_early_data_accepted`, to send the data again
+    /// when it was rejected.
+    ///
+    /// The socket must not be read from or written to by anything else
+    /// meanwhile: it carries the connection's records until the kernel
+    /// takes over.
+    pub fn from_unbuffered<C>(
+        mut conn: C,
+        mut socket: S,
+        mut parts: UnbufferedParts,
+    ) -> Result<Self, UnbufferedHandoffError<C, S>>
+    where
+        C: Handover<Data = Data> + DerefMut<Target = UnbufferedConnectionCommon<Data>>,
+        S: Read + Write,
+    {
+        let refuse = |conn, socket, parts, error| UnbufferedHandoffError::Refused {
+            conn,
+            socket,
+            parts,
+            error,
+        };
+        if let Some(blocker) = conn.handoff_blocker()
+            && permanent(blocker, conn.handshaking())
+        {
+            return Err(refuse(conn, socket, parts, unsupported(blocker)));
+        }
+        // Kernel support first, before anything is consumed: with the
+        // upper layer protocol attached but no keys, the socket passes its
+        // bytes through unchanged.
+        if let Err(error) = sys::set_ulp_tls(socket.as_fd()) {
+            return Err(refuse(conn, socket, parts, error));
+        }
+        if let Err(error) = unbuffered::ready(&mut conn, &mut socket, &mut parts) {
+            return Err(refuse(conn, socket, parts, error));
+        }
+        if let Err(error) = check_record_size(conn.tx_payload_limit(), socket.as_fd()) {
+            return Err(refuse(conn, socket, parts, error));
+        }
+        let early_data_len = parts.early_data.len();
+        let received = parts.into_received();
+        match install(conn, socket.as_fd(), received) {
+            Ok(engine) => Ok(Self::with_engine(socket, engine, early_data_len)),
+            Err(error) => Err(UnbufferedHandoffError::Failed(error)),
+        }
+    }
+
+    fn with_engine(socket: S, engine: Engine<Data>, early_data_len: usize) -> Self {
+        Self {
+            socket,
+            engine,
+            quiet_close: QuietClose::default(),
+            early_data_len,
         }
     }
 }
@@ -267,6 +427,17 @@ impl<S: AsFd, Data: SideData> KtlsStream<S, Data> {
     /// The connection's state after the handover.
     pub fn kernel_connection(&self) -> &KernelConnection<Data> {
         self.engine.conn()
+    }
+
+    /// How many of the first bytes this stream returns are 0-RTT data that
+    /// a server had accepted and not read when its connection was handed
+    /// over. An attacker can replay that data, so a server must not act on
+    /// it as on the rest: the reads of a browntls connection return it
+    /// only through `early_data()`, this stream returns it first, in the
+    /// order it was sent. The number is fixed at the handover and does not
+    /// shrink as the data is read. Zero for a client.
+    pub fn early_data_len(&self) -> usize {
+        self.early_data_len
     }
 
     /// The socket.
@@ -532,11 +703,11 @@ impl<S, Data> fmt::Debug for KtlsStream<S, Data> {
 /// kernel can be told to make: `TLS_TX_MAX_PAYLOAD_LEN` needs Linux 6.19.
 /// Asked with the upper layer protocol attached and before any key is set,
 /// while a refusal still leaves the connection usable.
-pub(crate) fn check_record_size<Data: SideData>(
-    conn: &ConnectionCommon<Data>,
+pub(crate) fn check_record_size(
+    max_tx_payload_len: Option<u16>,
     fd: BorrowedFd<'_>,
 ) -> io::Result<()> {
-    if conn.max_tx_payload_len().is_none() || sys::has_tx_max_payload_len(fd)? {
+    if max_tx_payload_len.is_none() || sys::has_tx_max_payload_len(fd)? {
         return Ok(());
     }
     Err(io::Error::new(
@@ -548,13 +719,27 @@ pub(crate) fn check_record_size<Data: SideData>(
 /// Hands `conn`, which has nothing in flight, to the kernel socket `fd`
 /// (with the upper layer protocol attached). A failure leaves the
 /// connection lost: the kernel may have taken part of its state.
-pub(crate) fn install<C: Offload>(
+pub(crate) fn install<C: Handover>(
     conn: C,
     fd: BorrowedFd<'_>,
     received: Vec<u8>,
 ) -> io::Result<Engine<C::Data>> {
     let (secrets, conn) = conn.into_kernel().map_err(io::Error::other)?;
     Engine::install(conn, secrets, received, fd)
+}
+
+/// Whether driving a connection or stream on cannot clear `blocker`.
+pub(crate) fn permanent(blocker: KernelHandoffBlocker, handshaking: bool) -> bool {
+    match blocker {
+        KernelHandoffBlocker::HandshakeIncomplete => !handshaking,
+        KernelHandoffBlocker::SecretExtractionDisabled
+        | KernelHandoffBlocker::Quic
+        | KernelHandoffBlocker::UnsupportedCipherSuite
+        | KernelHandoffBlocker::Closed
+        | KernelHandoffBlocker::FragmentTooSmall
+        | KernelHandoffBlocker::ReceiveRecordSizeLimit => true,
+        _ => false,
+    }
 }
 
 /// Whether driving the connection on can clear `blocker`.
@@ -575,6 +760,7 @@ fn drain_step<C, S>(
     socket: &mut S,
     blocker: KernelHandoffBlocker,
     pending: &mut Vec<u8>,
+    early_data_len: &mut usize,
 ) -> io::Result<()>
 where
     C: Offload,
@@ -593,7 +779,14 @@ where
             }
         }
         KernelHandoffBlocker::UnreadPlaintext => {
-            conn.take_early_data(pending)?;
+            // 0-RTT data goes in front of the rest, as it was sent first,
+            // and is kept even when taking it failed part of the way.
+            let mut early = Vec::new();
+            let result = conn.take_early_data(&mut early);
+            let at = *early_data_len;
+            *early_data_len += early.len();
+            pending.splice(at..at, early);
+            result?;
             let mut chunk = [0u8; 4096];
             loop {
                 match conn.reader().read(&mut chunk) {

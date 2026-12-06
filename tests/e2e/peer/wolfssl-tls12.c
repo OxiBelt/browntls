@@ -98,9 +98,11 @@ static const unsigned char *subject_name(const unsigned char *der, size_t len, s
     if (len < 2 || der[0] != 0x30)
         fail("malformed certificate");
     der_length(der, len, &at); /* Certificate */
-    if (der[at++] != 0x30)
+    if (at >= len || der[at++] != 0x30)
         fail("malformed TBSCertificate");
     der_length(der, len, &at);
+    if (at >= len)
+        fail("malformed TBSCertificate");
     if (der[at] == 0xa0 && der_skip(der, len, &at) < 0) /* version */
         fail("malformed version");
     for (int skip = 0; skip < 4; ++skip) /* serial, signature, issuer, validity */

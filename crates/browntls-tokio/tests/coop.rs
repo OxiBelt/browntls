@@ -6,113 +6,22 @@
 
 mod common;
 
-use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::task::Poll;
 use std::time::Duration;
 
 use browntls_core::server::Acceptor;
 use browntls_tokio::{LazyConfigAcceptor, client, server};
+use common::coop::{
+    BUDGET, RawPipe, SMALL_RECORD, assert_budgeted, assert_budgeted_in_every_poll,
+    count_reads_per_poll, drain_budget, raw_pair, read_filling,
+};
 use common::{Pki, localhost, pattern};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
-
-/// The operations Tokio lets a task complete before it must yield.
-const BUDGET: usize = 128;
-
-/// One direction of an in-memory connection.
-#[derive(Default)]
-struct Channel {
-    bytes: VecDeque<u8>,
-    closed: bool,
-    reader: Option<Waker>,
-}
-
-/// One end of an in-memory connection that, unlike `tokio::io::duplex`,
-/// takes no part in the task budget: writes always complete, and reads
-/// complete whenever bytes are queued.
-struct RawPipe {
-    incoming: Arc<Mutex<Channel>>,
-    outgoing: Arc<Mutex<Channel>>,
-    /// The most bytes one read returns.
-    max_read: usize,
-    /// How many reads returned bytes.
-    reads: Arc<AtomicUsize>,
-}
-
-/// A connected pair; the first end's reads return at most `max_read` bytes.
-fn raw_pair(max_read: usize) -> (RawPipe, RawPipe) {
-    let a_to_b = Arc::new(Mutex::new(Channel::default()));
-    let b_to_a = Arc::new(Mutex::new(Channel::default()));
-    (
-        RawPipe {
-            incoming: b_to_a.clone(),
-            outgoing: a_to_b.clone(),
-            max_read,
-            reads: Arc::default(),
-        },
-        RawPipe {
-            incoming: a_to_b,
-            outgoing: b_to_a,
-            max_read: usize::MAX,
-            reads: Arc::default(),
-        },
-    )
-}
-
-impl AsyncRead for RawPipe {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let mut channel = self.incoming.lock().unwrap();
-        if channel.bytes.is_empty() {
-            if channel.closed {
-                return Poll::Ready(Ok(()));
-            }
-            channel.reader = Some(cx.waker().clone());
-            return Poll::Pending;
-        }
-        let len = buf.remaining().min(self.max_read).min(channel.bytes.len());
-        for byte in channel.bytes.drain(..len) {
-            buf.put_slice(&[byte]);
-        }
-        self.reads.fetch_add(1, Ordering::Relaxed);
-        Poll::Ready(Ok(()))
-    }
-}
-
-impl AsyncWrite for RawPipe {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        _cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let mut channel = self.outgoing.lock().unwrap();
-        channel.bytes.extend(buf);
-        if let Some(waker) = channel.reader.take() {
-            waker.wake();
-        }
-        Poll::Ready(Ok(buf.len()))
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Poll::Ready(Ok(()))
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let mut channel = self.outgoing.lock().unwrap();
-        channel.closed = true;
-        if let Some(waker) = channel.reader.take() {
-            waker.wake();
-        }
-        Poll::Ready(Ok(()))
-    }
-}
 
 /// A connected client and server over a [`RawPipe`] pair; the client's
 /// transport reads return at most `max_read` bytes.
@@ -127,20 +36,6 @@ async fn tls_pair(max_read: usize) -> (client::TlsStream<RawPipe>, server::TlsSt
         .await
         .unwrap();
     (client, accept.await.unwrap().unwrap())
-}
-
-/// Checks how the polls of a task went: `counts` holds, for each poll, how
-/// many steps it completed, and there were more steps to do than `limit`.
-/// With the `coop` feature the fullest poll stops at `limit` exactly (no
-/// later, and no earlier: nothing takes more than its unit); without the
-/// feature some poll goes past it, since nothing stops it.
-fn assert_budgeted(counts: &[usize], limit: usize) {
-    let most = counts.iter().copied().max().unwrap();
-    if cfg!(feature = "coop") {
-        assert_eq!(most, limit, "the fullest poll: {counts:?}");
-    } else {
-        assert!(most > limit, "no poll went past {limit}: {counts:?}");
-    }
 }
 
 /// Reads `len` bytes one at a time, in a task of its own. Returns the bytes
@@ -244,29 +139,6 @@ async fn writes_spend_the_budget() {
     assert_budgeted(&counts, BUDGET);
 }
 
-/// Polls `future` to completion in a task of its own. Returns its output
-/// and how many transport reads (counted by `reads`) each poll made.
-async fn count_reads_per_poll<F>(future: F, reads: Arc<AtomicUsize>) -> (F::Output, Vec<usize>)
-where
-    F: Future + Send + 'static,
-    F::Output: Send,
-{
-    tokio::spawn(async move {
-        let mut future = Box::pin(future);
-        let mut counts = Vec::new();
-        let output = poll_fn(|cx| {
-            let before = reads.load(Ordering::Relaxed);
-            let poll = future.as_mut().poll(cx);
-            counts.push(reads.load(Ordering::Relaxed) - before);
-            poll
-        })
-        .await;
-        (output, counts)
-    })
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 async fn buffered_reads_and_flushes_spend_the_budget_on_the_server() {
     const LEN: usize = 4096;
@@ -326,17 +198,6 @@ async fn buffered_reads_and_flushes_spend_the_budget_on_the_server() {
     assert_eq!(bytes, pattern(LEN));
     assert_budgeted(&reads, BUDGET);
     assert_budgeted(&flushes, BUDGET);
-}
-
-/// Takes every unit left in the budget of the task being polled. Returns
-/// how many there were.
-fn drain_budget(cx: &mut Context<'_>) -> usize {
-    let mut units = 0;
-    while let Poll::Ready(unit) = tokio::task::coop::poll_proceed(cx) {
-        unit.made_progress();
-        units += 1;
-    }
-    units
 }
 
 #[tokio::test]
@@ -492,44 +353,6 @@ async fn split_halves_on_four_workers_move_data_both_ways() {
 // In the five tests below the transport hands the reader a little at a
 // time and is always ready, so one poll would read on until the operation
 // completed. A poll's first read is free and each later one takes a unit.
-
-/// Reads `len` bytes from `stream`, offering each read all of the buffer
-/// that is left and reading on within one poll for as long as reads
-/// complete.
-async fn read_filling<S: AsyncRead + Unpin>(mut stream: S, len: usize) -> Vec<u8> {
-    let mut bytes = vec![0; len];
-    let mut filled = 0;
-    poll_fn(|cx| {
-        while filled < len {
-            let mut buf = ReadBuf::new(&mut bytes[filled..]);
-            match Pin::new(&mut stream).poll_read(cx, &mut buf) {
-                Poll::Ready(result) => {
-                    result.unwrap();
-                    assert!(!buf.filled().is_empty(), "end of file");
-                    filled += buf.filled().len();
-                }
-                Poll::Pending => return Poll::Pending,
-            }
-        }
-        Poll::Ready(())
-    })
-    .await;
-    bytes
-}
-
-/// How the polls of a task went that read many more one-byte records than
-/// the budget allows in one poll: see [`assert_budgeted`]; and the first
-/// read is free in every poll, not only in the first.
-fn assert_budgeted_in_every_poll(counts: &[usize]) {
-    assert_budgeted(counts, 1 + BUDGET);
-    if cfg!(feature = "coop") {
-        let (_last, full) = counts.split_last().unwrap();
-        assert!(full.iter().all(|&count| count == 1 + BUDGET), "{counts:?}");
-    }
-}
-
-/// A TLS 1.3 record of one byte of application data.
-const SMALL_RECORD: usize = 5 + 1 + 1 + 16;
 
 #[tokio::test]
 async fn a_server_read_of_many_small_records_spends_the_budget() {

@@ -97,9 +97,11 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<EarlyDataOutcome>> {
-        self.write_side(cx, |this, cx| {
-            ready!(this.poll_finish_client_early(cx))?;
-            Poll::Ready(Ok(this.client_early_result.outcome))
+        self.budgeted(cx, |this, cx| {
+            this.write_side(cx, |this, cx| {
+                ready!(this.poll_finish_client_early(cx))?;
+                Poll::Ready(Ok(this.client_early_result.outcome))
+            })
         })
     }
 

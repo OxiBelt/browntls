@@ -102,6 +102,10 @@ where
         cx: &mut Context<'_>,
         taken: &mut sealed::Taken,
     ) -> Poll<io::Result<()>> {
+        // A new poll, as on the streams at the crate root: the handoff
+        // takes no unit of the task's budget for resolving, and the
+        // handshake's reads after the first take one each.
+        self.begin_poll();
         if let Some(err) = self.deferred_error.take() {
             return Poll::Ready(Err(err));
         }

@@ -26,7 +26,7 @@ use super::driver::{ClientEarly, ServerEarly};
 use super::lazy::poll_send_alert;
 use super::{ClientTlsStream, ServerTlsStream, TlsStream};
 use crate::client_early::{EarlyResult, RejectedEarlyDataPolicy};
-use crate::common::RevocationSource;
+use crate::common::{RevocationSource, coop};
 
 /// A handshake in progress, or how it ended.
 #[allow(clippy::large_enum_variant)]
@@ -77,6 +77,22 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        coop::budgeted(cx, |cx| this.poll_handshake(cx))
+    }
+}
+
+impl<IO, C, D> MidHandshake<IO, C>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut<Target = UnbufferedConnectionCommon<D>> + Unpin,
+    D: SideData,
+{
+    /// [`Future::poll`] within the task's budget.
+    fn poll_handshake(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<TlsStream<IO, C>, (io::Error, IO)>> {
+        let this = self;
         let mut stream = match mem::replace(this, Self::End) {
             Self::Handshaking(stream) => stream,
             Self::SendAlert {
@@ -99,6 +115,7 @@ where
         if stream.client_early.is_some() {
             return Poll::Ready(Ok(stream));
         }
+        stream.begin_poll();
         match stream.poll_accept(cx) {
             Poll::Ready(Ok(())) => Poll::Ready(Ok(stream)),
             Poll::Ready(Err(error)) => Poll::Ready(Err((error, stream.io))),

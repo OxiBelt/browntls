@@ -65,12 +65,12 @@
 //! acceptor over `browntls-core`'s unbuffered connection API: its streams
 //! decrypt each record in place in one receive buffer, so [`AsyncBufRead`]
 //! lends the plaintext without a copy and [`AsyncRead`] copies it once.
-//! Its client and server streams have a native `into_split`. The `coop`
-//! feature does not cover them yet. Its connector and acceptors have the
-//! same `early_data` options as the ones here: the client writes 0-RTT
-//! data, and a server that accepted early data reads it before the
-//! handshake completes (also through its read half) and, with
-//! `ServerConfig::send_half_rtt_data`, answers it as 0.5-RTT data.
+//! Its client and server streams have a native `into_split`, and the
+//! `coop` feature covers them as it does the streams here. Its connector
+//! and acceptors have the same `early_data` options as the ones here: the
+//! client writes 0-RTT data, and a server that accepted early data reads
+//! it before the handshake completes (also through its read half) and,
+//! with `ServerConfig::send_half_rtt_data`, answers it as 0.5-RTT data.
 //!
 //! # Flushing
 //!

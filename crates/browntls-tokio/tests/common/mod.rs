@@ -23,6 +23,7 @@ use rcgen::{
 };
 use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 
+pub mod coop;
 pub mod gated;
 pub mod server_early;
 

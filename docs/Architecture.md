@@ -3484,8 +3484,8 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   the transport takes it at once.
 - With the `coop` feature the streams, the server's `EarlyDataReader` and
   `SplitEarlyDataReader`, the handshake futures and `LazyConfigAcceptor`
-  take part in Tokio's cooperative scheduling (`tokio::task::coop`,
-  `common::coop`). Tokio's
+  (the unbuffered module's too, below) take part in Tokio's cooperative
+  scheduling (`tokio::task::coop`, `common::coop`). Tokio's
   resources take a unit of the task's budget per completed operation and return
   `Pending`, rescheduling the task, once it is spent. A TLS stream completes
   operations the transport never sees (reads of buffered plaintext, writes the
@@ -3727,10 +3727,19 @@ nothing per record and copy plaintext at most once:
   `AsyncRead` only, as the read half is. The write half writes 0.5-RTT
   data, flushes (completing the handshake) and sends KeyUpdates and
   heartbeat requests, the same operations as on the whole stream.
-- The module does not count against the task budget (`coop`): a poll
-  reads from the transport until a record gives plaintext or the
-  transport waits, so over a transport that never waits and does not
-  count, the peer decides how long one poll runs. This is open.
+- With the `coop` feature the module counts against the task budget as
+  the buffered adapter does (`unbuffered/driver/budget.rs`): every
+  operation of the API (the `AsyncRead`, `AsyncBufRead` and `AsyncWrite`
+  methods, the early-data readers, a KeyUpdate or heartbeat request and
+  its flush, a client's `finish_early_data`) starts only while budget is
+  left and takes one unit when it completes, and so do the handshake
+  futures and `LazyConfigAcceptor`. Every read from the transport after
+  the first in one poll takes a unit too (`TlsStream::poll_read_in`,
+  and the lazy acceptor's read loop), the stream carrying "this poll has
+  read" in `read_before`, which an operation clears when it begins. A
+  split half's poll is one operation of the stream. The kernel handoff
+  clears it as a new poll and takes no unit for resolving, as at the
+  crate root.
 
 A TLS 1.2 server connection paused for a client certificate URL query
 (RFC 6066 §5) is answered by the acceptor's

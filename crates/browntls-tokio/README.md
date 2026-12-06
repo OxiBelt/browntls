@@ -740,9 +740,11 @@ async fn serve(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<()> {
 }
 ```
 
-`tokio::io::split` also works for either stream. Unbuffered streams use the
-transport's task budget behavior. Their handshake futures give access to
-the transport through `get_ref` and `get_mut`.
+`tokio::io::split` also works for either stream. With the `coop` feature
+unbuffered streams, their early-data readers and their handshake futures
+take part in cooperative scheduling as the buffered ones do (see
+[Behaviour](#behaviour)). Their handshake futures give access to the
+transport through `get_ref` and `get_mut`.
 
 ## Behaviour
 

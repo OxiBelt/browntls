@@ -9,6 +9,7 @@ use browntls_core::server::UnbufferedServerConnection;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{ServerTlsStream, TlsStream};
+use crate::common::coop;
 use crate::split::ReadHalf;
 
 impl<IO> TlsStream<IO, UnbufferedServerConnection> {
@@ -65,20 +66,19 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for EarlyDataReader<'_, IO> {
         if buf.remaining() == 0 {
             return Poll::Ready(Ok(()));
         }
-        let stream = &mut *self.get_mut().stream;
-        ready!(stream.poll_fill_early(cx))?;
-        let unread = stream.early_data.unread();
-        let len = unread.len().min(buf.remaining());
-        buf.put_slice(&unread[..len]);
-        stream.early_data.consume(len);
-        Poll::Ready(Ok(()))
+        self.get_mut()
+            .stream
+            .budgeted(cx, |stream, cx| read_early(stream, cx, buf))
     }
 }
 
 impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncBufRead for EarlyDataReader<'_, IO> {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let stream = &mut *self.get_mut().stream;
-        ready!(stream.poll_fill_early(cx))?;
+        stream.begin_poll();
+        ready!(coop::poll_budget(cx));
+        let poll = stream.poll_fill_early(cx);
+        ready!(coop::spend_if_ready(cx, poll))?;
         Poll::Ready(Ok(stream.early_data.unread()))
     }
 
@@ -147,14 +147,24 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for SplitEarlyDataReader<'_, 
             return Poll::Ready(Ok(()));
         }
         self.get_mut().half.poll_turn(cx, |stream, cx| {
-            ready!(stream.poll_fill_early(cx))?;
-            let unread = stream.early_data.unread();
-            let len = unread.len().min(buf.remaining());
-            buf.put_slice(&unread[..len]);
-            stream.early_data.consume(len);
-            Poll::Ready(Ok(()))
+            stream.budgeted(cx, |stream, cx| read_early(stream, cx, buf))
         })
     }
+}
+
+/// Copies early data into `buf` once some arrived, or the handshake
+/// completed; nothing at the end of it.
+fn read_early<IO: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut ServerTlsStream<IO>,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+) -> Poll<io::Result<()>> {
+    ready!(stream.poll_fill_early(cx))?;
+    let unread = stream.early_data.unread();
+    let len = unread.len().min(buf.remaining());
+    buf.put_slice(&unread[..len]);
+    stream.early_data.consume(len);
+    Poll::Ready(Ok(()))
 }
 
 impl<IO> fmt::Debug for SplitEarlyDataReader<'_, IO> {

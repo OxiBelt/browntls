@@ -994,6 +994,5 @@ mod recovery;
 #[path = "dtls/output_limit.rs"]
 mod output_limit;
 
-#[cfg(feature = "tls12")]
 #[path = "dtls/extensions.rs"]
 mod extensions;

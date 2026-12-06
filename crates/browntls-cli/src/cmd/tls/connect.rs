@@ -18,10 +18,10 @@ use super::ech::EchClientArgs;
 use super::psk::{self, PskArgs};
 use super::revocation::{self, OcspClientArgs};
 use super::rpk::RpkClientArgs;
-use super::session::{SessionArgs, SessionOutcome};
+use super::session::{Exporter, SessionArgs, SessionOutcome};
 use super::transparency::CtClientArgs;
 use super::{
-    TlsArgs, chain_and_key, handshake_error, insecure, pump, resume, roots, runtime,
+    TlsArgs, chain_and_key, dtls, handshake_error, insecure, pump, resume, roots, runtime,
     save_peer_certs, session_report,
 };
 use crate::error::{Error, Result};
@@ -85,6 +85,30 @@ pub(crate) struct ConnectArgs {
     /// after the handshake.
     #[arg(long, value_name = "FILE", requires = "resume")]
     early_data: Option<PathBuf>,
+    /// Use DTLS over UDP instead of TLS over TCP: DTLS 1.3 (RFC 9147), or
+    /// DTLS 1.2 (RFC 6347) with `--tls-version 1.2`. Each read of standard
+    /// input is sent as one datagram, and each datagram received is
+    /// written out whole; after the end of standard input the client waits
+    /// for the server's last datagrams (`--dtls-linger`).
+    #[arg(
+        long,
+        conflicts_with_all = [
+            "resume", "early_data", "ocsp_fetch", "ech_retry", "save_ech_retry",
+            "ct_log", "request_transparency", "save_transparency_info",
+        ]
+    )]
+    dtls: bool,
+    /// With `--dtls`, seconds to wait for the server's last datagrams
+    /// after the end of standard input (each new datagram restarts the
+    /// wait).
+    #[arg(
+        long,
+        value_name = "SECONDS",
+        default_value_t = 1,
+        requires = "dtls",
+        value_parser = clap::value_parser!(u64).range(0..=3600)
+    )]
+    dtls_linger: u64,
     /// Print the session report to standard output and close after the
     /// handshake, without reading standard input.
     #[arg(long)]
@@ -132,6 +156,12 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         timeout: args.timeout,
     };
     let rt = runtime()?;
+    if args.dtls {
+        let name = target.server_name.clone();
+        let result = rt.block_on(run_dtls(args, &host, port, name, config, exporter));
+        rt.shutdown_background();
+        return result;
+    }
     let result = rt.block_on(async {
         let mut first = None;
         let mut ech_retried = false;
@@ -175,7 +205,7 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         let mut report = session_report(state);
         report = revocation::report(psk::report(report, state), state);
         report = args.ct.report(report, state)?;
-        report = args.ech.report(report, state, ech_retried);
+        report = args.ech.report(report, state.ech_status(), ech_retried);
         let mut report = outcome.add_to(report);
         if args.resume {
             report = resume::report(report, first, early_outcome);
@@ -197,6 +227,43 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     // A read of standard input may still be blocked on its thread.
     rt.shutdown_background();
     result
+}
+
+/// `connect --dtls`: the handshake, the report, then datagrams.
+async fn run_dtls(
+    args: &ConnectArgs,
+    host: &str,
+    port: u16,
+    name: ServerName<'static>,
+    config: Arc<ClientConfig>,
+    exporter: Option<Exporter>,
+) -> Result<()> {
+    let limit = Duration::from_secs(args.timeout);
+    let versions = args.tls.dtls_versions();
+    let mut client = dtls::connect(host, port, name, config, versions, limit).await?;
+    let outcome =
+        dtls::client_outcome(&mut client, exporter.as_ref(), args.session.key_update()).await?;
+    let state = client.connection();
+    if let Some(path) = &args.save_certs {
+        save_peer_certs(state, path)?;
+    }
+    let mut report = session_report(state);
+    report = revocation::report(psk::report(report, state), state);
+    report = args.ech.report(report, state.ech_status(), false);
+    let mut report = outcome.add_to(report);
+    if args.insecure {
+        report = report.str("Server certificate", "not verified (--insecure)");
+    }
+    let report = report.render(args.format);
+    if args.handshake_only {
+        crate::io::write_stdout(report.as_bytes())?;
+        let _ = tokio::time::timeout(super::CLOSE_TIMEOUT, client.close()).await;
+        return Ok(());
+    }
+    if !args.quiet {
+        eprint!("{report}");
+    }
+    dtls::pump_client(client, Duration::from_secs(args.dtls_linger)).await
 }
 
 /// Where and how long to connect.

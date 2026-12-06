@@ -19,9 +19,9 @@ browntls-crypto = { workspace = true, features = ["std"] }
 # The facade, as an application depends on it: PEM decoding and
 # certificate parsing (`browntls::pki_types`), and TLS 1.2 and 1.3 over
 # Tokio (`browntls::tokio`) for `connect` and `serve`, with the key log
-# file of `--keylog` (`key-log`) and the OCSP fetcher of `connect
-# --ocsp-fetch` (`ocsp`).
-browntls = { path = "../browntls", default-features = false, features = ["std", "native", "tls12", "tokio", "key-log", "ocsp"] }
+# file of `--keylog` (`key-log`), the OCSP fetcher of `connect
+# --ocsp-fetch` (`ocsp`) and DTLS over UDP for `--dtls` (`dtls`).
+browntls = { path = "../browntls", default-features = false, features = ["std", "native", "tls12", "tokio", "key-log", "ocsp", "dtls"] }
 # The runtime of `connect` and `serve` (one thread).
 tokio = { workspace = true, features = ["rt", "net", "io-util", "io-std", "time", "macros", "sync"] }
 # Command-line parsing and shell completion scripts.

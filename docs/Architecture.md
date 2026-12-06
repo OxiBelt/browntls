@@ -241,8 +241,8 @@ the doctest hook for the README.
 `crates/browntls-cli` builds the `browntls` binary. It is an application of
 the libraries, not part of them: it depends on `browntls-crypto` for
 primitives and on the `browntls` facade (default features off; `std`,
-`native`, `tls12`, `tokio`, `key-log`, `ocsp`) for PEM decoding and TLS
-connections, and adds no code that another crate uses.
+`native`, `tls12`, `tokio`, `key-log`, `ocsp`, `dtls`) for PEM decoding and
+TLS and DTLS connections, and adds no code that another crate uses.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
 standard input, reports print as text or JSON, and `browntls completions`
@@ -305,6 +305,10 @@ lists the commands, key formats and exit statuses.
   the same WebPKI verifier builder and reports
   `peer_transparency_status`; `serve --transparency-info` and `--sct-list`
   set the lists on the served `CertifiedKey`.
+- DTLS: `connect --dtls` drives a `browntls::tokio::dtls::UdpClient` and
+  `serve --dtls` a `UdpServer` event loop (one task for every
+  association, with a cookie key from `TicketRotator`), both with the
+  configurations built for TLS; the facade's `dtls` feature.
 - Encrypted Client Hello: `browntls ech` makes keys with
   `EchServerKey::generate` and stores them through `EchPem` (RFC 9934,
   `NATIVE_PKCS8_CODEC`); `serve --ech-key` installs

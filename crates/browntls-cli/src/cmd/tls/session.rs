@@ -114,6 +114,11 @@ impl Exporter {
         conn.export_keying_material(vec![0u8; self.length], &self.label, self.context.as_deref())
             .map_err(|e| Error::new(format!("cannot export keying material: {e}")))
     }
+
+    /// The length, label and context, for connections of other types.
+    pub(super) fn parts(&self) -> (usize, &[u8], Option<&[u8]>) {
+        (self.length, &self.label, self.context.as_deref())
+    }
 }
 
 /// What the session options did once the handshake completed.

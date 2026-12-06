@@ -1,10 +1,11 @@
 # browntls-cli
 
 `browntls`, the command-line tool of the browntls project. It works with
-keys, certification requests, certificates, digests and random bytes, and
-makes and accepts TLS connections, through the project's own libraries:
-`browntls-crypto` for every primitive and the `browntls` facade for PEM
-decoding, certificate parsing and TLS (`browntls::tokio`). It is
+keys, certification requests, certificates, OCSP messages, ECH keys,
+digests and random bytes, and makes and accepts TLS and DTLS connections,
+through the project's own libraries: `browntls-crypto` for every primitive
+and the `browntls` facade for PEM decoding, certificate parsing, TLS and
+DTLS (`browntls::tokio`). It is
 unpublished, like the rest of the workspace.
 
 The commands are grouped by the object they act on and take long options,
@@ -357,6 +358,26 @@ to clients that offer `transparency_info`, and `serve --sct-list FILE` an
 RFC 6962 `SignedCertificateTimestampList` to clients that ask for SCTs.
 Both must parse; the SCTs in them are not verified.
 
+### DTLS
+
+`connect --dtls` and `serve --dtls` use DTLS over UDP instead of TLS
+over TCP: DTLS 1.3 (RFC 9147), or DTLS 1.2 (RFC 6347) with
+`--tls-version 1.2` (both with `--tls-version 1.3,1.2`). They take the
+same certificate, raw key, PSK, ECH, key log, exporter and KeyUpdate
+options as TLS, through `browntls::tokio::dtls`. Each read of standard
+input is sent as one datagram and each datagram received is written out
+whole; the echo server returns every datagram. After the end of its
+standard input the client waits for the server's last datagrams until
+one second (`--dtls-linger`) passes without one, then closes. The server
+checks each client's address with a HelloRetryRequest cookie first. The
+DTLS event server reports nothing for a handshake that does not complete
+(a refused certificate, a client that gives up): such failures are not
+logged, and `serve --dtls --once` serves the first client whose
+handshake completes. Not available over DTLS: `--resume`,
+`--early-data`, `--max-early-data`, `--ocsp-fetch`, `--ech-retry`,
+`--save-ech-retry`, the Certificate Transparency options of `connect`
+and `--reply http`.
+
 ### Encrypted Client Hello
 
 `browntls ech generate --public-name NAME` makes a server's ECH key
@@ -408,7 +429,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate or raw key, or a rejected ECH offer, in `connect` and `serve`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate or raw key, or a rejected ECH offer, in `connect`, and a refused client certificate in `serve` over TLS) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing

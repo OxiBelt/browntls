@@ -110,16 +110,11 @@ impl EchClientArgs {
     }
 
     /// Adds the ECH outcome to the report.
-    pub(super) fn report(
-        &self,
-        report: Report,
-        conn: &browntls::ClientConnection,
-        retried: bool,
-    ) -> Report {
+    pub(super) fn report(&self, report: Report, status: EchStatus, retried: bool) -> Report {
         if !self.enabled() {
             return report;
         }
-        let status = status_name(conn.ech_status());
+        let status = status_name(status);
         let status = if retried {
             format!("{status} (after retry)")
         } else {

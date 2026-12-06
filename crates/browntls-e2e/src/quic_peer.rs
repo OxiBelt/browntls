@@ -542,9 +542,14 @@ pub(super) fn serve(
     index: usize,
     received: Option<&[u8]>,
 ) -> Result<()> {
-    let mut conn =
-        quic::ServerConnection::new(config.clone(), quic::Version::V1, SERVER_PARAMS.to_vec())
-            .map_err(|e| e.to_string())?;
+    let mut conn = match quic::ServerConnection::new(
+        config.clone(),
+        quic::Version::V1,
+        SERVER_PARAMS.to_vec(),
+    ) {
+        Ok(conn) => conn,
+        Err(e) => return report_error(index, e.to_string()),
+    };
     conn.set_resumption_data(RESUMPTION_DATA);
     let check = Arc::new(Mutex::new(None));
     if o.early_data {
@@ -592,15 +597,15 @@ pub(super) fn serve(
             }
         }
     };
-    match error {
-        Some(e) => {
-            emit(&[
-                ("event", "error".into()),
-                ("index", Value::Num(index)),
-                ("message", e.clone().into()),
-            ]);
-            Err(e)
-        }
-        None => Ok(()),
-    }
+    error.map_or(Ok(()), |e| report_error(index, e))
+}
+
+/// Reports the failure of server connection `index`.
+fn report_error(index: usize, message: String) -> Result<()> {
+    emit(&[
+        ("event", "error".into()),
+        ("index", Value::Num(index)),
+        ("message", message.clone().into()),
+    ]);
+    Err(message)
 }

@@ -100,7 +100,12 @@ allows it, with browntls as server against the peer's client:
   4096 bytes of application data in each direction;
 - TLS 1.2 PSK suites (RFC 4279; suites `openssl`, `openssl-3.0`,
   `openssl-ubuntu-26.04` and `browntls`): `ECDHE_PSK` with AES-CBC (RFC
-  5489) and `PSK` with AES-GCM and AES-CBC (RFC 5487), in both roles, the
+  5489), `PSK` with AES-GCM and AES-CBC (RFC 5487), `PSK` and `ECDHE_PSK`
+  with ChaCha20-Poly1305 (RFC 7905, `tls12-psk-chacha20`,
+  `tls12-psk-ecdhe-chacha20`) and `PSK` with AES-128/256-CCM and CCM_8
+  (RFC 6655, `tls12-psk-aes{128,256}ccm{,8}`; OpenSSL is asked for
+  security level 0 for CCM_8, which OpenSSL 3.2 and later rate at 64
+  bits), in both roles, the
   browntls server without a certificate (`browntls-e2e --tls12-psk-file`,
   `--tls12-psk-identity`; OpenSSL with `-psk`, `-psk_identity` and, as a
   server, `-nocert`), also through the buffered and unbuffered streams of

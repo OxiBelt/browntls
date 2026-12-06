@@ -175,9 +175,9 @@ class Suite:
     # draft-ietf-tls-mldsa-06) in the peer;
     # "early-data": a peer client that resumes and sends TLS 1.3 0-RTT data
     # (`s_client -sess_in -early_data`);
-    # "tls12-psk": the TLS 1.2 PSK suites of RFC 5487 and RFC 5489
-    # (`-psk`); "tls12-psk-rfc8442": also the ECDHE_PSK AES-GCM and AES-CCM
-    # suites of RFC 8442, which only browntls implements;
+    # "tls12-psk": the TLS 1.2 PSK suites of RFC 5487, RFC 5489, RFC 6655
+    # and RFC 7905 (`-psk`); "tls12-psk-rfc8442": also the ECDHE_PSK AES-GCM
+    # and AES-CCM suites of RFC 8442, which only browntls implements;
     # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
     # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
     # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
@@ -341,6 +341,28 @@ SUITE_NAMES: dict[str, tuple[str, str]] = {
     "TLS_PSK_WITH_AES_128_CBC_SHA256": (
         "PSK-AES128-CBC-SHA256",
         "+AES-128-CBC:+SHA256:+PSK",
+    ),
+    # TLS 1.2 PSK suites of RFC 7905 (ChaCha20-Poly1305) and RFC 6655
+    # (AES-CCM), run against OpenSSL too.
+    "TLS_PSK_WITH_CHACHA20_POLY1305_SHA256": (
+        "PSK-CHACHA20-POLY1305",
+        "+CHACHA20-POLY1305:+AEAD:+PSK",
+    ),
+    "TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256": (
+        "ECDHE-PSK-CHACHA20-POLY1305",
+        "+CHACHA20-POLY1305:+AEAD:+ECDHE-PSK",
+    ),
+    "TLS_PSK_WITH_AES_128_CCM": ("PSK-AES128-CCM", "+AES-128-CCM:+AEAD:+PSK"),
+    "TLS_PSK_WITH_AES_256_CCM": ("PSK-AES256-CCM", "+AES-256-CCM:+AEAD:+PSK"),
+    # OpenSSL 3.2 and later rate the CCM_8 suites at 64 bits and so leave
+    # them out at security level 1 and above: the peer is asked for level 0.
+    "TLS_PSK_WITH_AES_128_CCM_8": (
+        "PSK-AES128-CCM8:@SECLEVEL=0",
+        "+AES-128-CCM-8:+AEAD:+PSK",
+    ),
+    "TLS_PSK_WITH_AES_256_CCM_8": (
+        "PSK-AES256-CCM8:@SECLEVEL=0",
+        "+AES-256-CCM-8:+AEAD:+PSK",
     ),
     # The RFC 8442 suites, which OpenSSL and GnuTLS lack: browntls only.
     "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256": ("ECDHE-PSK-AES128-GCM-SHA256", ""),
@@ -915,6 +937,23 @@ SCENARIOS: tuple[Scenario, ...] = (
         "TLS_PSK_WITH_AES_128_GCM_SHA256",
         (),
         unbuffered_io=True,
+    ),
+    # RFC 7905 (`PSK` and `ECDHE_PSK` with ChaCha20-Poly1305) and RFC 6655
+    # (`PSK` with AES-CCM, 16- and 8-byte tags), against OpenSSL too.
+    _tls12_psk("tls12-psk-chacha20", "TLS_PSK_WITH_CHACHA20_POLY1305_SHA256", ()),
+    _tls12_psk(
+        "tls12-psk-ecdhe-chacha20",
+        "TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256",
+        ("X25519",),
+    ),
+    *(
+        _tls12_psk(f"tls12-psk-{short}", suite, ())
+        for short, suite in (
+            ("aes128ccm", "TLS_PSK_WITH_AES_128_CCM"),
+            ("aes256ccm", "TLS_PSK_WITH_AES_256_CCM"),
+            ("aes128ccm8", "TLS_PSK_WITH_AES_128_CCM_8"),
+            ("aes256ccm8", "TLS_PSK_WITH_AES_256_CCM_8"),
+        )
     ),
     # RFC 8442: no other implementation in the matrix has these suites.
     *(

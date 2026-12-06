@@ -460,6 +460,43 @@ server. The CI job `Key-log interoperability` runs both harnesses on amd64.
 
 <a id="dtls-13-interoperability"></a>
 
+## Features without an external peer
+
+These features are tested between browntls peers only (in process, and
+some in the Docker harnesses as browntls against browntls), because no
+implementation the project could run has them. The implementations looked
+at in December 2026 were OpenSSL 3.x, GnuTLS 3.5 to 3.8, wolfSSL 5.9,
+Mbed TLS 3.6, Go crypto/tls, BoringSSL, NSS, tlslite-ng and rustls; each
+entry names what was found instead.
+
+- Cached information (RFC 7924): none implements `cached_info`.
+- Client certificate URLs (RFC 6066 §5): none implements
+  `client_certificate_url`; trusted CA indication (§6) runs against
+  wolfSSL ([above](#extension-interoperability)).
+- External session and identity binding (RFC 8844): none implements
+  `external_id_hash` or `external_session_id`.
+- Exported authenticators (RFC 9261): none implements them.
+- TLS-PWD (RFC 8492): none implements the TLS suites (EAP-pwd in
+  hostapd is a different protocol).
+- RFC 8442 ECDHE_PSK suites other than AES-128-GCM: wolfSSL, the only
+  peer with RFC 8442, builds `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`
+  alone.
+- Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
+  and NSS send or accept server credentials only.
+- Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
+  cannot complete an accepted offer, and Wireshark decrypts ECH over TLS
+  only, so the DTLS `ECH_SECRET` and `ECH_CONFIG` key-log records have no
+  external reader either.
+- ECH split mode over QUIC: the Go client runs through the browntls
+  client-facing server on the test transport
+  ([above](#quic-tls-interoperability)); the Initial packet work of a
+  real QUIC proxy has no test, as browntls has no QUIC transport.
+- Certificate Transparency 2.0 (RFC 9162): no public log serves the RFC
+  9162 formats (the logs in service use RFC 6962), so SCTs, tree heads and
+  proofs come from the project's independent Python and OpenSSL artifacts.
+- OpenPGP certificates (RFC 6091) beyond version 4 RSA keys: the GnuTLS
+  3.5 peer reads version 4 RSA and DSA keys only.
+
 ## Extension interoperability
 
 [`ext_interop.py`](ext_interop.py) runs TLS extensions and suites that the

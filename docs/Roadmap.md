@@ -270,6 +270,9 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
   `ServerConfig::enable_grease`) is off by default as well; with it on, the
   values go into TLS 1.3 CertificateRequest and NewSessionTicket messages
   only, not into TLS 1.2 messages or exported authenticator requests.
+- The features that no implementation the project could run has, and so
+  are tested between browntls peers only, are listed in the [E2E
+  README](../tests/e2e/README.md#features-without-an-external-peer).
 - RFC 7924 `cached_info` has no interoperability evidence (OpenSSL, GnuTLS,
   Go crypto/tls and rustls do not implement it) and was written from the RFC
   alone; its Appendix A vector is checked with the message header corrected

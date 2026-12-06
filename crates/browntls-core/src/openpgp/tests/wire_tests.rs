@@ -47,3 +47,66 @@ fn malformed() {
         assert!(P::read_bytes(wire).is_err(), "{wire:?}");
     }
 }
+
+/// GnuTLS 3.5 sends a `subkey_cert` with an outer length 7 bytes short and
+/// a `subkey_cert_fingerprint` with one 12 bytes long; those two exact
+/// values are read, nothing else that disagrees with the structure.
+#[test]
+fn gnutls_3_5_outer_lengths() {
+    let cert = |declared: u8, key_id: usize| {
+        let len = u8::try_from(key_id).unwrap();
+        [
+            &[0, 0, declared, 2, len][..],
+            &vec![9; key_id],
+            &[0, 0, 2, 0xc6, 0],
+        ]
+        .concat()
+    };
+    // The structure is 15 bytes with an 8-byte key ID; GnuTLS says 8.
+    assert_eq!(
+        P::read_bytes(&cert(8, 8)).unwrap(),
+        P::SubkeyCert {
+            key_id: vec![9; 8],
+            cert: vec![0xc6, 0],
+        }
+    );
+    // One byte either way, the right length's neighbours with a 9-byte key
+    // ID (GnuTLS sends 8), and the shortfall with a 9-byte key ID.
+    for (declared, key_id) in [(7, 8), (9, 8), (16, 8), (9, 9)] {
+        assert!(
+            P::read_bytes(&cert(declared, key_id)).is_err(),
+            "{declared} {key_id}"
+        );
+    }
+    let fingerprint = |declared: u8, len: u8| {
+        [
+            &[0, 0, declared, 3, 8][..],
+            &[9; 8],
+            &[len],
+            &vec![7; usize::from(len)],
+        ]
+        .concat()
+    };
+    // The structure is 31 bytes with a 20-byte fingerprint; GnuTLS says 43.
+    assert_eq!(
+        P::read_bytes(&fingerprint(43, 20)).unwrap(),
+        P::SubkeyCertFingerprint {
+            key_id: vec![9; 8],
+            fingerprint: vec![7; 20],
+        }
+    );
+    for (declared, len) in [(42, 20), (44, 20), (19, 20), (44, 21)] {
+        assert!(
+            P::read_bytes(&fingerprint(declared, len)).is_err(),
+            "{declared} {len}"
+        );
+    }
+    // empty_cert has no GnuTLS variant.
+    for wire in [
+        &[0, 0, 0, 1, 0, 0, 0][..],
+        &[0, 0, 11, 1, 0, 0, 0],
+        &[0, 0, 1],
+    ] {
+        assert!(P::read_bytes(wire).is_err(), "{wire:?}");
+    }
+}

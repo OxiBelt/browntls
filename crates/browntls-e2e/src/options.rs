@@ -121,6 +121,14 @@ pub(crate) struct Options {
     /// formats to take (`--authz-accept FORMAT`); see `supplemental.rs`.
     pub(crate) authz_provide: Vec<String>,
     pub(crate) authz_accept: Vec<String>,
+    /// RFC 6091: own certificate and key (`--openpgp-cert`,
+    /// `--openpgp-key`), the trusted peer certificate (`--openpgp-peer`)
+    /// and `openpgp-cert --user-id`; see `openpgp.rs`.
+    pub(crate) openpgp_cert: Option<String>,
+    pub(crate) openpgp_key: Option<String>,
+    pub(crate) openpgp_peer: Option<String>,
+    pub(crate) openpgp_user_id: Option<String>,
+    pub(crate) openpgp_send_fingerprint: bool,
 }
 
 impl Options {
@@ -173,6 +181,7 @@ impl Options {
                 "--status-request-v2" => Some(&mut o.status_request_v2),
                 "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
                 "--accept-user-mapping" if command == "server" => Some(&mut o.accept_user_mapping),
+                "--openpgp-send-fingerprint" => Some(&mut o.openpgp_send_fingerprint),
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -272,6 +281,10 @@ impl Options {
                 "--user-mapping-hint" if command == "client" => o.user_mapping_hint = Some(value),
                 "--authz-provide" => o.authz_provide.push(value),
                 "--authz-accept" => o.authz_accept.push(value),
+                "--openpgp-cert" => o.openpgp_cert = Some(value),
+                "--openpgp-key" => o.openpgp_key = Some(value),
+                "--openpgp-peer" => o.openpgp_peer = Some(value),
+                "--user-id" if command == "openpgp-cert" => o.openpgp_user_id = Some(value),
                 "--srp-user" => o.srp_user = Some(value),
                 "--srp-password" => o.srp_password = Some(value),
                 "--srp-group" => {

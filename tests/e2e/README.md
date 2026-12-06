@@ -491,6 +491,39 @@ ECDSA chain and verify the other's:
   text, which the GnuTLS side checks; browntls must report each received
   entry (`peer_authorization_data`). Nothing is fetched.
 
+The GnuTLS 3.5 peer ([image](peer/gnutls-openpgp.Dockerfile), program in
+[`peer/gnutls-openpgp.c`](peer/gnutls-openpgp.c)) runs OpenPGP
+certificates (RFC 6091), which GnuTLS 3.6.0 removed and no maintained
+library implements: Ubuntu 18.04 LTS ships the last release, 3.5.18. Both
+the release and the distribution are out of support; the container talks
+to browntls alone on the run's network. Its OpenSSL 1.1.1 runs
+`gen-pki.sh` with a minimal configuration
+([`peer/gnutls-openpgp-openssl.cnf`](peer/gnutls-openpgp-openssl.cnf))
+so that CA certificates do not carry `basicConstraints` twice. Before the
+scenarios, gpg makes the peer's RSA key
+([`peer/gnutls-openpgp-keygen.sh`](peer/gnutls-openpgp-keygen.sh)) and
+`browntls-e2e openpgp-cert` makes browntls's certificates from the RSA
+keys of the PKI (`OpenPgpCertificateBuilder`, user IDs
+`tls-server.test` and `tls-client`).
+
+- `openpgp-mutual-browntls-*`: GnuTLS allows the OpenPGP type alone, so
+  both sides authenticate with OpenPGP keys. GnuTLS verifies the browntls
+  key against a keyring that holds only it (and, as a client, the user
+  ID against the server name) and prints its user ID; browntls pins the
+  GnuTLS key's fingerprint and must report `certificate_type` `OpenPGP`
+  and the peer's user ID.
+- `*-fingerprint-from-*`: one side sends its key's fingerprint alone
+  (`subkey_cert_fingerprint`); browntls finds it in its `--openpgp-peer`
+  file, GnuTLS in its keyring. GnuTLS sends one only as a client.
+
+GnuTLS 3.5 miscomputes the outer length of its OpenPGP Certificate
+messages (7 bytes short for a key, 12 bytes long for a fingerprint) and
+does not see subpackets marked critical; browntls accepts those two
+lengths and builds certificates without critical subpackets (see
+[Architecture][openpgp]).
+
+[openpgp]: ../../docs/Architecture.md#openpgp-certificates-rfc-6091
+
 ## DTLS interoperability
 
 Run from the repository root with Docker and the musl Rust target for the

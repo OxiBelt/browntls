@@ -18,6 +18,8 @@ import dataclasses
 import hashlib
 import sys
 
+from collections.abc import Callable
+
 from e2e import (
     ARCHES,
     TLS12_PSK_FILE,
@@ -26,6 +28,7 @@ from e2e import (
     Run,
     Suite,
     build_peer_image,
+    docker,
     events,
     image_exists,
     image_tag,
@@ -65,6 +68,8 @@ PEERS = {
                            "wolfssl-tls12", frozenset()),
     "gnutls-supplemental": Suite("gnutls-supplemental", "GnuTLS 3.8 SupplementalData",
                                  "gnutls", "gnutls-supplemental", frozenset()),
+    "gnutls-openpgp": Suite("gnutls-openpgp", "GnuTLS 3.5.18 OpenPGP", "gnutls",
+                            "gnutls-openpgp", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -93,6 +98,34 @@ BROWNTLS_URL = "https://authz.test/assertion"
 def url_entry(fmt: str, url: str) -> str:
     """browntls-e2e's report of a URL entry with the SHA-256 of `url`."""
     return f"{fmt}:{url}:SHA256:{hashlib.sha256(url.encode()).hexdigest()}"
+
+
+# RFC 6091: the keys of the OpenPGP scenarios, made by openpgp_keys().
+PGP = "/pki/openpgp"
+# browntls's certificates: the RSA keys of gen-pki.sh, user ID the name the
+# role answers to (the GnuTLS client checks the server's).
+BROWNTLS_PGP = {"server": ("server", SERVER_NAME), "client": ("client", "tls-client")}
+
+
+def openpgp_keys(run: Run) -> None:
+    """The GnuTLS peer's gpg key, then browntls's two certificates."""
+    docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint",
+           "gnutls-openpgp-keygen", run.peer, PGP, timeout=300)
+    for role, (key, user_id) in BROWNTLS_PGP.items():
+        docker("run", "--rm", *run.label(), "--user", "0:0", "-v", f"{run.volume}:/pki",
+               run.image, "openpgp-cert", "--key", f"{RSA}/{key}.key", "--user-id", user_id,
+               "--out", f"{PGP}/browntls-{role}.pgp", timeout=300)
+
+
+# Per-peer steps after the PKI.
+PEER_SETUP: dict[str, Callable[[Run], None]] = {"gnutls-openpgp": openpgp_keys}
+
+
+def openpgp_options(role: str) -> tuple[str, ...]:
+    return ("--tls", "1.2", "--suite", RSA_SUITE,
+            "--openpgp-cert", f"{PGP}/browntls-{role}.pgp",
+            "--openpgp-key", f"{RSA}/{BROWNTLS_PGP[role][0]}.key",
+            "--openpgp-peer", f"{PGP}/gnutls.pub")
 
 
 def tca_key(kind: str, pki: str) -> tuple[str, ...]:
@@ -213,6 +246,35 @@ SCENARIOS: tuple[Scenario, ...] = (
         "verified TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, sent x509_attr_cert_url, "
         f"received x509_attr_cert {BROWNTLS_ATTR_CERT}",
     ),
+    # RFC 6091: OpenPGP certificates both ways, with GnuTLS allowing no
+    # other type. Each side pins or keyrings the other's key alone. In the
+    # `-fingerprint-*` cases one side sends only its key's fingerprint and
+    # the other finds the key by it (browntls in its --openpgp-peer file,
+    # GnuTLS in its keyring); GnuTLS servers always send the key.
+    *(
+        Scenario(
+            f"openpgp-mutual-browntls-{role}{suffix}", "gnutls-openpgp", role,
+            openpgp_options(role) + browntls_extra,
+            ("gnutls-openpgp", "client" if role == "server" else "server", SERVER_NAME,
+             str(PORT), *peer_extra),
+            (("suite", RSA_SUITE), ("certificate_type", "OpenPGP"),
+             ("peer_openpgp_user_id", "gnutls-peer"), ("peer_certificates", 0)),
+            "verified TLSv1.2 ECDHE_RSA_AES_128_GCM_SHA256, OpenPGP both ways, peer key "
+            f"{BROWNTLS_PGP[role][1]} self-signed and in the keyring"
+            + (", user ID matches the server name" if role == "server" else "")
+            + (", own key sent as its fingerprint" if peer_extra else ""),
+            # A browntls server needs an X.509 chain as well; the client
+            # presents its OpenPGP certificate alone.
+            pki=RSA if role == "server" else None,
+        )
+        for role, suffix, browntls_extra, peer_extra in (
+            ("server", "", (), ()),
+            ("client", "", (), ()),
+            ("server", "-fingerprint-from-gnutls", (), ("fingerprint",)),
+            ("server", "-fingerprint-from-browntls", ("--openpgp-send-fingerprint",), ()),
+            ("client", "-fingerprint-from-browntls", ("--openpgp-send-fingerprint",), ()),
+        )
+    ),
 )
 
 
@@ -323,6 +385,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise DockerError(f"{suite.description} image {run.peer} is missing")
             with run:
                 run.generate_pki(SERVER_NAME)
+                if name in PEER_SETUP:
+                    PEER_SETUP[name](run)
                 results.extend(run_scenario(run, sc) for sc in selected if sc.peer == name)
     except DockerError as error:
         print(f"error: {error}", file=sys.stderr)

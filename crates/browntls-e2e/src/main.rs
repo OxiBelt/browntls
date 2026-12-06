@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! browntls-e2e info
+//! browntls-e2e openpgp-cert --key FILE --user-id UID --out FILE
 //! browntls-e2e ech-keygen --out DIR --public-name NAME [--config-id N]
 //!                        [--ech-pem [--ech-kem KEM]]
 //! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]
@@ -35,6 +36,9 @@
 //!         server --trusted-ca-chain CA,CERT,KEY (both repeatable; see
 //!         `trusted_ca.rs`)
 //! RFC 6961: --status-request-v2 (client and server)
+//! RFC 6091 (TLS 1.2): --openpgp-cert FILE --openpgp-key FILE,
+//!         --openpgp-peer FILE, --openpgp-send-fingerprint (see
+//!         `openpgp.rs`)
 //! RFC 4681/5878 (TLS 1.2): client --user-mapping-hint UPN,DOMAIN, server
 //!         --accept-user-mapping, both --authz-provide FORMAT:VALUE and
 //!         --authz-accept FORMAT (see `supplemental.rs`)
@@ -192,6 +196,7 @@ mod ech_options;
 mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
+mod openpgp;
 mod options;
 mod output;
 mod quic_peer;
@@ -344,6 +349,9 @@ fn main() {
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
+        Some((cmd, rest)) if cmd == "openpgp-cert" => {
+            Options::parse(rest, cmd).and_then(|o| openpgp::make_certificate(&o))
+        }
         Some((cmd, rest)) if cmd == "ech-keygen" => {
             Options::parse(rest, cmd).and_then(|o| ech_options::keygen(&o))
         }
@@ -355,7 +363,7 @@ fn main() {
             Ok(())
         }
         _ => Err(concat!(
-            "usage: browntls-e2e info | ech-keygen | server | client-facing | client",
+            "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
             " | dtls-server | dtls-client | quic-server | quic-client | svcb-client",
             " | early-data-server | early-data-client [OPTIONS]"
         )
@@ -525,6 +533,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     }
     tls12_psk::server(o, &mut config)?;
     supplemental::server(o, &mut config)?;
+    openpgp::server(o, &mut config)?;
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;
@@ -658,6 +667,7 @@ fn serve(
         tls.conn.srp_username().unwrap_or("none").to_owned().into(),
     ));
     fields.extend(supplemental::server_fields(o, &tls.conn));
+    fields.extend(openpgp::fields(o, &tls.conn));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

@@ -3151,7 +3151,11 @@ read as OpenPGP only once OpenPGP was selected (`openpgp::state`), so the
 X.509 path never sees it. Its body is a 24-bit length and one descriptor:
 `empty_cert` (1), `subkey_cert` (2: a key ID of 8 bytes and the
 transferable public key) or `subkey_cert_fingerprint` (3: a key ID and a
-20- or 32-byte primary key fingerprint). A peer sends `subkey_cert`, or
+20- or 32-byte primary key fingerprint). GnuTLS 3.5 writes that 24-bit
+length wrongly, 7 bytes short for `subkey_cert` and 12 bytes long for
+`subkey_cert_fingerprint` (its reader ignores the length); those two
+exact values are accepted, and any other disagreement with the structure
+is `decode_error`. A peer sends `subkey_cert`, or
 `subkey_cert_fingerprint` when the `send_fingerprint` setting says the
 other side holds the certificate already. A server that sends its
 fingerprint fails, with `certificate_unobtainable`, with every client that
@@ -3234,7 +3238,10 @@ API: `OpenPgpCertificate` (`parse`, `fingerprint`, `key_ids`, `validate`),
 `subject_public_key_info`), `OpenPgpCredential::new` (checks the
 certificate and that the signing key is the selected key),
 `OpenPgpCertificateBuilder` (version 4 certificates for signing keys an
-application holds, for tests and provisioning), `OpenPgpClientConfig`,
+application holds, for tests and provisioning; like GnuPG it marks no
+subpacket critical, since GnuTLS 3.5 reads a critical signature creation
+time, key expiry or key flags subpacket as unknown and then refuses the
+signature or ignores the expiry), `OpenPgpClientConfig`,
 `OpenPgpServerConfig`, `OpenPgpHashes` (the hash functions, from the
 provider: `crypto::native::OPENPGP_HASHES` and
 `crypto::rustcrypto::OPENPGP_HASHES`) and `Fingerprint` and `KeyId`. After
@@ -3244,20 +3251,24 @@ every connection type (buffered, unbuffered, `browntls-tokio`, the facade);
 OpenPGP are not resumed: the server issues no session ID or ticket that
 would resume them, and the client stores none.
 
-Testing limits: no maintained TLS implementation supports RFC 6091 any
-more (GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never
-had it), so the end-to-end matrix has no peer for it and there is no
-third-party interoperability evidence. The evidence is self-interoperation
-on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
-`tests/cases/openpgp.rs`, buffered and unbuffered, beside the PSK suites
-and, native only, the SRP suites), the Tokio streams
+Testing: no maintained TLS implementation supports RFC 6091 any more
+(GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never had
+it). The extension-interoperability E2E job runs GnuTLS 3.5.18, the last
+release with it (Ubuntu 18.04), in both roles with OpenPGP certificates
+both ways: each side verifies the other's key (GnuTLS against a keyring
+holding only the browntls certificate, and the server's user ID against
+the server name; browntls by a pinned fingerprint), and a client or
+server sends its fingerprint alone in three more cases. The first run
+found the two GnuTLS 3.5 defects above (the Certificate length and the
+critical subpackets), which browntls now tolerates and avoids. Beside it:
+self-interoperation on both providers (`crates/browntls-core/tests/openpgp*.rs`,
+cases in `tests/cases/openpgp.rs`, buffered and unbuffered, beside the
+PSK suites and, native only, the SRP suites), the Tokio streams
 (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the
-`tls_openpgp` fuzz target. The Certificate message layout, with its outer
-24-bit length that the RFC's structure does not show, was checked against
-the GnuTLS 3.5 source (`lib/auth/cert.c`, `gen_openpgp_certificate` and
-`_gnutls_proc_openpgp_server_crt`), not against GnuTLS itself.
+`tls_openpgp` fuzz target. Version 6 keys, ECDSA and Ed25519 keys and
+subkeys have no peer (GnuTLS 3.5 has version 4 RSA and DSA keys only).
 
 ### Connection APIs
 

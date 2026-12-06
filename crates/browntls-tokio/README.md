@@ -656,8 +656,9 @@ Opt into early writes and, separately, into bounded automatic resend using
 the same settings as the buffered connector. For kernel TLS use
 `into_kernel_handoff` ([above](#kernel-tls)), which settles the stream and
 empties its buffers first. `refresh_traffic_keys` (on a
-stream, or a client's write half) sends a TLS 1.3 KeyUpdate and flushes it,
-in place of reaching the connection's `WriteTraffic` through `get_mut`.
+stream, or the write half of either side) sends a TLS 1.3 KeyUpdate and
+flushes it, in place of reaching the connection's `WriteTraffic` through
+`get_mut`.
 
 A server's accepted early data is collected during the handshake
 (`TlsStream::early_data`). The unbuffered `TlsAcceptor` and `StartHandshake`
@@ -691,7 +692,35 @@ async fn serve(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<()> {
 While more than 16 KiB of answers to the peer are unwritten, reads take no
 more input.
 
-Clients can use `into_split` and inspect early-data results on either half.
+Client and server streams split with `into_split` into this crate's
+`ReadHalf` and `WriteHalf` ([Behaviour](#behaviour)). A client's halves
+report its early-data outcome. A server stream may be split in its early
+phase: the read half reads the early data with `early_data_reader`, an
+`AsyncRead` that takes turns with the write half, while the write half
+answers it as 0.5-RTT data:
+
+```rust,no_run
+use browntls_tokio::unbuffered::TlsAcceptor;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn serve(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<()> {
+    let tls = acceptor.early_data(true).accept(tcp).await?;
+    let (mut read, mut write) = tls.into_split();
+    if let Some(mut early) = read.early_data_reader().await? {
+        // Possibly replayed: act only on requests safe to repeat.
+        let mut request = [0; 16];
+        early.read_exact(&mut request).await?;
+        // 0.5-RTT data with `send_half_rtt_data`.
+        write.write_all(b"response").await?;
+    }
+    write.flush().await?; // completes the handshake
+    let mut more = [0; 16];
+    read.read_exact(&mut more).await?; // 1-RTT data
+    Ok(())
+}
+```
+
 `tokio::io::split` also works for either stream. Unbuffered streams use the
 transport's task budget behavior. Their handshake futures give access to
 the transport through `get_ref` and `get_mut`.

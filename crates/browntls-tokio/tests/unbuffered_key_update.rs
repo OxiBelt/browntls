@@ -1,5 +1,5 @@
 //! KeyUpdates asked for through the unbuffered streams
-//! (`TlsStream::refresh_traffic_keys` and the client's write half): sent and
+//! (`TlsStream::refresh_traffic_keys` and the write halves): sent and
 //! flushed at once, answered by the peer's reads, refused without TLS 1.3
 //! and after `shutdown`, and left to the next flush by a dropped future.
 
@@ -202,6 +202,41 @@ async fn a_client_write_half_sends_a_key_update() {
     write.flush().await.unwrap();
     let mut buf = [0; 5];
     server.read_exact(&mut buf).await.unwrap();
+    assert_eq!(&buf, b"after");
+    drop(read.reunite(write).unwrap());
+}
+
+#[tokio::test]
+async fn a_server_write_half_sends_a_key_update() {
+    let Pair {
+        mut client,
+        server,
+        client_gate,
+        server_gate,
+    } = pair(&TLS13).await;
+    let (mut read, mut write) = server.into_split();
+    let sent = server_gate.written();
+    write.refresh_traffic_keys().await.unwrap();
+    assert_eq!(server_gate.written() - sent, KEY_UPDATE_RECORD);
+
+    // The client answers while the read half waits on another task.
+    let reader = tokio::spawn(async move {
+        let mut buf = [0; 5];
+        read.read_exact(&mut buf).await.unwrap();
+        assert_eq!(&buf, b"hello");
+        read
+    });
+    let answered = client_gate.written();
+    read_nothing(&mut client).await;
+    assert_eq!(client_gate.written() - answered, KEY_UPDATE_RECORD);
+    client.write_all(b"hello").await.unwrap();
+    client.flush().await.unwrap();
+    let read = timeout(LIMIT, reader).await.unwrap().unwrap();
+
+    write.write_all(b"after").await.unwrap();
+    write.flush().await.unwrap();
+    let mut buf = [0; 5];
+    client.read_exact(&mut buf).await.unwrap();
     assert_eq!(&buf, b"after");
     drop(read.reunite(write).unwrap());
 }

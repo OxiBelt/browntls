@@ -2955,7 +2955,7 @@ API, on every connection type: `CommonState::peer_heartbeat_mode`,
 `UnbufferedConnectionCommon::take_heartbeat_response`), the DTLS
 connections, the blocking `UdpClient` and `UdpServer`, and in
 `browntls-tokio` the buffered client, server and `TlsStream` streams and
-their write halves, the unbuffered streams (and the client's write half),
+their write halves, the unbuffered streams and their write halves,
 `UdpClient` (with `take_heartbeat_response`), `UdpServer`, `DtlsDriver`
 and `UdpSession` (with `take_heartbeat_response`). A request needs the
 handshake complete, the extension negotiated, the peer's permission, no
@@ -3646,7 +3646,7 @@ nothing per record and copy plaintext at most once:
   `WriteTraffic` and to encode what the connection has queued (a
   `request_client_auth` the application made through `get_mut`). A
   KeyUpdate the application asks for (`TlsStream::refresh_traffic_keys`,
-  and on a client's write half) is one more write-side operation
+  and on the write half of either side) is one more write-side operation
   (`driver/key_update.rs`): it ends an early phase, answers a certificate
   status query the connection waits on, calls `refresh_traffic_keys` on
   the `WriteTraffic` it reaches, encodes the KeyUpdate and then flushes.
@@ -3710,12 +3710,22 @@ nothing per record and copy plaintext at most once:
 - `TlsStream::into_parts` returns the transport, the connection, the
   unread plaintext and the TLS bytes not processed or not written, to go
   on by hand or to hand the connection to the kernel.
-- Server streams have no halves of their own (`tokio::io::split` works;
-  client streams have `into_split`), and the module does not count against
-  the task budget (`coop`): a poll reads from the
-  transport until a record gives plaintext or the transport waits, so over
-  a transport that never waits and does not count, the peer decides how
-  long one poll runs. Both are open.
+- `TlsStream::into_split`, for both sides, gives the crate's `ReadHalf`
+  and `WriteHalf` (`split.rs`, above): the halves take turns with the
+  whole stream, so the stream's two wakers and the early phase work as
+  they do for one task per direction. A client's halves report and settle
+  its early-data outcome. A server stream split in its early phase reads
+  the early data through `ReadHalf::early_data_reader`, which checks in a
+  turn of the read half that the connection accepted early data, and
+  returns a `SplitEarlyDataReader`: each of its reads is one turn of the
+  read half around the stream's early read (`poll_fill_early`). It is an
+  `AsyncRead` only, as the read half is. The write half writes 0.5-RTT
+  data, flushes (completing the handshake) and sends KeyUpdates and
+  heartbeat requests, the same operations as on the whole stream.
+- The module does not count against the task budget (`coop`): a poll
+  reads from the transport until a record gives plaintext or the
+  transport waits, so over a transport that never waits and does not
+  count, the peer decides how long one poll runs. This is open.
 
 A TLS 1.2 server connection paused for a client certificate URL query
 (RFC 6066 §5) is answered by the acceptor's

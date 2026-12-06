@@ -162,6 +162,24 @@ async fn unbuffered_streams() {
             .await
             .unwrap();
         assert_eq!(response.as_deref(), Some(&b"half"[..]));
+
+        // A server's write half, likewise.
+        let (mut server_reader, mut server_writer) = server.into_split();
+        server_writer
+            .send_heartbeat_request(b"server half", 16)
+            .await
+            .unwrap();
+        carry(&mut server_writer, &mut client_reader).await;
+        carry(&mut client_writer, &mut server_reader).await;
+        let response = server_reader
+            .with_stream(|stream| stream.get_mut().1.take_heartbeat_response())
+            .await
+            .unwrap();
+        assert_eq!(
+            response.as_deref(),
+            Some(&b"server half"[..]),
+            "{version:?}"
+        );
     }
 }
 

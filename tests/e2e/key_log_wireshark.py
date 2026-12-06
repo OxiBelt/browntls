@@ -212,16 +212,39 @@ class CaptureRun(e2e.Run):
             "-v", f"{self.volume}:{CAPTURE}", "--entrypoint", "tshark", self.peer,
             "-n", "-i", "eth0", "-f", f"{transport} port {e2e.PORT}", "-w", PCAP,
         )
+        # tshark prints "Capturing on" before it starts dumpcap; dumpcap
+        # writes and flushes the file's header only once the interface is
+        # open, so a header means the capture has begun.
         deadline = time.monotonic() + e2e.CONNECT_WAIT
         while time.monotonic() < deadline:
-            logs = e2e.docker("logs", name, check=False)
-            if "Capturing on" in logs.stdout + logs.stderr:
-                # tshark reports the interface as it opens it; give the
-                # capture a moment before the first packet.
-                time.sleep(1)
+            if e2e.docker("exec", name, "test", "-s", PCAP, check=False).returncode == 0:
                 return e2e.Container(name)
             time.sleep(0.2)
-        raise RuntimeError("tshark did not start capturing")
+        logs = e2e.docker("logs", name, check=False)
+        tail = " | ".join(line for line in (logs.stdout + logs.stderr).splitlines()[-3:] if line.strip())
+        raise RuntimeError(f"tshark did not start capturing: {tail}")
+
+    def frames(self, capture: e2e.Container) -> int:
+        """Frames in the capture file so far."""
+        out = e2e.docker(
+            "exec", capture.name, "sh", "-c",
+            f"tshark -n -r {PCAP} -T fields -e frame.number 2>/dev/null | wc -l", check=False,
+        ).stdout
+        return int(out.strip() or 0)
+
+    def drain(self, capture: e2e.Container) -> None:
+        """Waits until the capture file stops growing. libpcap's TPACKET_V3
+        ring hands packets to dumpcap only when a block fills or its 250 ms
+        timeout expires, and dumpcap stops without draining the ring, so
+        stopping it right after a short connection can lose all of it."""
+        deadline = time.monotonic() + e2e.CONNECT_WAIT
+        last = -1
+        while time.monotonic() < deadline:
+            time.sleep(0.5)
+            count = self.frames(capture)
+            if count > 0 and count == last:
+                return
+            last = count
 
     def start_in(self, capture: e2e.Container, cmd: list[str], env: dict[str, str]) -> e2e.Container:
         """Starts the browntls server in the capture's network namespace."""
@@ -251,6 +274,7 @@ def connection(run: CaptureRun, case: Case) -> None:
         raise RuntimeError("browntls server did not start listening")
     client = run.run_client(run.image, client_cmd, {"SSLKEYLOGFILE": f"{KEYS}/client.keys"})
     server = run.finish_server(server, 20)
+    run.drain(capture)
     captured = run.stop_capture(capture)
     if client.exit_code != 0 or server.exit_code != 0:
         raise RuntimeError(

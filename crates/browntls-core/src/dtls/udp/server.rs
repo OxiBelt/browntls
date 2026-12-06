@@ -49,6 +49,9 @@ const ECH_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// CID record from a new address starts enhanced path validation. Ordinary
 /// output stays on the active path; candidate application input is dropped
 /// until validation succeeds. Without negotiated RRC, routing stays pinned.
+/// The new address gets a spare CID that the client issued, from the first
+/// probe on, and the old address the ID it saw (RFC 9853 §9; see
+/// [`super::UdpPathValidation`]), when the client issued one.
 ///
 /// A client's first ClientHello
 /// gets a HelloRetryRequest with a cookie and leaves no state behind (see
@@ -832,6 +835,8 @@ impl UdpServer {
                     entry.active = active;
                 }
             }
+            // Sealed here, at send time, so nothing sealed for a path left
+            // behind waits: `take_left_path` has nothing to do here.
             flush(&mut entry.conn, &mut self.out, now, |datagram| {
                 match socket.send_to(datagram, entry.active) {
                     // The connection backs off to smaller datagrams.

@@ -19,6 +19,7 @@ mod prov;
 mod common;
 
 include!("cases/dtls_udp.rs");
+include!("cases/dtls_udp_new_path_cid.rs");
 include!("cases/dtls_udp_pha.rs");
 include!("cases/dtls_udp_early.rs");
 include!("cases/dtls_udp_key_update.rs");

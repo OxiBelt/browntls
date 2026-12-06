@@ -5314,9 +5314,27 @@ record and handshake details describe DTLS 1.3.
   since appears on the old path; nothing is sent once the server made
   that ID invalid with an immediate update, or if it differs in length
   from the current one. A Tokio client sends ciphertext sealed before the
-  rotation on the old socket or drops it. The server's ID for the client
-  does not change, so the records the server sends still link the two
-  paths: the unlinkability covers the client-to-server direction only.
+  rotation on the old socket or drops it. The other direction works the
+  same way once the client gave the server spare IDs of its own
+  (`issue_connection_ids` with `ConnectionIdUsage::Spare`): a server's
+  `UdpPathValidation` takes the first spare client ID of the length in
+  use for the candidate address, sends its probes and its answers to the
+  client's challenges there under it alone, and sends with it once the
+  candidate is adopted, while the old address (its probes in enhanced
+  validation and all ordinary output until then) keeps the ID it saw. An
+  ID taken for a candidate that is given up is not used again, so each
+  failed, kept or stalled candidate costs the client a spare, which the
+  server does not ask to be replaced: once the spares run out, it sends
+  with the ID in use again. A reservation belongs to the connection, not
+  to one candidate: drop a `UdpPathValidation` only with its connection,
+  or the next one's candidate gets the same ID. A server application that
+  also rotates on `PeerAddressChanged` (`rotate_outbound_connection_id`)
+  spends a second spare. A Tokio server sends a datagram sealed before
+  the switch to the old address, best-effort (a failure there does not
+  end the association); the blocking server seals at send time and has
+  none. Without a spare client ID the server sends with the ID in use on
+  both paths, which links them, and a path probed before the client
+  issued spares has seen the ID in use already.
   A connected client socket receives only from the server, so a client
   never has a peer address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred

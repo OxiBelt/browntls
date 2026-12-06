@@ -13,12 +13,30 @@ use crate::error::Error;
 /// The wrapper owns one validated destination and at most one candidate.
 /// Application output and ordinary protocol output use only the bound path.
 /// Socket-address validation shared by the blocking and Tokio adapters.
+///
+/// What goes to the candidate carries a peer CID that no other path saw
+/// (RFC 9147 §9, RFC 9853 §9): the first spare the peer gave (its
+/// NewConnectionId messages, such as the answer to
+/// [`ConnectionCommon::request_connection_ids`]) of the length in use is
+/// taken for that path, and becomes the ID in use when the candidate is
+/// adopted; one taken for a candidate that is given up is not used again.
+/// What still goes to the old path (the old-path probes of enhanced
+/// validation, and everything until the candidate is adopted) carries the
+/// ID used there so far. Without such a spare everything carries the ID in
+/// use, which links the two paths.
+///
+/// The ID taken is held by the connection, not by this value: keep one
+/// `UdpPathValidation` per connection for its life, or a new one's first
+/// candidate is sent the ID taken for the last one's.
 #[derive(Debug)]
 pub struct UdpPathValidation {
     validation: Validation<SocketAddr>,
     selection: rrc::Selection,
     next_poll: Option<Duration>,
     pending_since: Option<Duration>,
+    /// The validated address that the last adoption left, when the peer
+    /// CID changed with it.
+    left: Option<SocketAddr>,
 }
 
 impl UdpPathValidation {
@@ -33,7 +51,16 @@ impl UdpPathValidation {
             selection,
             next_poll: None,
             pending_since: None,
+            left: None,
         })
+    }
+
+    /// The validated address that the last adoption of a candidate left
+    /// behind, when the peer CID changed with it, once: what was sealed
+    /// before (and not sent yet) carries the old path's ID, so it may go
+    /// to that address, or nowhere, but never to the new one.
+    pub fn take_left_path(&mut self) -> Option<SocketAddr> {
+        self.left.take()
     }
 
     /// The active validated transport address.
@@ -125,6 +152,7 @@ impl UdpPathValidation {
             if !conn.peer_has_closed() && !conn.has_sent_close_notify() {
                 // RFC 9853 §5.2 uses the responder's local preference. A
                 // socket remains preferred when the peer changes address.
+                let before = self.active();
                 let action = conn.handle_path_record(
                     &mut self.validation,
                     record,
@@ -133,7 +161,7 @@ impl UdpPathValidation {
                     preferred,
                     now,
                 )?;
-                Self::execute(conn, action, old_path_id, send)?;
+                self.execute(conn, action, before, old_path_id, send)?;
             }
             let authenticated = record.range();
             while let Some(range) = ranges.peek().copied() {
@@ -168,12 +196,16 @@ impl UdpPathValidation {
             .pending_since
             .is_some_and(|since| now.saturating_sub(since) >= rrc::DEFAULT_TIMEOUT * 3)
         {
+            conn.release_new_path_cid();
+            let left = self.left;
             *self = Self::new(conn, self.active(), self.selection)?;
+            self.left = left;
             return Ok(());
         }
         if self.next_poll.is_some_and(|due| due <= now) {
             let action = conn.poll_path_validation(&mut self.validation, now)?;
-            Self::execute(conn, action, None, send)?;
+            let before = self.active();
+            self.execute(conn, action, before, None, send)?;
             let next = now.saturating_add(rrc::DEFAULT_TIMEOUT / rrc::MAX_PROBES as u32);
             self.next_poll = Some(self.validation.deadline().map_or(next, |due| due.min(next)));
         }
@@ -194,28 +226,43 @@ impl UdpPathValidation {
     }
 
     fn execute<D: SideData>(
+        &mut self,
         conn: &mut ConnectionCommon<D>,
         action: Action<SocketAddr>,
+        before: SocketAddr,
         old_path_id: Option<&[u8]>,
         send: &mut impl FnMut(&[u8], SocketAddr),
     ) -> Result<(), Error> {
-        if let Action::Send { path, message } = action {
-            // The validator has already reserved this exact protected size.
-            // Never reserve twice or refund credit after a socket failure.
-            let reserved = conn.rrc_record_len()?;
-            let mut out = Vec::new();
-            if let Some(id) = old_path_id {
-                if !conn.send_rrc_on_path(&message, id, &mut out)? {
-                    // Rather no answer than one that links the two paths.
-                    return Ok(());
+        match action {
+            Action::Send { path, message } => {
+                // The validator has already reserved this exact protected
+                // size. Never reserve twice or refund credit after a socket
+                // failure.
+                let reserved = conn.rrc_record_len()?;
+                let mut out = Vec::new();
+                if let Some(id) = old_path_id {
+                    if !conn.send_rrc_on_path(&message, id, &mut out)? {
+                        // Rather no answer than one that links the two paths.
+                        return Ok(());
+                    }
+                } else if self.pending() == Some(path) {
+                    conn.send_rrc_on_new_path(&message, &mut out)?;
+                } else {
+                    conn.send_rrc(&message, &mut out)?;
                 }
-            } else {
-                conn.send_rrc(&message, &mut out)?;
+                if out.len() > reserved {
+                    return Err(Error::EncryptError);
+                }
+                send(&out, path);
             }
-            if out.len() > reserved {
-                return Err(Error::EncryptError);
+            // `before` is the address the adoption left.
+            Action::Adopt { .. } => {
+                if conn.adopt_new_path_cid() {
+                    self.left = Some(before);
+                }
             }
-            send(&out, path);
+            Action::Keep { .. } | Action::Failed { .. } => conn.release_new_path_cid(),
+            Action::None => {}
         }
         Ok(())
     }

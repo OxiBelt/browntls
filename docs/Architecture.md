@@ -6436,12 +6436,28 @@ follows the order alone. An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.
 
+`RoutedUnbuffered::new` does the same for a connection of the unbuffered
+API and the buffers of its driver (`UnbufferedParts`). The application
+drives such a connection itself, so in userspace there is no stream to
+return: the connection, its socket and the parts go back to the driver
+(`UnbufferedUserspace`), untouched when the routing kept the connection
+there and as the drain left them after a kernel refusal. The routing
+cannot time the driver's writes on its own; the driver does, with a
+`WriteMeter` made from the connection once its handshake is complete
+(`WriteMeter::start` before the encryption, `WriteTiming::done` once the
+socket took the records). A connection placed with the kernel is handed
+over by `KtlsStream::from_unbuffered`, which completes the handshake. One
+placed before its handshake chose a cipher suite (a client that has sent
+nothing yet, a server that has not read the ClientHello) follows the order
+alone, and the kernel is asked for every TLS 1.3 cipher.
+
 Limits, beyond those of the routing as a whole:
 
 - Only new connections move. A process with a few long-lived connections
   is never rebalanced.
 - Userspace is measured by the connections that are there: those kept back
-  to measure it and those the kernel refused. If none of them makes a
+  to measure it and those the kernel refused. An unbuffered connection in
+  userspace is measured only if its driver uses the `WriteMeter`. If none of them makes a
   write long enough to time while the kernel is probed, the probe ends
   without a comparison and the kernel's present cost is accepted as its
   baseline.

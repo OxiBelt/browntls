@@ -25,6 +25,13 @@
 //! the routing compares. [`KtlsStream`] and `AsyncKtlsStream` report
 //! theirs however they were made.
 //!
+//! [`RoutedUnbuffered::new`] places a connection of `browntls-core`'s
+//! unbuffered API by the same rules. With the kernel it becomes a
+//! [`KtlsStream`], as by [`KtlsStream::from_unbuffered`]; in userspace the
+//! connection, its socket and its driver's buffers go back to the
+//! application's own driver, which times its writes with a
+//! [`WriteMeter`].
+//!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let config: std::sync::Arc<browntls_core::ClientConfig> = unimplemented!();
@@ -79,9 +86,11 @@ use crate::stream::{HandoffError, KtlsStream, Offload, refused, transient, unsup
 #[cfg(feature = "tokio")]
 mod async_stream;
 mod probe;
+mod unbuffered;
 #[cfg(feature = "tokio")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
 pub use async_stream::{AsyncOffload, AsyncRoutedStream, AsyncUserspaceStream};
+pub use unbuffered::{RoutedUnbuffered, UnbufferedUserspace, WriteMeter, WriteTiming};
 
 /// Puts kernel TLS at the head of the routing order, if the running
 /// kernel has it: from now on [`RoutedStream::new`] hands connections to

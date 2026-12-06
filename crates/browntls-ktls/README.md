@@ -287,6 +287,16 @@ kernel has recovered. While kernel TLS is not active every connection
 stays in userspace. `AsyncRoutedStream::from_client` and `from_server`
 (feature `tokio`) do the same for `browntls-tokio` streams.
 
+`RoutedUnbuffered::new` places a connection of `browntls-core`'s
+unbuffered API, with the buffers its driver keeps (`UnbufferedParts`).
+With the kernel it becomes a `KtlsStream`, as by
+`KtlsStream::from_unbuffered`. In userspace it is no stream: the
+connection, the socket and the parts go back to the application's driver
+(`UnbufferedUserspace::into_parts`), untouched when the routing kept it
+there, and the driver times its writes with a `routing::WriteMeter` made
+once the handshake is complete. A connection whose handshake has not
+chosen a cipher suite yet follows the order alone.
+
 A server that accepts 0-RTT data should read `early_data()` before it
 calls `RoutedStream::new`: what is left unread comes in-band and unmarked
 with the kernel, as with `KtlsStream::new`, and stays in `early_data()` in

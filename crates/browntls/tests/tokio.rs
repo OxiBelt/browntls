@@ -409,3 +409,36 @@ fn async_kernel_stream_is_nameable() {
     fn assert_stream<T: tokio::io::AsyncRead + tokio::io::AsyncWrite>() {}
     assert_stream::<browntls::ktls::AsyncKtlsStream<browntls::client::ClientConnectionData>>();
 }
+
+#[tokio::test]
+async fn unbuffered_server_halves_through_the_tokio_module() {
+    use browntls::tokio::{ReadHalf, WriteHalf, unbuffered};
+
+    let pki = Pki::new();
+    let acceptor = unbuffered::TlsAcceptor::from(Arc::new(pki.server_config()));
+    let connector = unbuffered::TlsConnector::from(Arc::new(pki.client_config()));
+    let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+    let (client, server) = tokio::join!(
+        connector.connect(localhost(), client_io),
+        acceptor.accept(server_io)
+    );
+    let (mut client, server) = (client.unwrap(), server.unwrap());
+
+    let (mut read, mut write): (
+        ReadHalf<unbuffered::ServerTlsStream<_>>,
+        WriteHalf<unbuffered::ServerTlsStream<_>>,
+    ) = server.into_split();
+    // No 0-RTT data on this connection.
+    assert!(read.early_data_reader().await.unwrap().is_none());
+    client.write_all(b"hello").await.unwrap();
+    client.flush().await.unwrap();
+    let mut request = [0u8; 5];
+    read.read_exact(&mut request).await.unwrap();
+    assert_eq!(&request, b"hello");
+    write.write_all(b"world").await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut reply = Vec::new();
+    client.read_to_end(&mut reply).await.unwrap();
+    assert_eq!(reply, b"world");
+    read.reunite(write).unwrap();
+}

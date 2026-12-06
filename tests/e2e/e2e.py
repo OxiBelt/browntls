@@ -493,6 +493,11 @@ class Scenario:
     # (`--early-data`) must read it before the handshake completes and send
     # the reply as 0.5-RTT data (`"early_data"` and `"half_rtt"`).
     early_data: bool = False
+    # The browntls server splits each connection with the unbuffered
+    # stream's `into_split` (`--split`, with `unbuffered_io`): the read
+    # half reads the request (with `early_data`, from the early data) and
+    # the write half replies. Its output must report `"split":true`.
+    split_io: bool = False
     # browntls sends a KeyUpdate that asks the peer to update too
     # (`--key-update`, RFC 9846 §4.7.3) after the handshake, ahead of its
     # request or reply, which the new keys protect; its output must report
@@ -967,6 +972,20 @@ SCENARIOS: tuple[Scenario, ...] = (
         unbuffered_io=True,
         early_data=True,
     ),
+    # The same, with the server's stream split into halves: the read half
+    # reads the early data, the write half sends the 0.5-RTT reply.
+    _tls13(
+        "unbuffered-split-tls13-early-data",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        connections=2,
+        roles=("server",),
+        requires=frozenset({"early-data"}),
+        unbuffered_io=True,
+        early_data=True,
+        split_io=True,
+    ),
     # A KeyUpdate that browntls sends after the handshake, through the
     # blocking, buffered Tokio and unbuffered Tokio streams. Two browntls
     # peers both send one.
@@ -1150,6 +1169,8 @@ def browntls_args(sc: Scenario, role: str) -> list[str]:
         args.append("--unbuffered")
     if sc.early_data and role == "server":
         args.append("--early-data")
+    if sc.split_io and role == "server":
+        args.append("--split")
     if sc.key_update:
         args.append("--key-update")
     if sc.heartbeat:
@@ -1663,6 +1684,8 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
             problems.append(f"browntls {role} #{e.get('index')} did not use the asynchronous streams")
         if sc.unbuffered_io and e.get("io") != "tokio-unbuffered":
             problems.append(f"browntls {role} #{e.get('index')} did not use the unbuffered streams")
+        if sc.split_io and role == "server" and e.get("split") is not True:
+            problems.append(f"browntls server #{e.get('index')} did not split its stream")
         if sc.key_update and e.get("key_update") is not True:
             problems.append(f"browntls {role} #{e.get('index')} sent no KeyUpdate")
         if sc.early_data and role == "server":

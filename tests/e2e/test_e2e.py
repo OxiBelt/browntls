@@ -509,6 +509,35 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(len(run({"early_data": None})), 1)
         self.assertEqual(len(run(io="async")), 1)
 
+    def test_split_server_must_report_its_halves(self):
+        sc = self.scenario("unbuffered-split-tls13-early-data")
+        server = e2e.browntls_args(sc, "server")
+        for option in ("--unbuffered", "--early-data", "--split"):
+            self.assertIn(option, server)
+        plain = self.scenario("unbuffered-tls13-early-data")
+        self.assertNotIn("--split", e2e.browntls_args(plain, "server"))
+        common = dict(
+            version="TLSv1_3",
+            suite="TLS13_AES_128_GCM_SHA256",
+            group="X25519",
+            io="tokio-unbuffered",
+        )
+
+        def run(**resumed):
+            out = connection(
+                "server", 0, handshake="Full", early_data=False, half_rtt=False, split=True,
+                **common,
+            ) + "\n" + connection(
+                "server", 1, handshake="Resumed",
+                **{**common, "early_data": True, "half_rtt": True, "split": True, **resumed},
+            )
+            return e2e.check_browntls(sc, "server", e2e.Container("s", 0, out), None)
+
+        self.assertEqual(run(), [])
+        self.assertEqual(len(run(split=False)), 1)
+        self.assertEqual(len(run(split=None)), 1)
+        self.assertEqual(len(run(half_rtt=False)), 1)
+
     def test_key_update_needs_the_flag_and_openssl_evidence(self):
         sc = self.scenario("tls13-key-update")
         self.assertIn("--key-update", e2e.browntls_args(sc, "client"))

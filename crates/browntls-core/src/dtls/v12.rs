@@ -307,7 +307,7 @@ pub(crate) fn retry_client_hello(
     common: &mut crate::common_state::CommonState,
     body: &[u8],
 ) -> Result<crate::hash_hs::HandshakeHashBuffer, Error> {
-    use crate::msgs::base::PayloadU8;
+    use crate::msgs::base::Payload;
     use crate::msgs::codec::Reader;
     use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
     let dtls = common
@@ -321,37 +321,124 @@ pub(crate) fn retry_client_hello(
     {
         return Err(InvalidMessage::MessageTooShort.into());
     }
-    let parsed = HandshakeMessagePayload::read_dtls(
-        &mut Reader::init(&dtls.client_hello),
-        ProtocolVersion::TLSv1_2,
-    )?;
-    let HandshakePayload::ClientHello(mut hello) = parsed.0 else {
+    // Byte for byte the first hello, so that what the parser does not keep
+    // (GREASE and other unknown extensions) is repeated too.
+    let encoded = with_legacy_cookie(&dtls.client_hello, &body[3..])
+        .ok_or(InvalidMessage::MessageTooShort)?;
+    let parsed =
+        HandshakeMessagePayload::read_dtls(&mut Reader::init(&encoded), ProtocolVersion::TLSv1_2)?;
+    if !matches!(parsed.0, HandshakePayload::ClientHello(_)) {
         return Err(InvalidMessage::MessageTooShort.into());
-    };
-    hello.legacy_cookie = Some(PayloadU8::new(body[3..].to_vec()));
-    // A DTLS 1.2 retry must not carry TLS 1.3 PSK binders made over CH1.
-    hello.extensions.preshared_key = None;
-    hello.extensions.psk_modes = None;
+    }
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::ClientHello(
-            hello,
-        ))),
+        payload: MessagePayload::Handshake {
+            parsed,
+            encoded: Payload::Borrowed(&encoded),
+        },
     };
     let mut buffer = crate::hash_hs::HandshakeHashBuffer::new();
     buffer.set_client_auth_enabled();
     buffer.add_message(&m);
-    if let MessagePayload::Handshake { encoded, .. } = &m.payload {
-        // The temporary borrow of the original hello ends before queueing.
-        let encoded = encoded.bytes().to_vec();
-        dtls.queue_handshake(&encoded);
-    }
+    dtls.queue_handshake(&encoded);
     Ok(buffer)
+}
+
+/// The ClientHello `hello` (its four-byte header and body) with `cookie`
+/// as its legacy cookie (RFC 6347 §4.2.1) and without the `pre_shared_key`
+/// and `psk_key_exchange_modes` extensions: a DTLS 1.2 retry must not carry
+/// TLS 1.3 PSK binders made over the first hello. Everything else is kept
+/// as it was, in order. `None` if `hello` is malformed.
+fn with_legacy_cookie(hello: &[u8], cookie: &[u8]) -> Option<Vec<u8>> {
+    const PRE_SHARED_KEY: u16 = 0x0029;
+    const PSK_KEY_EXCHANGE_MODES: u16 = 0x002d;
+    let u16_at = |at: usize| -> Option<usize> {
+        Some(usize::from(u16::from_be_bytes([
+            *hello.get(at)?,
+            *hello.get(at + 1)?,
+        ])))
+    };
+    // Header, version and random, then the session ID.
+    let session_id = 4 + 2 + 32;
+    let cookie_at = session_id + 1 + usize::from(*hello.get(session_id)?);
+    let suites = cookie_at + 1 + usize::from(*hello.get(cookie_at)?);
+    let compression = suites + 2 + u16_at(suites)?;
+    let extensions = compression + 1 + usize::from(*hello.get(compression)?);
+    let end = extensions + 2 + u16_at(extensions)?;
+    if end != hello.len() || cookie.len() > usize::from(u8::MAX) {
+        return None;
+    }
+    let mut kept = Vec::with_capacity(end - extensions);
+    let mut at = extensions + 2;
+    while at < end {
+        let next = at + 4 + u16_at(at + 2)?;
+        if next > end {
+            return None;
+        }
+        if !matches!(u16_at(at)? as u16, PRE_SHARED_KEY | PSK_KEY_EXCHANGE_MODES) {
+            kept.extend_from_slice(&hello[at..next]);
+        }
+        at = next;
+    }
+    let mut out = Vec::with_capacity(hello.len() + cookie.len());
+    out.extend_from_slice(&hello[..cookie_at]);
+    out.push(cookie.len() as u8);
+    out.extend_from_slice(cookie);
+    out.extend_from_slice(&hello[suites..extensions]);
+    out.extend_from_slice(&u16::try_from(kept.len()).ok()?.to_be_bytes());
+    out.extend_from_slice(&kept);
+    let len = u32::try_from(out.len() - 4).ok()?;
+    out[1..4].copy_from_slice(&len.to_be_bytes()[1..]);
+    Some(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec;
+
     use super::*;
+
+    #[test]
+    fn retried_hello_keeps_every_extension_but_the_tls13_psk_ones() {
+        // Header, version, random, an empty session ID and cookie, one
+        // suite, null compression, then a GREASE extension, psk modes,
+        // supported_versions and pre_shared_key.
+        let mut body = vec![0xfe, 0xfd];
+        body.extend_from_slice(&[7; 32]);
+        body.extend_from_slice(&[0, 0, 0, 2, 0x13, 0x01, 1, 0]);
+        let exts: &[u8] = &[
+            0x1a, 0x1a, 0, 0, // GREASE
+            0, 0x2d, 0, 2, 1, 1, // psk_key_exchange_modes
+            0, 0x2b, 0, 3, 2, 0xfe, 0xfc, // supported_versions
+            0, 0x29, 0, 1, 9, // pre_shared_key (truncated stand-in)
+        ];
+        body.extend_from_slice(&(exts.len() as u16).to_be_bytes());
+        body.extend_from_slice(exts);
+        let mut hello = vec![1, 0, 0, body.len() as u8];
+        hello.extend_from_slice(&body);
+
+        let retried = with_legacy_cookie(&hello, &[0xc0, 0x0c]).unwrap();
+        let mut expected = vec![0xfe, 0xfd];
+        expected.extend_from_slice(&[7; 32]);
+        expected.extend_from_slice(&[0, 2, 0xc0, 0x0c, 0, 2, 0x13, 0x01, 1, 0]);
+        let kept: &[u8] = &[0x1a, 0x1a, 0, 0, 0, 0x2b, 0, 3, 2, 0xfe, 0xfc];
+        expected.extend_from_slice(&(kept.len() as u16).to_be_bytes());
+        expected.extend_from_slice(kept);
+        let mut message = vec![1, 0, 0, expected.len() as u8];
+        message.extend_from_slice(&expected);
+        assert_eq!(retried, message);
+
+        // A cookie already there is replaced; anything malformed refused.
+        assert_eq!(
+            with_legacy_cookie(&retried, &[0xc0, 0x0c]).unwrap(),
+            message
+        );
+        assert_eq!(with_legacy_cookie(&hello[..hello.len() - 1], &[1]), None);
+        assert_eq!(with_legacy_cookie(&hello, &[0; 256]), None);
+        let mut long = hello.clone();
+        long.push(0);
+        assert_eq!(with_legacy_cookie(&long, &[1]), None);
+    }
 
     #[test]
     fn transcript_header_is_unfragmented_and_preserves_message_sequence() {

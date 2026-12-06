@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use browntls::client::WebPkiServerVerifier;
-use browntls::crypto::CryptoProvider;
+use browntls::CommonState;
+use browntls::client::ServerCertVerifierBuilder;
 use browntls::pki_types::ocsp::OcspResponse;
 use browntls::revocation::{
     RevocationDigests, RevocationPolicy, RevocationQuery, RevocationStatus,
@@ -15,7 +15,6 @@ use browntls::revocation::{
 use browntls::time_provider::DefaultTimeProvider;
 use browntls::tokio::TlsConnector;
 use browntls::tokio::revocation::{FetchLimits, RevocationFetcher};
-use browntls::{CommonState, RootCertStore};
 use clap::{Args, ValueEnum};
 
 use crate::cmd::ocsp::http;
@@ -65,15 +64,10 @@ impl OcspClientArgs {
         self.ocsp.is_some()
     }
 
-    /// The WebPKI verifier with the revocation policy of the options, or
-    /// `None` without `--ocsp`.
-    pub(super) fn verifier(
-        &self,
-        roots: RootCertStore,
-        provider: Arc<CryptoProvider>,
-    ) -> Result<Option<Arc<WebPkiServerVerifier>>> {
+    /// Adds the revocation policy of the options to `builder`.
+    pub(super) fn apply(&self, builder: ServerCertVerifierBuilder) -> ServerCertVerifierBuilder {
         let Some(mode) = self.ocsp else {
-            return Ok(None);
+            return builder;
         };
         let mut policy = RevocationPolicy::new(RevocationDigests::native());
         if mode == OcspMode::BestEffort {
@@ -85,11 +79,7 @@ impl OcspClientArgs {
         if self.ocsp_fetch {
             policy = policy.with_live_ocsp(Arc::new(DefaultTimeProvider));
         }
-        let verifier = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
-            .with_revocation_policy(policy)
-            .build()
-            .map_err(|e| Error::new(format!("unusable revocation policy: {e}")))?;
-        Ok(Some(verifier))
+        builder.with_revocation_policy(policy)
     }
 
     /// `connector`, answering OCSP queries with the HTTP client when

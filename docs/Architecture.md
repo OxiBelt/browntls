@@ -296,11 +296,15 @@ lists the commands, key formats and exit statuses.
   (`ocsp::encode_request`), signs test responses with its own encoder
   (`src/cmd/ocsp/`), verifies them with `OcspResponse::verify` and fetches
   them with a minimal HTTP/1.0 client of its own (no redirects, bounded
-  answers). `serve --ocsp-response` staples through
-  `with_single_cert_with_ocsp`; `connect --ocsp` builds the WebPKI verifier
+  answers). `serve --ocsp-response` staples through the `ocsp` field of the
+  served `CertifiedKey`; `connect --ocsp` builds the WebPKI verifier
   with a `RevocationPolicy` and, with `--ocsp-fetch`, attaches a
   `RevocationFetcher` (the facade's `ocsp` feature) that uses that
   client.
+- Certificate Transparency: `connect --ct-log` adds `CtV2Requirements` to
+  the same WebPKI verifier builder and reports
+  `peer_transparency_status`; `serve --transparency-info` and `--sct-list`
+  set the lists on the served `CertifiedKey`.
 
 ### Certificate service identity
 

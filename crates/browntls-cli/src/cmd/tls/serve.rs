@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use browntls::ServerConfig;
 use browntls::server::WebPkiClientVerifier;
+use browntls::sign::CertifiedKey;
 use browntls::tokio::TlsAcceptor;
 use browntls::tokio::server::TlsStream;
 use clap::{Args, ValueEnum};
@@ -19,6 +20,7 @@ use tokio::sync::Semaphore;
 use super::psk::{self, PskArgs};
 use super::revocation::OcspServerArgs;
 use super::session::{Exporter, SessionArgs, SessionOutcome};
+use super::transparency::CtServerArgs;
 use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime, session_report};
 use crate::error::{Error, Result};
 use crate::output::Format;
@@ -77,6 +79,8 @@ pub(crate) struct ServeArgs {
     psk: PskArgs,
     #[command(flatten)]
     ocsp: OcspServerArgs,
+    #[command(flatten)]
+    ct: CtServerArgs,
     /// Accept up to this many bytes of 0-RTT ("early") data from clients
     /// that resume a TLS 1.3 session (0, the default, accepts none). Early
     /// data is replayable; this server reads it like other data (echoed,
@@ -190,7 +194,7 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
     } else {
         let mut verifier = WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots(&args.client_ca)?),
-            provider,
+            Arc::clone(&provider),
         );
         if args.client_auth_optional {
             verifier = verifier.allow_unauthenticated();
@@ -205,9 +209,14 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
     let mut config = match (&args.cert, &args.key) {
         (Some(cert), Some(key)) => {
             let (chain, key) = chain_and_key(cert, key)?;
-            builder
-                .with_single_cert_with_ocsp(chain, key, args.ocsp.response()?)
-                .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?
+            let mut certified = CertifiedKey::from_der(chain, key, &provider)
+                .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?;
+            let ocsp = args.ocsp.response()?;
+            if !ocsp.is_empty() {
+                certified.ocsp = Some(ocsp);
+            }
+            args.ct.apply(&mut certified)?;
+            builder.with_single_certified_key(certified)
         }
         // No certificate: clients must authenticate the server with a
         // key.

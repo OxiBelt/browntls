@@ -256,17 +256,19 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls12::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
 ];
 
-/// The TLS 1.2 AES-GCM cipher suites authenticated by a pre-shared key
-/// instead of a certificate, in preference order; in no default list. The
-/// `ECDHE_PSK` suites (RFC 8442) come first, then the `PSK` suites (RFC
-/// 5487), which lack forward secrecy. See [`crate::psk::tls12`] for how
-/// to use them.
+/// The TLS 1.2 AES-GCM and ChaCha20-Poly1305 cipher suites authenticated
+/// by a pre-shared key instead of a certificate, in preference order; in no
+/// default list. The `ECDHE_PSK` suites (RFC 7905, RFC 8442) come first,
+/// then the `PSK` suites (RFC 5487, RFC 7905), which lack forward secrecy.
+/// See [`crate::psk::tls12`] for how to use them.
 #[cfg(feature = "tls12")]
 pub static TLS12_PSK_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
     tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256,
+    tls12_psk::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256,
     tls12_psk::TLS_PSK_WITH_AES_256_GCM_SHA384,
     tls12_psk::TLS_PSK_WITH_AES_128_GCM_SHA256,
+    tls12_psk::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
 ];
 
 /// The individual cipher suites.
@@ -280,7 +282,8 @@ pub mod cipher_suite {
     #[cfg(feature = "tls12")]
     pub use super::tls12_psk::{
         TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256, TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
-        TLS_PSK_WITH_AES_128_GCM_SHA256, TLS_PSK_WITH_AES_256_GCM_SHA384,
+        TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, TLS_PSK_WITH_AES_128_GCM_SHA256,
+        TLS_PSK_WITH_AES_256_GCM_SHA384, TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
     };
     pub use super::tls13::{
         TLS13_AES_128_GCM_SHA256, TLS13_AES_256_GCM_SHA384, TLS13_CHACHA20_POLY1305_SHA256,

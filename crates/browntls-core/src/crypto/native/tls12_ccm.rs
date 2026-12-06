@@ -1,10 +1,12 @@
 //! AES-CCM record protection for TLS 1.2 and DTLS 1.2 (RFC 6655 §3), as
-//! the ECDHE_PSK AES-CCM suites of RFC 8442 use it.
+//! the `PSK` AES-CCM suites of RFC 6655 §4 and the `ECDHE_PSK` AES-CCM
+//! suites of RFC 8442 use it.
 //!
 //! The nonce is that of AES-GCM in TLS 1.2 (RFC 5288 §3): a 4-byte salt from
 //! the key block followed by an 8-byte explicit nonce, carried in clear in
 //! front of each record; the additional data is RFC 5246's. The tag is 16
-//! bytes (AEAD_AES_128_CCM) or 8 (AEAD_AES_128_CCM_8).
+//! bytes (AEAD_AES_128_CCM, AEAD_AES_256_CCM) or 8 (AEAD_AES_128_CCM_8,
+//! AEAD_AES_256_CCM_8).
 //!
 //! The decrypter counts the records that fail authentication under its key
 //! and stops accepting records at the integrity limit of RFC 9147
@@ -14,13 +16,14 @@
 //! so the limit is what bounds forgery attempts there.
 //!
 //! RFC 9146 connection IDs are supported with the 16-byte tag only. Kernel
-//! TLS offload takes AES-128-CCM keys, but no 8-byte tag.
+//! TLS offload takes AES-128-CCM keys, but no AES-256 key and no 8-byte
+//! tag.
 
 use alloc::boxed::Box;
 use core::fmt;
 use core::marker::PhantomData;
 
-use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm};
+use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm, Aes256Ccm8};
 
 use super::ccm::{CONFIDENTIALITY_LIMIT, Variant};
 use super::tls12::{GCM_EXPLICIT_NONCE_LEN, GCM_FIXED_IV_LEN, gcm_iv, padded};
@@ -46,8 +49,11 @@ pub(crate) struct Tls12Ccm<V>(PhantomData<V>);
 
 pub(crate) static AES_128_CCM: Tls12Ccm<Aes128Ccm> = Tls12Ccm(PhantomData);
 pub(crate) static AES_128_CCM_8: Tls12Ccm<Aes128Ccm8> = Tls12Ccm(PhantomData);
-/// AES-256-CCM, for the TLS-PWD suites (RFC 8492 §5).
+/// AES-256-CCM, for the RFC 6655 `PSK` suite and the TLS-PWD suites (RFC
+/// 8492 §5).
 pub(crate) static AES_256_CCM: Tls12Ccm<Aes256Ccm> = Tls12Ccm(PhantomData);
+/// AES-256-CCM-8, for `TLS_PSK_WITH_AES_256_CCM_8` (RFC 6655 §4).
+pub(crate) static AES_256_CCM_8: Tls12Ccm<Aes256Ccm8> = Tls12Ccm(PhantomData);
 
 impl<V: Variant> Tls12AeadAlgorithm for Tls12Ccm<V> {
     fn dtls12_cid_support(&self) -> (bool, bool) {

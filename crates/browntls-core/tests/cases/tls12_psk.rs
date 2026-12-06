@@ -1,6 +1,7 @@
 // Shared cases, included by `tests/tls12_psk.rs` (RustCrypto provider) and
 // `tests/tls12_psk_native.rs` (native provider): the TLS 1.2 PSK cipher
-// suites (RFC 4279, RFC 5487, RFC 5489, RFC 8442). Provider items are
+// suites (RFC 4279, RFC 5487, RFC 5489, RFC 6655, RFC 7905, RFC 8442).
+// Provider items are
 // reached through the including target's `prov` module.
 
 use std::sync::Arc;
@@ -509,9 +510,10 @@ impl IsTls12Psk for CipherSuite {
     }
 }
 
-/// Kernel TLS keys of the PSK suites: AES-GCM and AES-CCM are extracted
+/// Kernel TLS keys of the PSK suites: AES-GCM and AES-128-CCM are extracted
 /// with the IV at the next record's explicit nonce, as for the certificate
-/// suites; CCM_8 and CBC have no kernel cipher.
+/// suites, ChaCha20-Poly1305 with its fixed IV (RFC 7905 §2: no explicit
+/// nonce); CCM_8, AES-256-CCM and CBC have no kernel cipher.
 #[test]
 fn psk_suite_secrets_for_kernel_tls() {
     use browntls_core::ConnectionTrafficSecrets as Secrets;
@@ -521,6 +523,9 @@ fn psk_suite_secrets_for_kernel_tls() {
             Secrets::Aes128Gcm { key, iv } => ("gcm", key.as_ref().to_vec(), iv.as_ref().to_vec()),
             Secrets::Aes256Gcm { key, iv } => ("gcm", key.as_ref().to_vec(), iv.as_ref().to_vec()),
             Secrets::Aes128Ccm { key, iv } => ("ccm", key.as_ref().to_vec(), iv.as_ref().to_vec()),
+            Secrets::Chacha20Poly1305 { key, iv } => {
+                ("chacha", key.as_ref().to_vec(), iv.as_ref().to_vec())
+            }
             _ => return None,
         })
     }
@@ -544,6 +549,8 @@ fn psk_suite_secrets_for_kernel_tls() {
             }
             assert_eq!(wire[0], 23);
             explicit.push(u64::from_be_bytes(wire[5..13].try_into().unwrap()));
+            // (Meaningless for ChaCha20-Poly1305, whose records start with
+            // ciphertext; not checked for it below.)
             server.read_tls(&mut &wire[..]).unwrap();
             server.process_new_packets().unwrap();
             let mut got = [0u8; 6];
@@ -555,8 +562,10 @@ fn psk_suite_secrets_for_kernel_tls() {
             );
         }
         let name = format!("{:?}", suite.suite());
-        let kernel_cipher =
-            (name.contains("GCM") || name.contains("CCM")) && !name.contains("CCM_8");
+        let chacha = name.contains("CHACHA20");
+        let kernel_cipher = chacha
+            || name.contains("GCM")
+            || (name.contains("AES_128_CCM") && !name.contains("CCM_8"));
         let client_secrets = client.dangerous_extract_secrets();
         let server_secrets = server.dangerous_extract_secrets();
         if !kernel_cipher {
@@ -569,12 +578,114 @@ fn psk_suite_secrets_for_kernel_tls() {
         assert_eq!(client_secrets.tx.0, 4, "{name}");
         let (kind, tx_key, tx_iv) = parts(&client_secrets.tx.1).unwrap();
         assert_eq!(kind == "ccm", name.contains("CCM"), "{name}");
+        assert_eq!(kind == "chacha", chacha, "{name}");
         let (_, rx_key, rx_iv) = parts(&server_secrets.rx.1).unwrap();
         assert_eq!((tx_key, &tx_iv), (rx_key, &rx_iv), "{name}");
+        assert_eq!(server_secrets.tx.0, 4, "{name}");
+        if chacha {
+            // The kernel takes the key block's IV and the record count.
+            continue;
+        }
         // The kernel continues from the next record's explicit nonce.
         let next = u64::from_be_bytes(tx_iv[4..].try_into().unwrap());
         assert_eq!(explicit[1], explicit[0] + 1, "{name}");
         assert_eq!(next, explicit[2] + 1, "{name}");
-        assert_eq!(server_secrets.tx.0, 4, "{name}");
+    }
+}
+
+/// The suites of RFC 7905 and RFC 6655: their code points, tiers and
+/// record layouts. ChaCha20-Poly1305 records carry no explicit nonce (RFC
+/// 7905 §2); AES-CCM records carry the 8-byte explicit nonce of RFC 6655 §3
+/// and a 16- or 8-byte tag.
+#[test]
+fn rfc7905_and_rfc6655_suites() {
+    let expected: &[(CipherSuite, u16, usize, usize)] = &[
+        // (suite, code point, explicit nonce, tag)
+        (
+            CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
+            0xccab,
+            0,
+            16,
+        ),
+        (
+            CipherSuite::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256,
+            0xccac,
+            0,
+            16,
+        ),
+        (CipherSuite::TLS_PSK_WITH_AES_128_CCM, 0xc0a4, 8, 16),
+        (CipherSuite::TLS_PSK_WITH_AES_256_CCM, 0xc0a5, 8, 16),
+        (CipherSuite::TLS_PSK_WITH_AES_128_CCM_8, 0xc0a8, 8, 8),
+        (CipherSuite::TLS_PSK_WITH_AES_256_CCM_8, 0xc0a9, 8, 8),
+    ];
+    let chain = server_chain(KeyType::EcdsaP256);
+    let mut seen = 0;
+    for &(suite, code, explicit, tag) in expected {
+        assert_eq!(u16::from(suite), code, "{suite:?}");
+        assert_eq!(CipherSuite::from(code), suite);
+        let name = format!("{suite:?}");
+        assert_eq!(suite.is_non_preferred(), name.contains("CCM"), "{name}");
+        assert_eq!(
+            suite.lacks_forward_secrecy(),
+            name.starts_with("TLS_PSK_"),
+            "{name}"
+        );
+        // The RustCrypto provider has the ChaCha20-Poly1305 suites only.
+        let Some(supported) = prov::TLS12_PSK_CIPHER_SUITES
+            .iter()
+            .find(|s| s.suite() == suite)
+        else {
+            assert!(
+                prov::NAME != "native" && name.contains("CCM"),
+                "{name} missing"
+            );
+            continue;
+        };
+        seen += 1;
+        let (mut client, mut server) = connect(
+            psk_client(&chain, vec![key(IDENTITY, &KEY)], Some(&[*supported])),
+            psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)])),
+        );
+        do_handshake(&mut client, &mut server).unwrap();
+        assert_psk_handshake(&client, &server, suite);
+        use std::io::Write;
+        client.writer().write_all(&[7; 100]).unwrap();
+        let mut wire = Vec::new();
+        while client.wants_write() {
+            client.write_tls(&mut wire).unwrap();
+        }
+        assert_eq!(wire[0], 23, "{name}");
+        let len = usize::from(u16::from_be_bytes([wire[3], wire[4]]));
+        assert_eq!(len, explicit + 100 + tag, "{name}");
+        assert_eq!(wire.len(), 5 + len, "{name}");
+        server.read_tls(&mut &wire[..]).unwrap();
+        server.process_new_packets().unwrap();
+        let mut got = [0u8; 100];
+        std::io::Read::read_exact(&mut server.reader(), &mut got).unwrap();
+        assert_eq!(got, [7; 100], "{name}");
+    }
+    // All six in the native provider, the two ChaCha20-Poly1305 suites in
+    // the RustCrypto one.
+    assert_eq!(seen, if prov::NAME == "native" { 6 } else { 2 });
+}
+
+/// RFC 8442 §5's 192-bit bound covers the AES-256 suites, not ChaCha20:
+/// RFC 7905 sets none, so a 128-bit key negotiates the ChaCha20-Poly1305
+/// suites.
+#[test]
+fn chacha20_suites_take_a_128_bit_key() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let short = [0x33; Tls12Psk::MIN_KEY_LEN];
+    for suite in prov::TLS12_PSK_CIPHER_SUITES
+        .iter()
+        .filter(|s| format!("{:?}", s.suite()).contains("CHACHA20"))
+    {
+        let (mut client, mut server) = connect(
+            psk_client(&chain, vec![key(IDENTITY, &short)], Some(&[*suite])),
+            psk_only_server(Arc::new(vec![key(IDENTITY, &short)])),
+        );
+        do_handshake(&mut client, &mut server).unwrap();
+        assert_psk_handshake(&client, &server, suite.suite());
+        exchange_data(&mut client, &mut server);
     }
 }

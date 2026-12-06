@@ -1,6 +1,6 @@
-// DTLS 1.2 with the PSK cipher suites (RFC 4279, RFC 5489, RFC 8442 §3
-// names DTLS 1.2 alongside TLS 1.2), over the simulated datagram network of
-// `dtls.rs`.
+// DTLS 1.2 with the PSK cipher suites (RFC 4279, RFC 5489; RFC 6655, RFC
+// 7905 §2 and RFC 8442 §3 name DTLS 1.2 alongside TLS 1.2), over the
+// simulated datagram network of `dtls.rs`.
 
 #[cfg(feature = "tls12")]
 mod dtls12_psk_cases {

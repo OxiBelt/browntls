@@ -2551,28 +2551,35 @@ RFC 9257 guidance and what browntls enforces:
 ### TLS 1.2 pre-shared keys (RFC 4279, opt-in)
 
 The TLS 1.2 PSK cipher suites authenticate both peers with a pre-shared key
-instead of certificates: `PSK` (RFC 4279 §2, RFC 5487), where the traffic
-keys come from the key alone, and `ECDHE_PSK` (RFC 5489, RFC 8442), which
-adds an ephemeral ECDH exchange and so forward secrecy. They are off by
-default and take two opt-ins: the suites in the provider's `cipher_suites`
-(no default list has them; the native provider's
-`TLS12_PSK_CIPHER_SUITES` has all twelve, the RustCrypto provider's its four
-AES-GCM suites), and keys in `ClientConfig::tls12_psks` and
+instead of certificates: `PSK` (RFC 4279 §2, RFC 5487, RFC 6655 §4, RFC
+7905), where the traffic keys come from the key alone, and `ECDHE_PSK` (RFC
+5489, RFC 7905, RFC 8442), which adds an ephemeral ECDH exchange and so
+forward secrecy. They are off by default and take two opt-ins: the suites
+in the provider's `cipher_suites` (no default list has them; the native
+provider's `TLS12_PSK_CIPHER_SUITES` has all eighteen, the RustCrypto
+provider's its four AES-GCM and two ChaCha20-Poly1305 suites), and keys in
+`ClientConfig::tls12_psks` and
 `ServerConfig::tls12_psks` (`with_tls12_psks_only` builds a server without
 a certificate). The module `browntls_core::psk::tls12` documents the API.
 
 | Suites | Specification | Native | RustCrypto |
 |---|---|---|---|
 | `TLS_ECDHE_PSK_WITH_AES_{128_GCM_SHA256,256_GCM_SHA384}` | RFC 8442 | yes | yes |
+| `TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256` | RFC 7905 | yes | yes |
 | `TLS_ECDHE_PSK_WITH_AES_128_{CCM,CCM_8}_SHA256` | RFC 8442 | yes | no |
 | `TLS_ECDHE_PSK_WITH_AES_{128,256}_CBC_{SHA,SHA256/SHA384}` | RFC 5489 | yes | no |
 | `TLS_PSK_WITH_AES_{128_GCM_SHA256,256_GCM_SHA384}` | RFC 5487 | yes | yes |
+| `TLS_PSK_WITH_CHACHA20_POLY1305_SHA256` | RFC 7905 | yes | yes |
+| `TLS_PSK_WITH_AES_{128,256}_{CCM,CCM_8}` | RFC 6655 | yes | no |
 | `TLS_PSK_WITH_AES_{128_CBC_SHA256,256_CBC_SHA384}` | RFC 5487 | yes | no |
 
-Left out: the `DHE_PSK` and `RSA_PSK` suites of the same RFCs (RFC 10015
-forbids finite-field Diffie-Hellman and RSA key transport in TLS 1.2), the
-`NULL` suites (RFC 9325 §4.1), the ChaCha20-Poly1305 PSK suites of RFC 7905
-and the AES-CCM `PSK` suites of RFC 6655, which no one asked for.
+Left out: the `DHE_PSK` and `RSA_PSK` suites of the same RFCs, among them
+RFC 6655's `TLS_DHE_PSK_WITH_AES_*_CCM` and `TLS_PSK_DHE_WITH_AES_*_CCM_8`
+and RFC 7905's `DHE_PSK` and `RSA_PSK` ChaCha20-Poly1305 suites (RFC 10015
+forbids finite-field Diffie-Hellman and RSA key transport in TLS 1.2), and
+the `NULL` suites (RFC 9325 §4.1). RFC 6655's certificate suites
+(`TLS_RSA_WITH_AES_*_CCM*`, `TLS_DHE_RSA_WITH_AES_*_CCM*`) are not PSK
+suites and fall under the same RFC 10015 exclusion.
 
 - Keys: a `Tls12Psk` is a type of its own, not an `ExternalPsk`: RFC 9258
   §1 asks for separate keys for TLS 1.3 and earlier versions. Identities
@@ -2584,7 +2591,9 @@ and the AES-CCM `PSK` suites of RFC 6655, which no one asked for.
   such key and ignores the server's identity hint (RFC 4279 §5.2). The
   ClientKeyExchange carries the identity, then for `ECDHE_PSK` its ECDH
   share. With a key shorter than 192 bits it offers no AES-256 suite (RFC
-  8442 §5).
+  8442 §5, applied to the AES-256 suites of RFC 5487 and RFC 6655 too). The
+  ChaCha20-Poly1305 suites take any accepted key: RFC 7905 sets no such
+  bound, and its 256-bit cipher key is not held to the AES-256 rule.
 - Server: it selects a PSK suite only when TLS 1.2 is negotiated, it has a
   resolver and the client offered one of its PSK suites; a TLS 1.2 client that
   offers PSK suites may leave out `signature_algorithms` (and, for the `PSK`
@@ -2620,10 +2629,18 @@ and the AES-CCM `PSK` suites of RFC 6655, which no one asked for.
   resumed: the server issues no session ID or ticket and the client stores
   none, so a removed or replaced key takes effect at once.
 - The AES-CCM suites use the explicit nonce of RFC 6655 §3 (the AES-GCM
-  layout of RFC 5288) and the integrity limits of RFC 9147 Appendix B;
-  their keys are exported for kernel TLS (`TLS_CIPHER_AES_CCM_128`, with
-  the IV at the next record's explicit nonce, as for AES-GCM) except
-  CCM_8's. DTLS 1.2 takes the suites too (RFC 8442 §3 names it).
+  layout of RFC 5288), the SHA-256 PRF also with AES-256 (RFC 6655 §4) and
+  the integrity limits of RFC 9147 Appendix B (2^7 failed records for every
+  CCM_8 suite, whose 64-bit tag sets the bound whatever the key size); the
+  AES-128-CCM keys are exported for kernel TLS (`TLS_CIPHER_AES_CCM_128`,
+  with the IV at the next record's explicit nonce, as for AES-GCM), the
+  CCM_8 and AES-256-CCM keys are not (the kernel has no cipher for them).
+  `browntls_crypto::ccm::Aes256Ccm8` is the AEAD_AES_256_CCM_8 of RFC 6655
+  §6.2. The ChaCha20-Poly1305 suites use the nonce of RFC 7905 §2 (sequence
+  number XOR the key block's 12-byte IV, nothing explicit on the wire), as
+  the certificate ChaCha20-Poly1305 suites do, and export their keys for
+  kernel TLS. DTLS 1.2 takes the suites too (RFC 6655, RFC 7905 §2 and RFC
+  8442 §3 name it).
 - What browntls cannot enforce (RFC 9257): a key known to exactly two
   parties, with at least 128 bits of entropy (a password is not a key), and
   identities that reveal nothing private; they are sent in clear and link

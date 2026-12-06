@@ -43,7 +43,7 @@ use core::fmt;
 use core::marker::PhantomData;
 
 use browntls_crypto::aead::Aead as _;
-use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm};
+use browntls_crypto::ccm::{Aes128Ccm, Aes128Ccm8, Aes256Ccm, Aes256Ccm8};
 
 use super::aead::Kind;
 use crate::crypto::cipher::{
@@ -180,6 +180,46 @@ impl Variant for Aes128Ccm8 {
 
     fn new(key: &[u8]) -> Result<Self, browntls_crypto::Error> {
         Aes128Ccm8::new(key)
+    }
+
+    fn seal(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+        tag: &mut [u8],
+    ) -> Result<(), browntls_crypto::Error> {
+        let t = self.seal_in_place(nonce, aad, body)?;
+        tag.copy_from_slice(&t);
+        Ok(())
+    }
+
+    fn open(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+        tag: &[u8],
+    ) -> Result<(), browntls_crypto::Error> {
+        let tag = tag
+            .try_into()
+            .map_err(|_| browntls_crypto::Error::InvalidLength)?;
+        self.open_in_place(nonce, aad, body, tag)
+    }
+}
+
+/// AEAD_AES_256_CCM_8 (RFC 6655 §6.2), used in TLS 1.2 only, by
+/// `TLS_PSK_WITH_AES_256_CCM_8` (RFC 6655 §4). The integrity limit follows
+/// the tag length, not the key size (RFC 9147 Appendix B.3).
+impl Variant for Aes256Ccm8 {
+    const TAG_LEN: usize = Aes256Ccm8::TAG_LEN;
+    /// 2^7 (RFC 9147 Appendix B.3).
+    const INTEGRITY_LIMIT: u64 = 1 << 7;
+    const KIND: Option<Kind> = None;
+    const KEY_LEN: usize = 32;
+
+    fn new(key: &[u8]) -> Result<Self, browntls_crypto::Error> {
+        Aes256Ccm8::new(key)
     }
 
     fn seal(

@@ -6,6 +6,7 @@ mod insecure;
 mod psk;
 mod resume;
 mod revocation;
+mod rpk;
 pub(crate) mod serve;
 mod session;
 mod transparency;
@@ -230,6 +231,24 @@ fn session_report(state: &CommonState) -> Report {
                 .map_or_else(|| "(none)".to_owned(), |k| format!("{k:?}")),
         );
     let certs = state.peer_certificates().unwrap_or_default();
+    // A raw public key (RFC 7250) arrives as a lone SubjectPublicKeyInfo.
+    if let [only] = certs
+        && certinfo::parse(only).is_err()
+        && let Ok(key) = crate::key::PublicKey::from_spki_der(only)
+    {
+        let sha256 = browntls_crypto::hash::DynHash::digest(
+            browntls_crypto::hash::HashAlgorithm::Sha256,
+            only,
+        );
+        return report.str(
+            "Peer raw public key",
+            format!(
+                "{} (SPKI SHA-256 {})",
+                key.describe(),
+                crate::encoding::colon_hex(sha256.as_ref())
+            ),
+        );
+    }
     report = report.strs(
         "Peer certificates",
         certs.iter().map(|der| match certinfo::parse(der) {
@@ -247,8 +266,18 @@ fn session_report(state: &CommonState) -> Report {
 /// Writes the peer's certificates as PEM to `path`.
 fn save_peer_certs(state: &CommonState, path: &Path) -> Result<()> {
     let mut pem = String::new();
-    for der in state.peer_certificates().unwrap_or_default() {
-        pem.push_str(&crate::encoding::pem("CERTIFICATE", der.as_ref()));
+    let certs = state.peer_certificates().unwrap_or_default();
+    for der in certs {
+        // A raw public key (RFC 7250) is a lone SubjectPublicKeyInfo.
+        let label = if certs.len() == 1
+            && certinfo::parse(der).is_err()
+            && crate::key::PublicKey::from_spki_der(der).is_ok()
+        {
+            "PUBLIC KEY"
+        } else {
+            "CERTIFICATE"
+        };
+        pem.push_str(&crate::encoding::pem(label, der.as_ref()));
     }
     std::fs::write(path, pem).context(path.display())
 }

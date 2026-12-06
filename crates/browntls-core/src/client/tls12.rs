@@ -40,7 +40,7 @@ use crate::msgs::enums::ECPointFormat;
 use crate::msgs::handshake::{
     CertificateChain, ClientEcdhParams, HandshakeMessagePayload, HandshakePayload,
     NewSessionTicketPayload, ServerEcdhParams, ServerHelloPayload, ServerKeyExchangeParams,
-    SessionId,
+    SessionId, encode_tls12_raw_key,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist;
@@ -526,26 +526,37 @@ struct ExpectServerDone {
     hello: ClientHelloDetails,
 }
 
+/// Sends our Certificate: `certkey`'s chain, or, when we negotiated an RFC
+/// 7250 raw public key (`raw_key`), its key in the TLS 1.2 raw key form.
 fn emit_certificate(
     transcript: &mut HandshakeHash,
     certkey: Option<&crate::sign::CertifiedKey>,
+    raw_key: bool,
     common: &mut CommonState,
 ) {
-    let chain = CertificateChain(
-        certkey
-            .map(|ck| {
-                ck.cert
-                    .iter()
-                    .map(|c| browntls_pki::CertificateDer::from_slice(c.as_ref()))
-                    .collect()
-            })
-            .unwrap_or_default(),
-    );
+    let payload = match raw_key {
+        true => HandshakePayload::Unknown((
+            HandshakeType::Certificate,
+            Payload::new(encode_tls12_raw_key(
+                certkey
+                    .and_then(|ck| ck.cert.first())
+                    .map(|key| key.as_ref()),
+            )),
+        )),
+        false => HandshakePayload::Certificate(CertificateChain(
+            certkey
+                .map(|ck| {
+                    ck.cert
+                        .iter()
+                        .map(|c| browntls_pki::CertificateDer::from_slice(c.as_ref()))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )),
+    };
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
-        payload: MessagePayload::handshake(HandshakeMessagePayload(HandshakePayload::Certificate(
-            chain,
-        ))),
+        payload: MessagePayload::handshake(HandshakeMessagePayload(payload)),
     };
     common.hash_tls12(transcript, &m);
     common.send_msg(m, false);

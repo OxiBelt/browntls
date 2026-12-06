@@ -258,3 +258,145 @@ fn client_hello_view_reports_offered_certificate_types() {
     do_handshake(&mut client, &mut server).unwrap();
     assert_eq!(*resolver.1.lock().unwrap(), Some(true));
 }
+
+/// RFC 7250 §3: in TLS 1.2 a Certificate carrying a raw public key is the
+/// SubjectPublicKeyInfo behind one 24-bit length, with no X.509
+/// `certificate_list` around it, from the server and from the client.
+#[cfg(feature = "tls12")]
+#[test]
+fn tls12_certificates_carry_the_bare_keys() {
+    use browntls_core::ConnectionCommon;
+    use browntls_core::SideData;
+
+    /// The handshake message bodies of type 11 in the unprotected records
+    /// of `tls` (those before a ChangeCipherSpec).
+    fn certificates(tls: &[u8]) -> Vec<Vec<u8>> {
+        let mut joined = Vec::new();
+        let mut rest = tls;
+        while rest.len() >= 5 {
+            let len = usize::from(u16::from_be_bytes([rest[3], rest[4]]));
+            match rest[0] {
+                22 => joined.extend_from_slice(&rest[5..5 + len]),
+                20 => break,
+                _ => {}
+            }
+            rest = &rest[5 + len..];
+        }
+        let mut out = Vec::new();
+        let mut rest = &joined[..];
+        while rest.len() >= 4 {
+            let len = u32::from_be_bytes([0, rest[1], rest[2], rest[3]]) as usize;
+            if rest[0] == 11 {
+                out.push(rest[4..4 + len].to_vec());
+            }
+            rest = &rest[4 + len..];
+        }
+        out
+    }
+
+    fn pass<A: SideData, B: SideData>(
+        from: &mut ConnectionCommon<A>,
+        to: &mut ConnectionCommon<B>,
+    ) -> Vec<Vec<u8>> {
+        let mut tls = Vec::new();
+        while from.wants_write() {
+            from.write_tls(&mut tls).unwrap();
+        }
+        to.read_tls(&mut &tls[..]).unwrap();
+        to.process_new_packets().unwrap();
+        certificates(&tls)
+    }
+
+    fn bare(spki: &[u8]) -> Vec<u8> {
+        let mut out = u32::try_from(spki.len()).unwrap().to_be_bytes()[1..].to_vec();
+        out.extend_from_slice(spki);
+        out
+    }
+
+    let v = ProtocolVersion::TLSv1_2;
+    let chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::Ed25519);
+    let (mut client, mut server) = connect(
+        rpk_client(&chain, v, Some(&client_chain)),
+        rpk_server(&chain, v, Some(&client_chain)),
+    );
+    let mut from_server = Vec::new();
+    let mut from_client = Vec::new();
+    while client.is_handshaking() || server.is_handshaking() {
+        from_client.extend(pass(&mut client, &mut server));
+        from_server.extend(pass(&mut server, &mut client));
+    }
+    assert_eq!(from_server, [bare(&chain.end_entity_spki)]);
+    assert_eq!(from_client, [bare(&client_chain.end_entity_spki)]);
+    assert_eq!(
+        server.peer_certificates().unwrap(),
+        [browntls_core::pki_types::CertificateDer::from(
+            client_chain.end_entity_spki.clone()
+        )]
+    );
+    assert_eq!(send_and_receive(&mut client, &mut server, b"bare"), b"bare");
+}
+
+/// A TLS 1.2 client that was granted a raw public key but has none sends a
+/// zero length: a server that insists refuses it with handshake_failure,
+/// and one that does not goes on without client authentication.
+#[cfg(feature = "tls12")]
+#[test]
+fn tls12_raw_key_client_without_a_key() {
+    #[derive(Debug)]
+    struct NoKey;
+
+    impl browntls_core::client::ResolvesClientCert for NoKey {
+        fn resolve(
+            &self,
+            _root_hint_subjects: &[&[u8]],
+            _sigschemes: &[browntls_core::SignatureScheme],
+        ) -> Option<Arc<browntls_core::sign::CertifiedKey>> {
+            None
+        }
+
+        fn only_raw_public_keys(&self) -> bool {
+            true
+        }
+
+        fn has_certs(&self) -> bool {
+            true
+        }
+    }
+
+    let v = ProtocolVersion::TLSv1_2;
+    let chain = server_chain(KeyType::EcdsaP256);
+    let client_chain = client_chain(KeyType::Ed25519);
+    for mandatory in [true, false] {
+        let verifier = Arc::new(PinnedClientVerifier {
+            expected: browntls_core::pki_types::CertificateDer::from(
+                client_chain.end_entity_spki.clone(),
+            ),
+            spki: client_chain.spki(),
+            algs: prov::SUPPORTED_SIG_ALGS,
+            mandatory,
+            hints: Vec::new(),
+            raw: true,
+        });
+        let server_config = ServerConfig::builder_with_provider(provider())
+            .with_protocol_versions(versions(v))
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_cert_resolver(RawKeyResolver::new(&chain));
+        let client_config = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(versions(v))
+            .unwrap()
+            .dangerous()
+            .with_custom_certificate_verifier(PinnedServerVerifier::raw_public_key(&chain))
+            .with_client_cert_resolver(Arc::new(NoKey));
+        let (mut client, mut server) = connect(client_config, server_config);
+        if mandatory {
+            let (_, server_res) = do_handshake_until_error(&mut client, &mut server);
+            assert_eq!(server_res, Err(Error::NoCertificatesPresented));
+        } else {
+            do_handshake(&mut client, &mut server).unwrap();
+            assert!(server.peer_certificates().is_none());
+            assert_eq!(send_and_receive(&mut client, &mut server, b"anon"), b"anon");
+        }
+    }
+}

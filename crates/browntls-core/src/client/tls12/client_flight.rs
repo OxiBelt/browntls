@@ -141,6 +141,7 @@ impl ExpectServerDone {
                     &mut st.transcript,
                     client_auth,
                     st.hello.certificate_url_accepted,
+                    st.hello.own_raw_key,
                     cx.common,
                 ),
             });

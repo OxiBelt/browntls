@@ -396,6 +396,32 @@ entries in memory for identical labels, ClientHello randoms, and secrets. It
 does not print or persist key-log contents. The fixture uses ephemeral
 certificates in the run volume and a run-owned Docker network.
 
+[`key_log_wireshark.py`](key_log_wireshark.py) has Wireshark read the key
+logs (RFC 9850):
+
+```sh
+python3 -B tests/e2e/key_log_wireshark.py --image browntls-e2e:key-log --build-peer
+```
+
+tshark from Ubuntu 26.04 (Wireshark 4.6,
+[`peer/tshark.Dockerfile`](peer/tshark.Dockerfile)) captures one
+connection between a browntls client and a browntls server, each writing
+its own key log, for TLS 1.3, TLS 1.3 with Encrypted Client Hello, TLS
+1.2, DTLS 1.3 and DTLS 1.2. It then decrypts the capture with each log in
+turn and must find the request and the reply in the application data and
+the handshake messages that only a decrypting reader sees (TLS 1.3: from
+EncryptedExtensions to Finished; 1.2: the Finished). With ECH it must
+also decrypt the inner ClientHello from the log's `ECH_SECRET` and
+`ECH_CONFIG` records and show the inner server name beside the public
+name. As controls, the same log without those two records decrypts
+nothing, since the traffic secrets are logged under the inner hello's
+random, and without ECH an empty log decrypts nothing. Wireshark decrypts
+ECH over TLS only (its DTLS dissector passes no key log to the ClientHello
+dissector, in 4.6 and on its main branch as of December 2026), so there is
+no DTLS ECH case. The capture container owns the network namespace and the
+server's alias, and the server joins it, so that the capture outlives the
+server. The CI job `Key-log interoperability` runs both harnesses on amd64.
+
 ## Limitations
 
 - The native RISC-V runners have no RVV 1.0, so they exercise the scalar and

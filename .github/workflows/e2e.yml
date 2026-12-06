@@ -168,6 +168,37 @@ jobs:
       - name: BoringSSL delegated credentials
         run: python3 -B tests/e2e/boringssl_dc.py --image browntls-e2e:amd64 --build-peer
 
+  key-log:
+    name: Key-log interoperability
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh x86_64-unknown-linux-musl
+
+      # The diagnostic `key-log` feature is off in the matrix image.
+      - name: Build the key-log image
+        run: python3 -B tests/e2e/e2e.py build --arch amd64 --key-log --tag browntls-e2e:key-log
+
+      # RFC 9850: OpenSSL 3.0 logs the same secrets as browntls, and
+      # Wireshark decrypts browntls connections (Encrypted Client Hello
+      # included) with the browntls key logs alone; tests/e2e/README.md
+      # describes both.
+      - name: Compare key logs with OpenSSL
+        run: |
+          python3 -B tests/e2e/e2e.py build-peer --suite openssl-3.0
+          python3 -B tests/e2e/key_log.py --image browntls-e2e:key-log
+
+      - name: Decrypt with Wireshark
+        run: python3 -B tests/e2e/key_log_wireshark.py --image browntls-e2e:key-log --build-peer
+
   e2e:
     name: E2E ${{ matrix.label }} vs ${{ matrix.description }}
     needs:

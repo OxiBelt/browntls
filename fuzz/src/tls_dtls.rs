@@ -346,6 +346,8 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
 
     let result = net.run(&mut client, &mut server, settled);
     session.tickets += client.tls13_tickets_received();
+    // No configuration here lists trusted CA keys (RFC 6066 §6).
+    assert!(!client.trusted_ca_keys_acknowledged());
     let expected = configs.compatible && server_ok && net.undamaged();
     let mut pair = Pair {
         client,

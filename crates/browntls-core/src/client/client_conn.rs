@@ -689,7 +689,7 @@ pub struct ClientConnectionData {
     pub(crate) ech_status: crate::ech::EchStatus,
     /// Whether a TLS 1.2 server acknowledged our `trusted_ca_keys` in a
     /// full handshake (RFC 6066 §6).
-    pub(super) trusted_ca_keys_acknowledged: bool,
+    pub(crate) trusted_ca_keys_acknowledged: bool,
     /// The server's ECH retry configurations, after a rejection.
     pub(super) ech_retry_configs: Option<Vec<u8>>,
     /// Where the TLS 1.2 session for `server_name` lives, so a fatal error

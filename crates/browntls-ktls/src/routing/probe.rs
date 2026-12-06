@@ -67,12 +67,14 @@ impl Form {
             | CipherSuite::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384
             | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384 => Self::Tls12Aes256Gcm,
             CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-            | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => {
-                Self::Tls12ChaCha20Poly1305
-            }
-            // RFC 8442: the TLS 1.2 suite with AES-128-CCM and the 16-byte
-            // tag (the kernel has no form for CCM_8).
-            CipherSuite::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256 => Self::Tls12Aes128Ccm,
+            | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            | CipherSuite::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256
+            | CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256 => Self::Tls12ChaCha20Poly1305,
+            // RFC 8442 and RFC 6655: the TLS 1.2 suites with AES-128-CCM
+            // and the 16-byte tag (the kernel has no form for CCM_8 or
+            // AES-256-CCM).
+            CipherSuite::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256
+            | CipherSuite::TLS_PSK_WITH_AES_128_CCM => Self::Tls12Aes128Ccm,
             _ => return None,
         })
     }
@@ -273,7 +275,8 @@ mod tests {
         #[cfg(all(feature = "tls12", any(feature = "native", feature = "rustcrypto")))]
         for &suite in tls12_psk_suites() {
             let name = format!("{:?}", suite.suite());
-            let exported = !name.contains("CBC") && !name.contains("CCM_8");
+            let exported =
+                !name.contains("CBC") && !name.contains("CCM_8") && !name.contains("AES_256_CCM");
             assert_eq!(forms(Some(suite)).count(), usize::from(exported), "{name}");
         }
         assert!(forms(None).eq(Form::TLS13));

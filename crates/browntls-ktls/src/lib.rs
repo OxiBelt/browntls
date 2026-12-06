@@ -13,7 +13,7 @@
 //!
 //! Supported: TLS 1.2 and TLS 1.3 with AES-128-GCM, AES-256-GCM and
 //! ChaCha20-Poly1305, AES-128-CCM with the 16-byte tag (TLS 1.3, and the
-//! TLS 1.2 `ECDHE_PSK` suite of RFC 8442). TLS 1.3 key updates need Linux
+//! TLS 1.2 PSK suites of RFC 6655 and RFC 8442). TLS 1.3 key updates need Linux
 //! 6.14; transmitting records smaller than the protocol maximum (a peer's
 //! `record_size_limit`, or the configured `max_fragment_size`) needs Linux
 //! 6.19 (`TLS_TX_MAX_PAYLOAD_LEN`). Linux kernel TLS cannot enforce a

@@ -78,7 +78,8 @@
 //! (`into_kernel_handoff`: handshake and 0-RTT phase completed, queued
 //! records written, input read up to a record boundary) and hand it to the
 //! kernel; a refusal returns the stream with the application data already
-//! taken from it.
+//! taken from it. `from_unbuffered_client` and `from_unbuffered_server` do
+//! the same for the streams of `browntls_tokio::unbuffered`.
 
 #![cfg_attr(docsrs, feature(doc_cfg))]
 

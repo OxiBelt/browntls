@@ -19,7 +19,7 @@ use browntls_core::SideData;
 use browntls_core::client::ClientConnectionData;
 use browntls_core::kernel::KernelConnection;
 use browntls_core::server::ServerConnectionData;
-use browntls_tokio::{client, server};
+use browntls_tokio::{client, server, unbuffered};
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
 
@@ -526,7 +526,7 @@ fn room(socket: &TcpStream) -> io::Result<Room> {
 macro_rules! from_stream {
     ($name:ident, $stream:ty, $data:ty, $side:literal) => {
         impl AsyncKtlsStream<$data> {
-            #[doc = concat!("Hands a `browntls-tokio` ", $side, " stream over a Tokio TCP socket to the kernel.")]
+            #[doc = concat!("Hands a `browntls-tokio` ", $side, " over a Tokio TCP socket to the kernel.")]
             ///
             /// The stream's configuration must have
             /// `enable_secret_extraction` set. A stream that cannot be
@@ -608,13 +608,25 @@ from_stream!(
     from_client,
     client::TlsStream<TcpStream>,
     ClientConnectionData,
-    "client"
+    "client stream"
 );
 from_stream!(
     from_server,
     server::TlsStream<TcpStream>,
     ServerConnectionData,
-    "server"
+    "server stream"
+);
+from_stream!(
+    from_unbuffered_client,
+    unbuffered::ClientTlsStream<TcpStream>,
+    ClientConnectionData,
+    "client stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
+);
+from_stream!(
+    from_unbuffered_server,
+    unbuffered::ServerTlsStream<TcpStream>,
+    ServerConnectionData,
+    "server stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
 );
 
 impl<Data: SideData> AsyncRead for AsyncKtlsStream<Data> {

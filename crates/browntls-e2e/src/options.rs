@@ -108,6 +108,11 @@ pub(crate) struct Options {
     pub(crate) srp_group: Option<Group>,
     /// RFC 6520 heartbeats on a blocking TLS connection (`--heartbeat`).
     pub(crate) heartbeat: bool,
+    /// RFC 6066 §6 identifiers a client lists (`--trusted-ca-key`).
+    pub(crate) trusted_ca_keys: Vec<String>,
+    /// Chains a server registers under their root (`--trusted-ca-chain`):
+    /// (CA, chain, key).
+    pub(crate) trusted_ca_chains: Vec<(String, String, String)>,
 }
 
 impl Options {
@@ -242,6 +247,17 @@ impl Options {
                             o.sni_certs.push((name.into(), cert.into(), key.into()));
                         }
                         _ => return Err(format!("{flag} needs NAME,CERT,KEY")),
+                    }
+                }
+                "--trusted-ca-key" if command == "client" => o.trusted_ca_keys.push(value),
+                "--trusted-ca-chain" if command == "server" => {
+                    let mut parts = value.splitn(3, ',');
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(ca), Some(cert), Some(key)) => {
+                            o.trusted_ca_chains
+                                .push((ca.into(), cert.into(), key.into()));
+                        }
+                        _ => return Err(format!("{flag} needs CA,CERT,KEY")),
                     }
                 }
                 "--srp-user" => o.srp_user = Some(value),

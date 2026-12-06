@@ -31,6 +31,9 @@
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //!         --revocation-full-chain
 //! SERVER: --ocsp-staple FILE (repeatable, in chain order)
+//! RFC 6066 §6 (TLS 1.2): client --trusted-ca-key TYPE:CA|pre_agreed,
+//!         server --trusted-ca-chain CA,CERT,KEY (both repeatable; see
+//!         `trusted_ca.rs`)
 //! RFC 6961: --status-request-v2 (client and server)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
@@ -193,6 +196,7 @@ mod quic_wire;
 mod svcb_client;
 mod tls12_psk;
 mod tls_client;
+mod trusted_ca;
 mod unbuffered_io;
 
 use std::io::{Read, Write};
@@ -450,6 +454,12 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     }
     let mut config = if let Some(psks) = tls12_psk::psk_only(o, chain.is_none())? {
         builder.with_tls12_psks_only(psks)
+    } else if !o.trusted_ca_chains.is_empty() {
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
+        let fallback = CertifiedKey::from_der(chain, key, &provider).map_err(|e| e.to_string())?;
+        let resolver = trusted_ca::resolver(o, Arc::new(fallback))?
+            .ok_or("--trusted-ca-chain without chains")?;
+        builder.with_cert_resolver(resolver)
     } else if o.sni_certs.is_empty() {
         let (chain, key) = chain.ok_or("--cert and --key are required")?;
         if o.delegated_credentials {

@@ -1,0 +1,266 @@
+#!/usr/bin/env python3
+"""Interoperability of TLS extensions and suites that the peers of the main
+matrix do not implement, each against the one external peer that does.
+
+Every scenario is one TLS connection with browntls in one role and the peer
+in the other, over the run's own Docker network, with the PKI of
+peer/gen-pki.sh. browntls must report the scenario's fields and the data
+exchange (request one way, the reversed request back); the peer must print
+the scenario's success line, which names what it verified itself.
+
+tests/e2e/README.md describes the peers and what each scenario shows.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import sys
+
+from e2e import (
+    ARCHES,
+    TLS12_PSK_FILE,
+    TLS12_PSK_IDENTITY,
+    DockerError,
+    Run,
+    Suite,
+    build_peer_image,
+    events,
+    image_exists,
+    image_tag,
+    output_tail,
+    summarize,
+)
+
+PORT = 4433
+# A dotted name: wolfSSL checks only fully qualified names.
+SERVER_NAME = "tls-server.test"
+REQUEST = "hello from browntls"
+REPLY = REQUEST[::-1]
+ECDSA = "/pki/ecdsa-p256"
+RSA = "/pki/rsa-2048"
+
+
+@dataclasses.dataclass(frozen=True)
+class Scenario:
+    """One connection: browntls in `role` against `peer`."""
+
+    name: str
+    peer: str  # a key of PEERS
+    role: str  # browntls's role
+    browntls: tuple[str, ...]  # browntls options beyond address and data
+    command: tuple[str, ...]  # the peer's command line
+    record: tuple[tuple[str, object], ...]  # fields browntls must report
+    marker: str  # the peer's success line
+    pki: str | None = ECDSA  # browntls's credentials (None: no certificate)
+    # A refusal: the peer must fail with this text in its error output and
+    # browntls must complete no connection (`record` and `marker` unused).
+    peer_error: str | None = None
+
+
+# Peer images: the Dockerfile under peer/ and what it is.
+PEERS = {
+    "wolfssl-tls12": Suite("wolfssl-tls12", "wolfSSL 5.9.4 TLS 1.2", "wolfssl",
+                           "wolfssl-tls12", frozenset()),
+}
+
+# RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
+TCA_TYPES = ("pre_agreed", "cert_sha1_hash", "key_sha1_hash", "x509_name")
+RFC8442_SUITE = "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256"
+ECDSA_SUITE = "TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256"
+RSA_SUITE = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
+
+
+def wolfssl(role: str, *args: str) -> tuple[str, ...]:
+    return ("wolfssl-tls12", role, SERVER_NAME, str(PORT), *args)
+
+
+def tca_key(kind: str, pki: str) -> tuple[str, ...]:
+    return ("--trusted-ca-key", kind if kind == "pre_agreed" else f"{kind}:{pki}/ca.pem")
+
+
+SCENARIOS: tuple[Scenario, ...] = (
+    # A browntls client lists the wolfSSL server's root, which the server
+    # lists as its own too: wolfSSL acknowledges the list.
+    *(
+        Scenario(
+            f"trusted-ca-keys-{kind}-acknowledged", "wolfssl-tls12", "client",
+            ("--tls", "1.2", "--suite", ECDSA_SUITE, *tca_key(kind, ECDSA)),
+            wolfssl("server", "tca", kind, ECDSA),
+            (("suite", ECDSA_SUITE), ("trusted_ca_keys_acknowledged", True),
+             ("peer_certificates", 1)),
+            f"verified TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256, trusted_ca_keys {kind} "
+            "listed by the server",
+            pki=None,
+        )
+        for kind in TCA_TYPES
+    ),
+    # A root the wolfSSL server does not list: no acknowledgement.
+    Scenario(
+        "trusted-ca-keys-unknown-root", "wolfssl-tls12", "client",
+        ("--tls", "1.2", "--suite", ECDSA_SUITE, *tca_key("cert_sha1_hash", RSA)),
+        wolfssl("server", "tca", "cert_sha1_hash", ECDSA),
+        (("suite", ECDSA_SUITE), ("trusted_ca_keys_acknowledged", False),
+         ("peer_certificates", 1)),
+        "verified TLSv1.2 ECDHE-ECDSA-AES128-GCM-SHA256, trusted_ca_keys cert_sha1_hash "
+        "listed by the server",
+        pki=None,
+    ),
+    # A wolfSSL client lists the RSA root and trusts it alone; the browntls
+    # server's default chain is the ECDSA one, so it must pick the RSA chain
+    # by the list and acknowledge it (wolfSSL is built to require that).
+    *(
+        Scenario(
+            f"trusted-ca-keys-{kind}-chosen", "wolfssl-tls12", "server",
+            ("--tls", "1.2", "--suite", ECDSA_SUITE, "--suite", RSA_SUITE,
+             "--trusted-ca-chain", f"{RSA}/ca.pem,{RSA}/server.pem,{RSA}/server.key"),
+            wolfssl("client", "tca", kind, RSA), (("suite", RSA_SUITE),),
+            f"verified TLSv1.2 ECDHE-RSA-AES128-GCM-SHA256, trusted_ca_keys {kind} "
+            f"acknowledged, chain of {RSA}",
+        )
+        for kind in TCA_TYPES[1:]
+    ),
+    # The control: a browntls server that does not follow the list sends no
+    # acknowledgement, and the wolfSSL client refuses the handshake
+    # (TCA_ABSENT_ERROR, -434), so the cases above show a real one.
+    Scenario(
+        "trusted-ca-keys-unacknowledged-refused", "wolfssl-tls12", "server",
+        ("--tls", "1.2", "--suite", ECDSA_SUITE),
+        wolfssl("client", "tca", "cert_sha1_hash", ECDSA), (), "",
+        peer_error="wolfSSL error -434",
+    ),
+    # RFC 8442: wolfSSL implements one of its suites.
+    *(
+        Scenario(
+            f"tls12-psk-rfc8442-aes128gcm-{role}", "wolfssl-tls12", role,
+            ("--tls", "1.2", "--suite", RFC8442_SUITE, "--group", "secp256r1",
+             "--tls12-psk-file", TLS12_PSK_FILE, "--tls12-psk-identity", TLS12_PSK_IDENTITY),
+            wolfssl("client" if role == "server" else "server", "psk",
+                    "ECDHE-PSK-AES128-GCM-SHA256"),
+            (("suite", RFC8442_SUITE), ("external_psk_identity", TLS12_PSK_IDENTITY),
+             ("peer_certificates", 0)),
+            f"verified TLSv1.2 ECDHE-PSK-AES128-GCM-SHA256, PSK identity {TLS12_PSK_IDENTITY}",
+            pki=None,
+        )
+        for role in ("client", "server")
+    ),
+)
+
+
+def browntls_command(sc: Scenario) -> list[str]:
+    if sc.role == "server":
+        cmd = ["server", "--listen", f"0.0.0.0:{PORT}"]
+        if sc.pki:
+            cmd += ["--cert", f"{sc.pki}/server.pem", "--key", f"{sc.pki}/server.key"]
+        return cmd + list(sc.browntls)
+    # The ECDSA root: the wolfSSL servers present the ECDSA chain (a PSK
+    # server none).
+    cmd = ["client", "--connect", f"{SERVER_NAME}:{PORT}", "--server-name", SERVER_NAME,
+           "--ca", f"{ECDSA}/ca.pem", "--message", REQUEST]
+    if sc.pki:
+        cmd += ["--cert", f"{sc.pki}/client.pem", "--key", f"{sc.pki}/client.key"]
+    return cmd + list(sc.browntls)
+
+
+def problems(sc: Scenario, brown_out: str, peer_out: str, peer_err: str = "",
+             peer_exit: int | None = 0) -> list[str]:
+    """What the two sides' output lacks for `sc`."""
+    found = []
+    records = [e for e in events(brown_out) if e.get("event") == "connection"]
+    if sc.peer_error is not None:
+        if peer_exit in (0, None) or sc.peer_error not in peer_err:
+            found.append(f"peer did not fail with {sc.peer_error!r} (exit {peer_exit})")
+        if records:
+            found.append("browntls completed a connection the peer must refuse")
+        return found
+    if len(records) != 1:
+        return [f"browntls reported {len(records)} connections"]
+    r = records[0]
+    sent, received = (REQUEST, REPLY) if sc.role == "client" else (REPLY, REQUEST)
+    expected = (("role", sc.role), ("version", "TLSv1_2"), ("sent", sent),
+                ("received", received), *sc.record)
+    for key, value in expected:
+        if r.get(key) != value:
+            found.append(f"browntls {key} {r.get(key)!r}, expected {value!r}")
+    if sc.marker not in peer_out.splitlines():
+        found.append(f"peer did not print {sc.marker!r}")
+    return found
+
+
+def run_scenario(run: Run, sc: Scenario) -> bool:
+    print(f"{sc.name}: browntls {sc.role} against {PEERS[sc.peer].description}", flush=True)
+    brown_cmd = browntls_command(sc)
+    server_image, server_cmd = ((run.image, brown_cmd) if sc.role == "server"
+                                else (run.peer, list(sc.command)))
+    client_image, client_cmd = ((run.image, brown_cmd) if sc.role == "client"
+                                else (run.peer, list(sc.command)))
+    server = run.start_server(server_image, server_cmd, {}, alias=SERVER_NAME)
+    if not run.wait_for_log(server, "listening", 20):
+        server = run.finish_server(server, 1)
+        print(f"server did not become ready (exit {server.exit_code})", file=sys.stderr)
+        print(output_tail(server.stdout, server.stderr), file=sys.stderr)
+        return False
+    client = run.run_client(client_image, client_cmd, {})
+    server = run.finish_server(server, 10)
+    brown, peer = (server, client) if sc.role == "server" else (client, server)
+    found = problems(sc, brown.stdout, peer.stdout, peer.stderr, peer.exit_code)
+    if sc.peer_error is None and (brown.exit_code != 0 or peer.exit_code != 0):
+        found.insert(0, f"exit codes: browntls {brown.exit_code}, peer {peer.exit_code}")
+    if found:
+        for problem in found:
+            print(f"  {problem}", file=sys.stderr)
+        for role, container in (("server", server), ("client", client)):
+            print(f"{role} (exit {container.exit_code})", file=sys.stderr)
+            print(output_tail(container.stdout, container.stderr), file=sys.stderr)
+        return False
+    if sc.peer_error is None:
+        print(f"  browntls: {summarize(brown, sc.role)}", flush=True)
+        print(f"  peer: {sc.marker}", flush=True)
+    else:
+        print(f"  peer refused as expected: {sc.peer_error}", flush=True)
+    return True
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--arch", default="amd64", choices=sorted(ARCHES))
+    parser.add_argument("--image", help="browntls E2E image (default: the arch's tag)")
+    parser.add_argument("--peer", action="append", choices=sorted(PEERS),
+                        help="only this peer's scenarios (repeatable)")
+    parser.add_argument("--scenario", action="append", default=[], help="only this scenario")
+    parser.add_argument("--skip-peer-build", action="store_true")
+    parser.add_argument("--list", action="store_true", help="print the scenarios and exit")
+    args = parser.parse_args(argv)
+    selected = [sc for sc in SCENARIOS
+                if (not args.peer or sc.peer in args.peer)
+                and (not args.scenario or sc.name in args.scenario)]
+    if args.list:
+        for sc in selected:
+            print(f"{sc.name}\t{sc.peer}\tbrowntls {sc.role}")
+        return 0
+    if not selected:
+        parser.error("no scenario selected")
+    image = args.image or image_tag(args.arch)
+    results = []
+    try:
+        if not image_exists(image):
+            raise DockerError(f"browntls image {image} is missing; build it with e2e.py")
+        for name in dict.fromkeys(sc.peer for sc in selected):
+            suite = PEERS[name]
+            if not args.skip_peer_build:
+                build_peer_image(suite.peer_image)
+            run = Run(ARCHES[args.arch], suite, image)
+            if not image_exists(run.peer):
+                raise DockerError(f"{suite.description} image {run.peer} is missing")
+            with run:
+                run.generate_pki(SERVER_NAME)
+                results.extend(run_scenario(run, sc) for sc in selected if sc.peer == name)
+    except DockerError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    print(f"{sum(results)} of {len(results)} scenarios passed", flush=True)
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

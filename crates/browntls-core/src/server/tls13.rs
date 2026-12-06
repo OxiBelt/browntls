@@ -3,6 +3,8 @@
 mod client_auth;
 mod early_data;
 mod flight;
+mod psk_hiding;
+mod psk_select;
 mod retry;
 #[cfg(test)]
 mod tests;
@@ -24,6 +26,7 @@ use flight::{
     emit_certificate_verify_tls13, emit_encrypted_extensions, emit_fake_ccs, emit_finished_tls13,
     emit_server_hello,
 };
+use psk_select::Selected;
 use ticket::tls13_ticket_lifetime;
 use traffic::ExpectFinished;
 
@@ -40,11 +43,10 @@ use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
 use crate::log::debug;
 use crate::msgs::codec::Codec;
-use crate::msgs::enums::PskKeyExchangeMode;
 use crate::msgs::handshake::{ClientHelloPayload, KeyShareEntry};
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::ServerSessionValue;
-use crate::psk::{ExternalPskCandidate, MAX_PSK_IDENTITIES_CONSIDERED, PskSecret};
+use crate::psk::{ExternalPskCandidate, PskSecret};
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{
@@ -93,19 +95,6 @@ impl CompleteClientHelloHandling {
         let key_schedule = KeyScheduleEarly::new(suite, psk, protocol);
         let real_binder = key_schedule.psk_binder(label, handshake_hash.as_ref());
         constant_time_eq(real_binder.as_ref(), binder)
-    }
-
-    fn attempt_tls13_ticket_decryption(&self, ticket: &[u8]) -> Option<ServerSessionValue> {
-        // RFC 8844 §5: a bound connection resumes no session.
-        if self.config.external_binding.is_some() {
-            return None;
-        }
-        let plain = if self.config.ticketer.enabled() {
-            self.config.ticketer.decrypt(ticket)?
-        } else {
-            self.config.session_storage.take(ticket)?
-        };
-        ServerSessionValue::read_bytes(&plain).ok()
     }
 
     /// RFC 9147 §5.1: whether a DTLS server that requires cookies may
@@ -222,6 +211,7 @@ impl CompleteClientHelloHandling {
             && early_data_requested
             && self.may_skip_cookie(cx, client_hello);
         let Some(chosen_share) = share_for_group.filter(|_| !cookie_required || skip_cookie) else {
+            self.check_psk_before_retry(cx, server_key.is_some(), chm, client_hello)?;
             // RFC 8446 §4.1.4: ask for a share in the group we want, unless
             // the client sent one (and only the cookie is missing).
             return self.retry(
@@ -235,175 +225,33 @@ impl CompleteClientHelloHandling {
             );
         };
 
-        // PSK selection (RFC 9846 §4.3.11): the first of the first
-        // `MAX_PSK_IDENTITIES_CONSIDERED` identities that names an external
-        // PSK or a resumption ticket usable with the suite we selected. Only
-        // that PSK's binder is checked.
+        // PSK selection (RFC 9846 §4.3.11).
+        let selected = self.select_psk(cx, chm, client_hello, false)?;
         let mut external_psks = core::mem::take(&mut self.external_psks);
         let mut chosen_psk_index = None;
         let mut resumedata = None;
         let mut external: Option<(ExternalPskCandidate, PskSecret)> = None;
         let cert_with_extern_psk_offered = client_hello.extensions.cert_with_extern_psk.is_some();
-        if let Some(psk_offer) = &client_hello.extensions.preshared_key {
-            let dhe_allowed = client_hello
-                .extensions
-                .psk_modes
-                .as_ref()
-                .is_some_and(|modes| modes.contains(&PskKeyExchangeMode::PSK_DHE_KE));
-            if psk_offer.binders.len() != psk_offer.identities.len() {
-                return Err(cx.common.send_fatal_alert(
-                    AlertDescription::IllegalParameter,
-                    PeerMisbehaved::PskExtensionWithMismatchedIdsAndBinders,
-                ));
+        match selected {
+            Selected::Nothing => {}
+            Selected::External { pos, secret } => {
+                chosen_psk_index = Some(external_psks[pos].index);
+                external = Some((external_psks.swap_remove(pos), secret));
             }
-            if dhe_allowed {
-                for (i, psk_id) in psk_offer
-                    .identities
-                    .iter()
-                    .enumerate()
-                    .take(MAX_PSK_IDENTITIES_CONSIDERED)
-                {
-                    if let Some(pos) = external_psks.iter().position(|c| c.index == i) {
-                        let candidate = &external_psks[pos];
-                        if !candidate.compatible_with(self.suite) {
-                            continue;
-                        }
-                        let Some(secret) = candidate.secret(&self.config.provider.cipher_suites)
-                        else {
-                            continue;
-                        };
-                        if !self.check_binder(
-                            Protocol::of(cx.common),
-                            self.suite,
-                            chm,
-                            secret.as_ref(),
-                            candidate.binder_label(),
-                            psk_offer.binders[i].as_ref(),
-                        ) {
-                            return Err(cx.common.send_fatal_alert(
-                                if cert_with_extern_psk_offered {
-                                    AlertDescription::IllegalParameter
-                                } else {
-                                    AlertDescription::DecryptError
-                                },
-                                PeerMisbehaved::IncorrectBinder,
-                            ));
-                        }
-                        chosen_psk_index = Some(i);
-                        external = Some((external_psks.swap_remove(pos), secret));
-                        break;
-                    }
-                    if cert_with_extern_psk_offered {
-                        continue;
-                    }
-                    let Some(resume) = self.attempt_tls13_ticket_decryption(&psk_id.identity.0)
-                    else {
-                        continue;
-                    };
-                    // A ticket issued over the other protocol (TLS or DTLS)
-                    // is not resumed: its binder would take the other label
-                    // prefix (RFC 9147 §5.9).
-                    if resume.version != ticket::ticket_version(cx.common) {
-                        continue;
-                    }
-                    // Even a previous connection without a client
-                    // certificate could bypass client authentication now.
-                    if client_revocation_enabled(&self.config) && !resume.certificate_free {
-                        continue;
-                    }
-                    let Some(prev_suite) = self
-                        .config
-                        .find_cipher_suite(resume.cipher_suite)
-                        .and_then(|s| s.tls13())
-                    else {
-                        continue;
-                    };
-                    if self.suite.can_resume_from(prev_suite).is_none() || resume.sni != cx.data.sni
-                    {
-                        continue;
-                    }
-                    // A session established with an external PSK resumes
-                    // only while that PSK still resolves, unchanged, and is
-                    // usable on this connection (ALPN, server name, suite);
-                    // `require_external_psk` passes over other sessions.
-                    let resumed_external = match &resume.external_psk {
-                        Some(binding) => {
-                            let Some(psk) = self
-                                .config
-                                .external_psks
-                                .as_ref()
-                                .and_then(|resolver| resolver.resolve(&binding.identity))
-                                .filter(|psk| {
-                                    binding.matches(
-                                        psk,
-                                        &self.config.provider.cipher_suites,
-                                        &resume.master_secret.0,
-                                    ) && psk.usable_by_server(
-                                        cx.data.sni.as_ref(),
-                                        cx.common.alpn_protocol.as_deref(),
-                                    ) && psk
-                                        .cipher_suite()
-                                        .is_none_or(|cs| cs == self.suite.common.suite)
-                                })
-                            else {
-                                continue;
-                            };
-                            Some(psk)
-                        }
-                        None if self.config.require_external_psk => continue,
-                        None => None,
-                    };
-                    // A PSK past the lifetime we announced for it is not
-                    // offered resumption (RFC 9846 §4.7.1).
-                    let now = self.config.current_time()?;
-                    if now.as_secs().saturating_sub(resume.creation_time_sec)
-                        > u64::from(tls13_ticket_lifetime(&self.config))
-                    {
-                        continue;
-                    }
-                    // Nor one past the deadline of a delegated credential
-                    // that authenticated either side (RFC 9345).
-                    if [
-                        resume.delegated_credential_expiry,
-                        resume.client_delegated_credential_expiry,
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .any(|expiry| now >= expiry)
-                    {
-                        continue;
-                    }
-                    // A session whose client authenticated with a delegated
-                    // credential keeps that authentication; only a
-                    // configuration that accepts such credentials resumes
-                    // it.
-                    if resume.client_delegated_credential_expiry.is_some()
-                        && !self.config.enable_delegated_credentials
-                    {
-                        continue;
-                    }
-                    if !self.check_binder(
-                        Protocol::of(cx.common),
-                        self.suite,
-                        chm,
-                        &resume.master_secret.0,
-                        BinderLabel::Resumption,
-                        psk_offer.binders[i].as_ref(),
-                    ) {
-                        return Err(cx.common.send_fatal_alert(
-                            AlertDescription::DecryptError,
-                            PeerMisbehaved::IncorrectBinder,
-                        ));
-                    }
-                    chosen_psk_index = Some(i);
-                    // Reported once the client's Finished verifies.
-                    cx.common.external_psk = resumed_external;
-                    cx.data.delegated_credential_expiry = resume.delegated_credential_expiry;
-                    cx.data.client_delegated_credential_expiry =
-                        resume.client_delegated_credential_expiry;
-                    resumedata = Some(resume.set_freshness(psk_id.obfuscated_ticket_age, now));
-                    break;
-                }
+            Selected::Resumption {
+                index,
+                value,
+                external: resumed_external,
+                obfuscated_ticket_age,
+                now,
+            } => {
+                chosen_psk_index = Some(index);
+                // Reported once the client's Finished verifies.
+                cx.common.external_psk = resumed_external;
+                cx.data.delegated_credential_expiry = value.delegated_credential_expiry;
+                cx.data.client_delegated_credential_expiry =
+                    value.client_delegated_credential_expiry;
+                resumedata = Some((*value).set_freshness(obfuscated_ticket_age, now));
             }
         }
 
@@ -418,6 +266,21 @@ impl CompleteClientHelloHandling {
                     .as_ref()
                     .is_some_and(|resume| resume.peer_address.as_deref() == peer_address);
             if !bound {
+                // Nothing selected: refused now, as it would be after the
+                // retry (and as a wrong binder was), on a server that hides
+                // unknown identities.
+                if external.is_none()
+                    && resumedata.is_none()
+                    && self.hides_psk_identities(server_key.is_some())
+                    && Self::offers_psk_dhe(client_hello)
+                {
+                    return Err(self.refuse_without_psk(
+                        cx,
+                        server_key.is_some(),
+                        chm,
+                        client_hello,
+                    ));
+                }
                 cx.common.external_psk = None;
                 cx.data.delegated_credential_expiry = None;
                 cx.data.client_delegated_credential_expiry = None;
@@ -455,16 +318,30 @@ impl CompleteClientHelloHandling {
             && server_key.is_some()
             && !sigschemes.is_empty();
         if self.config.require_cert_with_extern_psk && !cert_with_extern_psk {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::HandshakeFailure,
-                PeerIncompatible::CertWithExternPskRequired,
-            ));
+            // Without a selected PSK, as for any server that needs one.
+            let alert = match external {
+                None => self.no_psk_selected_alert(
+                    cx,
+                    chm,
+                    client_hello,
+                    AlertDescription::HandshakeFailure,
+                ),
+                Some(_) => AlertDescription::HandshakeFailure,
+            };
+            return Err(cx
+                .common
+                .send_fatal_alert(alert, PeerIncompatible::CertWithExternPskRequired));
         }
         if self.config.require_external_psk && cx.common.external_psk.is_none() {
-            return Err(cx.common.send_fatal_alert(
+            let alert = self.no_psk_selected_alert(
+                cx,
+                chm,
+                client_hello,
                 AlertDescription::HandshakeFailure,
-                PeerIncompatible::ExternalPskRequired,
-            ));
+            );
+            return Err(cx
+                .common
+                .send_fatal_alert(alert, PeerIncompatible::ExternalPskRequired));
         }
         cx.common.cert_with_extern_psk = cert_with_extern_psk;
 
@@ -489,8 +366,14 @@ impl CompleteClientHelloHandling {
             }
             None if !psk_selected => {
                 if self.config.external_psks.is_some() {
-                    return Err(cx.common.send_fatal_alert(
+                    let alert = self.no_psk_selected_alert(
+                        cx,
+                        chm,
+                        client_hello,
                         AlertDescription::HandshakeFailure,
+                    );
+                    return Err(cx.common.send_fatal_alert(
+                        alert,
                         PeerIncompatible::NoUsablePskForServerWithoutCertificate,
                     ));
                 }

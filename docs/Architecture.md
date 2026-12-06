@@ -2435,7 +2435,9 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   that of the key's hash is passed over. Ordinary external PSK authentication
   uses the key alone. When a TLS 1.3 client offered a `psk_dhe_ke` PSK
   and none was selected, a server without a certificate fails with
-  `handshake_failure`; otherwise (no PSK offered, `psk_ke` only, or TLS 1.2)
+  `decrypt_error`, the alert of a wrong binder, or with
+  `unknown_psk_identity` under `reveal_unknown_psk_identities` (see below);
+  otherwise (no PSK offered, `psk_ke` only, or TLS 1.2)
   it fails as any server without a certificate does, with `unrecognised_name`
   when the client sent a server name and `access_denied` otherwise. A client
   that offers TLS 1.3
@@ -2507,7 +2509,8 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   key); such a handshake is `HandshakeKind::Full`. A peer that offers or
   accepts external PSKs may still complete a handshake without one;
   `require_external_psk` (client and server) refuses that with
-  `handshake_failure`, otherwise the application must check
+  `handshake_failure` (`decrypt_error` from a server whose client offered
+  PSKs it did not select, see below), otherwise the application must check
   `external_psk_identity` after the handshake. With it, a client offers only
   tickets from external-PSK sessions and a server passes over other tickets;
   TLS 1.2 is refused.
@@ -2539,11 +2542,41 @@ RFC 9257 guidance and what browntls enforces:
 - Identities are sent in clear and can link connections of one client;
   choose identities that reveal nothing and, where linkability matters, are
   not stable. The resolver receives unauthenticated identities and should
-  not leak through timing or errors which identities exist. The handshake
-  itself tells them apart: a known identity with a wrong binder fails with
-  `decrypt_error`, while an unknown one is passed over (a certificate
-  handshake, or `handshake_failure` without one). This is inherent in
-  checking binders only for identities the server knows.
+  not leak through timing or errors which identities exist. A server that
+  needs a PSK (no certificate, `require_external_psk` or
+  `require_cert_with_extern_psk`) hides them by default:
+  - When it selects none of the offered PSKs (unknown identities, unusable
+    keys, tickets it will not resume) it answers as for a known identity
+    with a wrong binder, `decrypt_error` (`illegal_parameter` with an RFC
+    9973 offer); RFC 9846 §6.2 lets it send that instead of
+    `unknown_psk_identity`. It first computes the first offer's binder with
+    a decoy key, so that the work done is similar (not the same: a real key
+    may need an import step). A client that offered no PSK still gets
+    `handshake_failure`.
+  - The first offered PSK it knows narrows the suite choice before any
+    binder is checked (RFC 9846 §4.3.11), so the suite of a
+    HelloRetryRequest (forced by a key share the server does not take, or
+    by a DTLS cookie) would tell a known identity from an unknown one. On a
+    first ClientHello that needs a retry, such a server therefore runs PSK
+    selection first, taking no ticket from its session cache: a wrong
+    binder fails then, and an offer from which nothing would be selected is
+    refused then, with the alert above. A client that holds a key sees no
+    difference. Before a DTLS 1.3 cookie exchange this costs, per
+    ClientHello (whose address is not yet verified), up to 16 ticket
+    lookups or decryptions, each followed for a ticket bound to an external
+    PSK by a resolver call and a key-tag derivation, possibly a key import,
+    and a binder (a hash of the ClientHello and an HMAC).
+  - Hiding is against clients that hold no key or ticket for the server. A
+    client that holds one can list a guessed identity before it: a known
+    guess fails its binder, an unknown one is passed over for the client's
+    own key (RFC 9846 §4.3.11 requires both).
+  - `ServerConfig::reveal_unknown_psk_identities` answers
+    `unknown_psk_identity` instead, and selects only after the retry.
+
+  A server that can fall back to its certificate cannot hide them: an
+  unknown identity is passed over for a certificate handshake (RFC 9846
+  §4.3.11 says to ignore it), while a known identity with a wrong binder
+  must abort the handshake.
 - A server that holds an external PSK and a certificate authenticates with
   the PSK when one is offered; the PSK proves only possession of the key,
   not any certificate identity.

@@ -417,10 +417,30 @@ pub struct ServerConfig {
     ///   the record is dropped). Revealed, the server aborts at once with
     ///   `unknown_psk_identity` (or `insufficient_security` for a short
     ///   key).
+    /// - TLS 1.3 external PSKs ([`Self::external_psks`]): a server that
+    ///   needs a PSK (without a certificate, or under
+    ///   [`Self::require_external_psk`] or
+    ///   [`Self::require_cert_with_extern_psk`]) and selects none of those
+    ///   the client offered (unknown identities, unusable keys, tickets it
+    ///   will not resume) aborts, when hidden, with the alert of a wrong
+    ///   key's binder, `decrypt_error` (`illegal_parameter` with an RFC
+    ///   9973 offer), and when revealed with `unknown_psk_identity` (RFC
+    ///   9846 §6.2 allows either). On a first ClientHello it would answer
+    ///   with a HelloRetryRequest, whose suite was chosen to suit the first
+    ///   offered PSK it knows, such a server runs PSK selection first (DTLS
+    ///   1.3: before the cookie exchange), so that the retry does not tell
+    ///   them apart either; a client that holds a key is unaffected. This
+    ///   hides identities from clients that hold no key or ticket: one that
+    ///   holds one can list a guess before it, which is passed over if
+    ///   unknown but fails its binder if known.
+    ///   A server that can fall back to its certificate ignores unknown
+    ///   identities either way (RFC 9846 §4.3.11), while a known identity
+    ///   with a wrong binder aborts the handshake: such a server cannot
+    ///   hide which identities exist.
     ///
     /// Hiding covers what the server sends, not how long it takes: make
-    /// [`Self::tls12_psks`] take the same time whether or not an identity
-    /// exists.
+    /// [`Self::tls12_psks`] and [`Self::external_psks`] take the same time
+    /// whether or not an identity exists.
     pub reveal_unknown_psk_identities: bool,
 
     /// Whether, and under which rules, a TLS 1.2 client may send URLs of its

@@ -92,6 +92,26 @@ fn negotiated(pair: &Pair) -> ProtocolVersion {
     version
 }
 
+/// Runs a handshake that must fail. Returns the error of the side that
+/// detects the problem (the server when `server_detects`) and what the
+/// other side makes of the alert that the detecting side then sends.
+fn failed_handshake(pair: &mut Pair, server_detects: bool) -> (Error, Result<(), Error>) {
+    let mut sim = Sim::perfect();
+    let detected = match (pair.handshake(&mut sim).unwrap_err(), server_detects) {
+        (Failure::Server(err), true) | (Failure::Client(err), false) => err,
+        (other, _) => panic!("the wrong side failed: {other:?}"),
+    };
+    let mut out = Vec::new();
+    let other = if server_detects {
+        assert!(pair.server.write_datagram(&mut out, sim.now).unwrap());
+        pair.client.read_datagram(&mut out, sim.now).map(|_| ())
+    } else {
+        assert!(pair.client.write_datagram(&mut out, sim.now).unwrap());
+        pair.server.read_datagram(&mut out, sim.now).map(|_| ())
+    };
+    (detected, other)
+}
+
 /// The server's first flight at epoch 0 (type and body), answering the
 /// first ClientHello of a `client` limited to `versions` to which `extra`
 /// extensions were added on the way. The server skips the cookie exchange.
@@ -142,3 +162,12 @@ mod certificate_url;
 #[cfg(feature = "tls12")]
 #[path = "ext_trusted_ca_keys.rs"]
 mod trusted_ca_keys;
+
+#[path = "ext_external_binding.rs"]
+mod external_binding;
+
+#[path = "ext_ticket_request.rs"]
+mod ticket_request;
+
+#[path = "ext_importer.rs"]
+mod importer;

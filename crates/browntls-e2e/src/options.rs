@@ -74,6 +74,9 @@ pub(crate) struct Options {
     pub(crate) async_io: bool,
     /// Client and server I/O through `browntls-tokio::unbuffered`.
     pub(crate) unbuffered_io: bool,
+    /// `server --unbuffered`: each connection is split into its read and
+    /// write halves (`--split`).
+    pub(crate) split_io: bool,
     pub(crate) dtls_cid: bool,
     /// DTLS-SRTP profiles, comma-separated (`--srtp`).
     pub(crate) srtp: Option<String>,
@@ -133,6 +136,7 @@ impl Options {
                 "--ech-public-name-check" => Some(&mut o.ech_public_name_check),
                 "--async" => Some(&mut o.async_io),
                 "--unbuffered" => Some(&mut o.unbuffered_io),
+                "--split" if command == "server" => Some(&mut o.split_io),
                 "--dtls-cid" => Some(&mut o.dtls_cid),
                 "--post-handshake-auth" if command.starts_with("dtls-") => {
                     Some(&mut o.post_handshake_auth)

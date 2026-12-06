@@ -5,6 +5,10 @@
 //! when the connection accepted the client's 0-RTT data: the server reads
 //! the request from the early data and answers it as 0.5-RTT data before
 //! the client's Finished arrives.
+//!
+//! With `--split` (servers) each connection goes through the halves of the
+//! stream's `into_split`; the read half reads the early data with its own
+//! `early_data_reader`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -90,45 +94,37 @@ async fn serve(
     answer(tls, index, options).await
 }
 
+/// What one exchange came to: the stream, the request, whether it came as
+/// early data, and whether the reply left before the handshake completed.
+struct Exchange {
+    tls: ServerTlsStream<TcpStream>,
+    request: String,
+    early_data: bool,
+    half_rtt: bool,
+}
+
 /// Answers one request on the established (or, with early data, still
 /// handshaking) `tls`, reports the connection and closes it.
 pub(super) async fn answer(
-    mut tls: ServerTlsStream<TcpStream>,
+    tls: ServerTlsStream<TcpStream>,
     index: usize,
     options: &Options,
 ) -> Result<()> {
-    // A request sent as early data is read before the handshake completes;
-    // early data that ends before a line came (the client sent its request
-    // after the handshake) leaves it to an ordinary read.
-    let early = match tls.early_data_reader() {
-        Some(reader) => Some(read_line(reader).await?).filter(|line| !line.is_empty()),
-        None => None,
+    let exchange = if options.split_io {
+        exchange_split(tls, index, options).await?
+    } else {
+        exchange_whole(tls, index, options).await?
     };
-    let early_data = early.is_some();
-    let request = match early {
-        Some(request) => request,
-        // A client refusing the rejection of its ECH offer sends
-        // `ech_required` after its Finished: the handshake completed, and
-        // the first read takes the alert.
-        None => match read_line(&mut tls).await {
-            Ok(request) => request,
-            Err(error) if error.is_ech_required() => {
-                let ech = tls.get_ref().1.ech_status();
-                ech_required(index, ech, "tokio-unbuffered");
-                return Ok(());
-            }
-            Err(error) => return Err(error.into()),
-        },
+    let Some(Exchange {
+        mut tls,
+        request,
+        early_data,
+        half_rtt,
+    }) = exchange
+    else {
+        return Ok(());
     };
     let reply: String = request.chars().rev().collect();
-    if options.key_update {
-        bounded("key update", tls.refresh_traffic_keys()).await?;
-    }
-    bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
-    // Still handshaking: the reply left as 0.5-RTT data, before the server
-    // processed the client's Finished. The flush completes the handshake.
-    let half_rtt = tls.get_ref().1.is_handshaking();
-    bounded("write", tls.flush()).await?;
     let connection = tls.get_ref().1;
     let mut fields = vec![
         ("event", "connection".into()),
@@ -165,12 +161,112 @@ pub(super) async fn answer(
         ),
         ("early_data", Value::Bool(early_data)),
         ("half_rtt", Value::Bool(half_rtt)),
+        ("split", Value::Bool(options.split_io)),
         ("received", request.into()),
         ("sent", reply.into()),
     ]);
     emit(&fields);
     close(&mut tls).await;
     Ok(())
+}
+
+/// Reads the request and writes the reply on the whole stream. `None`
+/// when the client refused the rejection of its ECH offer (reported here).
+async fn exchange_whole(
+    mut tls: ServerTlsStream<TcpStream>,
+    index: usize,
+    options: &Options,
+) -> Result<Option<Exchange>> {
+    // A request sent as early data is read before the handshake completes;
+    // early data that ends before a line came (the client sent its request
+    // after the handshake) leaves it to an ordinary read.
+    let early = match tls.early_data_reader() {
+        Some(reader) => Some(read_line(reader).await?).filter(|line| !line.is_empty()),
+        None => None,
+    };
+    let early_data = early.is_some();
+    let request = match early {
+        Some(request) => request,
+        // A client refusing the rejection of its ECH offer sends
+        // `ech_required` after its Finished: the handshake completed, and
+        // the first read takes the alert.
+        None => match read_line(&mut tls).await {
+            Ok(request) => request,
+            Err(error) if error.is_ech_required() => {
+                let ech = tls.get_ref().1.ech_status();
+                ech_required(index, ech, "tokio-unbuffered");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        },
+    };
+    let reply: String = request.chars().rev().collect();
+    if options.key_update {
+        bounded("key update", tls.refresh_traffic_keys()).await?;
+    }
+    bounded("write", tls.write_all(format!("{reply}\n").as_bytes())).await?;
+    // Still handshaking: the reply left as 0.5-RTT data, before the server
+    // processed the client's Finished. The flush completes the handshake.
+    let half_rtt = tls.get_ref().1.is_handshaking();
+    bounded("write", tls.flush()).await?;
+    Ok(Some(Exchange {
+        tls,
+        request,
+        early_data,
+        half_rtt,
+    }))
+}
+
+/// [`exchange_whole`] through the halves of `tls.into_split()`: the read
+/// half reads the request (from the early data through its own reader),
+/// the write half writes the reply, and the halves are put back together.
+async fn exchange_split(
+    tls: ServerTlsStream<TcpStream>,
+    index: usize,
+    options: &Options,
+) -> Result<Option<Exchange>> {
+    let (mut read, mut write) = tls.into_split();
+    let early = match bounded("early data reader", read.early_data_reader()).await? {
+        Some(reader) => Some(read_line(reader).await?).filter(|line| !line.is_empty()),
+        None => None,
+    };
+    let early_data = early.is_some();
+    let request = match early {
+        Some(request) => request,
+        None => match read_line(&mut read).await {
+            Ok(request) => request,
+            Err(error) if error.is_ech_required() => {
+                let ech = bounded(
+                    "ECH status",
+                    read.with_stream(|tls| tls.get_ref().1.ech_status()),
+                )
+                .await?;
+                ech_required(index, ech, "tokio-unbuffered");
+                return Ok(None);
+            }
+            Err(error) => return Err(error.into()),
+        },
+    };
+    let reply: String = request.chars().rev().collect();
+    if options.key_update {
+        bounded("key update", write.refresh_traffic_keys()).await?;
+    }
+    bounded("write", write.write_all(format!("{reply}\n").as_bytes())).await?;
+    let half_rtt = bounded(
+        "handshake state",
+        write.with_stream(|tls| tls.get_ref().1.is_handshaking()),
+    )
+    .await?;
+    bounded("write", write.flush()).await?;
+    let tls = read
+        .reunite(write)
+        .map_err(|_| "the halves of one stream did not reunite".to_owned())?;
+    Ok(Some(Exchange {
+        tls,
+        request,
+        early_data,
+        half_rtt,
+    }))
 }
 
 pub(super) fn client(

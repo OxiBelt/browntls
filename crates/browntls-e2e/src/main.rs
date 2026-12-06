@@ -7,7 +7,7 @@
 //!                        [--ech-pem [--ech-kem KEM]]
 //! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]
 //!                     [--accept N] [--sni-cert NAME,CERT,KEY]...
-//!                     [--early-data] [ECH-SERVER...] [COMMON...]
+//!                     [--early-data] [--split] [ECH-SERVER...] [COMMON...]
 //! browntls-e2e client-facing --listen ADDR --cert FILE --key FILE
 //!                     --ech-config FILE --ech-key FILE
 //!                     --backend NAME=HOST:PORT... [--accept N]
@@ -77,6 +77,12 @@
 //! answers it at once, as 0.5-RTT data; its `connection` event reports
 //! `early_data` and `half_rtt` (the reply left while the handshake was
 //! still in progress).
+//!
+//! `server --split` (with `--unbuffered`) splits each connection with the
+//! unbuffered stream's `into_split`: the read half reads the request (with
+//! `--early-data`, from the early data through its `early_data_reader`),
+//! the write half sends the reply, and the halves are put back together to
+//! close. Its `connection` event reports `"split":true`.
 //!
 //! `--key-update` (TLS 1.3) makes the client send a KeyUpdate after the
 //! handshake and before its request, and the server one before its reply,
@@ -531,6 +537,9 @@ fn server(o: &Options) -> Result<()> {
     }
     if o.early_data && !o.unbuffered_io {
         return Err("server --early-data needs --unbuffered".into());
+    }
+    if o.split_io && !o.unbuffered_io {
+        return Err("server --split needs --unbuffered".into());
     }
     if o.early_data && o.key_update {
         return Err("server --early-data and --key-update are separate cases".into());

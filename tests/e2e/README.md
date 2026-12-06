@@ -127,7 +127,11 @@ allows it, with browntls as server against the peer's client:
   second connection that reports `"io":"tokio-unbuffered"`, `"early_data":true`
   and `"half_rtt":true` (the handshake still in progress after the reply was
   written), a full first connection that reports neither, and the reply printed
-  by both client runs;
+  by both client runs. `unbuffered-split-tls13-early-data` repeats it with
+  `--split`: the server splits each stream with `into_split`, its read half
+  reads the request (through `ReadHalf::early_data_reader` on the resumed
+  connection) and its write half sends the reply; both connections must also
+  report `"split":true`;
 - a KeyUpdate that browntls sends after the TLS 1.3 handshake, asking the
   peer to update too (RFC 9846 §4.7.3), through the blocking streams
   (`tls13-key-update`) and the buffered and unbuffered streams of

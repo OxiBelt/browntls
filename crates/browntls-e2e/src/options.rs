@@ -270,8 +270,12 @@ impl Options {
                     }
                 }
                 "--user-mapping-hint" if command == "client" => o.user_mapping_hint = Some(value),
-                "--authz-provide" => o.authz_provide.push(value),
-                "--authz-accept" => o.authz_accept.push(value),
+                "--authz-provide" if matches!(command, "client" | "server") => {
+                    o.authz_provide.push(value);
+                }
+                "--authz-accept" if matches!(command, "client" | "server") => {
+                    o.authz_accept.push(value);
+                }
                 "--srp-user" => o.srp_user = Some(value),
                 "--srp-password" => o.srp_password = Some(value),
                 "--srp-group" => {

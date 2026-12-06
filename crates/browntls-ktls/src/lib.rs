@@ -49,6 +49,10 @@
 //! # }
 //! ```
 //!
+//! [`KtlsStream::from_unbuffered`] does the same for a connection of
+//! `browntls-core`'s unbuffered API, taking over the buffers its driver
+//! keeps ([`UnbufferedParts`]).
+//!
 //! Without the `tls` module, or with a cipher suite that has no kernel
 //! form, [`KtlsStream::new`] returns the connection and the socket
 //! unharmed ([`HandoffError::Refused`]), so the caller can go on in
@@ -103,9 +107,19 @@ mod sigpipe_tests;
 mod stream;
 #[cfg(target_os = "linux")]
 mod sys;
+#[cfg(target_os = "linux")]
+mod unbuffered;
+#[cfg(all(
+    test,
+    target_os = "linux",
+    any(feature = "native", feature = "rustcrypto")
+))]
+mod unbuffered_tests;
 
 #[cfg(target_os = "linux")]
-pub use stream::{HandoffError, KtlsStream, Offload};
+pub use stream::{HandoffError, Handover, KtlsStream, Offload};
+#[cfg(target_os = "linux")]
+pub use unbuffered::{UnbufferedHandoffError, UnbufferedParts};
 
 #[cfg(all(target_os = "linux", feature = "native"))]
 #[cfg_attr(docsrs, doc(cfg(feature = "native")))]

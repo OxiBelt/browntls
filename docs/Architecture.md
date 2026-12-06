@@ -3867,6 +3867,28 @@ installs `TLS_TX`, `TLS_TX_MAX_PAYLOAD_LEN` when the peer asked for smaller
 records (after `TLS_TX`, so the kernel applies the TLS 1.3 bound) and
 `TLS_RX`; a failure from here on is `HandoffError::Failed`.
 
+`KtlsStream::from_unbuffered` takes an `UnbufferedClientConnection` or
+`UnbufferedServerConnection` (the sealed `Handover` trait, which the buffered
+types implement too) with `UnbufferedParts`, the buffers the caller's driver
+keeps for it. After the same refusal checks and the attachment of the upper
+layer protocol it drains the connection through `process_tls_records`:
+encoded bytes are written before each call and before a `TransmitTlsData`
+is acknowledged, queued records are encoded and written, application data
+and accepted 0-RTT data move into the parts, and every read takes at most
+the rest of the record at the front of the received bytes (a header first
+when none is buffered). It reads while the handshake is blocked, while a
+server that sends 0.5-RTT data waits for the client's Finished, and while a
+server waits for a client's answer to a post-handshake CertificateRequest
+(up to 64 KiB of application data), and it hands over once the connection
+reports `WriteTraffic` with every received byte processed and no blocker.
+Bytes left behind the peer's `close_notify` are refused, as with buffered
+connections; a pending certificate status or client certificate URL query
+is refused as `Unsupported`, for the caller to answer and try again. Every
+refusal returns the connection, the socket and the parts as the drain left
+them (`UnbufferedHandoffError::Refused`). Accepted 0-RTT data comes first
+in what the stream returns on both paths, and `KtlsStream::early_data_len`
+says how much.
+
 `CryptoInfo` builds the `tls12_crypto_info_*` option values (AES-GCM-128/256,
 AES-CCM-128, ChaCha20-Poly1305) byte by byte in the kernel's layout and wipes
 them on drop. Reads use `recvmsg` with room for `TLS_GET_RECORD_TYPE`:

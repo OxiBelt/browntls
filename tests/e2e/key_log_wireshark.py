@@ -26,6 +26,7 @@ removes; nothing here prints a secret.
 
 import argparse
 import dataclasses
+import re
 import sys
 import time
 
@@ -215,6 +216,9 @@ class CaptureRun(e2e.Run):
         while time.monotonic() < deadline:
             logs = e2e.docker("logs", name, check=False)
             if "Capturing on" in logs.stdout + logs.stderr:
+                # tshark reports the interface as it opens it; give the
+                # capture a moment before the first packet.
+                time.sleep(1)
                 return e2e.Container(name)
             time.sleep(0.2)
         raise RuntimeError("tshark did not start capturing")
@@ -259,8 +263,21 @@ def connection(run: CaptureRun, case: Case) -> None:
             e.get("event") == "connection" and e.get("ech") == ech for e in e2e.events(c.stdout)
         ):
             raise RuntimeError(f"browntls {role} reported no connection with ECH {ech}")
-    if " 0 packets captured" in captured or "packets captured" not in captured:
-        raise RuntimeError("tshark captured nothing")
+    count = re.search(r"^(\d+) packets? captured", captured, re.MULTILINE)
+    if count is None or count.group(1) == "0":
+        tail = " | ".join(line for line in captured.splitlines()[-3:] if line.strip())
+        raise RuntimeError(f"tshark captured nothing: {tail}")
+
+
+def capture_summary(run: CaptureRun, case: Case) -> str:
+    """What the capture holds, without any payload: for a failure."""
+    out = run.peer_shell(
+        f"tshark -n -r {PCAP} -T fields -e frame.protocols -e tcp.flags.syn 2>/dev/null"
+    )
+    frames = [line.split("\t") for line in out.splitlines() if line]
+    decoded = sum(case.protocol in f[0].split(":") for f in frames)
+    syn = any(len(f) > 1 and f[1] in ("1", "True") for f in frames)
+    return f"capture: {len(frames)} frames, {decoded} {case.protocol}, SYN {'seen' if syn else 'not seen'}"
 
 
 def qualify(run: CaptureRun, case: Case) -> list[str]:
@@ -284,6 +301,8 @@ def qualify(run: CaptureRun, case: Case) -> list[str]:
             f"with the {role} key log {what}: {p} ({seen.summary()})"
             for p in control_problems(case, seen)
         ]
+    if found:
+        found.append(capture_summary(run, case))
     return found
 
 

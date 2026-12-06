@@ -336,7 +336,8 @@ impl<T> AsyncUserspaceStream<T> {
 
     /// Why the kernel did not take the stream, when the routing had
     /// placed its connection there: the kernel did not attach the `tls`
-    /// upper layer protocol, or the connection has no kernel form, a
+    /// upper layer protocol (without the `tls` module:
+    /// [`io::ErrorKind::NotFound`]), or the connection has no kernel form, a
     /// cipher the running kernel does not take, or smaller records than
     /// the kernel can be told to make ([`io::ErrorKind::Unsupported`]).
     /// `None` for a stream the routing kept in userspace.

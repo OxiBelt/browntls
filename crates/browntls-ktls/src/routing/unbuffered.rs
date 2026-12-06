@@ -13,8 +13,8 @@ use browntls_core::crypto::native::accel::load::kernel::{self, Place};
 use browntls_core::unbuffered::UnbufferedConnectionCommon;
 
 use crate::meter::{Meter, Timing, records_of};
-use crate::stream::{Handover, KtlsStream, permanent, unsupported};
-use crate::unbuffered::{UnbufferedHandoffError, UnbufferedParts};
+use crate::stream::{Handover, KtlsStream, transient, unsupported};
+use crate::unbuffered::{self, UnbufferedHandoffError, UnbufferedParts};
 
 /// A connection of `browntls-core`'s unbuffered API
 /// ([`UnbufferedClientConnection`] or [`UnbufferedServerConnection`]) left
@@ -23,9 +23,10 @@ use crate::unbuffered::{UnbufferedHandoffError, UnbufferedParts};
 ///
 /// An unbuffered connection has no stream in userspace: its driver is the
 /// application's. So this is no stream either, and the place decides what
-/// the application goes on with. In userspace that is the connection, the
-/// socket and the driver's buffers ([`UnbufferedUserspace::into_parts`]),
-/// and a [`WriteMeter`] that times the driver's writes for the routing.
+/// the application goes on with, its handshake complete either way. In
+/// userspace that is the connection, the socket and the driver's buffers
+/// ([`UnbufferedUserspace::into_parts`]), and a [`WriteMeter`] that times
+/// the driver's writes for the routing.
 ///
 /// ```no_run
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -43,11 +44,11 @@ use crate::unbuffered::{UnbufferedHandoffError, UnbufferedParts};
 /// {
 ///     RoutedUnbuffered::Kernel(tls) => { /* a `KtlsStream`: read and write */ }
 ///     RoutedUnbuffered::Userspace(stream) => {
-///         // The application's driver goes on. Once the handshake is
-///         // complete, it times its writes with
-///         // `routing::WriteMeter::new(&conn)`.
+///         // The application's driver goes on, and times its writes
+///         // with `stream.write_meter()`.
+///         let meter = stream.write_meter();
 ///         let (conn, tcp, parts) = stream.into_parts();
-///         # let _ = (conn, tcp, parts);
+///         # let _ = (meter, conn, tcp, parts);
 ///     }
 /// }
 /// # Ok(())
@@ -71,31 +72,39 @@ where
     C: Handover + DerefMut<Target = UnbufferedConnectionCommon<<C as Handover>::Data>>,
     S: AsFd + Read + Write,
 {
-    /// Leaves `conn`, its socket and what its driver holds for it
-    /// (`parts`) where the routing places the connection.
+    /// Completes the handshake of `conn` over `socket` if needed, then
+    /// leaves the connection, its socket and what its driver holds for it
+    /// (`parts`) where the routing places the connection, as
+    /// [`RoutedStream::new`](super::RoutedStream::new) does for a buffered
+    /// one.
     ///
-    /// The connection is placed by its cipher suite. One whose handshake
-    /// has not chosen a suite yet (a client before the server's answer)
-    /// follows the order alone: it goes to the kernel while kernel TLS is
-    /// active, whatever the routing has measured, and the kernel must then
-    /// take every TLS 1.3 cipher it could end up with.
+    /// The handshake is completed first so that the connection is placed
+    /// by its negotiated cipher suite, wherever it goes: the records in
+    /// `parts.outgoing_tls` and those the handshake queues are written,
+    /// `parts.incoming_tls` is processed first, and the socket is read
+    /// record by record, never past the record the handshake needs, as
+    /// [`KtlsStream::from_unbuffered`] reads. A connection whose handshake
+    /// is complete is not driven here.
     ///
-    /// A connection placed in userspace is returned as it is: nothing is
-    /// read or written, and the kernel is not asked. One placed with the
-    /// kernel is handed over as by [`KtlsStream::from_unbuffered`], which
-    /// completes the handshake and drains what is in flight first, and for
-    /// which the connection's configuration must have
-    /// `enable_secret_extraction` set and `socket` must be a connected TCP
-    /// socket. A connection that the kernel cannot take (no `tls` module,
-    /// a cipher suite or a configuration without a kernel form, a cipher
-    /// the running kernel does not have, a peer's `record_size_limit` that
-    /// needs a newer kernel, a certificate status query or a client
-    /// certificate URL that waits for its answer) stays in userspace, and
-    /// [`UnbufferedUserspace::kernel_refusal`] tells why. The parts then
-    /// hold what the handover did on the way, as
+    /// A connection placed in userspace is then returned as it is: after
+    /// the handshake nothing is read or written, and the kernel is not
+    /// asked. One placed with the kernel is handed over as by
+    /// [`KtlsStream::from_unbuffered`], for which the connection's
+    /// configuration must have `enable_secret_extraction` set and `socket`
+    /// must be a connected TCP socket. A connection that the kernel cannot
+    /// take (no `tls` module, a cipher suite or a configuration without a
+    /// kernel form, a cipher the running kernel does not have, a server
+    /// that waits for a client's answer to a post-handshake
+    /// CertificateRequest, a peer's `record_size_limit` that needs a newer
+    /// kernel) stays in userspace, and
+    /// [`UnbufferedUserspace::kernel_refusal`] tells why: the routing does
+    /// not wait for that answer.
+    /// The parts then hold what the handover did on the way, as
     /// [`UnbufferedHandoffError::Refused`] describes: records written are
     /// gone from them, plaintext it took is in `early_data` and
-    /// `plaintext`, to be read before anything the connection yields.
+    /// `plaintext`, to be read before anything the connection yields. The
+    /// socket may carry the kernel's `tls` upper layer protocol without
+    /// keys, which leaves its bytes untouched.
     ///
     /// # 0-RTT data
     ///
@@ -103,24 +112,38 @@ where
     /// puts it: with the kernel it is the first data the stream returns,
     /// and [`KtlsStream::early_data_len`] tells how much of it there is;
     /// in userspace it stays where the application's driver keeps it, or
-    /// in the parts' `early_data` when the handover had taken it.
+    /// in the parts' `early_data` when the handshake or the handover took
+    /// it.
     ///
     /// # Errors
     ///
-    /// Those of [`KtlsStream::from_unbuffered`] that do not mean that the
-    /// kernel cannot take the connection:
     /// [`UnbufferedHandoffError::Refused`] returns the connection, the
-    /// socket and the parts when readying the connection for the handover
-    /// failed (I/O, `WouldBlock` on a non-blocking socket, a failed
-    /// handshake, data after the peer's `close_notify`; see there for what
-    /// the connection is good for afterwards), and
+    /// socket and the parts when completing the handshake failed (I/O,
+    /// `WouldBlock` on a non-blocking socket, a failed handshake: see
+    /// there for what the connection is good for afterwards; a
+    /// certificate status query or a client certificate URL that the
+    /// handshake waits on is [`io::ErrorKind::Unsupported`]: answer it and
+    /// call again), and for those errors of
+    /// [`KtlsStream::from_unbuffered`] that do not mean that the kernel
+    /// cannot take the connection (I/O while the records to be written and
+    /// read first are drained, data after the peer's `close_notify`).
     /// [`UnbufferedHandoffError::Failed`] means the kernel took part of the
     /// connection's state and then failed.
     pub fn new(
-        conn: C,
-        socket: S,
-        parts: UnbufferedParts,
+        mut conn: C,
+        mut socket: S,
+        mut parts: UnbufferedParts,
     ) -> Result<Self, UnbufferedHandoffError<C, S>> {
+        if conn.handshaking()
+            && let Err(error) = unbuffered::complete_handshake(&mut conn, &mut socket, &mut parts)
+        {
+            return Err(UnbufferedHandoffError::Refused {
+                conn,
+                socket,
+                parts,
+                error,
+            });
+        }
         let userspace = |conn, socket, parts, refusal| {
             Ok(Self::Userspace(UnbufferedUserspace {
                 conn,
@@ -130,24 +153,28 @@ where
             }))
         };
         let suite = conn.negotiated_cipher_suite();
-        let place = match suite.map(records_of) {
-            Some(Some(records)) => kernel::place(records),
-            // No stream compares the places of such records (AES-CCM), and
-            // a connection without a suite yet has none to compare: the
+        let records = suite.and_then(records_of);
+        let place = match records {
+            Some(records) => kernel::place(records),
+            // No stream compares the places of such records (AES-CCM): the
             // order alone decides.
-            _ if kernel::is_active() => Place::Kernel,
-            _ => Place::Userspace,
+            None if kernel::is_active() => Place::Kernel,
+            None => Place::Userspace,
         };
         if place == Place::Userspace {
             return userspace(conn, socket, parts, None);
         }
         // What the kernel cannot take is found out before anything is
-        // consumed, and is no error here: the next place takes it.
-        let ready = match conn.handoff_blocker() {
-            Some(blocker) if permanent(blocker, conn.handshaking()) => Err(unsupported(blocker)),
-            _ => super::probe::ready(suite, socket.as_fd()),
-        };
-        if let Err(error) = ready {
+        // consumed, and is no error here: the next place takes it. Only
+        // what the drain clears goes on to it, as for a buffered
+        // connection: a connection that waits for a client's answer to a
+        // post-handshake CertificateRequest is not waited for.
+        if let Some(blocker) = conn.handoff_blocker()
+            && !transient(blocker, conn.handshaking())
+        {
+            return userspace(conn, socket, parts, Some(unsupported(blocker)));
+        }
+        if let Err(error) = super::probe::ready(suite, socket.as_fd()) {
             return userspace(conn, socket, parts, Some(error));
         }
         match KtlsStream::from_unbuffered(conn, socket, parts) {
@@ -233,9 +260,10 @@ impl<C, S> UnbufferedUserspace<C, S> {
 
     /// Why the kernel did not take the connection, when the routing had
     /// placed it there: the kernel did not attach the `tls` upper layer
-    /// protocol, or the connection has no kernel form, a cipher the
-    /// running kernel does not take, smaller records than the kernel can
-    /// be told to make, or a query that waits for its answer
+    /// protocol (without the `tls` module: [`io::ErrorKind::NotFound`]),
+    /// or the connection has no kernel form, a cipher the running kernel
+    /// does not take, smaller records than the kernel can be told to make,
+    /// or something to settle first that the handover does not wait for
     /// ([`io::ErrorKind::Unsupported`]). `None` for a connection the
     /// routing kept in userspace.
     pub fn kernel_refusal(&self) -> Option<&io::Error> {
@@ -255,8 +283,8 @@ impl<C, S> UnbufferedUserspace<C, S>
 where
     C: Deref<Target = UnbufferedConnectionCommon<<C as Handover>::Data>> + Handover,
 {
-    /// [`WriteMeter::new`] for the connection: take it once the handshake
-    /// is complete.
+    /// [`WriteMeter::new`] for the connection, whose handshake is
+    /// complete.
     pub fn write_meter(&self) -> WriteMeter {
         WriteMeter::new(&self.conn)
     }

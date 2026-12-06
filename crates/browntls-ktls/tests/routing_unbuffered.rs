@@ -56,7 +56,7 @@ enum Routed {
 /// Where the routed end's handshake is when it is placed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Handshake {
-    /// Not started: the connection has no cipher suite yet.
+    /// Not started: the routing completes it.
     NotStarted,
     /// Completed by the application's driver, which may have read past it.
     Done,
@@ -251,23 +251,17 @@ where
                 place: Place::Userspace,
                 refusal: stream.kernel_refusal().map(io::Error::kind),
             };
-            if end.refusal.is_none() {
+            // The routing completed the handshake, if the driver had not.
+            assert!(!stream.connection().is_handshaking());
+            if end.refusal.is_none() && handshake == Handshake::Done {
                 // Kept in userspace: nothing was read or written.
                 let parts = stream.parts();
                 assert_eq!((parts.incoming_tls.len(), parts.outgoing_tls.len()), had);
             }
             assert!(format!("{stream:?}").contains("UnbufferedUserspace"));
-            let handshaking = stream.connection().is_handshaking();
-            let early_meter = stream.write_meter();
+            let write_meter = stream.write_meter();
             let (conn, tcp, parts) = stream.into_parts();
             let mut driver = Driver { conn, tcp, parts };
-            driver.handshake();
-            let write_meter = WriteMeter::new(&driver.conn);
-            // A meter taken before the handshake was complete times
-            // nothing.
-            if handshaking {
-                assert!(early_meter.start(1 << 20).is_none());
-            }
             driver.send(up, write_meter);
             let down = driver.receive(down_len);
             driver.tcp.shutdown(Shutdown::Write).unwrap();
@@ -356,6 +350,69 @@ fn records_of(suite: SupportedCipherSuite) -> Option<Records> {
 
 const SIDES: [Routed; 2] = [Routed::Client, Routed::Server];
 
+/// A meter made while the handshake is not complete times nothing, even
+/// once the connection has its cipher suite (a server that has read the
+/// ClientHello), while one made after it times some writes. Expects
+/// load-aware routing with the suite's stream at a fixed share.
+fn meter_waits_for_the_handshake(pki: &Pki, suite: SupportedCipherSuite) {
+    let mut client =
+        ClientConnection::new(Arc::new(pki.client_config(suite)), localhost()).unwrap();
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    let mut server = UnbufferedServerConnection::new(Arc::new(pki.server_config(suite))).unwrap();
+    while server.negotiated_cipher_suite().is_none() {
+        let UnbufferedStatus { discard, state } = server.process_tls_records(&mut hello);
+        match state.unwrap() {
+            ConnectionState::EncodeTlsData(mut encoder) => {
+                encode_into(&mut Vec::new(), |room| encoder.encode(room));
+            }
+            other => panic!("{other:?}"),
+        }
+        hello.drain(..discard);
+    }
+    assert!(server.is_handshaking());
+    let meter = WriteMeter::new(&server);
+    assert!((0..1024).all(|_| meter.start(WRITE).is_none()), "{suite:?}");
+
+    with_handshaken_client(pki, suite, |driver| {
+        let meter = WriteMeter::new(&driver.conn);
+        // One write in sixteen is timed, chosen at random.
+        assert!((0..1024).any(|_| meter.start(WRITE).is_some()), "{suite:?}");
+    });
+}
+
+/// Runs `f` with the driver of an unbuffered client whose handshake with
+/// a buffered server is complete; the server leaves once it is.
+fn with_handshaken_client(
+    pki: &Pki,
+    suite: SupportedCipherSuite,
+    f: impl FnOnce(Driver<UnbufferedClientConnection>),
+) {
+    let (client_tcp, server_tcp) = tcp_pair();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let conn = ServerConnection::new(Arc::new(pki.server_config(suite))).unwrap();
+            let mut tls = StreamOwned::new(conn, server_tcp);
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock).unwrap();
+            }
+            // Its last handshake records may still be queued.
+            while tls.conn.wants_write() {
+                tls.conn.write_tls(&mut tls.sock).unwrap();
+            }
+        });
+        let config = Arc::new(pki.client_config(suite));
+        let conn = UnbufferedClientConnection::new(config, localhost()).unwrap();
+        let mut driver = Driver {
+            conn,
+            tcp: client_tcp,
+            parts: UnbufferedParts::default(),
+        };
+        driver.handshake();
+        f(driver);
+    });
+}
+
 #[test]
 fn unbuffered_connections_go_where_the_routing_places_them() {
     let pki = Pki::new();
@@ -399,9 +456,7 @@ fn unbuffered_connections_go_where_the_routing_places_them() {
     assert!(routing::is_active());
 
     // In the order: every connection goes to the kernel, or stays in
-    // userspace with the kernel's refusal when it cannot go. One without
-    // a cipher suite yet follows the order alone, and its handshake is
-    // completed by the handover.
+    // userspace with the kernel's refusal when it cannot go.
     for suite in &suites {
         for side in SIDES {
             for handshake in [Handshake::NotStarted, Handshake::Done] {
@@ -429,12 +484,17 @@ fn unbuffered_connections_go_where_the_routing_places_them() {
     load::enable(Config::DEFAULT).unwrap();
     let mut kernel_timed = Vec::new();
     for (suite, records) in &routed {
-        // Kept in userspace by the routing: the kernel is not asked.
+        // Kept in userspace by the routing: the kernel is not asked, also
+        // for a connection placed before its handshake (by the suite it
+        // then negotiates).
         kernel::set_fixed(*records, 100).unwrap();
         for side in SIDES {
             let end = connection(&pki, *suite, side, Handshake::Done, 400, true);
             assert_eq!(end, userspace, "{suite:?} {side:?}");
+            let end = connection(&pki, *suite, side, Handshake::NotStarted, 2, true);
+            assert_eq!(end, userspace, "{suite:?} {side:?}");
         }
+        meter_waits_for_the_handshake(&pki, *suite);
         let s = kernel::status(*records).unwrap();
         println!("{s}");
         assert_eq!((s.phase, s.shifted_percent), (Phase::Fixed, 100));

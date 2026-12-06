@@ -33,26 +33,28 @@ where
         payload: &[u8],
         padding: usize,
     ) -> Poll<io::Result<()>> {
-        self.write_side(cx, |this, cx| {
-            ready!(this.poll_finish_server_early(cx))?;
-            ready!(this.poll_finish_client_early(cx))?;
-            this.client_early_result.check_write()?;
-            if !this.state.writeable() {
-                return Poll::Ready(Err(write_after_shutdown()));
-            }
-            loop {
-                let queued = this.write_step(|mut writer, _| {
-                    writer
-                        .send_heartbeat_request(payload, padding)
-                        .map_err(heartbeat_error)
-                })?;
-                match queued {
-                    Queued::Written => break,
-                    Queued::Closed => return Poll::Ready(Err(write_after_shutdown())),
-                    Queued::Revocation => ready!(this.poll_revocation_for_write(cx))?,
+        self.budgeted(cx, |this, cx| {
+            this.write_side(cx, |this, cx| {
+                ready!(this.poll_finish_server_early(cx))?;
+                ready!(this.poll_finish_client_early(cx))?;
+                this.client_early_result.check_write()?;
+                if !this.state.writeable() {
+                    return Poll::Ready(Err(write_after_shutdown()));
                 }
-            }
-            Poll::Ready(this.encode_queued())
+                loop {
+                    let queued = this.write_step(|mut writer, _| {
+                        writer
+                            .send_heartbeat_request(payload, padding)
+                            .map_err(heartbeat_error)
+                    })?;
+                    match queued {
+                        Queued::Written => break,
+                        Queued::Closed => return Poll::Ready(Err(write_after_shutdown())),
+                        Queued::Revocation => ready!(this.poll_revocation_for_write(cx))?,
+                    }
+                }
+                Poll::Ready(this.encode_queued())
+            })
         })
     }
 }
@@ -86,7 +88,7 @@ where
         padding: usize,
     ) -> io::Result<()> {
         std::future::poll_fn(|cx| self.poll_queue_heartbeat(cx, payload, padding)).await?;
-        std::future::poll_fn(|cx| self.poll_flush_all(cx)).await
+        std::future::poll_fn(|cx| self.poll_flush_op(cx)).await
     }
 }
 
@@ -106,6 +108,6 @@ where
     ) -> io::Result<()> {
         self.drive(|stream, cx| stream.poll_queue_heartbeat(cx, payload, padding))
             .await?;
-        self.drive(TlsStream::poll_flush_all).await
+        self.drive(TlsStream::poll_flush_op).await
     }
 }

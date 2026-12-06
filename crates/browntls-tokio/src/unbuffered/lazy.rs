@@ -20,7 +20,7 @@ use super::TlsStream;
 use super::buffers::{Incoming, Outgoing};
 use super::driver::ServerEarly;
 use super::handshake::{Accept, MidHandshake};
-use crate::common::RevocationSource;
+use crate::common::{RevocationSource, coop};
 
 /// How often the buffer is grown for one record of an alert.
 const MAX_GROW_ATTEMPTS: usize = 4;
@@ -162,6 +162,21 @@ where
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
+        coop::budgeted(cx, |cx| this.poll_client_hello(cx))
+    }
+}
+
+impl<IO> LazyConfigAcceptor<IO>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+{
+    /// [`Future::poll`] within the task's budget.
+    fn poll_client_hello(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<StartHandshake<IO>>> {
+        let this = self;
+        // Every read after the first in one poll takes a unit of the task's
+        // cooperative budget, as in `TlsStream::poll_read_in`: the client
+        // decides in how many pieces its ClientHello arrives.
+        let mut read_before = false;
         loop {
             let Some(io) = this.io.as_mut() else {
                 return Poll::Ready(Err(io::Error::other(
@@ -205,7 +220,17 @@ where
                             return Poll::Ready(Err(err));
                         }
                     };
-                    ready!(Pin::new(&mut *io).poll_read(cx, &mut buf))?;
+                    let unit = match read_before {
+                        true => Some(ready!(coop::poll_proceed(cx))),
+                        false => None,
+                    };
+                    // `Pending`: `unit` returns to the budget.
+                    let result = ready!(Pin::new(&mut *io).poll_read(cx, &mut buf));
+                    read_before = true;
+                    if let Some(unit) = unit {
+                        unit.spent();
+                    }
+                    result?;
                     let n = buf.filled().len();
                     if n == 0 {
                         return Poll::Ready(Err(io::Error::new(

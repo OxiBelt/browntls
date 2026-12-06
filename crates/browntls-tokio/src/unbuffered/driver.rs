@@ -30,8 +30,9 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::TlsStream;
 use super::buffers::Outgoing;
-use crate::common::{joint_waker, write_after_shutdown};
+use crate::common::{coop, joint_waker, write_after_shutdown};
 
+mod budget;
 mod early;
 mod heartbeat;
 mod kernel;
@@ -353,9 +354,25 @@ where
     }
 
     /// Reads TLS bytes from the transport; `Ready(Ok(0))` is end of file.
+    ///
+    /// Every read after the first in one poll takes a unit of the task's
+    /// cooperative budget, and is `Pending` (the task being rescheduled)
+    /// once the budget is spent: the peer decides how long a read loop
+    /// goes on (records without plaintext, a handshake in small pieces),
+    /// and the transport need not take part in the budget itself.
     fn poll_read_in(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        let unit = match self.read_before {
+            true => Some(ready!(coop::poll_proceed(cx))),
+            false => None,
+        };
         let mut buf = ReadBuf::new(self.incoming.spare_mut()?);
-        ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf))?;
+        // `Pending`: `unit` returns to the budget.
+        let result = ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf));
+        self.read_before = true;
+        if let Some(unit) = unit {
+            unit.spent();
+        }
+        result?;
         let n = buf.filled().len();
         self.incoming.received(n);
         Poll::Ready(Ok(n))

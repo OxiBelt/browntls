@@ -29,29 +29,31 @@ where
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<io::Result<()>> {
-        self.write_side(cx, |this, cx| {
-            ready!(this.poll_finish_server_early(cx))?;
-            ready!(this.poll_finish_client_early(cx))?;
-            this.client_early_result.check_write()?;
-            if !this.state.writeable() {
-                return Poll::Ready(Err(write_after_shutdown()));
-            }
-            if this.conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "KeyUpdate needs TLS 1.3",
-                )));
-            }
-            loop {
-                let queued =
-                    this.write_step(|writer, _| writer.refresh_traffic_keys().map_err(tls_error))?;
-                match queued {
-                    Queued::Written => break,
-                    Queued::Closed => return Poll::Ready(Err(write_after_shutdown())),
-                    Queued::Revocation => ready!(this.poll_revocation_for_write(cx))?,
+        self.budgeted(cx, |this, cx| {
+            this.write_side(cx, |this, cx| {
+                ready!(this.poll_finish_server_early(cx))?;
+                ready!(this.poll_finish_client_early(cx))?;
+                this.client_early_result.check_write()?;
+                if !this.state.writeable() {
+                    return Poll::Ready(Err(write_after_shutdown()));
                 }
-            }
-            Poll::Ready(this.encode_queued())
+                if this.conn.protocol_version() != Some(ProtocolVersion::TLSv1_3) {
+                    return Poll::Ready(Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "KeyUpdate needs TLS 1.3",
+                    )));
+                }
+                loop {
+                    let queued = this
+                        .write_step(|writer, _| writer.refresh_traffic_keys().map_err(tls_error))?;
+                    match queued {
+                        Queued::Written => break,
+                        Queued::Closed => return Poll::Ready(Err(write_after_shutdown())),
+                        Queued::Revocation => ready!(this.poll_revocation_for_write(cx))?,
+                    }
+                }
+                Poll::Ready(this.encode_queued())
+            })
         })
     }
 }

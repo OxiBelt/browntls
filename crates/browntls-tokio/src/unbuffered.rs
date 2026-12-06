@@ -85,9 +85,10 @@
 //! into halves of this crate ([`ReadHalf`], [`WriteHalf`]) that keep its
 //! early-data state: a client's halves its early-data outcome, a server's
 //! read half the early data ([`ReadHalf::early_data_reader`]), also in the
-//! early phase. [`tokio::io::split`] works too.
-//! These streams yield when their transport does. The `coop` feature
-//! applies to the buffered adapter.
+//! early phase. [`tokio::io::split`] works too. With the `coop` feature
+//! the streams, their early-data readers, the handshake futures and
+//! [`LazyConfigAcceptor`] take part in Tokio's cooperative scheduling as
+//! at the [crate root](crate#cooperative-scheduling).
 //!
 //! [`tokio::io::split`]: https://docs.rs/tokio/1/tokio/io/fn.split.html
 //! [`process_tls_records`]: browntls_core::unbuffered::UnbufferedConnectionCommon::process_tls_records
@@ -107,7 +108,7 @@ use browntls_core::unbuffered::UnbufferedConnectionCommon;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::client_early::{EarlyDataOutcome, EarlyResult};
-use crate::common::{PeerRevocation, TlsState};
+use crate::common::{PeerRevocation, TlsState, coop};
 use crate::split::{self, ReadHalf, WriteHalf};
 
 mod buffers;
@@ -176,6 +177,9 @@ pub struct TlsStream<IO, C> {
     control_bytes: usize,
     /// The poll in progress wrote TLS bytes to the transport.
     moved: bool,
+    /// The poll in progress read from the transport: every further read
+    /// of that poll takes a unit of the task's cooperative budget.
+    read_before: bool,
     /// The answers to the connection's certificate status queries.
     revocation: PeerRevocation,
     /// A server stream: once a TLS 1.3 handshake is complete, the records
@@ -213,6 +217,7 @@ impl<IO, C> TlsStream<IO, C> {
             answering: false,
             control_bytes: 0,
             moved: false,
+            read_before: false,
             revocation,
             server: false,
         }
@@ -362,7 +367,7 @@ where
     /// [shutdown]: https://docs.rs/tokio/1/tokio/io/trait.AsyncWriteExt.html#method.shutdown
     pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
         std::future::poll_fn(|cx| self.poll_queue_key_update(cx)).await?;
-        std::future::poll_fn(|cx| self.poll_flush_all(cx)).await
+        std::future::poll_fn(|cx| self.poll_flush_op(cx)).await
     }
 }
 
@@ -411,7 +416,7 @@ where
     /// [`TlsStream::refresh_traffic_keys`].
     pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {
         self.drive(TlsStream::poll_queue_key_update).await?;
-        self.drive(TlsStream::poll_flush_all).await
+        self.drive(TlsStream::poll_flush_op).await
     }
 }
 
@@ -506,7 +511,24 @@ where
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        let this = self.get_mut();
+        self.get_mut()
+            .budgeted(cx, |this, cx| this.read_plaintext(cx, buf))
+    }
+}
+
+impl<IO, C, D> TlsStream<IO, C>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut<Target = UnbufferedConnectionCommon<D>> + Unpin,
+    D: SideData,
+{
+    /// [`AsyncRead::poll_read`] within the task's budget.
+    fn read_plaintext(
+        &mut self,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self;
         if let Some(err) = this.deferred_error.take() {
             return Poll::Ready(Err(err));
         }
@@ -546,10 +568,13 @@ where
     /// yet, in the receive buffer; empty at the end of the stream.
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
         let this = self.get_mut();
-        if let Some(err) = this.deferred_error.take() {
-            return Poll::Ready(Err(err));
-        }
-        ready!(this.poll_fill(cx))?;
+        this.begin_poll();
+        ready!(coop::poll_budget(cx));
+        let poll = match this.deferred_error.take() {
+            Some(err) => Poll::Ready(Err(err)),
+            None => this.poll_fill(cx),
+        };
+        ready!(coop::spend_if_ready(cx, poll))?;
         Poll::Ready(Ok(this.incoming.plaintext()))
     }
 
@@ -569,7 +594,13 @@ where
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        self.get_mut().poll_write_plain(cx, buf)
+        let this = self.get_mut();
+        if buf.is_empty() {
+            // Moves nothing, as at the crate root: outside the budget.
+            this.begin_poll();
+            return this.poll_write_plain(cx, buf);
+        }
+        this.budgeted(cx, |this, cx| this.poll_write_plain(cx, buf))
     }
 
     fn poll_write_vectored(
@@ -577,7 +608,12 @@ where
         cx: &mut Context<'_>,
         bufs: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
-        self.get_mut().poll_write_slices(cx, bufs)
+        let this = self.get_mut();
+        if bufs.iter().all(|buf| buf.is_empty()) {
+            this.begin_poll();
+            return this.poll_write_slices(cx, bufs);
+        }
+        this.budgeted(cx, |this, cx| this.poll_write_slices(cx, bufs))
     }
 
     fn is_write_vectored(&self) -> bool {
@@ -585,11 +621,11 @@ where
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut().poll_flush_all(cx)
+        self.get_mut().poll_flush_op(cx)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.get_mut().poll_shutdown_all(cx)
+        self.get_mut().budgeted(cx, Self::poll_shutdown_all)
     }
 }
 

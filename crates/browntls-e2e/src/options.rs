@@ -113,6 +113,14 @@ pub(crate) struct Options {
     /// Chains a server registers under their root (`--trusted-ca-chain`):
     /// (CA, chain, key).
     pub(crate) trusted_ca_chains: Vec<(String, String, String)>,
+    /// RFC 4681: a client's `UPN,DOMAIN` hint (`--user-mapping-hint`) and
+    /// a server's switch (`--accept-user-mapping`).
+    pub(crate) user_mapping_hint: Option<String>,
+    pub(crate) accept_user_mapping: bool,
+    /// RFC 5878 entries to send (`--authz-provide FORMAT:VALUE`) and
+    /// formats to take (`--authz-accept FORMAT`); see `supplemental.rs`.
+    pub(crate) authz_provide: Vec<String>,
+    pub(crate) authz_accept: Vec<String>,
 }
 
 impl Options {
@@ -164,6 +172,7 @@ impl Options {
                 "--key-log" => Some(&mut o.key_log),
                 "--status-request-v2" => Some(&mut o.status_request_v2),
                 "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
+                "--accept-user-mapping" if command == "server" => Some(&mut o.accept_user_mapping),
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -260,6 +269,9 @@ impl Options {
                         _ => return Err(format!("{flag} needs CA,CERT,KEY")),
                     }
                 }
+                "--user-mapping-hint" if command == "client" => o.user_mapping_hint = Some(value),
+                "--authz-provide" => o.authz_provide.push(value),
+                "--authz-accept" => o.authz_accept.push(value),
                 "--srp-user" => o.srp_user = Some(value),
                 "--srp-password" => o.srp_password = Some(value),
                 "--srp-group" => {

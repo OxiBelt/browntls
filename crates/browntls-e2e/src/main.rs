@@ -35,6 +35,9 @@
 //!         server --trusted-ca-chain CA,CERT,KEY (both repeatable; see
 //!         `trusted_ca.rs`)
 //! RFC 6961: --status-request-v2 (client and server)
+//! RFC 4681/5878 (TLS 1.2): client --user-mapping-hint UPN,DOMAIN, server
+//!         --accept-user-mapping, both --authz-provide FORMAT:VALUE and
+//!         --authz-accept FORMAT (see `supplemental.rs`)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
 //! ECH-CLIENT: --ech-config-list FILE, --ech-grease, --ech-random-config-id,
@@ -193,6 +196,7 @@ mod options;
 mod output;
 mod quic_peer;
 mod quic_wire;
+mod supplemental;
 mod svcb_client;
 mod tls12_psk;
 mod tls_client;
@@ -520,6 +524,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         config.require_external_psk = true;
     }
     tls12_psk::server(o, &mut config)?;
+    supplemental::server(o, &mut config)?;
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;
@@ -652,6 +657,7 @@ fn serve(
         "srp_username",
         tls.conn.srp_username().unwrap_or("none").to_owned().into(),
     ));
+    fields.extend(supplemental::server_fields(o, &tls.conn));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

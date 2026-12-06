@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import sys
 
 from e2e import (
@@ -62,6 +63,8 @@ class Scenario:
 PEERS = {
     "wolfssl-tls12": Suite("wolfssl-tls12", "wolfSSL 5.9.4 TLS 1.2", "wolfssl",
                            "wolfssl-tls12", frozenset()),
+    "gnutls-supplemental": Suite("gnutls-supplemental", "GnuTLS 3.8 SupplementalData",
+                                 "gnutls", "gnutls-supplemental", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -73,6 +76,23 @@ RSA_SUITE = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
 
 def wolfssl(role: str, *args: str) -> tuple[str, ...]:
     return ("wolfssl-tls12", role, SERVER_NAME, str(PORT), *args)
+
+
+def gnutls(role: str, mode: str) -> tuple[str, ...]:
+    return ("gnutls-supplemental", role, SERVER_NAME, str(PORT), mode)
+
+
+# RFC 4681 and RFC 5878 data that gnutls-supplemental.c sends and expects.
+GNUTLS_HINT = "alice@example.test,example.test"
+GNUTLS_ASSERTION = "<gnutls-client-assertion/>"
+GNUTLS_URL = "https://authz.test/attr-cert"
+BROWNTLS_ATTR_CERT = "browntls-attr-cert"
+BROWNTLS_URL = "https://authz.test/assertion"
+
+
+def url_entry(fmt: str, url: str) -> str:
+    """browntls-e2e's report of a URL entry with the SHA-256 of `url`."""
+    return f"{fmt}:{url}:SHA256:{hashlib.sha256(url.encode()).hexdigest()}"
 
 
 def tca_key(kind: str, pki: str) -> tuple[str, ...]:
@@ -143,6 +163,55 @@ SCENARIOS: tuple[Scenario, ...] = (
             pki=None,
         )
         for role in ("client", "server")
+    ),
+    # RFC 4681: the GnuTLS client's hint reaches the browntls server, which
+    # requires its certificate; a browntls client's hint reaches the GnuTLS
+    # server (and one with a user principal name alone).
+    Scenario(
+        "user-mapping-hint-received", "gnutls-supplemental", "server",
+        ("--tls", "1.2", "--suite", ECDSA_SUITE, "--client-ca", f"{ECDSA}/ca.pem",
+         "--accept-user-mapping"),
+        gnutls("client", "user-mapping"),
+        (("suite", ECDSA_SUITE), ("peer_certificates", 1),
+         ("user_mapping_hint", GNUTLS_HINT), ("peer_authorization_data", "")),
+        f"verified TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, user_mapping "
+        f"acknowledged, upn_domain_hint {GNUTLS_HINT} sent",
+    ),
+    *(
+        Scenario(
+            f"user-mapping-hint-sent{suffix}", "gnutls-supplemental", "client",
+            ("--tls", "1.2", "--suite", ECDSA_SUITE, "--user-mapping-hint", hint),
+            gnutls("server", "user-mapping"),
+            (("suite", ECDSA_SUITE), ("user_mapping_hint_sent", True),
+             ("peer_authorization_data", "")),
+            f"verified TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, user_mapping "
+            f"upn_domain_hint {hint} received, client certificate verified",
+        )
+        for suffix, hint in (("", GNUTLS_HINT), ("-upn-only", "bob@example.test,"))
+    ),
+    # RFC 5878 both ways in one handshake: each side sends one format and
+    # takes the other's; URL entries carry the SHA-256 of the URL, which
+    # the receiver checks.
+    Scenario(
+        "authz-data-exchanged-browntls-server", "gnutls-supplemental", "server",
+        ("--tls", "1.2", "--suite", ECDSA_SUITE, "--authz-accept", "saml_assertion",
+         "--authz-provide", f"saml_assertion_url:{BROWNTLS_URL}"),
+        gnutls("client", "authz"),
+        (("suite", ECDSA_SUITE),
+         ("peer_authorization_data", f"saml_assertion:{GNUTLS_ASSERTION.encode().hex()}")),
+        "verified TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, sent saml_assertion, "
+        f"received saml_assertion_url {BROWNTLS_URL} (SHA-256 checked)",
+    ),
+    Scenario(
+        "authz-data-exchanged-browntls-client", "gnutls-supplemental", "client",
+        ("--tls", "1.2", "--suite", ECDSA_SUITE,
+         "--authz-provide", f"x509_attr_cert:{BROWNTLS_ATTR_CERT}",
+         "--authz-accept", "x509_attr_cert_url", "--authz-accept", "saml_assertion_url"),
+        gnutls("server", "authz"),
+        (("suite", ECDSA_SUITE), ("user_mapping_hint_sent", False),
+         ("peer_authorization_data", url_entry("x509_attr_cert_url", GNUTLS_URL))),
+        "verified TLSv1.2 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256, sent x509_attr_cert_url, "
+        f"received x509_attr_cert {BROWNTLS_ATTR_CERT}",
     ),
 )
 

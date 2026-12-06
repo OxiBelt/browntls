@@ -100,6 +100,31 @@ class ExtInteropTest(unittest.TestCase):
             self.assertIn(("peer_certificates", 0), sc.record)
             self.assertNotIn("--cert", ext_interop.browntls_command(sc))
 
+    def test_supplemental_data_runs_both_ways(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS
+                 if sc.peer == "gnutls-supplemental"}
+        received = cases["user-mapping-hint-received"]
+        self.assertIn(("user_mapping_hint", ext_interop.GNUTLS_HINT), received.record)
+        self.assertIn("--client-ca", received.browntls)
+        for name in ("user-mapping-hint-sent", "user-mapping-hint-sent-upn-only"):
+            sent = cases[name]
+            self.assertIn(("user_mapping_hint_sent", True), sent.record)
+            hint = sent.browntls[sent.browntls.index("--user-mapping-hint") + 1]
+            self.assertIn(f"upn_domain_hint {hint} received", sent.marker)
+        # Each authz case reports what browntls received and the peer's
+        # line names what it received.
+        for role in ("server", "client"):
+            sc = cases[f"authz-data-exchanged-browntls-{role}"]
+            self.assertEqual(sc.role, role)
+            data = dict(sc.record)["peer_authorization_data"]
+            self.assertTrue(data)
+            self.assertIn(", received ", sc.marker)
+        # A known answer: SHA-256 of the URL text, as gnutls-supplemental.c
+        # sends and checks it.
+        self.assertEqual(ext_interop.url_entry("x509_attr_cert_url", "https://a.test/"),
+                         "x509_attr_cert_url:https://a.test/:SHA256:"
+                         "72745e75dfc5db5e0ba5b2c2e00a1aab8e6bae2dd8142303c2ae005769b41664")
+
     def test_list_and_selection(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

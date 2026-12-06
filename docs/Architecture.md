@@ -4105,7 +4105,10 @@ go on in userspace. 0-RTT data a server had accepted and not read is the
 front of the plaintext the stream returns first; the stream and the refusal
 carry its length (`early_data_len`), because it can be replayed and a
 `browntls-tokio` stream would have returned it through `early_data()` only.
-`AsyncKtlsStream::new` takes a connection already at rest and its socket. A
+`from_unbuffered_client` and `from_unbuffered_server` take the streams of
+`browntls_tokio::unbuffered` the same way, through their own
+`into_kernel_handoff`. `AsyncKtlsStream::new` takes a connection already at
+rest, buffered or unbuffered (`Handover`), and its socket. A
 read that owes the peer something (a KeyUpdate answer) and finds the socket
 full registers for writability as well as readability.
 Tokio keeps one waker per direction, and the stream may be split into halves

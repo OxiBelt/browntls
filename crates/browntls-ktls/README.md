@@ -225,7 +225,10 @@ keeps reading until data, closure or an I/O result is available.
 written, input read up to a record boundary), install the keys, and return
 the application data received before that from the first reads. 0-RTT data
 a server had accepted and not read comes first in it; `early_data_len` says
-how much, since that data can be replayed.
+how much, since that data can be replayed. `from_unbuffered_client` and
+`from_unbuffered_server` do the same for the streams over unbuffered
+connections (`browntls_tokio::unbuffered`), whose `into_kernel_handoff`
+empties the stream's own buffers instead.
 
 ```rust
 use browntls_ktls::{AsyncKtlsStream, StreamHandoffError};
@@ -245,7 +248,8 @@ match AsyncKtlsStream::from_client(tls).await {
 ```
 
 `AsyncKtlsStream::new` takes a connection that is already at rest (as
-`KernelHandoff::into_parts` returns it) and its socket. The feature enables
+`KernelHandoff::into_parts` returns it, buffered or unbuffered) and its
+socket. The feature enables
 Tokio's `net` only; the runtime is the application's.
 
 ## Load-aware routing
@@ -311,7 +315,8 @@ processor time clock; see the invariants at its top.
 loopback TCP, for `KtlsStream` (`tests/offload.rs`, `tests/zero_copy.rs`,
 `tests/sendfile.rs`, and for unbuffered connections `tests/unbuffered.rs`)
 and for `AsyncKtlsStream` (`tests/tokio_offload.rs`,
-`tests/tokio_zero_copy.rs`, `tests/tokio_fairness.rs`, feature `tokio`),
+`tests/tokio_zero_copy.rs`, `tests/tokio_fairness.rs`, and for unbuffered
+streams `tests/tokio_unbuffered.rs`, feature `tokio`),
 and the placement of connections by the routing (`tests/routing.rs`,
 `tests/tokio_routing.rs`); unit tests in `src/backpressure_tests.rs` and
 `src/sigpipe_tests.rs` use the kernel too, and `src/unbuffered_tests.rs`

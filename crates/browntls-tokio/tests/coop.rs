@@ -662,3 +662,39 @@ async fn a_server_early_data_read_of_many_small_records_spends_the_budget() {
     assert_eq!(bytes, pattern(LEN));
     assert_budgeted(&counts, 1 + BUDGET);
 }
+
+#[tokio::test]
+async fn a_split_server_early_data_read_of_many_small_records_spends_the_budget() {
+    use std::io::Write as _;
+
+    const LEN: usize = 2000;
+    let setup = common::server_early::Setup::new();
+    setup.first_connection().await;
+    let mut client = setup.manual_client(&[]);
+    let mut early = client.early_data().unwrap();
+    for byte in pattern(LEN) {
+        early.write_all(&[byte]).unwrap();
+    }
+    let mut tls = Vec::new();
+    while client.wants_write() {
+        client.write_tls(&mut tls).unwrap();
+    }
+    let rest = (LEN - 1) * SMALL_RECORD;
+    let (server_io, mut client_io) = raw_pair(SMALL_RECORD);
+    let reads = server_io.reads.clone();
+    client_io.write_all(&tls[..tls.len() - rest]).await.unwrap();
+    let server = setup.acceptor(false).accept(server_io).await.unwrap();
+    assert!(server.get_ref().1.is_handshaking());
+    client_io.write_all(&tls[tls.len() - rest..]).await.unwrap();
+
+    // The read half's reader reads in turns of the half, each a poll of
+    // the stream of its own.
+    let read = async move {
+        let (mut read, _write) = server.into_split();
+        let reader = read.early_data().await.unwrap().unwrap();
+        read_filling(reader, LEN).await
+    };
+    let (bytes, counts) = count_reads_per_poll(read, reads).await;
+    assert_eq!(bytes, pattern(LEN));
+    assert_budgeted(&counts, 1 + BUDGET);
+}

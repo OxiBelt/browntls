@@ -20,8 +20,8 @@ use crate::split::{self, ReadHalf, WriteHalf};
 
 mod early;
 mod lazy;
-pub use early::EarlyDataReader;
 use early::EarlyPhase;
+pub use early::{EarlyDataReader, SplitEarlyDataReader};
 pub use lazy::{LazyConfigAcceptor, StartHandshake};
 
 /// Accepts server handshakes with a shared [`ServerConfig`].
@@ -397,8 +397,8 @@ impl<IO> TlsStream<IO> {
     /// A client sends the end of its early data only after the server's
     /// flight reached it: read a request by its own framing rather than to
     /// the end to answer without that round trip. The reader borrows the
-    /// whole stream, so read the early data before splitting the stream
-    /// into halves.
+    /// whole stream; on a stream split with [`into_split`](Self::into_split),
+    /// the read half has its own ([`ReadHalf::early_data`]).
     ///
     /// Early data is **replayable**; see [`TlsAcceptor::early_data`].
     pub fn early_data(&mut self) -> Option<EarlyDataReader<'_, IO>> {
@@ -446,6 +446,13 @@ impl<IO> TlsStream<IO> {
     /// time. Neither ever blocks its thread for the other: a half that
     /// finds the other's poll in progress returns `Pending` and is woken
     /// when that poll ends. [`ReadHalf::reunite`] puts them back together.
+    ///
+    /// A stream returned before its handshake completed (see
+    /// [`TlsAcceptor::early_data`]) may be split too: the read half reads
+    /// the early data as it arrives with [`ReadHalf::early_data`], and the
+    /// write half answers it (as 0.5-RTT data with
+    /// `ServerConfig::send_half_rtt_data`) and completes the handshake with
+    /// a flush.
     pub fn into_split(self) -> (ReadHalf<Self>, WriteHalf<Self>) {
         split::split(self)
     }

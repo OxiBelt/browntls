@@ -498,7 +498,26 @@ lets it go out ahead of the client's Finished (0.5-RTT data). The reader's end
 of file comes with the end of the handshake, which the client only reaches
 after the server's flight: read a request by its own framing to answer sooner.
 A handshake that fails then fails every later operation. The reader borrows
-the stream: read the early data before `into_split`.
+the stream; a stream split with `into_split` reads its early data through the
+read half's own reader, `ReadHalf::early_data`, while the write half answers:
+
+```rust,no_run
+use browntls_tokio::TlsAcceptor;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn serve(acceptor: TlsAcceptor, tcp: TcpStream) -> std::io::Result<()> {
+    let tls = acceptor.early_data(true).accept(tcp).await?;
+    let (mut read, mut write) = tls.into_split();
+    if let Some(mut early) = read.early_data().await? {
+        let mut request = [0; 16];
+        early.read_exact(&mut request).await?;
+        write.write_all(b"response").await?; // 0.5-RTT with send_half_rtt_data
+    }
+    write.flush().await?; // completes the handshake
+    Ok(())
+}
+```
 
 Early data can be replayed by an attacker: send only requests that are safe to
 repeat. On the server, a replay cannot complete a handshake, so early data read

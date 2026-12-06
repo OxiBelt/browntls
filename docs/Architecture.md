@@ -3398,7 +3398,11 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   stream then carries an `EarlyPhase`: the reader returns buffered early
   data, else drives the handshake until more arrives, and reaches end of
   file when the handshake is complete (the core does not report
-  EndOfEarlyData by itself; a client sends it with its Finished). An
+  EndOfEarlyData by itself; a client sends it with its Finished). A stream
+  split in this phase reads it through `ReadHalf::early_data`, which checks
+  in a turn of the read half that the connection accepted early data and
+  returns a `server::SplitEarlyDataReader`: each read is one turn of the
+  read half around the same early read. An
   ordinary read, a flush or a shutdown completes the handshake first, and
   flushes the tickets. A write does too, since the connection would only
   hold the plaintext, unless `ServerConfig::send_half_rtt_data` lets the
@@ -3478,9 +3482,10 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
 - TLS errors surface as `io::Error` of kind `InvalidData` wrapping
   `browntls_core::Error`; the alert describing a local failure is written if
   the transport takes it at once.
-- With the `coop` feature the streams, the server's `EarlyDataReader`, the
-  handshake futures and `LazyConfigAcceptor` take part in Tokio's
-  cooperative scheduling (`tokio::task::coop`, `common::coop`). Tokio's
+- With the `coop` feature the streams, the server's `EarlyDataReader` and
+  `SplitEarlyDataReader`, the handshake futures and `LazyConfigAcceptor`
+  take part in Tokio's cooperative scheduling (`tokio::task::coop`,
+  `common::coop`). Tokio's
   resources take a unit of the task's budget per completed operation and return
   `Pending`, rescheduling the task, once it is spent. A TLS stream completes
   operations the transport never sees (reads of buffered plaintext, writes the

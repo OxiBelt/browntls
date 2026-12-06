@@ -8,7 +8,7 @@ use browntls_core::client::TicketRequest;
 
 use super::*;
 
-/// The `ticket_request` extension code point (RFC 9149 §5).
+/// The `ticket_request` extension code point (RFC 9149 §3).
 const EXT: u16 = 0x003a;
 
 fn request(new_session_count: u8, resumption_count: u8) -> Option<TicketRequest> {
@@ -57,7 +57,7 @@ fn the_request_bounds_the_tickets_sent() {
             "requested {requested}, server maximum {server_max}"
         );
         // Both ClientHellos carry the request (the second repeats the
-        // first, RFC 9846 §4.1.2).
+        // first, RFC 9846 §4.2.2).
         assert_eq!(
             find(&wire.first_client_hello(), EXT),
             Some(&[requested, 0][..])

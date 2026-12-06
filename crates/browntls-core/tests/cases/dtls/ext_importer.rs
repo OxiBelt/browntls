@@ -1,5 +1,5 @@
 // RFC 9258 imported external PSKs over DTLS 1.3. An imported identity
-// names its target protocol (§3.1): a DTLS client imports for DTLS 1.3
+// names its target protocol (§5.1): a DTLS client imports for DTLS 1.3
 // (0xfefc), and a DTLS server takes no identity imported for TLS 1.3, so
 // that one external PSK yields different keys for the two protocols. The
 // importer is TLS 1.3's: DTLS 1.2 has no use for it.
@@ -10,7 +10,7 @@ use browntls_core::{PeerIncompatible, version};
 
 use super::*;
 
-/// The `pre_shared_key` extension code point (RFC 9846 §4.2.11).
+/// The `pre_shared_key` extension code point (RFC 9846 §4.3.11).
 const EXT_PRE_SHARED_KEY: u16 = 0x0029;
 
 fn psk(identity: &[u8], hash: HashAlgorithm) -> ExternalPsk {
@@ -65,7 +65,7 @@ impl ResolvesExternalPsk for Recording {
 }
 
 /// The identities of a `pre_shared_key` extension body (RFC 9846
-/// §4.2.11).
+/// §4.3.11).
 fn identities(body: &[u8]) -> Vec<Vec<u8>> {
     let len = usize::from(u16::from_be_bytes([body[0], body[1]]));
     let mut at = 2;
@@ -94,10 +94,10 @@ fn imported_psk_handshake_for_each_hash() {
         assert_eq!(pair.server.external_psk_identity(), Some(&b"epsk"[..]));
         assert!(pair.client.peer_certificates().is_none());
 
-        // RFC 9258 §3.1: on the wire, an ImportedIdentity for DTLS 1.3 per
+        // RFC 9258 §5.1: on the wire, an ImportedIdentity for DTLS 1.3 per
         // hash of the client's suites (SHA-384 first). After the
-        // HelloRetryRequest only the one for the chosen suite's hash is left
-        // (RFC 9846 §4.1.4).
+        // HelloRetryRequest browntls keeps only the one for the chosen
+        // suite's hash (RFC 9846 §4.2.2 allows dropping the others).
         let retried = identities(find(&wire.client_hello(), EXT_PRE_SHARED_KEY).unwrap());
         assert_eq!(retried.len(), 1);
         let offered = identities(find(&wire.first_client_hello(), EXT_PRE_SHARED_KEY).unwrap());

@@ -1,8 +1,9 @@
 // RFC 8844 `external_id_hash` and `external_session_id` over DTLS 1.3 and
 // DTLS 1.2: the WebRTC binding of a DTLS association to the identity
 // assertion and `tls-id` of its signaling. In DTLS 1.3 the server answers
-// in EncryptedExtensions (§4.3), in DTLS 1.2 in the ServerHello. A bound
-// connection keeps no session for later (§5).
+// in EncryptedExtensions (§3.2, §4.3), in DTLS 1.2 in the ServerHello. A
+// bound connection keeps no session for later (browntls's reading of §5,
+// as over TLS).
 
 use browntls_core::external_binding::{ExternalBinding, ExternalIdHash, ExternalSessionId};
 use browntls_core::{AlertDescription, PeerIncompatible, PeerMisbehaved};
@@ -85,7 +86,8 @@ fn matching_bindings_complete_and_are_reported() {
         );
         let server_hello = wire.server_hello();
         if version == ProtocolVersion::DTLSv1_3 {
-            // RFC 8844 §4.3: EncryptedExtensions, never the ServerHello.
+            // RFC 8844 §3.2, §4.3: EncryptedExtensions, never the
+            // ServerHello.
             assert!(find(&server_hello, EXT_EXTERNAL_ID_HASH).is_none());
             assert!(find(&server_hello, EXT_EXTERNAL_SESSION_ID).is_none());
         } else {
@@ -192,7 +194,8 @@ fn a_bound_connection_keeps_no_session() {
             let mut sim = wire.sim();
             let mut pair = pair_with(&cc, &sc, versions);
             pair.handshake(&mut sim).unwrap();
-            // RFC 8844 §5: nothing to resume from, nothing offered.
+            // Nothing to resume from, nothing offered (RFC 8844 §5 as
+            // browntls reads it).
             assert_eq!(
                 pair.client.handshake_kind(),
                 Some(match version {

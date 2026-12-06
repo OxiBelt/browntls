@@ -275,11 +275,17 @@ SCENARIOS: tuple[Scenario, ...] = (
             ("gnutls-openpgp", "client" if role == "server" else "server", SERVER_NAME,
              str(PORT), *peer_extra),
             (("suite", RSA_SUITE), ("certificate_type", "OpenPGP"),
-             ("peer_openpgp_user_id", "gnutls-peer"), ("peer_certificates", 0)),
+             ("peer_openpgp_user_id", "gnutls-peer"), ("peer_certificates", 0),
+             # Whether browntls looked the GnuTLS key up by fingerprint.
+             ("openpgp_fingerprint_resolved", bool(peer_extra))),
             "verified TLSv1.2 ECDHE_RSA_AES_128_GCM_SHA256, OpenPGP both ways, peer key "
             f"{BROWNTLS_PGP[role][1]} self-signed and in the keyring"
             + (", user ID matches the server name" if role == "server" else "")
-            + (", own key sent as its fingerprint" if peer_extra else ""),
+            # What GnuTLS saw on the wire each way (its handshake hook).
+            + ", peer key received "
+            + ("as its fingerprint" if browntls_extra else "in full")
+            + ", own key sent "
+            + ("as its fingerprint" if peer_extra else "in full"),
             # A browntls server needs an X.509 chain as well; the client
             # presents its OpenPGP certificate alone.
             pki=RSA if role == "server" else None,

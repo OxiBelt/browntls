@@ -101,6 +101,14 @@ fn gnutls_3_5_outer_lengths() {
             "{declared} {len}"
         );
     }
+    // A 9-byte key ID makes the fingerprint form 32 bytes: GnuTLS's length
+    // for it (32 + 12) is refused, as GnuTLS only sends 8-byte IDs.
+    let nine = [&[0, 0, 44, 3, 9][..], &[9; 9], &[20], &[7; 20]].concat();
+    assert!(P::read_bytes(&nine).is_err());
+    // A byte after the key, with GnuTLS's length for the key without it.
+    let mut trailing = cert(8, 8);
+    trailing.push(0);
+    assert!(P::read_bytes(&trailing).is_err());
     // empty_cert has no GnuTLS variant.
     for wire in [
         &[0, 0, 0, 1, 0, 0, 0][..],

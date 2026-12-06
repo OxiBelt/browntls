@@ -527,7 +527,12 @@ keys of the PKI (`OpenPgpCertificateBuilder`, user IDs
   and the peer's user ID.
 - `*-fingerprint-from-*`: one side sends its key's fingerprint alone
   (`subkey_cert_fingerprint`); browntls finds it in its `--openpgp-peer`
-  file, GnuTLS in its keyring. GnuTLS sends one only as a client.
+  file, GnuTLS in its keyring. GnuTLS sends one only as a client. Each
+  side reports what crossed the wire: GnuTLS reads the key descriptor of
+  each Certificate message in a handshake hook and prints whether each
+  key came in full or as its fingerprint, and browntls reports
+  `openpgp_fingerprint_resolved` when its resolver was asked, which
+  must be false in every other scenario.
 
 GnuTLS 3.5 miscomputes the outer length of its OpenPGP Certificate
 messages (7 bytes short for a key, 12 bytes long for a fingerprint) and

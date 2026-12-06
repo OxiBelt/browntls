@@ -122,6 +122,8 @@ mod tls13;
 pub mod transparency;
 mod trusted_ca_keys;
 pub mod unbuffered;
+#[cfg(all(feature = "tls12", feature = "native"))]
+mod unicode;
 mod vecbuf;
 mod verify;
 mod versions;

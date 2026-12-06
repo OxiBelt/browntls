@@ -481,88 +481,126 @@ pub(super) fn client(o: &Options) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn server(o: &Options) -> Result<()> {
-    let ech = o.ech_server()?;
-    let list = ech.as_ref().map(|e| hex(e.ech_config_list()));
+/// The configuration of `quic-server` and of the connections a
+/// `quic-client-facing` server completes itself.
+pub(super) fn server_config(
+    o: &Options,
+    ech: Option<Arc<browntls::ech::EchServerConfig>>,
+) -> Result<Arc<browntls::ServerConfig>> {
     let mut config = (*super::server_config(o, ech)?).clone();
     config.alpn_protocols = alpn(o);
     // RFC 9001 §4.6.1: 0-RTT is the sentinel size or nothing.
     config.max_early_data_size = if o.early_data { u32::MAX } else { 0 };
     config.send_half_rtt_data = false;
-    let config = Arc::new(config);
+    Ok(Arc::new(config))
+}
 
-    let listen = required(o.listen.as_ref(), "--listen")?;
-    let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;
+/// The `listening` event of a server, with its ECH retry configurations.
+pub(super) fn listening(
+    listener: &TcpListener,
+    ech: Option<&browntls::ech::EchServerConfig>,
+) -> Result<()> {
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let mut fields = vec![
         ("event", "listening".into()),
         ("addr", addr.to_string().into()),
     ];
-    if let Some(list) = list {
-        fields.push(("ech_config_list", list.into()));
+    if let Some(ech) = ech {
+        fields.push(("ech_config_list", hex(ech.ech_config_list()).into()));
     }
     emit(&fields);
+    Ok(())
+}
+
+pub(super) fn server(o: &Options) -> Result<()> {
+    let ech = o.ech_server()?;
+    let config = server_config(o, ech.clone())?;
+    let listen = required(o.listen.as_ref(), "--listen")?;
+    let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;
+    listening(&listener, ech.as_deref())?;
 
     let mut failed = None;
     for index in 0..o.accept {
         let (sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
         set_timeouts(&sock)?;
-        let mut conn =
-            quic::ServerConnection::new(config.clone(), quic::Version::V1, SERVER_PARAMS.to_vec())
-                .map_err(|e| e.to_string())?;
-        conn.set_resumption_data(RESUMPTION_DATA);
-        let check = Arc::new(Mutex::new(None));
-        if o.early_data {
-            let seen = check.clone();
-            let refuse = o.refuse_early_data;
-            conn.set_zero_rtt_check(move |attempt| {
-                let ok = attempt.resumption_data() == RESUMPTION_DATA
-                    && attempt.transport_parameters() == CLIENT_PARAMS;
-                if let Ok(mut seen) = seen.lock() {
-                    *seen = Some(ok);
-                }
-                // Reported as checked; refused all the same.
-                ok && !refuse
-            });
-        }
-        let mut driver = Driver::new(conn.into(), sock);
-        let result = driver.run(false);
-        let fields = match &result {
-            Ok(()) => Some(driver.report("server", index)),
-            Err(_) => None,
-        };
-        driver.finish();
-        let error = match (result, fields) {
-            (Ok(()), Some(Ok(mut fields))) => {
-                let checked = check.lock().ok().and_then(|c| *c);
-                let checked = checked.map_or("not-run", |ok| if ok { "passed" } else { "failed" });
-                fields.push(("zero_rtt_check", checked.into()));
-                emit(&fields);
-                None
-            }
-            (Ok(()), report) => Some(report.and_then(Result::err).unwrap_or_default()),
-            (Err(failure), _) => {
-                if let Some(fields) = failure.closed_event("server", index) {
-                    emit(&fields);
-                }
-                // The client refused our ECH rejection, as it does before
-                // retrying (RFC 9849 §6.1.6).
-                match failure {
-                    Failure::Peer(code) if code == ech_required_code() => None,
-                    failure => Some(failure.to_string()),
-                }
-            }
-        };
-        if let Some(e) = error {
-            emit(&[
-                ("event", "error".into()),
-                ("index", Value::Num(index)),
-                ("message", e.clone().into()),
-            ]);
+        if let Err(e) = serve(o, &config, sock, index, None) {
             failed = Some(format!("connection {index}: {e}"));
         }
     }
     failed.map_or(Ok(()), |e| {
         Err(format!("at least one connection failed: {e}"))
     })
+}
+
+/// Completes server connection `index` on `sock` and reports it; a
+/// client-facing server passes the Initial CRYPTO bytes it already read
+/// from the client (`received`). An error has been reported already.
+pub(super) fn serve(
+    o: &Options,
+    config: &Arc<browntls::ServerConfig>,
+    sock: TcpStream,
+    index: usize,
+    received: Option<&[u8]>,
+) -> Result<()> {
+    let mut conn =
+        quic::ServerConnection::new(config.clone(), quic::Version::V1, SERVER_PARAMS.to_vec())
+            .map_err(|e| e.to_string())?;
+    conn.set_resumption_data(RESUMPTION_DATA);
+    let check = Arc::new(Mutex::new(None));
+    if o.early_data {
+        let seen = check.clone();
+        let refuse = o.refuse_early_data;
+        conn.set_zero_rtt_check(move |attempt| {
+            let ok = attempt.resumption_data() == RESUMPTION_DATA
+                && attempt.transport_parameters() == CLIENT_PARAMS;
+            if let Ok(mut seen) = seen.lock() {
+                *seen = Some(ok);
+            }
+            // Reported as checked; refused all the same.
+            ok && !refuse
+        });
+    }
+    let mut driver = Driver::new(conn.into(), sock);
+    let result = match received {
+        Some(received) => driver.crypto(INITIAL, received),
+        None => Ok(()),
+    }
+    .and_then(|()| driver.run(false));
+    let fields = match &result {
+        Ok(()) => Some(driver.report("server", index)),
+        Err(_) => None,
+    };
+    driver.finish();
+    let error = match (result, fields) {
+        (Ok(()), Some(Ok(mut fields))) => {
+            let checked = check.lock().ok().and_then(|c| *c);
+            let checked = checked.map_or("not-run", |ok| if ok { "passed" } else { "failed" });
+            fields.push(("zero_rtt_check", checked.into()));
+            emit(&fields);
+            None
+        }
+        (Ok(()), report) => Some(report.and_then(Result::err).unwrap_or_default()),
+        (Err(failure), _) => {
+            if let Some(fields) = failure.closed_event("server", index) {
+                emit(&fields);
+            }
+            // The client refused our ECH rejection, as it does before
+            // retrying (RFC 9849 §6.1.6).
+            match failure {
+                Failure::Peer(code) if code == ech_required_code() => None,
+                failure => Some(failure.to_string()),
+            }
+        }
+    };
+    match error {
+        Some(e) => {
+            emit(&[
+                ("event", "error".into()),
+                ("index", Value::Num(index)),
+                ("message", e.clone().into()),
+            ]);
+            Err(e)
+        }
+        None => Ok(()),
+    }
 }

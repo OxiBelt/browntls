@@ -56,6 +56,10 @@
 //! `quic-client` and `quic-server` run QUIC-TLS (RFC 9001) handshakes over a
 //! test transport on TCP (see `quic_peer.rs`); they take `--alpn PROTO`
 //! (repeatable), the ECH options and `--early-data` for 0-RTT.
+//! `quic-client-facing` is the client-facing server of ECH split mode over
+//! the same transport (see `quic_client_facing.rs`): `--backend` as for
+//! `client-facing`, and its back-end servers are `quic-server
+//! --ech-backend`.
 //!
 //! `dtls-client` and `dtls-server` use UDP with the same credentials and
 //! `--tls` options: `1.2` selects DTLS 1.2, `1.3` selects DTLS 1.3, and
@@ -199,6 +203,7 @@ mod observed_zstd;
 mod openpgp;
 mod options;
 mod output;
+mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
 mod supplemental;
@@ -346,6 +351,9 @@ fn main() {
         Some((cmd, rest)) if cmd == "quic-client" => {
             Options::parse(rest, cmd).and_then(|o| quic_peer::client(&o))
         }
+        Some((cmd, rest)) if cmd == "quic-client-facing" => {
+            Options::parse(rest, cmd).and_then(|o| quic_client_facing::client_facing(&o))
+        }
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
@@ -364,7 +372,8 @@ fn main() {
         }
         _ => Err(concat!(
             "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
-            " | dtls-server | dtls-client | quic-server | quic-client | svcb-client",
+            " | dtls-server | dtls-client | quic-server | quic-client | quic-client-facing",
+            " | svcb-client",
             " | early-data-server | early-data-client [OPTIONS]"
         )
         .into()),

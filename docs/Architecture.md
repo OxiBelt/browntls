@@ -2603,12 +2603,21 @@ suites and fall under the same RFC 10015 exclusion.
   `ECDHE_PSK` (the hint, possibly empty, and the ECDH parameters, unsigned) or
   when the resolver gives an identity hint (`PSK`); RFC 4279 §5.2 says not to
   send one unless an application profile asks for it. The identity of the
-  ClientKeyExchange is resolved with `ResolvesServerTls12Psk`; an identity it
-  does not know, or a key restricted to another server name, is answered with
-  `unknown_psk_identity` (RFC 4279 §2 lets a server hide that instead by
-  failing as for a wrong key; browntls does not, so identities can be probed).
-  A key shorter than 192 bits with an AES-256 suite is answered with
-  `insufficient_security`. A wrong key fails at the Finished message.
+  ClientKeyExchange is resolved with `ResolvesServerTls12Psk`. A wrong key
+  fails at the client's Finished, which does not decrypt (`bad_record_mac`;
+  over DTLS the record is dropped and the client's retransmissions go
+  unanswered). By default an identity the resolver does not know, a key
+  restricted to another server name and a key shorter than 192 bits with an
+  AES-256 suite fail the same way: RFC 4279 §2 lets a server "continue the
+  protocol as if the PSK identity existed but the key was incorrect", and the
+  server does so with a random 256-bit decoy key, so that a client cannot
+  probe which identities exist. (RFC 4279 names `decrypt_error` for that
+  failure, assuming a Finished that decrypts but does not verify; with an
+  AEAD suite a wrong key fails at the record layer, and the point is that
+  both cases look alike.) `ServerConfig::reveal_unknown_psk_identities`
+  answers the first two with `unknown_psk_identity` and the third with
+  `insufficient_security` instead, at once. Either way the resolver should
+  take the same time whether or not an identity exists.
 - Suite order: a server ranks the `PSK` suites, which have no forward
   secrecy, after every other suite it could select (RFC 9325 §4.1), then
   applies its usual order within each tier, so an `ECDHE_PSK` suite competes

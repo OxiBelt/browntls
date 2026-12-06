@@ -127,6 +127,7 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             cert_with_extern_psk: false,
             require_cert_with_extern_psk: false,
             require_external_psk: false,
+            reveal_unknown_psk_identities: false,
             client_certificate_url: None,
             enable_status_request_v2: false,
             accept_user_mapping: false,

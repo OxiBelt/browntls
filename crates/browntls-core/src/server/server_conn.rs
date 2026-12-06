@@ -404,6 +404,25 @@ pub struct ServerConfig {
     /// once the handshake completes.
     pub require_external_psk: bool,
 
+    /// Whether to tell a client that the server does not know the PSK
+    /// identity it offered. Off by default: the server hides it, so that a
+    /// client cannot probe which identities exist.
+    ///
+    /// - TLS 1.2 PSK suites ([`Self::tls12_psks`]): hidden, an identity
+    ///   the resolver does not know (or refuses for the server name, or
+    ///   whose key is too short for the suite) is handled "as if the PSK
+    ///   identity existed but the key was incorrect" (RFC 4279 §2): the
+    ///   server carries on with a random key and the client's Finished
+    ///   fails exactly as under a wrong key (`bad_record_mac`; over DTLS
+    ///   the record is dropped). Revealed, the server aborts at once with
+    ///   `unknown_psk_identity` (or `insufficient_security` for a short
+    ///   key).
+    ///
+    /// Hiding covers what the server sends, not how long it takes: make
+    /// [`Self::tls12_psks`] take the same time whether or not an identity
+    /// exists.
+    pub reveal_unknown_psk_identities: bool,
+
     /// Whether, and under which rules, a TLS 1.2 client may send URLs of its
     /// certificate chain instead of the chain (RFC 6066 §5,
     /// `client_certificate_url`). `None` (the default) never acknowledges

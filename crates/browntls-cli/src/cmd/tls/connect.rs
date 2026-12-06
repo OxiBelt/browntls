@@ -9,13 +9,15 @@ use std::time::Duration;
 use browntls::ClientConfig;
 use browntls::pki_types::ServerName;
 use browntls::tokio::TlsConnector;
+use browntls::tokio::client::TlsStream;
 use clap::Args;
 use tokio::net::TcpStream;
 
+use super::psk::{self, PskArgs};
 use super::session::{SessionArgs, SessionOutcome};
 use super::{
-    TlsArgs, chain_and_key, handshake_error, insecure, pump, roots, runtime, save_peer_certs,
-    session_report,
+    TlsArgs, chain_and_key, handshake_error, insecure, pump, resume, roots, runtime,
+    save_peer_certs, session_report,
 };
 use crate::error::{Error, Result};
 use crate::output::Format;
@@ -55,6 +57,21 @@ pub(crate) struct ConnectArgs {
     tls: TlsArgs,
     #[command(flatten)]
     session: SessionArgs,
+    #[command(flatten)]
+    psk: PskArgs,
+    /// First make a full handshake and close, then connect again and
+    /// resume that session (a TLS 1.3 ticket, or a TLS 1.2 session ID or
+    /// ticket). The report describes the second connection and the kind of
+    /// the first handshake.
+    #[arg(long)]
+    resume: bool,
+    /// With `--resume`, send the content of this file as 0-RTT ("early")
+    /// data on the second connection, if the server's ticket allows it
+    /// (TLS 1.3). Early data can be replayed by an attacker: send only
+    /// what is safe to repeat. Data the server declines is sent again
+    /// after the handshake.
+    #[arg(long, value_name = "FILE", requires = "resume")]
+    early_data: Option<PathBuf>,
     /// Print the session report to standard output and close after the
     /// handshake, without reading standard input.
     #[arg(long)]
@@ -80,25 +97,41 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     let server_name = ServerName::try_from(name.clone())
         .map_err(|_| Error::new(format!("{name:?} is not a valid server name")))?;
     let exporter = args.session.exporter()?;
-    let config = Arc::new(config(args)?);
+    let early = match &args.early_data {
+        Some(path) => {
+            let data = crate::io::read_object(path)?;
+            Some(resume::EarlyData::new(data)?)
+        }
+        None => None,
+    };
+    let mut config = config(args)?;
+    config.enable_early_data = early.is_some();
+    let config = Arc::new(config);
     if args.insecure {
         eprintln!("{}", insecure::WARNING);
     }
     let limit = Duration::from_secs(args.timeout);
+    let target = Target {
+        host: &host,
+        port,
+        server_name,
+        limit,
+        timeout: args.timeout,
+    };
     let rt = runtime()?;
     let result = rt.block_on(async {
-        let handshake = async {
-            let sock = TcpStream::connect((host.as_str(), port))
-                .await
-                .map_err(|e| Error::new(format!("cannot connect to {host}:{port}: {e}")))?;
-            TlsConnector::from(config)
-                .connect(server_name, sock)
-                .await
-                .map_err(|e| handshake_error(&e))
+        let mut first = None;
+        if args.resume {
+            let mut tls = target
+                .handshake(TlsConnector::from(Arc::clone(&config)))
+                .await?;
+            first = tls.get_ref().1.handshake_kind();
+            super::close(&mut tls).await;
+        }
+        let (mut tls, early_outcome) = match &early {
+            Some(early) => early.connect(&target, Arc::clone(&config)).await?,
+            None => (target.handshake(TlsConnector::from(config)).await?, None),
         };
-        let mut tls = tokio::time::timeout(limit, handshake)
-            .await
-            .map_err(|_| Error::new(format!("no handshake within {} s", args.timeout)))??;
         let mut outcome = SessionOutcome::default();
         if args.session.key_update() {
             tls.refresh_traffic_keys()
@@ -113,7 +146,10 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         if let Some(path) = &args.save_certs {
             save_peer_certs(state, path)?;
         }
-        let mut report = outcome.add_to(session_report(state));
+        let mut report = outcome.add_to(psk::report(session_report(state), state));
+        if args.resume {
+            report = resume::report(report, first, early_outcome);
+        }
         if args.insecure {
             report = report.str("Server certificate", "not verified (--insecure)");
         }
@@ -133,15 +169,63 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     result
 }
 
+/// Where and how long to connect.
+pub(super) struct Target<'a> {
+    host: &'a str,
+    port: u16,
+    server_name: ServerName<'static>,
+    /// The time allowed for connecting and the handshake.
+    pub(super) limit: Duration,
+    /// The same in seconds, for messages.
+    pub(super) timeout: u64,
+}
+
+impl Target<'_> {
+    /// Connects and completes the handshake with `connector` within the
+    /// time limit; with early data enabled on `connector`, returns when
+    /// early data may be written.
+    pub(super) async fn handshake(&self, connector: TlsConnector) -> Result<TlsStream<TcpStream>> {
+        let handshake = async {
+            let sock = TcpStream::connect((self.host, self.port))
+                .await
+                .map_err(|e| {
+                    Error::new(format!(
+                        "cannot connect to {}:{}: {e}",
+                        self.host, self.port
+                    ))
+                })?;
+            connector
+                .connect(self.server_name.clone(), sock)
+                .await
+                .map_err(|e| handshake_error(&e))
+        };
+        tokio::time::timeout(self.limit, handshake)
+            .await
+            .map_err(|_| Error::new(format!("no handshake within {} s", self.timeout)))?
+    }
+}
+
 /// The client configuration of the options.
 fn config(args: &ConnectArgs) -> Result<ClientConfig> {
-    let provider = args.tls.provider();
+    if args.psk.tls12() && !args.tls.tls12() {
+        return Err(Error::new(
+            "--tls12-psk-identity needs --tls-version with 1.2",
+        ));
+    }
+    let provider = args.tls.provider(args.psk.tls12());
     let versions = ClientConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&args.tls.versions())
         .map_err(|e| Error::new(format!("unusable protocol versions: {e}")))?;
     let builder = if args.insecure {
         let verifier =
             insecure::AcceptAnyServerCertificate::new(provider.signature_verification_algorithms);
+        versions
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(verifier))
+    } else if args.psk.any() && args.roots.is_empty() {
+        // The server authenticates with the key: no trust anchor is
+        // needed, and a server certificate is refused.
+        let verifier = psk::NoServerCertificates::new(Arc::clone(&provider));
         versions
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
@@ -158,6 +242,11 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         _ => builder.with_no_client_auth(),
     };
     config.alpn_protocols = args.tls.alpn()?;
+    if args.psk.any() {
+        config.external_psks.extend(args.psk.tls13_key()?);
+        config.tls12_psks.extend(args.psk.tls12_key()?);
+        config.require_external_psk = true;
+    }
     if let Some(key_log) = args.session.key_log()? {
         config.key_log = key_log;
     }

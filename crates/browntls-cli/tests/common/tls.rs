@@ -71,8 +71,16 @@ impl Server {
     /// As [`Server::start`], with the server's standard input held open
     /// until [`Server::finish_with_output`] closes it.
     pub fn start_holding_stdin(dir: &Path, extra: &str) -> Self {
-        let line =
-            format!("serve --listen 127.0.0.1:0 --once --cert server.pem --key server.key {extra}");
+        Self::spawn(
+            dir,
+            &format!("--once --cert server.pem --key server.key {extra}"),
+        )
+    }
+
+    /// `browntls serve --listen 127.0.0.1:0` with `args` and nothing else
+    /// (no `--once` unless given; stop it with [`Server::stop`]).
+    pub fn spawn(dir: &Path, args: &str) -> Self {
+        let line = format!("serve --listen 127.0.0.1:0 {args}");
         let mut child = Command::new(env!("CARGO_BIN_EXE_browntls"))
             .args(line.split_whitespace())
             .current_dir(dir)
@@ -117,8 +125,26 @@ impl Server {
         (out.status.code(), out.stdout, self.log.join().unwrap())
     }
 
+    /// Kills the server and returns its log.
+    pub fn stop(mut self) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        self.log.join().unwrap()
+    }
+
     /// Waits for the server and returns its exit status.
     pub fn wait(self) -> Option<i32> {
         self.finish().0
     }
+}
+
+/// The value of `"name":"…"` in a JSON report.
+pub fn json_str<'a>(report: &'a str, name: &str) -> &'a str {
+    let key = format!("\"{name}\":\"");
+    let start = report
+        .find(&key)
+        .unwrap_or_else(|| panic!("no {name} in {report}"))
+        + key.len();
+    let len = report[start..].find('"').unwrap();
+    &report[start..start + len]
 }

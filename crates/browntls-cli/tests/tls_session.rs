@@ -5,19 +5,8 @@
 
 mod common;
 
-use common::tls::{Server, pki};
+use common::tls::{Server, json_str, pki};
 use common::{TempDir, fails, ok, run_in, text};
-
-/// The value of `"name":"…"` in a JSON report.
-fn json_str<'a>(report: &'a str, name: &str) -> &'a str {
-    let key = format!("\"{name}\":\"");
-    let start = report
-        .find(&key)
-        .unwrap_or_else(|| panic!("no {name} in {report}"))
-        + key.len();
-    let len = report[start..].find('"').unwrap();
-    &report[start..start + len]
-}
 
 /// The hexadecimal after `export ` in a server log.
 fn logged_export(log: &str) -> &str {

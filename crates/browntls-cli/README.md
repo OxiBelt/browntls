@@ -240,6 +240,47 @@ Both commands take the same session options:
   its keys too, right after the handshake and before any data; with TLS
   1.2 it is an error.
 
+### Resumption, 0-RTT and pre-shared keys
+
+`connect --resume` makes a full handshake, closes it (reading the
+server's tickets), and connects again with the same configuration, so
+that the second connection resumes the session (a TLS 1.3 ticket, or a
+TLS 1.2 session ID or ticket). The session is kept in memory only: the
+library has no session serialization, so nothing is written to disk. The
+report describes the second connection and adds "First handshake".
+`--early-data FILE` sends the file as TLS 1.3 0-RTT data on the second
+connection, as far as the server's ticket allows, and reports whether the
+server accepted it; data the server declines is sent again after the
+handshake (unless the ALPN protocol changed, which the report shows as
+dropped bytes). Early data can be replayed by an attacker.
+
+`serve` resumes sessions from its in-memory cache and sends `--tickets`
+TLS 1.3 tickets (2 by default, at most 16). `--max-early-data BYTES`
+accepts that much 0-RTT data from resuming clients; it is read before the
+other data of the connection (echoed, relayed, or taken as the start of an
+HTTP request), and its size is logged. Its log line names the handshake
+kind (`Full` or `Resumed`).
+
+Pre-shared keys are given as a file of hexadecimal (at least 16 bytes),
+never on the command line, with separate options for TLS 1.3 and TLS 1.2
+as RFC 9258 §1 asks:
+
+- `--psk-identity ID --psk-key FILE [--psk-hash sha256|sha384]`: a TLS
+  1.3 external PSK (RFC 9846 §4.3.11), always combined with an (EC)DHE
+  exchange.
+- `--tls12-psk-identity ID --tls12-psk-key FILE` (needs `--tls-version`
+  with 1.2): the TLS 1.2 PSK suites (RFC 4279), ECDHE_PSK and PSK with
+  AES-GCM and ChaCha20-Poly1305, or every PSK suite of the provider with
+  `--all-suites`.
+
+A client with a key requires the server to authenticate with it
+(`require_external_psk`), and without `--roots` refuses any server
+certificate. A server with a key and no `--cert` serves only clients with
+the key; with both, it serves either. The identity of the key that
+authenticated the session is reported ("PSK identity") and logged. A PSK
+handshake replaces the certificate checks, so `serve --client-ca` is
+refused together with a PSK rather than silently skipped.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -284,7 +325,12 @@ close without `close_notify`, reported as an error) and option errors.
 material in TLS 1.3 and 1.2 (with and without a context, and an empty
 context against none), that data passes after a KeyUpdate from each side,
 that `--key-update` fails with TLS 1.2, and, on Linux, that both sides
-log the same secrets to private key log files.
+log the same secrets to private key log files. `tests/tls_resume.rs`
+resumes TLS 1.3 and TLS 1.2 sessions, sends 0-RTT data that the server
+accepts and echoes and early data that a session allows none of, connects
+with a TLS 1.3 PSK to a server without a certificate (and fails with a
+wrong key or identity), with a SHA-384 PSK to a server that also has a
+certificate, and with a TLS 1.2 PSK suite, and checks the option errors.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

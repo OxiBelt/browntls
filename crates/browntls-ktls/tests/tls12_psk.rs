@@ -1,7 +1,8 @@
-//! Handovers of TLS 1.2 PSK connections (RFC 4279, RFC 5489, RFC 8442) to
-//! the running kernel over loopback TCP: AES-GCM and AES-CCM (16-byte tag)
-//! records, both ends offloaded and a kernel client against a userspace
-//! server whose recorded explicit nonces never repeat.
+//! Handovers of TLS 1.2 PSK connections (RFC 4279, RFC 5489, RFC 6655, RFC
+//! 7905, RFC 8442) to the running kernel over loopback TCP: AES-GCM,
+//! AES-128-CCM (16-byte tag) and ChaCha20-Poly1305 records, both ends
+//! offloaded and a kernel client against a userspace server whose recorded
+//! explicit nonces never repeat (ChaCha20-Poly1305 records carry none).
 //!
 //! Skipped without the `tls` module unless `BROWNTLS_KTLS_REQUIRED=1`.
 
@@ -31,7 +32,8 @@ use common::*;
 const LEN: usize = 100_000;
 const IDENTITY: &[u8] = b"kernel-psk";
 
-/// The PSK suites the kernel takes: AES-GCM and AES-CCM, not CCM_8 or CBC.
+/// The PSK suites the kernel takes: AES-GCM, AES-128-CCM and
+/// ChaCha20-Poly1305, not CCM_8, AES-256-CCM or CBC.
 fn psk_suites() -> Vec<SupportedCipherSuite> {
     #[cfg(feature = "native")]
     let suites = browntls_core::crypto::native::TLS12_PSK_CIPHER_SUITES;
@@ -42,7 +44,7 @@ fn psk_suites() -> Vec<SupportedCipherSuite> {
         .copied()
         .filter(|suite| {
             let name = format!("{:?}", suite.suite());
-            !name.contains("CBC") && !name.contains("CCM_8")
+            !name.contains("CBC") && !name.contains("CCM_8") && !name.contains("AES_256_CCM")
         })
         .collect()
 }
@@ -75,7 +77,8 @@ fn both_ends_offloaded_for_every_psk_suite() {
     }
     let pki = Pki::new();
     let suites = psk_suites();
-    assert!(suites.len() >= 2);
+    // AES-GCM and ChaCha20-Poly1305 in both providers.
+    assert!(suites.len() >= 6, "{suites:?}");
     for suite in suites {
         let (client_config, server_config) = configs(&pki, suite);
         let (client_tcp, server_tcp) = tcp_pair();
@@ -142,6 +145,10 @@ fn kernel_client_with_userspace_psk_server() {
             server.join().unwrap();
         });
         relay.join();
+        if format!("{:?}", suite.suite()).contains("CHACHA20") {
+            // RFC 7905 §2: no explicit nonce on the wire.
+            continue;
+        }
         let wire = wire.lock().unwrap();
         for bytes in [&wire.client_to_server, &wire.server_to_client] {
             let nonces = tls12_explicit_nonces(bytes);

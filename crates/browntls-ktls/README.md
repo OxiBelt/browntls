@@ -26,7 +26,7 @@ The items are the same ones: `browntls::ktls::KtlsStream` is
 | | |
 |---|---|
 | Protocols | TLS 1.2, TLS 1.3 |
-| Ciphers | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM (TLS 1.3; TLS 1.2 `ECDHE_PSK`) |
+| Ciphers | AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305, AES-128-CCM (TLS 1.3; TLS 1.2 `PSK` and `ECDHE_PSK`) |
 | Kernel | Linux with the `tls` module; 6.14 for TLS 1.3 key updates; 6.19 for transmitting records below 16384 bytes (a peer `record_size_limit` or a local `max_fragment_size`); 7.2 for `set_rx_expect_no_pad` |
 
 The configuration must set `enable_secret_extraction`. When the kernel or

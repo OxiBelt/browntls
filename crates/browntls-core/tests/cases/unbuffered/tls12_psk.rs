@@ -1,15 +1,24 @@
 // Cases included by `cases/unbuffered.rs`: the TLS 1.2 PSK cipher suites
-// (RFC 4279, RFC 5489) on the unbuffered path.
+// (RFC 4279, RFC 5489, RFC 6655, RFC 7905) on the unbuffered path.
 
+use browntls_core::SupportedCipherSuite;
 use browntls_core::psk::Tls12Psk;
 
 fn tls12_psk_configs(
     chain: &Chain,
     client_identity: &[u8],
 ) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+    tls12_psk_configs_with(chain, client_identity, prov::TLS12_PSK_CIPHER_SUITES)
+}
+
+fn tls12_psk_configs_with(
+    chain: &Chain,
+    client_identity: &[u8],
+    suites: &[SupportedCipherSuite],
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     let psk = |identity: &[u8]| Arc::new(Tls12Psk::new(identity.to_vec(), vec![7; 32]).unwrap());
     let mut provider = prov::default_provider();
-    provider.cipher_suites = prov::TLS12_PSK_CIPHER_SUITES.to_vec();
+    provider.cipher_suites = suites.to_vec();
     let provider = Arc::new(provider);
     let mut client = ClientConfig::builder_with_provider(provider.clone())
         .with_protocol_versions(&[&version::TLS12])
@@ -69,4 +78,31 @@ fn tls12_psk_suites_on_the_unbuffered_path() {
             browntls_core::AlertDescription::UnknownPSKIdentity
         ))
     );
+}
+
+/// The ChaCha20-Poly1305 suites (RFC 7905, no explicit nonce) and the
+/// RFC 6655 AES-CCM suites, one at a time, fed whole and byte by byte.
+#[test]
+fn tls12_psk_chacha20_and_ccm_suites_on_the_unbuffered_path() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let suites = prov::TLS12_PSK_CIPHER_SUITES.iter().filter(|s| {
+        let name = format!("{:?}", s.suite());
+        name.contains("CHACHA20") || (name.starts_with("TLS_PSK_") && name.contains("CCM"))
+    });
+    let mut count = 0;
+    for suite in suites {
+        count += 1;
+        let (cc, sc) = tls12_psk_configs_with(&chain, b"unbuffered-psk", &[*suite]);
+        for feed in [Feed::Whole, Feed::ByteByByte] {
+            let mut c = ub_client(&cc, feed);
+            let mut s = ub_server(&sc, feed);
+            handshake(&mut c, &mut s);
+            exchange(&mut c, &mut s, b"new psk suite, unbuffered");
+            assert_eq!(c.conn.negotiated_cipher_suite(), Some(*suite));
+            assert_eq!(s.conn.negotiated_cipher_suite(), Some(*suite));
+        }
+    }
+    // Two ChaCha20-Poly1305 suites in every provider, four AES-CCM ones in
+    // the native provider.
+    assert_eq!(count, if prov::NAME == "native" { 6 } else { 2 });
 }

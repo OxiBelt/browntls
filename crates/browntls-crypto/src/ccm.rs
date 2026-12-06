@@ -4,9 +4,13 @@
 //! |---|---|---|---|---|
 //! | [`Aes128Ccm`] | AEAD_AES_128_CCM (RFC 5116 §5.3) | 12 bytes | 16 bytes | [`Aead`] |
 //! | [`Aes128Ccm8`] | AEAD_AES_128_CCM_8 (RFC 6655 §6.1) | 12 bytes | 8 bytes | its own, since [`Aead`] fixes 16-byte tags |
+//! | [`Aes256Ccm`] | AEAD_AES_256_CCM (RFC 5116 §5.4) | 12 bytes | 16 bytes | [`Aead`] |
+//! | [`Aes256Ccm8`] | AEAD_AES_256_CCM_8 (RFC 6655 §6.2) | 12 bytes | 8 bytes | as [`Aes128Ccm8`] |
 //!
-//! These are the AEADs of the TLS 1.3 suites `TLS_AES_128_CCM_SHA256` and
-//! `TLS_AES_128_CCM_8_SHA256` (RFC 9846 Appendix B.4). A 12-byte nonce leaves
+//! The AES-128 ones are the AEADs of the TLS 1.3 suites
+//! `TLS_AES_128_CCM_SHA256` and `TLS_AES_128_CCM_8_SHA256` (RFC 9846
+//! Appendix B.4); TLS 1.2 uses all four (RFC 6655, RFC 8442, RFC 8492). A
+//! 12-byte nonce leaves
 //! a 3-byte length and counter field (q = 3), so messages are limited to
 //! 2^24 - 1 bytes (RFC 5116 §5.3, `P_MAX`); additional data may have any
 //! length and is prefixed with the length encoding of SP 800-38C §A.2.2.
@@ -37,7 +41,7 @@ use crate::zeroize::zeroize_bytes;
 pub const MIN_NONCE_LEN: usize = 7;
 /// Longest nonce SP 800-38C §A.1 allows (q = 2).
 pub const MAX_NONCE_LEN: usize = 13;
-/// Tag length of [`Aes128Ccm8`] in bytes.
+/// Tag length of [`Aes128Ccm8`] and [`Aes256Ccm8`] in bytes.
 pub const CCM8_TAG_LEN: usize = 8;
 
 /// Opening decrypts this many bytes at a time into a stack buffer.
@@ -311,9 +315,9 @@ impl Ccm {
 /// [`MIN_NONCE_LEN`] to [`MAX_NONCE_LEN`] bytes, tags of 4 to 16 bytes (even
 /// lengths only) and AES-128 or AES-256 keys.
 ///
-/// Exposed for testing against published vectors; TLS uses [`Aes128Ccm`]
-/// and [`Aes128Ccm8`]. Short tags give weak authentication (SP 800-38C
-/// Appendix B).
+/// Exposed for testing against published vectors; TLS uses [`Aes128Ccm`],
+/// [`Aes128Ccm8`], [`Aes256Ccm`] and [`Aes256Ccm8`]. Short tags give weak
+/// authentication (SP 800-38C Appendix B).
 #[doc(hidden)]
 pub struct AesCcm {
     inner: Ccm,
@@ -455,7 +459,7 @@ impl core::fmt::Debug for Aes128Ccm {
 
 /// AEAD_AES_256_CCM (RFC 5116 §5.4): AES-256, 12-byte nonce, 16-byte tag,
 /// messages of at most 2^24 - 1 bytes. TLS uses it in the TLS 1.2 suites
-/// of RFC 8492 (TLS-PWD), with the nonce of RFC 6655 §3.
+/// of RFC 6655 and RFC 8492 (TLS-PWD), with the nonce of RFC 6655 §3.
 pub struct Aes256Ccm {
     inner: Ccm,
 }
@@ -589,6 +593,97 @@ impl Aes128Ccm8 {
 impl core::fmt::Debug for Aes128Ccm8 {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Aes128Ccm8")
+            .field("aes", &self.backend())
+            .finish_non_exhaustive()
+    }
+}
+
+/// AEAD_AES_256_CCM_8 (RFC 6655 §6.2): AES-256, 12-byte nonce, 8-byte tag,
+/// messages of at most 2^24 - 1 bytes; the AEAD of the TLS 1.2 suite
+/// `TLS_PSK_WITH_AES_256_CCM_8` (RFC 6655 §4).
+///
+/// The 64-bit tag gives the forgery resistance of [`Aes128Ccm8`], whatever
+/// the key size; the methods are those of [`Aes128Ccm8`].
+pub struct Aes256Ccm8 {
+    inner: Ccm,
+}
+
+impl Aes256Ccm8 {
+    /// Key length in bytes.
+    pub const KEY_LEN: usize = 32;
+    /// Tag length in bytes.
+    pub const TAG_LEN: usize = CCM8_TAG_LEN;
+
+    /// Expands `key` using the best available AES backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidKey`] if `key.len() != Self::KEY_LEN`.
+    pub fn new(key: &[u8]) -> Result<Self, Error> {
+        if key.len() != Self::KEY_LEN {
+            return Err(Error::InvalidKey);
+        }
+        Ccm::new(key, aes::Backend::select()).map(|inner| Self { inner })
+    }
+
+    /// Expands `key` for a specific AES backend (differential testing).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unsupported`] if `backend` cannot run here.
+    #[doc(hidden)]
+    pub fn with_backend(key: &[u8; 32], backend: aes::Backend) -> Result<Self, Error> {
+        Ccm::new(key, backend).map(|inner| Self { inner })
+    }
+
+    /// The AES backend in use.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn backend(&self) -> aes::Backend {
+        self.inner.aes.backend()
+    }
+
+    /// Encrypts `in_out` in place and returns the authentication tag.
+    ///
+    /// The caller must never reuse a nonce under the same key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::InvalidLength`] when `in_out` is longer than
+    /// 2^24 - 1 bytes.
+    pub fn seal_in_place(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+    ) -> Result<[u8; CCM8_TAG_LEN], Error> {
+        let mut tag = [0u8; CCM8_TAG_LEN];
+        self.inner.seal(nonce, aad, in_out, &mut tag)?;
+        Ok(tag)
+    }
+
+    /// Verifies `tag` and decrypts `in_out` in place, as
+    /// [`Aes128Ccm8::open_in_place`] does: no plaintext before the
+    /// constant-time tag check, and `in_out` zeroed on failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::DecryptFailed`] if authentication fails, or
+    /// [`Error::InvalidLength`] when `in_out` is longer than 2^24 - 1 bytes.
+    pub fn open_in_place(
+        &self,
+        nonce: &[u8; NONCE_LEN],
+        aad: &[u8],
+        in_out: &mut [u8],
+        tag: &[u8; CCM8_TAG_LEN],
+    ) -> Result<(), Error> {
+        self.inner.open(nonce, aad, in_out, tag)
+    }
+}
+
+impl core::fmt::Debug for Aes256Ccm8 {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Aes256Ccm8")
             .field("aes", &self.backend())
             .finish_non_exhaustive()
     }

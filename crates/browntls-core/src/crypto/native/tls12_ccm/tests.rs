@@ -22,6 +22,7 @@ fn plain(payload: &[u8]) -> OutboundPlainMessage<'_> {
 }
 
 fn roundtrip_and_rejections<V: Variant>(alg: &Tls12Ccm<V>) {
+    let key = alloc::vec![9u8; V::KEY_LEN];
     let shape = alg.key_block_shape();
     assert_eq!(
         (
@@ -29,10 +30,10 @@ fn roundtrip_and_rejections<V: Variant>(alg: &Tls12Ccm<V>) {
             shape.fixed_iv_len,
             shape.explicit_nonce_len
         ),
-        (16, 4, 8)
+        (V::KEY_LEN, 4, 8)
     );
-    let mut enc = alg.encrypter(AeadKey::new(&KEY), &SALT, &EXTRA);
-    let mut dec = alg.decrypter(AeadKey::new(&KEY), &SALT);
+    let mut enc = alg.encrypter(AeadKey::new(&key), &SALT, &EXTRA);
+    let mut dec = alg.decrypter(AeadKey::new(&key), &SALT);
 
     let wire = enc.encrypt(plain(b"tls 1.2 payload"), 7).unwrap().encode();
     assert_eq!(wire.len(), 5 + 8 + 15 + V::TAG_LEN);
@@ -42,7 +43,7 @@ fn roundtrip_and_rejections<V: Variant>(alg: &Tls12Ccm<V>) {
     for i in 5..wire.len() {
         let mut t = wire.clone();
         t[i] ^= 0x80;
-        let mut dec = alg.decrypter(AeadKey::new(&KEY), &SALT);
+        let mut dec = alg.decrypter(AeadKey::new(&key), &SALT);
         assert_eq!(
             dec.decrypt(inbound(ContentType::ApplicationData, &mut t), 7)
                 .unwrap_err(),
@@ -61,7 +62,7 @@ fn roundtrip_and_rejections<V: Variant>(alg: &Tls12Ccm<V>) {
             .is_err()
     );
 
-    let mut dec = alg.decrypter(AeadKey::new(&KEY), &SALT);
+    let mut dec = alg.decrypter(AeadKey::new(&key), &SALT);
     let mut copy = wire.clone();
     let opened = dec
         .decrypt(inbound(ContentType::ApplicationData, &mut copy), 7)
@@ -83,7 +84,7 @@ fn roundtrip_and_rejections<V: Variant>(alg: &Tls12Ccm<V>) {
 
     // encrypt_into writes the same record.
     let mut out = alloc::vec![0u8; wire.len()];
-    let mut enc = alg.encrypter(AeadKey::new(&KEY), &SALT, &EXTRA);
+    let mut enc = alg.encrypter(AeadKey::new(&key), &SALT, &EXTRA);
     let n = enc
         .encrypt_into(plain(b"tls 1.2 payload"), 7, &mut out)
         .unwrap();
@@ -98,6 +99,56 @@ fn ccm_roundtrip_and_rejections() {
 #[test]
 fn ccm_8_roundtrip_and_rejections() {
     roundtrip_and_rejections(&AES_128_CCM_8);
+}
+
+/// The AES-256 instances of RFC 6655 §4 (and RFC 8492 for the 16-byte tag).
+#[test]
+fn aes_256_ccm_roundtrip_and_rejections() {
+    roundtrip_and_rejections(&AES_256_CCM);
+    roundtrip_and_rejections(&AES_256_CCM_8);
+}
+
+/// AES-256-CCM-8 is AES-256-CCM with the tag cut to 8 bytes in `B_0`: same
+/// ciphertext, different tag; its key is retired after 2^7 failures, as
+/// AES-128-CCM-8's, and neither AES-256 key goes to the kernel.
+#[test]
+fn aes_256_ccm_8_record_limit_and_export() {
+    let key = [5u8; 32];
+    let mut enc = AES_256_CCM.encrypter(AeadKey::new(&key), &SALT, &EXTRA);
+    let full = enc.encrypt(plain(b"payload"), 1).unwrap().encode();
+    let mut enc = AES_256_CCM_8.encrypter(AeadKey::new(&key), &SALT, &EXTRA);
+    let short = enc.encrypt(plain(b"payload"), 1).unwrap().encode();
+    assert_eq!(full.len(), short.len() + 8);
+    assert_eq!(full[..5 + 8 + 7][5..], short[..5 + 8 + 7][5..]);
+    assert_ne!(full[5 + 8 + 7..][..8], short[5 + 8 + 7..]);
+
+    let mut dec = AES_256_CCM_8.decrypter(AeadKey::new(&key), &SALT);
+    for _ in 0..128 {
+        let mut bad = short.clone();
+        *bad.last_mut().unwrap() ^= 1;
+        assert!(
+            dec.decrypt(inbound(ContentType::ApplicationData, &mut bad), 1)
+                .is_err()
+        );
+    }
+    let mut good = short.clone();
+    assert!(
+        dec.decrypt(inbound(ContentType::ApplicationData, &mut good), 1)
+            .is_err(),
+        "the key is retired after 2^7 failures"
+    );
+
+    assert_eq!(AES_256_CCM.dtls12_cid_support(), (true, true));
+    assert_eq!(AES_256_CCM_8.dtls12_cid_support(), (false, false));
+    for alg in [
+        &AES_256_CCM as &dyn Tls12AeadAlgorithm,
+        &AES_256_CCM_8 as &dyn Tls12AeadAlgorithm,
+    ] {
+        assert!(
+            alg.extract_keys(AeadKey::new(&key), &SALT, &[9; 8])
+                .is_err()
+        );
+    }
 }
 
 /// The record is `explicit || CCM(salt || explicit, aad, text) || tag`

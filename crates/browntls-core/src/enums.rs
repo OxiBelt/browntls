@@ -155,12 +155,18 @@ enum_builder! {
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA => 0xc036,
         TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256 => 0xc037,
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384 => 0xc038,
+        TLS_PSK_WITH_AES_128_CCM => 0xc0a4,
+        TLS_PSK_WITH_AES_256_CCM => 0xc0a5,
+        TLS_PSK_WITH_AES_128_CCM_8 => 0xc0a8,
+        TLS_PSK_WITH_AES_256_CCM_8 => 0xc0a9,
         TLS_ECCPWD_WITH_AES_128_GCM_SHA256 => 0xc0b0,
         TLS_ECCPWD_WITH_AES_256_GCM_SHA384 => 0xc0b1,
         TLS_ECCPWD_WITH_AES_128_CCM_SHA256 => 0xc0b2,
         TLS_ECCPWD_WITH_AES_256_CCM_SHA384 => 0xc0b3,
         TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => 0xcca8,
         TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 => 0xcca9,
+        TLS_PSK_WITH_CHACHA20_POLY1305_SHA256 => 0xccab,
+        TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256 => 0xccac,
         TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256 => 0xd001,
         TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384 => 0xd002,
         TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256 => 0xd003,
@@ -172,8 +178,9 @@ impl CipherSuite {
     /// Whether the suite belongs to the non-preferred tier: the TLS 1.3
     /// suites RFC 9846 defines beyond those §9.1 makes mandatory or
     /// recommended, i.e. AES-128-CCM and AES-128-CCM-8, the TLS 1.2 AES-CBC
-    /// suites (ECDHE, SRP of RFC 5054, PSK), the TLS 1.2 ECDHE_PSK AES-CCM
-    /// suites (RFC 8442) and the TLS-PWD AES-CCM suites (RFC 8492). A server
+    /// suites (ECDHE, SRP of RFC 5054, PSK), the TLS 1.2 PSK and ECDHE_PSK
+    /// AES-CCM suites (RFC 6655, RFC 8442) and the TLS-PWD AES-CCM suites
+    /// (RFC 8492). A server
     /// ranks them after every other mutually supported suite of the same
     /// forward secrecy ([`Self::lacks_forward_secrecy`]), whatever the
     /// client's order.
@@ -202,13 +209,17 @@ impl CipherSuite {
                 | Self::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384
                 | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256
                 | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256
+                | Self::TLS_PSK_WITH_AES_128_CCM
+                | Self::TLS_PSK_WITH_AES_256_CCM
+                | Self::TLS_PSK_WITH_AES_128_CCM_8
+                | Self::TLS_PSK_WITH_AES_256_CCM_8
                 | Self::TLS_ECCPWD_WITH_AES_128_CCM_SHA256
                 | Self::TLS_ECCPWD_WITH_AES_256_CCM_SHA384
         )
     }
 
     /// Whether this is one of the TLS 1.2 PSK suites browntls implements
-    /// (RFC 5487, RFC 5489, RFC 8442).
+    /// (RFC 5487, RFC 5489, RFC 6655, RFC 7905, RFC 8442).
     pub(crate) fn is_tls12_psk(self) -> bool {
         self.lacks_forward_secrecy()
             || matches!(
@@ -221,13 +232,15 @@ impl CipherSuite {
                     | Self::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384
                     | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256
                     | Self::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256
+                    | Self::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256
             )
     }
 
     /// Whether the suite gives no forward secrecy: the TLS 1.2 `PSK` suites
-    /// (RFC 4279 §2, RFC 5487), whose traffic keys come from the
-    /// pre-shared key alone. RFC 9325 §4.1 asks to prefer forward secrecy,
-    /// so a server ranks them after every other mutually supported suite.
+    /// (RFC 4279 §2, RFC 5487, RFC 6655 §4, RFC 7905), whose traffic keys
+    /// come from the pre-shared key alone. RFC 9325 §4.1 asks to prefer
+    /// forward secrecy, so a server ranks them after every other mutually
+    /// supported suite.
     pub fn lacks_forward_secrecy(self) -> bool {
         matches!(
             self,
@@ -235,6 +248,11 @@ impl CipherSuite {
                 | Self::TLS_PSK_WITH_AES_256_GCM_SHA384
                 | Self::TLS_PSK_WITH_AES_128_CBC_SHA256
                 | Self::TLS_PSK_WITH_AES_256_CBC_SHA384
+                | Self::TLS_PSK_WITH_AES_128_CCM
+                | Self::TLS_PSK_WITH_AES_256_CCM
+                | Self::TLS_PSK_WITH_AES_128_CCM_8
+                | Self::TLS_PSK_WITH_AES_256_CCM_8
+                | Self::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256
         )
     }
 }

@@ -3,7 +3,7 @@ use alloc::vec;
 use super::*;
 #[cfg(feature = "native")]
 use crate::enums::CipherSuite;
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", feature = "rustcrypto"))]
 use crate::suites::SupportedCipherSuite;
 
 fn dns(name: &str) -> DnsName<'static> {
@@ -80,8 +80,48 @@ fn aes_256_suites_need_192_bit_keys() {
                 | CipherSuite::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA
                 | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384
                 | CipherSuite::TLS_PSK_WITH_AES_256_CBC_SHA384
+                | CipherSuite::TLS_PSK_WITH_AES_256_CCM
+                | CipherSuite::TLS_PSK_WITH_AES_256_CCM_8
         );
         assert_eq!(short.strong_enough_for(suite), !aes_256, "{suite:?}");
         assert!(long.strong_enough_for(suite));
+    }
+}
+
+/// `CipherSuite::is_tls12_psk`, a list kept by hand, names exactly the
+/// suites of the providers' PSK lists (which decides how a server treats a
+/// TLS 1.2 PSK client without `signature_algorithms`), and
+/// `lacks_forward_secrecy` exactly their `PSK` (not `ECDHE_PSK`) suites.
+#[cfg(any(feature = "native", feature = "rustcrypto"))]
+#[test]
+fn is_tls12_psk_matches_the_provider_lists() {
+    let mut lists: Vec<(&[SupportedCipherSuite], &[SupportedCipherSuite], usize)> = Vec::new();
+    #[cfg(feature = "native")]
+    lists.push((
+        crate::crypto::native::TLS12_PSK_CIPHER_SUITES,
+        crate::crypto::native::ALL_CIPHER_SUITES,
+        18,
+    ));
+    #[cfg(feature = "rustcrypto")]
+    lists.push((
+        crate::crypto::rustcrypto::TLS12_PSK_CIPHER_SUITES,
+        crate::crypto::rustcrypto::ALL_CIPHER_SUITES,
+        6,
+    ));
+    for (psk, all, len) in lists {
+        assert_eq!(psk.len(), len);
+        for suite in psk {
+            let SupportedCipherSuite::Tls12(tls12) = suite else {
+                panic!("TLS 1.3 suite in the TLS 1.2 PSK list");
+            };
+            let s = suite.suite();
+            assert!(s.is_tls12_psk(), "{s:?}");
+            let plain = matches!(tls12.psk, Some(crate::tls12::Tls12PskKeyExchange::Psk));
+            assert_eq!(s.lacks_forward_secrecy(), plain, "{s:?}");
+        }
+        for suite in all {
+            assert!(!suite.suite().is_tls12_psk(), "{:?}", suite.suite());
+            assert!(!suite.suite().lacks_forward_secrecy());
+        }
     }
 }

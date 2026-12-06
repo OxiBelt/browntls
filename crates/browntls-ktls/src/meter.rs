@@ -32,9 +32,9 @@ mod on {
             | CipherSuite::TLS_PSK_WITH_AES_256_GCM_SHA384 => Some(Records::Aes256Gcm),
             CipherSuite::TLS13_CHACHA20_POLY1305_SHA256
             | CipherSuite::TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256
-            | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256 => {
-                Some(Records::ChaCha20Poly1305)
-            }
+            | CipherSuite::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            | CipherSuite::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256
+            | CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256 => Some(Records::ChaCha20Poly1305),
             _ => None,
         }
     }

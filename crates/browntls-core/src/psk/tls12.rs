@@ -1,5 +1,6 @@
 //! TLS 1.2 pre-shared keys (RFC 4279) for the PSK cipher suites of RFC 5487
-//! (`PSK`), RFC 5489 and RFC 8442 (`ECDHE_PSK`).
+//! and RFC 6655 (`PSK`), RFC 5489 and RFC 8442 (`ECDHE_PSK`) and RFC 7905
+//! (both).
 //!
 //! Off by default, and opt-in in two steps: add the suites to the crypto
 //! provider's `cipher_suites` (they are in no default list; see the
@@ -35,8 +36,10 @@
 //! - The `PSK` suites have no forward secrecy: a server ranks them after
 //!   every other suite ([`CipherSuite::lacks_forward_secrecy`]).
 //! - AES-256 suites need a key of at least 192 bits (RFC 8442 §5,
-//!   [`Tls12Psk::MIN_AES_256_KEY_LEN`]): a client with a shorter key does
-//!   not offer them, and a server refuses such a key with them.
+//!   [`Tls12Psk::MIN_AES_256_KEY_LEN`]; applied to the AES-256 suites of RFC
+//!   5487 and RFC 6655 too): a client with a shorter key does not offer
+//!   them, and a server refuses such a key with them. The ChaCha20-Poly1305
+//!   suites take any accepted key, as RFC 7905 sets no such bound.
 //! - Sessions established with a PSK suite are not resumed: the server
 //!   issues no session ID or ticket and the client stores none, so a
 //!   removed or replaced key takes effect on the next connection.
@@ -55,6 +58,7 @@ use core::fmt;
 use browntls_pki::{DnsName, ServerName};
 
 use crate::crypto::cipher::Tls12RecordProtection;
+use crate::enums::CipherSuite;
 use crate::error::Error;
 use crate::msgs::base::PayloadU16;
 use crate::sync::Arc;
@@ -145,13 +149,20 @@ impl Tls12Psk {
             .is_none_or(|ours| sni.is_some_and(|theirs| ours == theirs))
     }
 
-    /// Whether the key is long enough for `suite` (RFC 8442 §5).
+    /// Whether the key is long enough for `suite`: at least 192 bits for
+    /// the AES-256 suites (RFC 8442 §5). ChaCha20's 256-bit key is not held
+    /// to that bound: RFC 7905 sets none.
     pub(crate) fn strong_enough_for(&self, suite: &Tls12CipherSuite) -> bool {
         let enc_key_len = match suite.record {
             Tls12RecordProtection::Aead(alg) => alg.key_block_shape().enc_key_len,
             Tls12RecordProtection::BlockCipher(alg) => alg.key_block_shape().enc_key_len,
         };
-        enc_key_len < 32 || self.key.len() >= Self::MIN_AES_256_KEY_LEN
+        let chacha = matches!(
+            suite.common.suite,
+            CipherSuite::TLS_PSK_WITH_CHACHA20_POLY1305_SHA256
+                | CipherSuite::TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256
+        );
+        chacha || enc_key_len < 32 || self.key.len() >= Self::MIN_AES_256_KEY_LEN
     }
 }
 

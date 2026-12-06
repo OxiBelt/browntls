@@ -1,11 +1,13 @@
-//! TLS 1.2 pre-shared keys (RFC 4279, RFC 5487, RFC 5489, RFC 8442):
+//! TLS 1.2 pre-shared keys (RFC 4279, RFC 5487, RFC 5489, RFC 6655, RFC
+//! 7905, RFC 8442):
 //! [`Tls12Psk`] construction and accessors, and handshakes over the PSK
 //! cipher suites between a client and a server in the same process.
 //!
 //! Checked properties: `new` accepts exactly the documented identity and
 //! key lengths; the accessors return what was set; a handshake succeeds
 //! exactly when both sides hold the same key, the key may be used for the
-//! server name and is long enough for the suite (RFC 8442 §5), and it then
+//! server name and is long enough for the suite (RFC 8442 §5 for AES-256,
+//! no bound for ChaCha20-Poly1305), and it then
 //! reports the identity on both sides and no certificate; otherwise both
 //! sides fail with an error, not a panic.
 
@@ -118,6 +120,8 @@ pub(super) fn handshake(input: &mut Input) {
     let strong = suites
         .iter()
         .any(|s| !format!("{:?}", s.suite()).contains("AES_256") || key_len >= 24);
+    // (ChaCha20-Poly1305 suites have no "AES_256" in their names, and take
+    // any accepted key: RFC 7905 sets no bound.)
 
     let mut provider = crate::native_provider();
     provider.cipher_suites = suites.clone();
@@ -205,7 +209,8 @@ pub(super) fn seeds(op: u8) -> Vec<Vec<u8>> {
             seeds.push(seed);
         }
     }
-    for suite in 0..24u8 {
+    let suites = u8::try_from(native::TLS12_PSK_CIPHER_SUITES.len()).expect("few suites");
+    for suite in 0..2 * suites {
         let mut seed = vec![op, 1];
         put_short_field(&mut seed, b"pinned");
         seed.push(suite % 2 * 8);

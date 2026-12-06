@@ -492,37 +492,8 @@ pub static ALL_CIPHER_SUITES: &[SupportedCipherSuite] = &[
     tls12_cbc::TLS_ECDHE_RSA_WITH_AES_128_CBC_SHA,
 ];
 
-/// The TLS 1.2 cipher suites authenticated by a pre-shared key instead of a
-/// certificate, in preference order; in no default list.
-///
-/// To use them, add them to the provider's `cipher_suites` and configure
-/// keys: [`ClientConfig::tls12_psks`](crate::ClientConfig::tls12_psks),
-/// [`ServerConfig::tls12_psks`](crate::ServerConfig::tls12_psks). See
-/// [`crate::psk::tls12`].
-///
-/// The `ECDHE_PSK` suites (RFC 5489, RFC 8442) come first: AES-GCM, then
-/// the non-preferred AES-CCM and AES-CBC tier. The `PSK` suites (RFC 5487)
-/// follow; they lack forward secrecy, and a browntls server picks them only
-/// when nothing else is shared ([`CipherSuite::lacks_forward_secrecy`]).
-/// `TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256` has a 64-bit tag, and the
-/// AES-CCM-8 and AES-CBC suites' keys cannot be exported for kernel TLS.
-///
-/// [`CipherSuite::lacks_forward_secrecy`]: crate::CipherSuite::lacks_forward_secrecy
 #[cfg(feature = "tls12")]
-pub static TLS12_PSK_CIPHER_SUITES: &[SupportedCipherSuite] = &[
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA256,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA,
-    tls12_psk::TLS_ECDHE_PSK_WITH_AES_128_CBC_SHA,
-    tls12_psk::TLS_PSK_WITH_AES_256_GCM_SHA384,
-    tls12_psk::TLS_PSK_WITH_AES_128_GCM_SHA256,
-    tls12_psk::TLS_PSK_WITH_AES_256_CBC_SHA384,
-    tls12_psk::TLS_PSK_WITH_AES_128_CBC_SHA256,
-];
+pub use tls12_psk::TLS12_PSK_CIPHER_SUITES;
 
 /// The individual cipher suites.
 pub mod cipher_suite {
@@ -545,8 +516,10 @@ pub mod cipher_suite {
         TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256, TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256,
         TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256, TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA,
         TLS_ECDHE_PSK_WITH_AES_256_CBC_SHA384, TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384,
-        TLS_PSK_WITH_AES_128_CBC_SHA256, TLS_PSK_WITH_AES_128_GCM_SHA256,
-        TLS_PSK_WITH_AES_256_CBC_SHA384, TLS_PSK_WITH_AES_256_GCM_SHA384,
+        TLS_ECDHE_PSK_WITH_CHACHA20_POLY1305_SHA256, TLS_PSK_WITH_AES_128_CBC_SHA256,
+        TLS_PSK_WITH_AES_128_CCM, TLS_PSK_WITH_AES_128_CCM_8, TLS_PSK_WITH_AES_128_GCM_SHA256,
+        TLS_PSK_WITH_AES_256_CBC_SHA384, TLS_PSK_WITH_AES_256_CCM, TLS_PSK_WITH_AES_256_CCM_8,
+        TLS_PSK_WITH_AES_256_GCM_SHA384, TLS_PSK_WITH_CHACHA20_POLY1305_SHA256,
     };
     /// The RFC 8492 TLS-PWD suites, in no default list (see [`crate::pwd`]).
     #[cfg(feature = "tls12")]

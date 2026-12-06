@@ -1,6 +1,6 @@
-//! [`AsyncRoutedStream`]: a `browntls-tokio` stream left where the routing
-//! places its connection, the Tokio counterpart of
-//! [`RoutedStream`](super::RoutedStream).
+//! [`AsyncRoutedStream`]: a `browntls-tokio` stream, over a buffered or an
+//! unbuffered connection, left where the routing places its connection,
+//! the Tokio counterpart of [`RoutedStream`](super::RoutedStream).
 
 use std::fmt;
 use std::future::Future;
@@ -11,9 +11,10 @@ use std::task::{Context, Poll};
 
 use browntls_core::client::ClientConnectionData;
 use browntls_core::crypto::native::accel::load::kernel::{self, Place};
+use browntls_core::kernel::KernelHandoffBlocker;
 use browntls_core::server::ServerConnectionData;
-use browntls_core::{ConnectionCommon, SideData};
-use browntls_tokio::{client, server};
+use browntls_core::{CommonState, SideData};
+use browntls_tokio::{client, server, unbuffered};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
@@ -28,14 +29,20 @@ mod sealed {
 
 /// A `browntls-tokio` stream over a Tokio TCP socket, which
 /// [`AsyncRoutedStream`] can place: `client::TlsStream<TcpStream>` or
-/// `server::TlsStream<TcpStream>`.
+/// `server::TlsStream<TcpStream>` over a buffered connection, or
+/// `unbuffered::ClientTlsStream<TcpStream>` or
+/// `unbuffered::ServerTlsStream<TcpStream>` over an unbuffered one.
 pub trait AsyncOffload: sealed::Sealed + AsyncRead + AsyncWrite + Unpin + Sized {
     /// The connection's side.
     type Data: SideData;
 
-    /// The socket and the connection.
+    /// The socket and the connection's state.
     #[doc(hidden)]
-    fn parts(&self) -> (&TcpStream, &ConnectionCommon<Self::Data>);
+    fn parts(&self) -> (&TcpStream, &CommonState);
+
+    /// The connection's `kernel_handoff_blocker`.
+    #[doc(hidden)]
+    fn handoff_blocker(&self) -> Option<KernelHandoffBlocker>;
 
     /// [`AsyncKtlsStream::from_client`] or [`AsyncKtlsStream::from_server`].
     #[doc(hidden)]
@@ -49,7 +56,10 @@ pub trait AsyncOffload: sealed::Sealed + AsyncRead + AsyncWrite + Unpin + Sized 
 /// userspace: the asynchronous [`RoutedStream`](super::RoutedStream).
 ///
 /// `T` is the stream that was placed: `client::TlsStream<TcpStream>` or
-/// `server::TlsStream<TcpStream>` of `browntls-tokio`.
+/// `server::TlsStream<TcpStream>` of `browntls-tokio`, or
+/// `unbuffered::ClientTlsStream<TcpStream>` or
+/// `unbuffered::ServerTlsStream<TcpStream>` of its unbuffered streams
+/// (`browntls_tokio::unbuffered`), which are placed alike.
 ///
 /// Both variants read and write application data alike, and
 /// [`shutdown`](AsyncWrite::poll_shutdown) sends `close_notify` and shuts
@@ -57,7 +67,7 @@ pub trait AsyncOffload: sealed::Sealed + AsyncRead + AsyncWrite + Unpin + Sized 
 /// kernel, [`AsyncKtlsStream::sendfile`]) is reached through the variant;
 /// an application that depends on the kernel hands its streams over with
 /// [`AsyncKtlsStream::from_client`] or [`AsyncKtlsStream::from_server`]
-/// instead of asking the routing.
+/// (or their unbuffered counterparts) instead of asking the routing.
 ///
 /// ```no_run
 /// # async fn run(
@@ -119,7 +129,7 @@ impl<T: AsyncOffload> AsyncRoutedStream<T> {
         }
         // What the kernel cannot take is found out before anything is
         // consumed, and is no error here: the next place takes it.
-        let ready = match conn.kernel_handoff_blocker() {
+        let ready = match stream.handoff_blocker() {
             Some(blocker) if permanent(blocker, conn.is_handshaking()) => Err(unsupported(blocker)),
             // A client in its 0-RTT phase has no suite yet: the kernel
             // must take every cipher it could end up with.
@@ -151,7 +161,8 @@ impl<T: AsyncOffload> AsyncRoutedStream<T> {
     }
 }
 
-/// The placement of a `browntls-tokio` stream, for either side.
+/// The placement of a `browntls-tokio` stream, for either side, over a
+/// buffered or an unbuffered connection.
 macro_rules! routed {
     ($name:ident, $stream:ty, $data:ty, $side:literal) => {
         impl sealed::Sealed for $stream {}
@@ -159,9 +170,13 @@ macro_rules! routed {
         impl AsyncOffload for $stream {
             type Data = $data;
 
-            fn parts(&self) -> (&TcpStream, &ConnectionCommon<$data>) {
+            fn parts(&self) -> (&TcpStream, &CommonState) {
                 let (socket, conn) = self.get_ref();
                 (socket, conn)
+            }
+
+            fn handoff_blocker(&self) -> Option<KernelHandoffBlocker> {
+                self.get_ref().1.kernel_handoff_blocker()
             }
 
             fn into_kernel(
@@ -173,7 +188,7 @@ macro_rules! routed {
         }
 
         impl AsyncRoutedStream<$stream> {
-            #[doc = concat!("Leaves a `browntls-tokio` ", $side, " stream over a Tokio TCP socket where the routing places its connection.")]
+            #[doc = concat!("Leaves a `browntls-tokio` ", $side, " over a Tokio TCP socket where the routing places its connection.")]
             ///
             /// A stream placed in userspace is wrapped as it is: nothing
             /// is read or written, and the kernel is not asked. One
@@ -219,13 +234,25 @@ routed!(
     from_client,
     client::TlsStream<TcpStream>,
     ClientConnectionData,
-    "client"
+    "client stream"
 );
 routed!(
     from_server,
     server::TlsStream<TcpStream>,
     ServerConnectionData,
-    "server"
+    "server stream"
+);
+routed!(
+    from_unbuffered_client,
+    unbuffered::ClientTlsStream<TcpStream>,
+    ClientConnectionData,
+    "client stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
+);
+routed!(
+    from_unbuffered_server,
+    unbuffered::ServerTlsStream<TcpStream>,
+    ServerConnectionData,
+    "server stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
 );
 
 impl<T: AsyncOffload> AsyncRead for AsyncRoutedStream<T> {
@@ -355,14 +382,15 @@ impl<T> AsyncUserspaceStream<T> {
     /// that a server had accepted and not read when the kernel refused
     /// its stream. An attacker can replay that data, so a server must not
     /// act on it as on the rest; a `browntls-tokio` stream returns it
-    /// only through `early_data()`, this stream returns it first, in the
-    /// order it was sent. The number is fixed when the stream is made and
-    /// does not shrink as the data is read.
+    /// only through `early_data()` (or `early_data_reader()` on the
+    /// unbuffered streams), this stream returns it first, in the order it
+    /// was sent. The number is fixed when the stream is made and does not
+    /// shrink as the data is read.
     ///
     /// Zero for a client, and for a stream out of which nothing was
     /// taken (the routing kept it in userspace, or the kernel refused it
     /// at once): 0-RTT data it holds is still read through `early_data()`
-    /// of [`Self::get_mut`].
+    /// (`early_data_reader()`) of [`Self::get_mut`].
     pub fn early_data_len(&self) -> usize {
         self.early_data_len
     }

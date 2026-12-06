@@ -12,6 +12,7 @@
     clippy::panic
 )]
 
+pub mod dtls_wire;
 pub mod grease_wire;
 pub mod hello_wire;
 #[cfg(feature = "native")]

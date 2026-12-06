@@ -104,6 +104,14 @@ impl ClientConnection {
     pub fn ech_status(&self) -> crate::ech::EchStatus {
         self.inner.core.data.ech_status
     }
+
+    /// Whether the server acknowledged our `trusted_ca_keys` (RFC 6066 §6):
+    /// it negotiated DTLS 1.2 in a full handshake and says the list guided
+    /// its choice of certificate chain. Always false in DTLS 1.3, and after
+    /// resuming a session. Meaningful once the ServerHello is processed.
+    pub fn trusted_ca_keys_acknowledged(&self) -> bool {
+        self.inner.core.data.trusted_ca_keys_acknowledged
+    }
 }
 
 impl Deref for ClientConnection {

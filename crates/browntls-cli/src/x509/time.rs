@@ -144,6 +144,21 @@ impl DateTime {
     }
 }
 
+impl DateTime {
+    /// A `GeneralizedTime` without fraction, as OCSP (RFC 6960) and RFC
+    /// 5280 §4.1.2.5.2 write it: `YYYYMMDDHHMMSSZ`.
+    pub(crate) fn to_generalized_der(self) -> Result<Vec<u8>> {
+        if !(0..=9999).contains(&self.year) {
+            return Err(Error::new("a date must be in the years 0 to 9999"));
+        }
+        let text = format!(
+            "{:04}{:02}{:02}{:02}{:02}{:02}Z",
+            self.year, self.month, self.day, self.hour, self.minute, self.second
+        );
+        Ok(der::tlv(0x18, text.as_bytes()))
+    }
+}
+
 /// The `notAfter` value RFC 5280 §4.1.2.5 gives a certificate with no
 /// well-defined expiration date: 9999-12-31T23:59:59Z.
 pub(crate) const NO_EXPIRY: u64 = 253_402_300_799;

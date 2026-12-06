@@ -14,6 +14,7 @@ use clap::Args;
 use tokio::net::TcpStream;
 
 use super::psk::{self, PskArgs};
+use super::revocation::{self, OcspClientArgs};
 use super::session::{SessionArgs, SessionOutcome};
 use super::{
     TlsArgs, chain_and_key, handshake_error, insecure, pump, resume, roots, runtime,
@@ -59,6 +60,8 @@ pub(crate) struct ConnectArgs {
     session: SessionArgs,
     #[command(flatten)]
     psk: PskArgs,
+    #[command(flatten)]
+    ocsp: OcspClientArgs,
     /// First make a full handshake and close, then connect again and
     /// resume that session (a TLS 1.3 ticket, or a TLS 1.2 session ID or
     /// ticket). The report describes the second connection and the kind of
@@ -123,14 +126,20 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         let mut first = None;
         if args.resume {
             let mut tls = target
-                .handshake(TlsConnector::from(Arc::clone(&config)))
+                .handshake(args.ocsp.connector(TlsConnector::from(Arc::clone(&config))))
                 .await?;
             first = tls.get_ref().1.handshake_kind();
             super::close(&mut tls).await;
         }
         let (mut tls, early_outcome) = match &early {
-            Some(early) => early.connect(&target, Arc::clone(&config)).await?,
-            None => (target.handshake(TlsConnector::from(config)).await?, None),
+            Some(early) => {
+                let connector = args.ocsp.connector(TlsConnector::from(config));
+                early.connect(&target, connector).await?
+            }
+            None => {
+                let connector = args.ocsp.connector(TlsConnector::from(config));
+                (target.handshake(connector).await?, None)
+            }
         };
         let mut outcome = SessionOutcome::default();
         if args.session.key_update() {
@@ -146,7 +155,9 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         if let Some(path) = &args.save_certs {
             save_peer_certs(state, path)?;
         }
-        let mut report = outcome.add_to(psk::report(session_report(state), state));
+        let mut report = session_report(state);
+        report = revocation::report(psk::report(report, state), state);
+        let mut report = outcome.add_to(report);
         if args.resume {
             report = resume::report(report, first, early_outcome);
         }
@@ -222,6 +233,14 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         versions
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
+    } else if args.ocsp.enabled() {
+        let verifier = args
+            .ocsp
+            .verifier(roots(&args.roots)?, Arc::clone(&provider))?;
+        match verifier {
+            Some(verifier) => versions.with_webpki_verifier(verifier),
+            None => versions.with_root_certificates(roots(&args.roots)?),
+        }
     } else if args.psk.any() && args.roots.is_empty() {
         // The server authenticates with the key: no trust anchor is
         // needed, and a server certificate is refused.

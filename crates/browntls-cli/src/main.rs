@@ -47,6 +47,9 @@ enum Command {
     /// Create and inspect certificate revocation lists.
     #[command(subcommand)]
     Crl(cmd::crl::CrlCommand),
+    /// Make, sign, verify and fetch OCSP requests and responses.
+    #[command(subcommand)]
+    Ocsp(cmd::ocsp::OcspCommand),
     /// Compute message digests of files.
     Digest(cmd::digest::DigestArgs),
     /// Print random bytes from the operating system.
@@ -70,6 +73,7 @@ fn run(cli: Cli) -> error::Result<()> {
         Command::Csr(command) => cmd::csr::run(&command),
         Command::Cert(command) => cmd::cert::run(&command),
         Command::Crl(command) => cmd::crl::run(&command),
+        Command::Ocsp(command) => cmd::ocsp::run(&command),
         Command::Digest(args) => cmd::digest::run(&args),
         Command::Rand(args) => cmd::rand::run(&args),
         Command::Connect(args) => cmd::tls::connect::run(&args),

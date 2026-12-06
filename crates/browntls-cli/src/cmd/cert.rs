@@ -54,6 +54,14 @@ pub(crate) struct ProfileArgs {
     /// certificate: server,client; none for a CA).
     #[arg(long, value_enum, value_delimiter = ',', value_name = "PURPOSE")]
     ext_key_usage: Vec<Purpose>,
+    /// OCSP responder URL (`http://`) to name in the authority
+    /// information access extension; repeatable.
+    #[arg(long, value_name = "URL")]
+    ocsp_url: Vec<String>,
+    /// Require a stapled OCSP response in TLS ("OCSP Must-Staple", the TLS
+    /// feature extension of RFC 7633).
+    #[arg(long)]
+    must_staple: bool,
 }
 
 /// Arguments of `browntls cert self-signed`.
@@ -183,6 +191,15 @@ fn extensions(
     }
     out.push(ext::subject_key_identifier(&ext::key_identifier(spki)?));
     out.push(ext::authority_key_identifier(authority_id));
+    if !profile.ocsp_url.is_empty() {
+        for url in &profile.ocsp_url {
+            ext::check_ocsp_url(url)?;
+        }
+        out.push(ext::ocsp_responders(&profile.ocsp_url));
+    }
+    if profile.must_staple {
+        out.push(ext::must_staple());
+    }
     Ok(out)
 }
 

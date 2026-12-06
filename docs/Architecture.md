@@ -241,7 +241,7 @@ the doctest hook for the README.
 `crates/browntls-cli` builds the `browntls` binary. It is an application of
 the libraries, not part of them: it depends on `browntls-crypto` for
 primitives and on the `browntls` facade (default features off; `std`,
-`native`, `tls12`, `tokio`, `key-log`) for PEM decoding and TLS
+`native`, `tls12`, `tokio`, `key-log`, `ocsp`) for PEM decoding and TLS
 connections, and adds no code that another crate uses.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
@@ -292,6 +292,15 @@ lists the commands, key formats and exit statuses.
   data through `TlsStream::early_data`. TLS 1.3 external PSKs and TLS 1.2
   PSK suites are configured from separate key files; a PSK client sets
   `require_external_psk`.
+- OCSP: `browntls ocsp` encodes requests with `browntls-pki`
+  (`ocsp::encode_request`), signs test responses with its own encoder
+  (`src/cmd/ocsp/`), verifies them with `OcspResponse::verify` and fetches
+  them with a minimal HTTP/1.0 client of its own (no redirects, bounded
+  answers). `serve --ocsp-response` staples through
+  `with_single_cert_with_ocsp`; `connect --ocsp` builds the WebPKI verifier
+  with a `RevocationPolicy` and, with `--ocsp-fetch`, attaches a
+  `RevocationFetcher` (the facade's `ocsp` feature) that uses that
+  client.
 
 ### Certificate service identity
 

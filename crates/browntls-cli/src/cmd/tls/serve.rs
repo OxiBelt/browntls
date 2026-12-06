@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+use super::session::{Exporter, SessionArgs, SessionOutcome};
 use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime, session_report};
 use crate::error::{Error, Result};
 use crate::output::Format;
@@ -57,6 +58,8 @@ pub(crate) struct ServeArgs {
     client_auth_optional: bool,
     #[command(flatten)]
     tls: TlsArgs,
+    #[command(flatten)]
+    session: SessionArgs,
     /// What to do with each connection.
     #[arg(long, value_enum, default_value_t = Reply::Echo)]
     reply: Reply,
@@ -90,6 +93,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
     if args.max_connections == 0 {
         return Err(Error::new("--max-connections must be at least 1"));
     }
+    let exporter = args.session.exporter()?;
     let acceptor = TlsAcceptor::from(Arc::new(config(args)?));
     let rt = runtime()?;
     let result = rt.block_on(async {
@@ -103,6 +107,8 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
             reply: args.reply,
             handshake_timeout: Duration::from_secs(args.timeout),
             idle_timeout: Duration::from_secs(args.idle_timeout),
+            exporter,
+            key_update: args.session.key_update(),
         });
         if args.once {
             let (sock, peer) = listener.accept().await?;
@@ -163,6 +169,9 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
         .with_single_cert(chain, key)
         .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?;
     config.alpn_protocols = args.tls.alpn()?;
+    if let Some(key_log) = args.session.key_log()? {
+        config.key_log = key_log;
+    }
     Ok(config)
 }
 
@@ -172,6 +181,10 @@ struct Connection {
     reply: Reply,
     handshake_timeout: Duration,
     idle_timeout: Duration,
+    /// The keying material to export from each session.
+    exporter: Option<Exporter>,
+    /// Whether to send a KeyUpdate after each handshake.
+    key_update: bool,
 }
 
 impl Connection {
@@ -199,8 +212,18 @@ impl Connection {
             .await
             .map_err(|_| Error::new("no handshake in time"))?
             .map_err(|e| handshake_error(&e))?;
+        let mut outcome = SessionOutcome::default();
+        if self.key_update {
+            self.idle(tls.refresh_traffic_keys())
+                .await
+                .map_err(|e| e.context("cannot send a KeyUpdate"))?;
+            outcome.key_update_sent = true;
+        }
         let state = tls.get_ref().1;
-        eprintln!("{peer}: {}", summary(state));
+        if let Some(exporter) = &self.exporter {
+            outcome.exported = Some(exporter.derive(state)?);
+        }
+        eprintln!("{peer}: {}{}", summary(state), outcome.summary());
         match self.reply {
             Reply::Stdio => pump(tls).await,
             Reply::Echo => {
@@ -222,7 +245,9 @@ impl Connection {
                 tokio::time::timeout(self.idle_timeout, read_request_head(&mut tls))
                     .await
                     .map_err(|_| Error::new("no complete HTTP request head in time"))??;
-                let body = session_report(tls.get_ref().1).render(Format::Text);
+                let body = outcome
+                    .add_to(session_report(tls.get_ref().1))
+                    .render(Format::Text);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",

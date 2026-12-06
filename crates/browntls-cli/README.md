@@ -219,6 +219,27 @@ relaying has no idle limit.
 A handshake that fails because the peer's certificate was refused exits
 with status 1, like `cert verify`; other failures exit with status 2.
 
+### Session secrets, exporters and KeyUpdate
+
+Both commands take the same session options:
+
+- `--keylog FILE` appends the session secrets to `FILE` in the
+  SSLKEYLOGFILE format (RFC 9850) for tools such as Wireshark, through the
+  library's `KeyLogFile` (the facade's `key-log` feature; Linux only). A
+  new file is readable by its owner only. Anyone who can read it can
+  decrypt the sessions, so a warning is printed to standard error. The
+  `SSLKEYLOGFILE` environment variable is not read: the file is always
+  named on the command line.
+- `--export-label LABEL --export-length N [--export-context HEX]` derives
+  `N` bytes (1 to 1024) of keying material (RFC 5705, RFC 9846 §7.5) once
+  the handshake completes. `connect` reports it as "Exported keying
+  material" and `serve` adds `export HEX` to its log line and to the HTTP
+  report, so the two sides can be compared. Without `--export-context`
+  no context is used, which TLS 1.2 distinguishes from an empty one.
+- `--key-update` sends a TLS 1.3 KeyUpdate that asks the peer to update
+  its keys too, right after the handshake and before any data; with TLS
+  1.2 it is an error.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -259,6 +280,11 @@ from either side, the TLS 1.2 suite selection (against `openssl s_client`
 where installed), the idle timeout of an echo connection and of an HTTP
 request head sent a byte at a time (which also has `connect` see a server
 close without `close_notify`, reported as an error) and option errors.
+`tests/tls_session.rs` checks that both sides export the same keying
+material in TLS 1.3 and 1.2 (with and without a context, and an empty
+context against none), that data passes after a KeyUpdate from each side,
+that `--key-update` fails with TLS 1.2, and, on Linux, that both sides
+log the same secrets to private key log files.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

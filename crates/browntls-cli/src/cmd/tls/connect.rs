@@ -12,6 +12,7 @@ use browntls::tokio::TlsConnector;
 use clap::Args;
 use tokio::net::TcpStream;
 
+use super::session::{SessionArgs, SessionOutcome};
 use super::{
     TlsArgs, chain_and_key, handshake_error, insecure, pump, roots, runtime, save_peer_certs,
     session_report,
@@ -52,6 +53,8 @@ pub(crate) struct ConnectArgs {
     key: Option<PathBuf>,
     #[command(flatten)]
     tls: TlsArgs,
+    #[command(flatten)]
+    session: SessionArgs,
     /// Print the session report to standard output and close after the
     /// handshake, without reading standard input.
     #[arg(long)]
@@ -76,6 +79,7 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     let name = args.server_name.clone().unwrap_or_else(|| host.clone());
     let server_name = ServerName::try_from(name.clone())
         .map_err(|_| Error::new(format!("{name:?} is not a valid server name")))?;
+    let exporter = args.session.exporter()?;
     let config = Arc::new(config(args)?);
     if args.insecure {
         eprintln!("{}", insecure::WARNING);
@@ -95,11 +99,21 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         let mut tls = tokio::time::timeout(limit, handshake)
             .await
             .map_err(|_| Error::new(format!("no handshake within {} s", args.timeout)))??;
+        let mut outcome = SessionOutcome::default();
+        if args.session.key_update() {
+            tls.refresh_traffic_keys()
+                .await
+                .map_err(|e| Error::new(format!("cannot send a KeyUpdate: {e}")))?;
+            outcome.key_update_sent = true;
+        }
         let state = tls.get_ref().1;
+        if let Some(exporter) = &exporter {
+            outcome.exported = Some(exporter.derive(state)?);
+        }
         if let Some(path) = &args.save_certs {
             save_peer_certs(state, path)?;
         }
-        let mut report = session_report(state);
+        let mut report = outcome.add_to(session_report(state));
         if args.insecure {
             report = report.str("Server certificate", "not verified (--insecure)");
         }
@@ -144,6 +158,9 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         _ => builder.with_no_client_auth(),
     };
     config.alpn_protocols = args.tls.alpn()?;
+    if let Some(key_log) = args.session.key_log()? {
+        config.key_log = key_log;
+    }
     Ok(config)
 }
 

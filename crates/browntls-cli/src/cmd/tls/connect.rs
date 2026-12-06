@@ -14,6 +14,7 @@ use browntls::tokio::client::TlsStream;
 use clap::Args;
 use tokio::net::TcpStream;
 
+use super::ech::EchClientArgs;
 use super::psk::{self, PskArgs};
 use super::revocation::{self, OcspClientArgs};
 use super::rpk::RpkClientArgs;
@@ -69,6 +70,8 @@ pub(crate) struct ConnectArgs {
     ct: CtClientArgs,
     #[command(flatten)]
     rpk: RpkClientArgs,
+    #[command(flatten)]
+    ech: EchClientArgs,
     /// First make a full handshake and close, then connect again and
     /// resume that session (a TLS 1.3 ticket, or a TLS 1.2 session ID or
     /// ticket). The report describes the second connection and the kind of
@@ -131,6 +134,7 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
     let rt = runtime()?;
     let result = rt.block_on(async {
         let mut first = None;
+        let mut ech_retried = false;
         if args.resume {
             let mut tls = target
                 .handshake(args.ocsp.connector(TlsConnector::from(Arc::clone(&config))))
@@ -144,8 +148,14 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
                 early.connect(&target, connector).await?
             }
             None => {
-                let connector = args.ocsp.connector(TlsConnector::from(config));
-                (target.handshake(connector).await?, None)
+                let (tls, retried) = args
+                    .ech
+                    .connect(&target, &config, |c| {
+                        args.ocsp.connector(TlsConnector::from(c))
+                    })
+                    .await?;
+                ech_retried = retried;
+                (tls, None)
             }
         };
         let mut outcome = SessionOutcome::default();
@@ -165,6 +175,7 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         let mut report = session_report(state);
         report = revocation::report(psk::report(report, state), state);
         report = args.ct.report(report, state)?;
+        report = args.ech.report(report, state, ech_retried);
         let mut report = outcome.add_to(report);
         if args.resume {
             report = resume::report(report, first, early_outcome);
@@ -204,6 +215,17 @@ impl Target<'_> {
     /// time limit; with early data enabled on `connector`, returns when
     /// early data may be written.
     pub(super) async fn handshake(&self, connector: TlsConnector) -> Result<TlsStream<TcpStream>> {
+        self.try_handshake(connector)
+            .await?
+            .map_err(|e| handshake_error(&e))
+    }
+
+    /// As [`Self::handshake`], with the handshake's own error left for the
+    /// caller to examine.
+    pub(super) async fn try_handshake(
+        &self,
+        connector: TlsConnector,
+    ) -> Result<std::io::Result<TlsStream<TcpStream>>> {
         let handshake = async {
             let sock = TcpStream::connect((self.host, self.port))
                 .await
@@ -213,10 +235,7 @@ impl Target<'_> {
                         self.host, self.port
                     ))
                 })?;
-            connector
-                .connect(self.server_name.clone(), sock)
-                .await
-                .map_err(|e| handshake_error(&e))
+            Ok(connector.connect(self.server_name.clone(), sock).await)
         };
         tokio::time::timeout(self.limit, handshake)
             .await
@@ -278,6 +297,10 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         _ => builder.with_no_client_auth(),
     };
     config.alpn_protocols = args.tls.alpn()?;
+    if args.ech.enabled() && !args.tls.versions().contains(&&browntls::version::TLS13) {
+        return Err(Error::new("ECH needs TLS 1.3"));
+    }
+    config.ech_mode = args.ech.mode()?;
     config.request_transparency_info = args.ct.request();
     if args.psk.any() {
         config.external_psks.extend(args.psk.tls13_key()?);

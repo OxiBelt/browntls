@@ -25,6 +25,7 @@ browntls cert verify cert.pem --roots ca.pem --hostname example.com
 browntls crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert cert.pem -o ca.crl
 browntls ocsp respond --cert cert.pem --ca-cert ca.pem --ca-key ca.key -o good.der
 browntls ocsp fetch --cert cert.pem --issuer ca.pem --save response.der
+browntls ech generate --public-name public.example -o ech.pem --public-out ech.pub
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
 browntls connect example.com --handshake-only
@@ -50,6 +51,8 @@ output.
 | `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
 | `ocsp request`, `ocsp respond` | The OCSP request for a certificate, and a response about it signed by its CA (good, revoked or unknown), both DER |
 | `ocsp check`, `ocsp fetch` | Verify an OCSP response for a certificate (signature, signer, freshness) and show its status, from a file or from the certificate's responder over HTTP |
+| `ech generate` | A server's Encrypted Client Hello key and configuration (X25519, P-256, P-384, P-521 or X448 KEM) as an RFC 9934 PEM file |
+| `ech public`, `ech inspect` | The public `ECHConfigList` of an ECH file as PEM, Base64 (the DNS HTTPS record form) or binary; its configurations |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
 | `connect` | A TLS client: reports the session, then carries standard input to the server and its data to standard output |
@@ -354,6 +357,30 @@ to clients that offer `transparency_info`, and `serve --sct-list FILE` an
 RFC 6962 `SignedCertificateTimestampList` to clients that ask for SCTs.
 Both must parse; the SCTs in them are not verified.
 
+### Encrypted Client Hello
+
+`browntls ech generate --public-name NAME` makes a server's ECH key
+(RFC 9849) and its configuration, written as an RFC 9934 PEM file with
+the private key; `--public-out` (or `ech public`) writes the public
+`ECHConfigList` for clients, and `ech public --encoding base64` gives the
+value of the `ech` parameter of a DNS HTTPS record (RFC 9848).
+
+`serve --ech-key FILE` (repeatable) accepts ECH with these keys (shared
+mode); the certificate must also cover each key's public name, which a
+client authenticates when the server rejects ECH. A rejected client is
+sent the keys' configurations, or those of `--ech-retry-config`. The log
+line adds the ECH outcome and the server name, which is the hidden inner
+name when ECH was accepted.
+
+`connect --ech-config FILE` offers ECH (TLS 1.3 only) with the first
+usable configuration in a PEM, Base64 or binary list: `--server-name`
+travels in the encrypted inner ClientHello and the configuration's public
+name in clear. The report adds "ECH" (accepted, or GREASE). If the server
+rejects ECH the handshake fails with status 1; `--save-ech-retry FILE`
+writes the retry configurations the server sent to a new file, and `--ech-retry`
+connects once more with them (RFC 9849 §6.1.6; not with `--resume`).
+`--ech-grease` sends a GREASE ECH extension instead.
+
 ### Raw public keys
 
 `serve --raw-key FILE` presents the public key of a private key as an RFC
@@ -381,7 +408,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate in `connect` and `serve`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate or raw key, or a rejected ECH offer, in `connect` and `serve`) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing

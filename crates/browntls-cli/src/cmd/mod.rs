@@ -5,6 +5,7 @@ pub(crate) mod certinfo;
 pub(crate) mod crl;
 pub(crate) mod csr;
 pub(crate) mod digest;
+pub(crate) mod ech;
 pub(crate) mod key;
 pub(crate) mod ocsp;
 pub(crate) mod rand;

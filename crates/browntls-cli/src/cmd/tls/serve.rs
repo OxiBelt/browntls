@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+use super::ech::{self, EchServerArgs};
 use super::psk::{self, PskArgs};
 use super::revocation::OcspServerArgs;
 use super::rpk::RpkServerArgs;
@@ -84,6 +85,8 @@ pub(crate) struct ServeArgs {
     ct: CtServerArgs,
     #[command(flatten)]
     rpk: RpkServerArgs,
+    #[command(flatten)]
+    ech: EchServerArgs,
     /// Accept up to this many bytes of 0-RTT ("early") data from clients
     /// that resume a TLS 1.3 session (0, the default, accepts none). Early
     /// data is replayable; this server reads it like other data (echoed,
@@ -147,6 +150,7 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
             idle_timeout: Duration::from_secs(args.idle_timeout),
             exporter,
             key_update: args.session.key_update(),
+            ech: args.ech.enabled(),
         });
         if args.once {
             let (sock, peer) = listener.accept().await?;
@@ -239,6 +243,7 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
     if let Some(psk) = tls12_psk {
         config.tls12_psks = Some(Arc::new(vec![psk]));
     }
+    args.ech.apply(&mut config)?;
     config.max_early_data_size = args.max_early_data;
     config.send_tls13_tickets = usize::from(args.tickets);
     config.alpn_protocols = args.tls.alpn()?;
@@ -258,6 +263,8 @@ struct Connection {
     exporter: Option<Exporter>,
     /// Whether to send a KeyUpdate after each handshake.
     key_update: bool,
+    /// Whether ECH keys are configured (and their outcome logged).
+    ech: bool,
 }
 
 impl Connection {
@@ -298,10 +305,18 @@ impl Connection {
         }
         let early = read_early_data(&mut tls).await?;
         let state = tls.get_ref().1;
-        let early_note = match &early {
+        let mut early_note = match &early {
             Some(data) => format!(" early data {} bytes", data.len()),
             None => String::new(),
         };
+        if self.ech {
+            // With ECH accepted, the name is the inner ClientHello's.
+            let name = state.server_name().unwrap_or("(none)").escape_debug();
+            early_note.push_str(&format!(
+                " ECH {} SNI {name}",
+                ech::status_name(state.ech_status())
+            ));
+        }
         eprintln!(
             "{peer}: {}{early_note}{}",
             summary(state),

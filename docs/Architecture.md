@@ -305,6 +305,12 @@ lists the commands, key formats and exit statuses.
   the same WebPKI verifier builder and reports
   `peer_transparency_status`; `serve --transparency-info` and `--sct-list`
   set the lists on the served `CertifiedKey`.
+- Encrypted Client Hello: `browntls ech` makes keys with
+  `EchServerKey::generate` and stores them through `EchPem` (RFC 9934,
+  `NATIVE_PKCS8_CODEC`); `serve --ech-key` installs
+  `EchServerConfig::from_pems` as `ServerConfig::ech`, and
+  `connect --ech-config` sets `ClientConfig::ech_mode`. On
+  `Error::RejectedEch` the client can save the retry list and retry once.
 - Raw public keys (RFC 7250): the library has no ready verifier for them,
   so `src/cmd/tls/rpk.rs` implements one server and client certificate
   verifier that accepts only pinned `SubjectPublicKeyInfo`s (compared

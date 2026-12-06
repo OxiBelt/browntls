@@ -12,12 +12,9 @@ mod common;
 #[path = "../../browntls-core/tests/cases/kernel/sim.rs"]
 mod sim;
 
-use std::future::poll_fn;
 use std::io::{self, Write as _};
-use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use browntls_core::kernel::KernelHandoffBlocker;
@@ -26,11 +23,10 @@ use browntls_core::{ClientConfig, ServerConfig, SideData, SupportedProtocolVersi
 use browntls_tokio::client::EarlyDataNotResent;
 use browntls_tokio::kernel::KernelHandoffError;
 use browntls_tokio::{TlsAcceptor, TlsConnector, client, server};
+use common::gated::*;
 use common::*;
 use sim::Offloaded;
-use tokio::io::{
-    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
-};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
 use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -38,134 +34,6 @@ const LIMIT: Duration = Duration::from_secs(30);
 /// What a TLS 1.3 record adds to its plaintext on the wire: the header,
 /// the inner content type and the AEAD tag.
 const TLS13_OVERHEAD: usize = 5 + 1 + 16;
-
-/// What a [`Gated`] transport lets through.
-struct GateState {
-    /// Bytes the reader may still take; `None` is no limit.
-    read_budget: Option<usize>,
-    /// Reads fail with `ConnectionReset` once the budget is spent.
-    reset_when_spent: bool,
-    /// Reads report end of file, whatever is still on the way.
-    cut: bool,
-    /// Whether writes go through.
-    write_open: bool,
-    read_waker: Option<Waker>,
-    write_waker: Option<Waker>,
-}
-
-/// The test's handle on a [`Gated`] transport.
-#[derive(Clone)]
-struct Gate(Arc<Mutex<GateState>>);
-
-impl Gate {
-    fn new() -> Self {
-        Self(Arc::new(Mutex::new(GateState {
-            read_budget: None,
-            reset_when_spent: false,
-            cut: false,
-            write_open: true,
-            read_waker: None,
-            write_waker: None,
-        })))
-    }
-
-    /// Lets the reader take `budget` more bytes (`None`: everything).
-    fn allow_read(&self, budget: Option<usize>) {
-        let mut state = self.0.lock().unwrap();
-        state.read_budget = budget;
-        if let Some(waker) = state.read_waker.take() {
-            waker.wake();
-        }
-    }
-
-    /// Makes reads fail once the byte budget is spent, instead of waiting.
-    fn reset_when_spent(&self) {
-        self.0.lock().unwrap().reset_when_spent = true;
-    }
-
-    /// Ends the reader's side of the transport here.
-    fn cut(&self) {
-        let mut state = self.0.lock().unwrap();
-        state.cut = true;
-        if let Some(waker) = state.read_waker.take() {
-            waker.wake();
-        }
-    }
-
-    fn set_write_open(&self, open: bool) {
-        let mut state = self.0.lock().unwrap();
-        state.write_open = open;
-        if let Some(waker) = state.write_waker.take() {
-            waker.wake();
-        }
-    }
-}
-
-/// A transport whose reads stop after a byte budget and whose writes can be
-/// held back, to leave a connection with a part of a record or with
-/// records it could not write.
-struct Gated {
-    inner: DuplexStream,
-    gate: Gate,
-}
-
-impl AsyncRead for Gated {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let gate = self.gate.clone();
-        let mut state = gate.0.lock().unwrap();
-        if state.cut {
-            return Poll::Ready(Ok(()));
-        }
-        let take = match state.read_budget {
-            Some(0) if state.reset_when_spent => {
-                return Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()));
-            }
-            Some(0) => {
-                state.read_waker = Some(cx.waker().clone());
-                return Poll::Pending;
-            }
-            Some(budget) => buf.remaining().min(budget),
-            None => buf.remaining(),
-        };
-        let mut limited = ReadBuf::new(buf.initialize_unfilled_to(take));
-        let result = Pin::new(&mut self.inner).poll_read(cx, &mut limited);
-        let n = limited.filled().len();
-        buf.advance(n);
-        if let Some(budget) = &mut state.read_budget {
-            *budget -= n;
-        }
-        result
-    }
-}
-
-impl AsyncWrite for Gated {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        {
-            let mut state = self.gate.0.lock().unwrap();
-            if !state.write_open {
-                state.write_waker = Some(cx.waker().clone());
-                return Poll::Pending;
-            }
-        }
-        Pin::new(&mut self.inner).poll_write(cx, buf)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.inner).poll_shutdown(cx)
-    }
-}
 
 /// A connected pair: the client over a gated transport, both
 /// configurations with secret extraction on unless `tweak` says otherwise.
@@ -208,39 +76,6 @@ async fn connect(
         server,
         gate,
     }
-}
-
-/// Whatever the transport has ready now, without waiting.
-async fn read_available<R: AsyncRead + Unpin>(io: &mut R) -> Vec<u8> {
-    let mut out = Vec::new();
-    poll_fn(|cx| {
-        loop {
-            let mut chunk = [0u8; 4096];
-            let mut buf = ReadBuf::new(&mut chunk);
-            match Pin::new(&mut *io).poll_read(cx, &mut buf) {
-                Poll::Ready(Ok(())) if !buf.filled().is_empty() => {
-                    out.extend_from_slice(buf.filled());
-                }
-                _ => return Poll::Ready(()),
-            }
-        }
-    })
-    .await;
-    out
-}
-
-/// Polls a read once and expects it to wait.
-async fn read_stalls<R: AsyncRead + Unpin>(io: &mut R) {
-    let mut chunk = [0u8; 64];
-    poll_fn(|cx| {
-        let mut buf = ReadBuf::new(&mut chunk);
-        assert!(
-            Pin::new(&mut *io).poll_read(cx, &mut buf).is_pending(),
-            "the read did not wait"
-        );
-        Poll::Ready(())
-    })
-    .await;
 }
 
 /// The simulated kernel's side of a handed-over connection: `io` carries

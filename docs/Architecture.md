@@ -3535,7 +3535,8 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   poll's is, and a panic in the closure poisons the lock as one in a poll
   does): the halves' way to the connection, its exporters and its exported
   authenticators.
-- `into_kernel_handoff` (`browntls_tokio::kernel`) readies a client or
+- `into_kernel_handoff` (`browntls_tokio::kernel`; the streams of
+  `browntls_tokio::unbuffered` have it too, see below) readies a client or
   server stream for
   [kernel TLS offload](#kernel-tls-offload-browntls_corekernel) without
   operating system support of its own. `into_inner` would drop what only the
@@ -3591,6 +3592,29 @@ the transport for its duration (`common::Stream`) and drives `read_tls` and
   through a buffering transport before the wait, a future given up with
   nothing taken, and a handshake that failed before or fails under the
   handoff reported by it and by the stream afterwards.
+- `into_kernel_handoff` of an unbuffered stream (`browntls_tokio::unbuffered`)
+  resolves to the same `KernelHandoff`, whose `into_parts` gives the
+  unbuffered connection. A configuration without secret extraction is
+  refused before anything is taken. Then a flush settles the early phases
+  and the handshake and writes every encoded record, and a loop empties the
+  stream's own buffers: the plaintext and accepted 0-RTT data it holds are
+  taken (0-RTT data in front), records the connection encodes on the way
+  are written and flushed, received bytes it has not processed go through
+  `process_tls_records`, and a partial record at their end is read up to
+  its end and no further (`Incoming::missing` bounds the read). With
+  nothing buffered it asks the connection for blockers: a KeyUpdate due is
+  encoded and written, a certificate status or client certificate URL
+  query is answered through the stream's fetchers, and a server waiting
+  for a client's answer to a post-handshake CertificateRequest reads record
+  by record, header first, with the same 64 KiB bound; any other blocker is
+  `Unsupported`. Bytes behind the peer's `close_notify` fail it with
+  `InvalidData`, the stream still writable. The tests
+  (`crates/browntls-tokio/tests/kernel_handoff_unbuffered.rs`) hand
+  unbuffered streams to the same kernel stand-in with a partial record,
+  read-ahead plaintext, unwritten records and a KeyUpdate in flight, a
+  server stream, a refused and a turned-back one, a truncated record, data
+  after `close_notify`, and a server's early phase with accepted 0-RTT
+  data, with and without secret extraction.
 
 The `unbuffered` module drives `UnbufferedClientConnection`,
 `UnbufferedServerConnection` and `UnbufferedAcceptor` instead, with its own

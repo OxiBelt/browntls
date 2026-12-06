@@ -558,6 +558,17 @@ Taking a stream apart with `into_inner` instead drops what only the stream
 holds (an unfinished 0-RTT phase, a read error kept for the next read), and
 the connection then refuses the handover while anything is in flight.
 
+The streams over unbuffered connections (`browntls_tokio::unbuffered`) have
+the same `into_kernel_handoff`. Their own buffers are what is in flight
+there: it writes the encoded records the stream holds, has the connection
+process the received bytes it holds (writing its answers), reads a partial
+record up to its end and no further, and sets aside the plaintext and the
+accepted 0-RTT data the stream holds. `KernelHandoff::into_parts` then
+gives the transport, the unbuffered connection and that plaintext. A
+configuration without `enable_secret_extraction` is refused before anything
+is taken, even from a server stream returned before its handshake
+completed.
+
 ## Certificate status (OCSP)
 
 A browntls verifier that needs a certificate status response the peer did
@@ -642,8 +653,9 @@ async fn echo(tcp: TcpStream, config: Arc<ServerConfig>) -> std::io::Result<()> 
 reader, writer or I/O methods), and `into_parts` the connection with the
 stream's buffers. The unbuffered connector starts in handshake-first mode.
 Opt into early writes and, separately, into bounded automatic resend using
-the same settings as the buffered connector. Settle and flush before
-unwrapping a stream for manual kernel handoff. `refresh_traffic_keys` (on a
+the same settings as the buffered connector. For kernel TLS use
+`into_kernel_handoff` ([above](#kernel-tls)), which settles the stream and
+empties its buffers first. `refresh_traffic_keys` (on a
 stream, or a client's write half) sends a TLS 1.3 KeyUpdate and flushes it,
 in place of reaching the connection's `WriteTraffic` through `get_mut`.
 

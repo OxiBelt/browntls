@@ -120,7 +120,7 @@ impl Incoming {
     /// [`Self::unprocessed`]; what is left of a header while that is not
     /// complete, and a full record for a length no record may have (the
     /// connection refuses it).
-    fn missing(&self) -> usize {
+    pub(crate) fn missing(&self) -> usize {
         let pending = self.unprocessed();
         let Some(length) = pending.get(3..HEADER_LEN) else {
             return HEADER_LEN - pending.len();

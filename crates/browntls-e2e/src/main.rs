@@ -459,6 +459,11 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     let mut config = if let Some(psks) = tls12_psk::psk_only(o, chain.is_none())? {
         builder.with_tls12_psks_only(psks)
     } else if !o.trusted_ca_chains.is_empty() {
+        if !o.sni_certs.is_empty() || o.delegated_credentials || !o.ocsp_staples.is_empty() {
+            return Err("--trusted-ca-chain cannot be combined with --sni-cert, \
+                 --delegated-credentials or OCSP staples"
+                .into());
+        }
         let (chain, key) = chain.ok_or("--cert and --key are required")?;
         let fallback = CertifiedKey::from_der(chain, key, &provider).map_err(|e| e.to_string())?;
         let resolver = trusted_ca::resolver(o, Arc::new(fallback))?

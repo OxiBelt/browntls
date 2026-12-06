@@ -268,7 +268,10 @@ where
     /// A refused handover can be tried again on the same socket.
     ///
     /// 0-RTT data a server accepted and had not read comes first in what
-    /// the stream returns; [`Self::early_data_len`] tells how much.
+    /// the stream returns; [`Self::early_data_len`] tells how much. A
+    /// client that sent 0-RTT data completes its handshake and checks
+    /// `is_early_data_accepted` before the handover: the kernel stream
+    /// does not tell whether the server rejected that data.
     pub fn new<C>(mut conn: C, mut socket: S) -> Result<Self, HandoffError<C, S>>
     where
         C: Offload<Data = Data>,
@@ -347,6 +350,19 @@ where
     /// again. A running kernel that lacks the suite's cipher refuses the
     /// keys only after they were taken out of the connection: that is
     /// [`UnbufferedHandoffError::Failed`], and the connection is lost.
+    ///
+    /// A server that asked the client for a certificate after the
+    /// handshake waits here for the answer, reading record by record and
+    /// taking the plaintext that comes first, up to 64 KiB of it; then,
+    /// or when the peer closes, the connection is refused. On a blocking
+    /// socket that wait lasts until the client answers: give the socket a
+    /// read timeout, or hand over before asking.
+    ///
+    /// A client handed over before its handshake completed does not learn
+    /// here whether the server accepted its 0-RTT data, and the kernel
+    /// stream cannot tell: a client that sent some completes its handshake
+    /// first and checks `is_early_data_accepted`, to send the data again
+    /// when it was rejected.
     ///
     /// The socket must not be read from or written to by anything else
     /// meanwhile: it carries the connection's records until the kernel

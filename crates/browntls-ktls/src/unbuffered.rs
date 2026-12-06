@@ -215,8 +215,11 @@ where
                 Ok(Next::Again)
             }
             Ok(ConnectionState::ReadEarlyData(record)) => {
-                if parts.plaintext.is_empty() {
-                    parts.early_data.extend_from_slice(record.payload());
+                // Kept even when out of order, so that a refusal loses
+                // none of it.
+                let in_order = parts.plaintext.is_empty();
+                parts.early_data.extend_from_slice(record.payload());
+                if in_order {
                     Ok(Next::Again)
                 } else {
                     Err(io::Error::other("0-RTT data after application data"))
@@ -261,13 +264,23 @@ where
             Next::Again => {}
             Next::Read => read_record_part(socket, &mut parts.incoming_tls)?,
             Next::Settle => {
-                if peer_closed && !parts.incoming_tls.is_empty() {
-                    // Processing stops at the peer's close_notify: what
-                    // follows it would stay unprocessed for good.
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "data follows the peer's close_notify",
-                    ));
+                // The connection reports the peer's close_notify once:
+                // after a refused attempt only its state tells (it then
+                // takes no more input, as while it waits on a query).
+                let takes_input = !peer_closed && conn.wants_read_while_writing();
+                if !takes_input && !parts.incoming_tls.is_empty() {
+                    // What follows would stay unprocessed for good.
+                    return Err(if peer_closed {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "data follows the peer's close_notify",
+                        )
+                    } else {
+                        io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "the connection takes no more input",
+                        )
+                    });
                 }
                 if !parts.incoming_tls.is_empty() {
                     // The rest of the record, and no byte beyond it.
@@ -278,14 +291,16 @@ where
                     None => return socket.flush(),
                     // A server that sends 0.5-RTT data hears it may write
                     // before the client's Finished.
-                    Some(KernelHandoffBlocker::HandshakeIncomplete) if conn.handshaking() => {
+                    Some(KernelHandoffBlocker::HandshakeIncomplete)
+                        if conn.handshaking() && takes_input =>
+                    {
                         read_record_part(socket, &mut parts.incoming_tls)?;
                     }
                     // A server that asked for a client certificate after
                     // the handshake waits for the answer: checking it for
                     // revocation is not the kernel's to do.
                     Some(blocker @ KernelHandoffBlocker::RevocationPending) => {
-                        if peer_closed || parts.plaintext.len() >= MAX_TAKEN_BEFORE_ANSWER {
+                        if !takes_input || parts.plaintext.len() >= MAX_TAKEN_BEFORE_ANSWER {
                             return Err(unsupported(blocker));
                         }
                         read_record_part(socket, &mut parts.incoming_tls)?;

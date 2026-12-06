@@ -120,3 +120,64 @@ fn a_peer_that_closes_inside_a_record_fails_the_drain() {
         assert_eq!(parts.incoming_tls, [23, 3, 3, 0, 40, 1, 2]);
     });
 }
+
+/// A retry after the drain saw the peer's close_notify, as when bytes
+/// behind it arrive late, refuses without reading on: the connection
+/// reports the close_notify only once, its state still tells.
+#[test]
+fn a_retry_after_close_notify_reads_nothing_more() {
+    let pki = Pki::new();
+    let suite = offloadable_suites()[0];
+    let (mut client_tcp, server_tcp) = tcp_pair();
+    client_tcp
+        .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+        .unwrap();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            let conn = ServerConnection::new(Arc::new(pki.server_config(suite))).unwrap();
+            let mut tls = StreamOwned::new(conn, server_tcp);
+            tls.write_all(b"bye").unwrap();
+            tls.conn.send_close_notify();
+            tls.flush().unwrap();
+            // Part of a record after the close_notify, the socket held
+            // open: reading for the rest of it would wait.
+            tls.sock.write_all(&[23, 3, 3, 0, 40, 1, 2]).unwrap();
+            tls.sock
+                .set_read_timeout(Some(std::time::Duration::from_secs(10)))
+                .unwrap();
+            let mut rest = Vec::new();
+            let _ = tls.sock.read_to_end(&mut rest);
+        });
+        let config = Arc::new(pki.client_config(suite));
+        let mut conn = UnbufferedClientConnection::new(config, localhost()).unwrap();
+        let mut parts = UnbufferedParts::default();
+        let err = loop {
+            match ready(&mut conn, &mut client_tcp, &mut parts) {
+                Ok(()) => {
+                    let mut byte = [0; 1];
+                    let n = client_tcp.read(&mut byte).unwrap();
+                    assert_eq!(n, 1, "the peer's bytes never came");
+                    parts.incoming_tls.extend_from_slice(&byte);
+                }
+                Err(err) => break err,
+            }
+        };
+        assert!(
+            matches!(
+                err.kind(),
+                std::io::ErrorKind::InvalidData | std::io::ErrorKind::Unsupported
+            ),
+            "{err}"
+        );
+        assert_eq!(parts.plaintext, b"bye");
+        // Nothing read past what was handed in: the rest of the partial
+        // record is still on the socket.
+        let partial = [23, 3, 3, 0, 40, 1, 2];
+        let held = parts.incoming_tls.len();
+        assert_eq!(parts.incoming_tls, partial[..held]);
+        let mut rest = vec![0; partial.len() - held];
+        client_tcp.read_exact(&mut rest).unwrap();
+        assert_eq!(rest, partial[held..]);
+        client_tcp.shutdown(Shutdown::Both).unwrap();
+    });
+}

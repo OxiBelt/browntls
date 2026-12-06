@@ -98,11 +98,13 @@ jobs:
       - name: Load amd64 image
         run: docker load --input "${RUNNER_TEMP}/browntls-e2e-image/browntls-e2e-amd64.tar"
 
-      - name: Exchange DTLS datagrams with wolfSSL and OpenSSL
+      - name: Exchange DTLS datagrams with wolfSSL, OpenSSL and Mbed TLS
         run: |
           python3 -B tests/e2e/dtls.py --arch amd64 --suite all
           python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --resumption --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --srtp --skip-peer-build
+          python3 -B tests/e2e/dtls.py --arch amd64 --suite openssl --cbc --skip-peer-build
+          python3 -B tests/e2e/dtls.py --arch amd64 --suite mbedtls --cbc
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-cid --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-pqc --skip-peer-build
           python3 -B tests/e2e/dtls.py --arch amd64 --suite wolfssl-features --skip-peer-build

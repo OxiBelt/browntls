@@ -160,6 +160,53 @@ static void report_srtp(SSL *ssl, const char *role, const struct srtp_mode *srtp
     puts("}");
 }
 
+/* DTLS 1.2 CBC suites (RFC 7366 Encrypt-then-MAC): the modes of the final
+ * argument, each with the only suite offered or accepted. */
+struct cbc_mode {
+    const char *mode, *openssl_name;
+    unsigned id;
+};
+static const struct cbc_mode cbc_modes[] = {
+    {"cbc-sha", "ECDHE-ECDSA-AES128-SHA", 0xc009},
+    {"cbc-sha256", "ECDHE-ECDSA-AES128-SHA256", 0xc023},
+    {"cbc-sha384", "ECDHE-ECDSA-AES256-SHA384", 0xc024},
+};
+
+/* Set when the ServerHello, sent or received, carries encrypt_then_mac. */
+static int server_hello_etm;
+
+static unsigned be(const unsigned char *p, size_t n)
+{
+    unsigned value = 0;
+    while (n--)
+        value = value << 8 | *p++;
+    return value;
+}
+
+/* OpenSSL's own record of the ServerHello: its handshake header (12 bytes
+ * in DTLS), then the version, random, session ID, suite and compression
+ * method, then the extensions. */
+static void watch_server_hello(int write_p, int version, int content_type, const void *buf,
+                               size_t len, SSL *ssl, void *arg)
+{
+    (void)write_p, (void)version, (void)ssl, (void)arg;
+    const unsigned char *p = buf;
+    if (content_type != SSL3_RT_HANDSHAKE || len < 12 || p[0] != 2)
+        return;
+    size_t header = be(p + 1, 3) == len - 12 ? 12 : 4;
+    size_t at = header + 2 + 32;
+    if (len < at + 1)
+        return;
+    at += 1 + p[at];
+    at += 2 + 1;
+    if (len < at + 2)
+        return;
+    size_t end = at + 2 + be(p + at, 2);
+    for (at += 2; at + 4 <= end && end <= len; at += 4 + be(p + at + 2, 2))
+        if (be(p + at, 2) == 22)
+            server_hello_etm = 1;
+}
+
 static void shutdown_peer(SSL *ssl, int server)
 {
     /* Server sends first; client reads that alert before acknowledging it. */
@@ -180,12 +227,17 @@ int main(int argc, char **argv)
 {
     if ((argc != 4 && argc != 5) ||
         (strcmp(argv[1], "server") && strcmp(argv[1], "client")))
-        fail("usage: openssl-dtls server|client HOST PORT [session-id|ticket|srtp|srtp-cm80]");
+        fail("usage: openssl-dtls server|client HOST PORT "
+             "[session-id|ticket|srtp|srtp-cm80|cbc-sha|cbc-sha256|cbc-sha384]");
     const struct srtp_mode *srtp = NULL;
     for (size_t i = 0; argc == 5 && i < sizeof(srtp_modes) / sizeof(srtp_modes[0]); ++i)
         if (strcmp(argv[4], srtp_modes[i].mode) == 0)
             srtp = &srtp_modes[i];
-    const char *mechanism = argc == 5 && !srtp ? argv[4] : NULL;
+    const struct cbc_mode *cbc = NULL;
+    for (size_t i = 0; argc == 5 && i < sizeof(cbc_modes) / sizeof(cbc_modes[0]); ++i)
+        if (strcmp(argv[4], cbc_modes[i].mode) == 0)
+            cbc = &cbc_modes[i];
+    const char *mechanism = argc == 5 && !srtp && !cbc ? argv[4] : NULL;
     if (mechanism && strcmp(mechanism, "session-id") && strcmp(mechanism, "ticket"))
         fail("unknown resumption mechanism");
     int tickets = mechanism && strcmp(mechanism, "ticket") == 0;
@@ -200,9 +252,11 @@ int main(int argc, char **argv)
         fail("create DTLS context");
     if (SSL_CTX_set_min_proto_version(ctx, DTLS1_2_VERSION) != 1 ||
         SSL_CTX_set_max_proto_version(ctx, DTLS1_2_VERSION) != 1 ||
-        SSL_CTX_set_cipher_list(ctx, "ECDHE-ECDSA-AES128-GCM-SHA256") != 1 ||
+        SSL_CTX_set_cipher_list(ctx, cbc ? cbc->openssl_name
+                                         : "ECDHE-ECDSA-AES128-GCM-SHA256") != 1 ||
         SSL_CTX_set1_groups_list(ctx, "P-256") != 1)
-        fail("configure DTLS 1.2 ECDSA/GCM with P-256");
+        fail("configure DTLS 1.2 ECDSA/GCM or the CBC suite with P-256");
+    SSL_CTX_set_msg_callback(ctx, watch_server_hello);
     /* Ticket mode has no ID cache; ID mode cannot issue or offer tickets. */
     SSL_CTX_set_session_cache_mode(ctx, mechanism && !tickets && server
                                       ? SSL_SESS_CACHE_SERVER : SSL_SESS_CACHE_OFF);
@@ -250,10 +304,12 @@ int main(int argc, char **argv)
         attach_socket(ssl, fd);
         check(ssl, server ? SSL_accept(ssl) : SSL_connect(ssl), "DTLS handshake");
         if (SSL_version(ssl) != DTLS1_2_VERSION ||
-            SSL_CIPHER_get_protocol_id(SSL_get_current_cipher(ssl)) != 0xc02b ||
+            SSL_CIPHER_get_protocol_id(SSL_get_current_cipher(ssl)) != (cbc ? cbc->id : 0xc02b) ||
             SSL_get_extms_support(ssl) != 1 || SSL_session_reused(ssl) != (index == 1) ||
             SSL_get_verify_result(ssl) != X509_V_OK || SSL_get0_peer_certificate(ssl) == NULL)
-            fail("expected verified mTLS DTLS 1.2 ECDSA/GCM with EMS and handshake kind");
+            fail("expected verified mTLS DTLS 1.2 with the suite, EMS and handshake kind");
+        if (cbc && !server_hello_etm)
+            fail("expected encrypt_then_mac in the ServerHello of a CBC suite");
         if (srtp)
             report_srtp(ssl, argv[1], srtp);
         if (server) {
@@ -282,6 +338,9 @@ int main(int argc, char **argv)
                    "\"sent\":\"%s\",\"received\":\"%s\",\"closed\":true}\n",
                    argv[1], index, mechanism, index == 0 ? "Full" : "Resumed",
                    server ? reply : request, server ? request : reply);
+        } else if (cbc) {
+            printf("verified DTLSv1.2, %s, EMS, EtM, mTLS, "
+                   "full handshake, payloads and close_notify\n", cbc->openssl_name);
         } else {
             puts("verified DTLSv1.2, ECDHE-ECDSA-AES128-GCM-SHA256, EMS, mTLS, "
                  "full handshake, payloads and close_notify");

@@ -243,8 +243,10 @@ cover mutual certificate authentication with OpenSSL in both roles, with
 1.2-only and mixed-version browntls endpoints, ECDSA P-256, AES-128-GCM,
 application data and authenticated closure. Additional cases exercise
 OpenSSL session IDs and tickets and bilateral CID negotiation with wolfSSL.
-No external peer checks the CBC suites over DTLS yet, with or without a
-CID.
+The CBC suites run against OpenSSL 3.5 (AES-128-CBC with SHA-1 and
+SHA-256, AES-256-CBC with SHA-384) and Mbed TLS 3.6, which also runs them
+with RFC 9146 connection IDs, in both roles (see
+[DTLS interoperability](../tests/e2e/README.md#dtls-interoperability)).
 
 Protocol references: [RFC 6347](https://www.rfc-editor.org/rfc/rfc6347),
 [RFC 5077](https://www.rfc-editor.org/rfc/rfc5077),

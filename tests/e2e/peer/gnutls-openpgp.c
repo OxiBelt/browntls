@@ -14,7 +14,9 @@
  * A peer that sends only its fingerprint is looked up in that keyring.
  * `fingerprint` makes a client send its own key's fingerprint
  * (subkey_cert_fingerprint) in place of the key; GnuTLS servers always
- * send the key.
+ * send the key. A handshake hook reads the key descriptor (RFC 6091 §3.3)
+ * of the Certificate message each way, so the success line reports what
+ * each side actually sent, not what was asked for.
  *
  * GNUTLS_PEER_DEBUG=LEVEL in the environment logs GnuTLS's debug output to
  * standard error.
@@ -38,6 +40,10 @@
 #define DIR "/pki/openpgp"
 
 static const char request[] = "hello from browntls";
+/* RFC 6091 §3.3 key descriptors: the key itself, or its fingerprint. */
+enum { KEY_SUBKEY = 2, KEY_FINGERPRINT = 3 };
+static int own_descriptor = -1;
+static int peer_descriptor = -1;
 static const char reply[] = "sltnworb morf olleh";
 
 static void fail(const char *stage)
@@ -100,6 +106,31 @@ static int tcp_socket(int server, const char *host, const char *port)
     return fd;
 }
 
+/* Records the key descriptor of each Certificate message: the byte after
+ * its outer 24-bit length. */
+static int certificate_hook(gnutls_session_t session, unsigned int htype, unsigned post,
+                            unsigned int incoming, const gnutls_datum_t *msg)
+{
+    (void)session;
+    (void)htype;
+    if (post == GNUTLS_HOOK_POST && msg->size > 3)
+        *(incoming ? &peer_descriptor : &own_descriptor) = msg->data[3];
+    return 0;
+}
+
+static const char *sent_as(int descriptor)
+{
+    switch (descriptor) {
+    case KEY_SUBKEY:
+        return "in full";
+    case KEY_FINGERPRINT:
+        return "as its fingerprint";
+    default:
+        fail("unknown or missing OpenPGP key descriptor");
+        return NULL;
+    }
+}
+
 static void read_line(gnutls_session_t session, char *line, size_t size)
 {
     size_t len = 0;
@@ -159,6 +190,8 @@ int main(int argc, char **argv)
               session, "NORMAL:-VERS-ALL:+VERS-TLS1.2:-CTYPE-ALL:+CTYPE-OPENPGP", NULL),
           "select TLS 1.2 and OpenPGP");
     check(gnutls_credentials_set(session, GNUTLS_CRD_CERTIFICATE, creds), "set credentials");
+    gnutls_handshake_set_hook_function(session, GNUTLS_HANDSHAKE_CERTIFICATE_PKT,
+                                       GNUTLS_HOOK_POST, certificate_hook);
     if (server) {
         gnutls_certificate_server_set_request(session, GNUTLS_CERT_REQUIRE);
         gnutls_session_set_verify_cert(session, NULL, 0);
@@ -229,9 +262,9 @@ int main(int argc, char **argv)
     gnutls_bye(session, GNUTLS_SHUT_RDWR);
 
     printf("verified TLSv1.2 %s, OpenPGP both ways, peer key %s self-signed and in the "
-           "keyring%s%s\n",
+           "keyring%s, peer key received %s, own key sent %s\n",
            suite, name, server ? "" : ", user ID matches the server name",
-           fingerprint ? ", own key sent as its fingerprint" : "");
+           sent_as(peer_descriptor), sent_as(own_descriptor));
     fflush(stdout);
     close(fd);
     gnutls_deinit(session);

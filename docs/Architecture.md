@@ -3258,7 +3258,9 @@ release with it (Ubuntu 18.04), in both roles with OpenPGP certificates
 both ways: each side verifies the other's key (GnuTLS against a keyring
 holding only the browntls certificate, and the server's user ID against
 the server name; browntls by a pinned fingerprint), and a client or
-server sends its fingerprint alone in three more cases. The first run
+server sends its fingerprint alone in three more cases, which both sides
+confirm from what they received (GnuTLS from the key descriptor in a
+handshake hook, browntls from its fingerprint resolver). The first run
 found the two GnuTLS 3.5 defects above (the Certificate length and the
 critical subpackets), which browntls now tolerates and avoids. Beside it:
 self-interoperation on both providers (`crates/browntls-core/tests/openpgp*.rs`,

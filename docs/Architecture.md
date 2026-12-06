@@ -1659,11 +1659,15 @@ ServerHello acknowledgement the client did not ask for is
 empty `extension_data`). A malformed `ocsp_multi` list, or one after
 `status_request` alone was acknowledged, is `decode_error`; a list with
 more responses than the chain has certificates is `illegal_parameter`
-(§2.2: "MUST NOT be more responses"). A revoked certificate is
-`certificate_revoked` and an invalid response
-`bad_certificate_status_response`, as for `status_request`: browntls keeps
-its existing `certificate_revoked` where §2.2 names
-`bad_certificate_status_response` for every unacceptable response.
+(§2.2: "MUST NOT be more responses"). An invalid response is
+`bad_certificate_status_response`, as for `status_request`, and so,
+after the acknowledgement, is an authenticated "revoked" response for
+any certificate of the path: §2.2 names that alert for a "revoked"
+status or any other unacceptable response. The WebPKI verifier reports
+it as `CertificateError::RevokedByStapledResponse` rather than
+`Revoked`; a certificate that a CRL or CRLite data revokes, with no
+stapled response saying so, stays `Revoked` and `certificate_revoked`,
+as does a revoked response delivered through `status_request` alone.
 
 With the settings off nothing on the wire changes: the extension bodies
 are only parsed when the setting asks for them. One reply changed: a

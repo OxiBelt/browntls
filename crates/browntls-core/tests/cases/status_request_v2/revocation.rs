@@ -46,10 +46,11 @@ fn good_responses_for_the_chain_pass_a_full_chain_policy() {
     );
 }
 
-/// RFC 6961 §2.2: a client that receives a "revoked" response aborts. After
-/// `status_request_v2` an authenticated revoked staple for the intermediate
-/// fails the handshake with certificate_revoked under any revocation policy,
-/// also one that covers the end entity alone.
+/// RFC 6961 §2.2: a client that receives a "revoked" response aborts with
+/// bad_certificate_status_response. After `status_request_v2` an
+/// authenticated revoked staple for the intermediate fails the handshake
+/// that way under any revocation policy, also one that covers the end
+/// entity alone.
 #[test]
 fn a_revoked_intermediate_fails_under_any_policy() {
     let pki = Pki::new();
@@ -63,9 +64,11 @@ fn a_revoked_intermediate_fails_under_any_policy() {
         let (result, sent, _) = verify_with(&pki, policy, &revoked, true);
         assert_eq!(
             result,
-            Err(Error::InvalidCertificate(CertificateError::Revoked))
+            Err(Error::InvalidCertificate(
+                CertificateError::RevokedByStapledResponse
+            ))
         );
-        assert_eq!(sent, alert(AlertDescription::CertificateRevoked));
+        assert_eq!(sent, alert(AlertDescription::BadCertificateStatusResponse));
     }
 }
 
@@ -110,8 +113,9 @@ fn a_revoked_intermediate_is_ignored_without_status_request_v2() {
     assert_eq!(verifier.only()[1], revoked[1]);
 }
 
-/// A revoked end entity in an `ocsp_multi` list fails as with
-/// `status_request`.
+/// A revoked end entity in an `ocsp_multi` list fails with
+/// bad_certificate_status_response too (RFC 6961 §2.2), where the same
+/// response through `status_request` alone is certificate_revoked.
 #[test]
 fn a_revoked_end_entity_fails_the_handshake() {
     let pki = Pki::new();
@@ -120,10 +124,64 @@ fn a_revoked_end_entity_fails_the_handshake() {
         let (result, sent, _) = verify_with(&pki, policy, &revoked, true);
         assert_eq!(
             result,
-            Err(Error::InvalidCertificate(CertificateError::Revoked))
+            Err(Error::InvalidCertificate(
+                CertificateError::RevokedByStapledResponse
+            ))
         );
-        assert_eq!(sent, alert(AlertDescription::CertificateRevoked));
+        assert_eq!(sent, alert(AlertDescription::BadCertificateStatusResponse));
     }
+
+    let (result, sent, _) = verify_with(&pki, RevocationPolicy::new(digests()), &revoked, false);
+    assert_eq!(
+        result,
+        Err(Error::InvalidCertificate(CertificateError::Revoked))
+    );
+    assert_eq!(sent, alert(AlertDescription::CertificateRevoked));
+}
+
+/// A certificate a CRL revokes stays certificate_revoked after
+/// `status_request_v2`, with good responses stapled: §2.2 is about the
+/// responses.
+#[test]
+fn a_crl_revocation_stays_certificate_revoked() {
+    let pki = Pki::new();
+    let crl = rcgen::CertificateRevocationListParams {
+        this_update: rcgen::date_time_ymd(2020, 1, 1),
+        next_update: rcgen::date_time_ymd(2100, 1, 1),
+        crl_number: rcgen::SerialNumber::from(1u64),
+        issuing_distribution_point: None,
+        revoked_certs: vec![rcgen::RevokedCertParams {
+            serial_number: rcgen::SerialNumber::from(LEAF_SERIAL.to_vec()),
+            revocation_time: rcgen::date_time_ymd(2020, 1, 1),
+            reason_code: None,
+            invalidity_date: None,
+        }],
+        key_identifier_method: rcgen::KeyIdMethod::Sha256,
+    }
+    .signed_by(&pki.intermediate)
+    .unwrap();
+    let verifier = WebPkiServerVerifier::builder_with_provider(pki.roots(), provider())
+        .with_crls([
+            browntls_core::pki_types::CertificateRevocationListDer::from(crl.der().to_vec()),
+        ])
+        .only_check_end_entity_revocation()
+        .with_revocation_policy(full_chain())
+        .build()
+        .unwrap();
+    let good = [Some(pki.ocsp(0, false)), Some(pki.ocsp(1, false))];
+    let (mut c, mut s) = connect(
+        client(Recording::new(verifier), TLS12, true),
+        server(pki.key(&good), TLS12, true),
+    );
+    let (result, server_result) = do_handshake_until_error(&mut c, &mut s);
+    assert_eq!(
+        result,
+        Err(Error::InvalidCertificate(CertificateError::Revoked))
+    );
+    assert_eq!(
+        server_result,
+        Err(Error::AlertReceived(AlertDescription::CertificateRevoked))
+    );
 }
 
 /// Without the intermediate's response, or without `status_request_v2`

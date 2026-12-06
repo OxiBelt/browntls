@@ -55,9 +55,11 @@
 //! out as 0-RTT data. A server reads accepted early data through
 //! [`server::TlsStream::early_data`], apart from ordinary reads: after the
 //! handshake, or, with [`TlsAcceptor::early_data`], as it arrives, from a
-//! stream that [`TlsAcceptor::accept`] returns before the client's Finished.
-//! Early data can be replayed; [`TlsAcceptor::early_data`] says what that
-//! means for a server that acts on it before the handshake completes.
+//! stream that [`TlsAcceptor::accept`] returns before the client's Finished
+//! (on a split stream, through the read half's
+//! [`early_data`](ReadHalf::early_data)). Early data can be replayed;
+//! [`TlsAcceptor::early_data`] says what that means for a server that acts
+//! on it before the handshake completes.
 //!
 //! The [`unbuffered`] module has the same connector, acceptor and lazy
 //! acceptor over `browntls-core`'s unbuffered connection API: its streams

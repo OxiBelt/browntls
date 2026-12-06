@@ -295,7 +295,7 @@ fn cross_curve_sizes() {
 #[test]
 fn protect_vectors() {
     let vectors = vectors();
-    assert_eq!(vectors.protect.len(), 4);
+    assert_eq!(vectors.protect.len(), 6);
     for v in &vectors.protect {
         let curve = curve(&v.curve);
         let key = ProtectionKey::from_secret_bytes(curve, &h(&v.server_private)).unwrap();
@@ -359,14 +359,6 @@ fn protect_vectors() {
 #[test]
 fn protect_rejects_bad_keys_and_points() {
     assert_eq!(
-        ProtectionKey::generate(Curve::P384, &OsRng).err(),
-        Some(Error::Unsupported)
-    );
-    assert_eq!(
-        ProtectionKey::from_secret_bytes(Curve::P384, &[1; 48]).err(),
-        Some(Error::Unsupported)
-    );
-    assert_eq!(
         ProtectionKey::from_secret_bytes(Curve::P256, &[0; 32]).err(),
         Some(Error::InvalidKey)
     );
@@ -376,11 +368,11 @@ fn protect_rejects_bad_keys_and_points() {
     );
     let key = ProtectionKey::generate(Curve::P256, &OsRng).unwrap();
     let mut out = [0u8; 200];
+    // A P-256 key used as a P-384 or P-521 one, and a compressed key.
     assert_eq!(
         protect_username(Curve::P384, key.public_key(), b"x", &OsRng, &mut out),
-        Err(Error::Unsupported)
+        Err(Error::InvalidEncoding)
     );
-    // A P-256 key used as a P-521 one, and a compressed key.
     assert_eq!(
         protect_username(Curve::P521, key.public_key(), b"x", &OsRng, &mut out),
         Err(Error::InvalidEncoding)
@@ -407,6 +399,14 @@ fn protect_rejects_bad_keys_and_points() {
         }
     }
     assert!(found);
+    let key384 = ProtectionKey::generate(Curve::P384, &OsRng).unwrap();
+    assert_eq!(key384.curve(), Curve::P384);
+    assert_eq!(key384.public_key().len(), 97);
+    assert!(key384.recover(&[0xffu8; 48 + 16 + 4], &mut back).is_err());
+    assert_eq!(
+        key384.recover(&[0u8; 48 + 15], &mut back),
+        Err(Error::InvalidLength)
+    );
     // Fixed client secrets 1 and q - 1 are refused.
     let mut one = [0u8; 32];
     one[31] = 1;

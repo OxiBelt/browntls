@@ -25,7 +25,7 @@
 //! - Username protection: the public key and `x(C)` agree with the
 //!   oracle curves, the synthetic IV and ciphertext with HKDF (`hkdf`) and
 //!   the AES-SIV oracle; recovery reverses protection and refuses any
-//!   change; P-384 and bad keys are refused.
+//!   change on every curve; bad keys are refused.
 //!
 //! Password element derivation is expensive: each input has a budget.
 
@@ -153,6 +153,9 @@ fn encrypt(key: &[u8], block: &mut Block) {
         16 => aes::Aes128::new_from_slice(key)
             .expect("key")
             .encrypt_block(&mut b),
+        24 => aes::Aes192::new_from_slice(key)
+            .expect("key")
+            .encrypt_block(&mut b),
         _ => aes::Aes256::new_from_slice(key)
             .expect("key")
             .encrypt_block(&mut b),
@@ -245,27 +248,29 @@ fn xor_slice(a: &mut [u8], b: &[u8]) {
 }
 
 fn cmac_op(input: &mut Input<'_>) {
-    let key = match input.choose(3) {
+    let key = match input.choose(4) {
         0 => input.bytes(16).to_vec(),
-        1 => input.bytes(32).to_vec(),
+        1 => input.bytes(24).to_vec(),
+        2 => input.bytes(32).to_vec(),
         _ => input.short_field().to_vec(),
     };
     let msg = input.field();
     let res = siv::aes_cmac(&key, msg);
     match key.len() {
-        16 | 32 => assert_eq!(res, Ok(oracle_cmac(&key, msg))),
+        16 | 24 | 32 => assert_eq!(res, Ok(oracle_cmac(&key, msg))),
         _ => assert_eq!(res, Err(Error::InvalidKey)),
     }
 }
 
 fn siv_op(input: &mut Input<'_>) {
-    let key = match input.choose(3) {
+    let key = match input.choose(4) {
         0 => input.bytes(32).to_vec(),
-        1 => input.bytes(64).to_vec(),
+        1 => input.bytes(48).to_vec(),
+        2 => input.bytes(64).to_vec(),
         _ => input.short_field().to_vec(),
     };
     let siv = AesSiv::new(&key);
-    if key.len() != 32 && key.len() != 64 {
+    if !matches!(key.len(), 32 | 48 | 64) {
         assert!(siv.is_err());
         return;
     }
@@ -345,7 +350,14 @@ fn hkdf_key(curve: Curve, z: &[u8]) -> Vec<u8> {
                 .expect("length");
             okm
         }
-        _ => {
+        Curve::P384 => {
+            let mut okm = vec![0u8; 48];
+            hkdf::Hkdf::<sha2::Sha384>::new(None, z)
+                .expand(&[], &mut okm)
+                .expect("length");
+            okm
+        }
+        Curve::P521 => {
             let mut okm = vec![0u8; 64];
             hkdf::Hkdf::<sha2::Sha512>::new(None, z)
                 .expand(&[], &mut okm)
@@ -380,27 +392,14 @@ fn protect_op(input: &mut Input<'_>) {
     let secret = fixed_scalar(input, curve);
     let key = ProtectionKey::from_secret_bytes(curve, &secret);
     let expect = oracle_public(curve, &secret);
-    let key = match (curve, key, expect) {
-        (Curve::P384, res, _) => {
-            assert_eq!(res.err(), Some(Error::Unsupported));
-            assert_eq!(
-                ProtectionKey::generate(curve, &OsRng).err(),
-                Some(Error::Unsupported)
-            );
-            let mut out = [0u8; 255];
-            assert_eq!(
-                pwd::protect_username(curve, &[4; 97], b"x", &OsRng, &mut out),
-                Err(Error::Unsupported)
-            );
-            return;
-        }
-        (_, Ok(key), Some(public)) => {
+    let key = match (key, expect) {
+        (Ok(key), Some(public)) => {
             assert_eq!(key.public_key(), &public[..]);
             assert_eq!(key.curve(), curve);
             key
         }
-        (_, Err(_), None) => return,
-        (_, res, expect) => panic!("{:?} against {expect:?}", res.map(|k| k.curve())),
+        (Err(_), None) => return,
+        (res, expect) => panic!("{:?} against {expect:?}", res.map(|k| k.curve())),
     };
     let plaintext = input.short_field().to_vec();
     let total = pwd::protected_len(curve, plaintext.len());
@@ -704,7 +703,7 @@ pub fn run(data: &[u8]) {
 #[must_use]
 pub fn seeds() -> Vec<Vec<u8>> {
     let mut seeds = Vec::new();
-    for how in 0..3u8 {
+    for how in 0..4u8 {
         let mut s = vec![OP_CMAC, how];
         s.extend_from_slice(&[0x2b; 32]);
         put_field(&mut s, &[0x6b; 40]);

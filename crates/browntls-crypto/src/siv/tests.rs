@@ -4,7 +4,8 @@ fn h(s: &str) -> std::vec::Vec<u8> {
     hex::decode(s.replace(' ', "")).unwrap()
 }
 
-/// RFC 4493 §4 (AES-128) and NIST SP 800-38B Appendix D.3 (AES-256).
+/// RFC 4493 §4 (AES-128) and NIST SP 800-38B Appendix D.2 (AES-192) and
+/// D.3 (AES-256).
 #[test]
 fn cmac_vectors() {
     let m = h(
@@ -20,6 +21,15 @@ fn cmac_vectors() {
     ] {
         assert_eq!(hex::encode(aes_cmac(&k128, &m[..len]).unwrap()), tag);
     }
+    let k192 = h("8e73b0f7da0e6452c810f32b809079e562f8ead2522c6b7b");
+    for (len, tag) in [
+        (0, "d17ddf46adaacde531cac483de7a9367"),
+        (16, "9e99a7bf31e710900662f65e617c5184"),
+        (40, "8a1de5be2eb31aad089a82e6ee908b0e"),
+        (64, "a1d5df0eed790f794d77589659f39a11"),
+    ] {
+        assert_eq!(hex::encode(aes_cmac(&k192, &m[..len]).unwrap()), tag);
+    }
     let k256 = h("603deb1015ca71be2b73aef0857d77811f352c073b6108d72d9810a30914dff4");
     for (len, tag) in [
         (0, "028962f61b7bf89efc6b551f4667d983"),
@@ -29,7 +39,7 @@ fn cmac_vectors() {
     ] {
         assert_eq!(hex::encode(aes_cmac(&k256, &m[..len]).unwrap()), tag);
     }
-    assert_eq!(aes_cmac(&[0; 24], b"x"), Err(Error::InvalidKey));
+    assert_eq!(aes_cmac(&[0; 20], b"x"), Err(Error::InvalidKey));
 }
 
 /// Streaming CMAC agrees with one-shot CMAC whatever the split.
@@ -96,7 +106,7 @@ fn rfc5297_a2() {
 /// A changed tag, ciphertext or AD fails and wipes the buffer.
 #[test]
 fn open_rejects_tampering() {
-    for key_len in [32, 64] {
+    for key_len in [32, 48, 64] {
         let siv = AesSiv::new(&std::vec![3u8; key_len]).unwrap();
         for len in [0, 1, 15, 16, 17, 130] {
             let pt = std::vec![0x5au8; len];
@@ -132,7 +142,7 @@ fn open_rejects_tampering() {
 
 #[test]
 fn key_and_component_limits() {
-    for len in [0, 16, 31, 48, 63, 65] {
+    for len in [0, 16, 24, 31, 47, 63, 65] {
         assert_eq!(
             AesSiv::new(&std::vec![0u8; len]).err(),
             Some(Error::InvalidKey)

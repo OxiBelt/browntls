@@ -386,8 +386,12 @@ impl CompleteClientHelloHandling {
         emit_server_hello_done(&mut self.transcript, cx.common);
 
         if doing_client_auth {
-            let certificate_url = cx.common.openpgp.is_none()
-                && certificate_url::acknowledged(&self.config, client_hello, &self.cert_types);
+            let certificate_url = certificate_url::acknowledged(
+                cx.common,
+                &self.config,
+                client_hello,
+                &self.cert_types,
+            );
             Ok(Box::new(ExpectCertificate {
                 certificate_url,
                 config: self.config,
@@ -542,9 +546,12 @@ impl CompleteClientHelloHandling {
             // nor with a PSK suite, which asks for none.
             client_certificate_url: (!resuming
                 && self.suite.psk.is_none()
-                && !cx.common.is_dtls()
-                && cx.common.openpgp.is_none()
-                && certificate_url::acknowledged(&self.config, client_hello, &self.cert_types))
+                && certificate_url::acknowledged(
+                    cx.common,
+                    &self.config,
+                    client_hello,
+                    &self.cert_types,
+                ))
             .then_some(()),
             // RFC 6091 §3.2.
             cert_type: openpgp::server_hello_answer(

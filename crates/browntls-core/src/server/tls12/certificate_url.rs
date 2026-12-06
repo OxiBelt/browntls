@@ -7,6 +7,7 @@ use alloc::boxed::Box;
 
 use super::client_auth::ExpectCertificate;
 use crate::certificate_url::PendingCertificateUrl;
+use crate::common_state::CommonState;
 use crate::conn::State;
 use crate::enums::{AlertDescription, CertificateType};
 use crate::error::Error;
@@ -19,13 +20,21 @@ use crate::server::server_conn::{ServerConfig, ServerConnectionData};
 /// Whether a full TLS 1.2 handshake acknowledges `client_certificate_url`:
 /// the client offered it, a policy is configured, a CertificateRequest
 /// will be sent, and the client certificate is X.509 (not an RFC 7250 raw
-/// public key, which has no URL form).
+/// public key, which has no URL form, nor an RFC 6091 OpenPGP one). Never
+/// over DTLS, which does not negotiate the extension (docs/DTLS12.md).
+///
+/// The same answer decides the ServerHello acknowledgement and whether a
+/// CertificateURL message is then accepted in place of the Certificate: a
+/// client may send one only after the server agreed (RFC 6066 §5).
 pub(super) fn acknowledged(
+    common: &CommonState,
     config: &ServerConfig,
     client_hello: &ClientHelloPayload,
     cert_types: &NegotiatedCertTypes,
 ) -> bool {
-    client_hello.extensions.client_certificate_url.is_some()
+    !common.is_dtls()
+        && common.openpgp.is_none()
+        && client_hello.extensions.client_certificate_url.is_some()
         && config.client_certificate_url.is_some()
         && config.verifier.offer_client_auth()
         && cert_types.client != Some(CertificateType::RawPublicKey)

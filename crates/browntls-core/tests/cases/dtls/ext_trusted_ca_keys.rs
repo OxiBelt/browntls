@@ -206,7 +206,7 @@ fn dtls13_never_acknowledges() {
     let list = vec![TrustedAuthority::cert_sha1_hash(&s.f.ca, prov::sha1)];
     let resolver = acknowledging(&s);
     // A ClientHello offering both versions lists the roots, and so does
-    // the one after the HelloRetryRequest (RFC 9846 §4.1.2: it repeats the
+    // the one after the HelloRetryRequest (RFC 9846 §4.2.2: it repeats the
     // first). A server choosing DTLS 1.3 has nowhere to acknowledge, even
     // when its resolver tries.
     let (mut pair, wire, mut sim) = handshake(

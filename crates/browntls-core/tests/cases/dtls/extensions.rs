@@ -171,3 +171,9 @@ mod ticket_request;
 
 #[path = "ext_importer.rs"]
 mod importer;
+
+#[path = "ext_raw_public_keys.rs"]
+mod raw_public_keys;
+
+#[path = "ext_grease.rs"]
+mod grease;

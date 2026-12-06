@@ -186,10 +186,12 @@ Fatal errors invalidate only the connection's own DTLS 1.2 cache entry;
 stateless tickets cannot be recalled individually. Existing stream and DTLS
 1.3 persistence formats are unchanged, and neither accepts a DTLS 1.2 value.
 
-Cached-information and CertificateURL extensions are not negotiated over
-DTLS in this layer. Certificates and requests are sent in full. It supports
-opt-in connection IDs and RFC 9853 path validation on both providers.
-Renegotiation, 0-RTT, ECH and post-handshake authentication are out of scope.
+Cached-information (RFC 7924) and CertificateURL (RFC 6066 §5) extensions are
+not negotiated over DTLS in this layer: a DTLS client never offers them, and a
+DTLS 1.2 server ignores an offer and refuses a CertificateURL message as
+unexpected, so certificates and requests are sent in full. It supports opt-in
+connection IDs and RFC 9853 path validation on both providers. Renegotiation,
+0-RTT, ECH and post-handshake authentication are out of scope.
 
 The deterministic public-path cases are in
 `crates/browntls-core/tests/cases/dtls12.rs`, included by both provider DTLS
@@ -211,6 +213,18 @@ adapters (`dtls_udp_restart.rs`) and the Tokio adapters
 (`crates/browntls-tokio/tests/dtls_restart.rs`), as does a DTLS 1.2 client
 restarted on its address, which replaces its association once its new
 handshake completes (RFC 6347 §4.2.8).
+The extensions shared with TLS are tested over DTLS in
+`crates/browntls-core/tests/cases/dtls/ext_*.rs` (both providers, DTLS 1.2 and
+1.3 where the extension applies, the unprotected hellos read off the simulated
+network): the RFC 7924 and RFC 6066 §5 exclusion above, RFC 6066 §6
+`trusted_ca_keys` (acknowledged in DTLS 1.2 only, reported by
+`dtls::ClientConnection::trusted_ca_keys_acknowledged`), RFC 8844 external
+bindings, RFC 9149 `ticket_request` (DTLS 1.3, within the DTLS ticket cap), RFC
+9258 imported PSKs (DTLS 1.3, identities bound to the DTLS 1.3 target protocol),
+RFC 7250 raw public keys and RFC 8701 GREASE from either side. The ClientHello
+that answers a HelloVerifyRequest repeats the first one byte for byte with the
+cookie added, GREASE and other unknown extensions included; only the TLS 1.3
+`pre_shared_key` and `psk_key_exchange_modes` extensions are left out.
 `dtls12_cbc.rs` covers every CBC suite with and without connection IDs,
 the record layout, the datagram room, damaged and truncated records,
 resumption, the AEAD preference and the refusals without

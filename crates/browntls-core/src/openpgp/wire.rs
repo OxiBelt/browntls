@@ -122,6 +122,9 @@ impl Codec<'_> for OpenPgpCertificatePayload {
     /// follows it rather than used to frame it, so that the two lengths
     /// GnuTLS 3.5 gets wrong can be told apart from other mismatches (see
     /// [`GNUTLS_SUBKEY_CERT_SHORTFALL`]).
+    ///
+    /// Unlike other `Codec` types it consumes everything left in `r`, so
+    /// it must not be read from inside a larger structure.
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
         let declared = usize::from(u24::read(r)?);
         let mut sub = Reader::init(r.rest());

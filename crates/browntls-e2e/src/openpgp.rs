@@ -26,6 +26,7 @@
 //! else `X.509`) and `peer_openpgp_user_id`, its first user ID.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use browntls::crypto::native;
@@ -97,9 +98,18 @@ fn credential(o: &Options) -> Result<Option<Arc<OpenPgpCredential>>> {
 #[derive(Debug)]
 struct PeerCertificate(OpenPgpCertificate);
 
+/// Set once the peer's fingerprint was resolved (each command runs one
+/// OpenPGP connection); the `connection` event reports it as
+/// `openpgp_fingerprint_resolved`.
+static RESOLVED: AtomicBool = AtomicBool::new(false);
+
 impl ResolvesOpenPgpFingerprint for PeerCertificate {
     fn resolve(&self, fingerprint: &Fingerprint) -> Option<Vec<u8>> {
-        (self.0.fingerprint() == *fingerprint).then(|| self.0.as_bytes().to_vec())
+        let found = self.0.fingerprint() == *fingerprint;
+        if found {
+            RESOLVED.store(true, Ordering::Relaxed);
+        }
+        found.then(|| self.0.as_bytes().to_vec())
     }
 }
 
@@ -174,5 +184,9 @@ pub(super) fn fields(o: &Options, conn: &CommonState) -> Vec<(&'static str, Valu
             if peer.is_some() { "OpenPGP" } else { "X.509" }.into(),
         ),
         ("peer_openpgp_user_id", user_id.into()),
+        (
+            "openpgp_fingerprint_resolved",
+            Value::Bool(RESOLVED.load(Ordering::Relaxed)),
+        ),
     ]
 }

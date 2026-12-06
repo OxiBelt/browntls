@@ -181,7 +181,10 @@ fn forward(
     let up = up
         .join()
         .unwrap_or_else(|_| Err("relay thread panicked".into()));
-    let (to_backend, to_client) = (up?, down?);
+    // The direction towards the client fails first when the back-end
+    // server does; the other may then only have timed out.
+    let to_client = down?;
+    let to_backend = up?;
     emit(&[
         ("event", "relayed".into()),
         ("index", Value::Num(index)),
@@ -192,9 +195,11 @@ fn forward(
 }
 
 /// Copies frames from `from` to `to` (`from_client` says which direction
-/// this is), Initial CRYPTO data through the client-facing server, which
-/// may also write some back. Returns the number of frames received once
-/// `from` has ended the connection.
+/// this is), Initial CRYPTO data through the client-facing server. Over
+/// QUIC that never answers the sender itself (an alert is a close code),
+/// so only this direction writes Initial CRYPTO data to `to`, in order.
+/// Returns the number of frames received once `from` has ended the
+/// connection.
 fn relay(
     cf: &Mutex<QuicClientFacing>,
     mut from: Wire,
@@ -212,7 +217,7 @@ fn relay(
             to.forward(&frame)?;
             continue;
         };
-        let (result, forward, back, alert) = {
+        let (mut result, forward, back, alert) = {
             let mut cf = cf.lock().map_err(|_| "relay lock poisoned".to_owned())?;
             let result = match from_client {
                 true => cf.read_client(&data),
@@ -224,11 +229,13 @@ fn relay(
             };
             (result, forward, back, cf.alert())
         };
-        if !forward.is_empty() {
-            to.send(INITIAL, &forward)?;
+        if !back.is_empty() && result.is_ok() {
+            result = Err(browntls::Error::General(
+                "CRYPTO data for the sender of an Initial frame".into(),
+            ));
         }
-        if !back.is_empty() {
-            from.send(INITIAL, &back)?;
+        if !forward.is_empty() && result.is_ok() {
+            to.send(INITIAL, &forward)?;
         }
         if let Err(e) = result {
             // Both connections end: the client learns the alert.

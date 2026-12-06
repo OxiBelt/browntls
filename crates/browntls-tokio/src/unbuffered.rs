@@ -81,8 +81,11 @@
 //!   [`TlsAcceptor::early_data`].
 //!
 //! Flushing, closing and errors are as described at the
-//! [crate root](crate). Clients support a native [`TlsStream::into_split`]
-//! with early-data controls. [`tokio::io::split`] splits either stream.
+//! [crate root](crate). [`TlsStream::into_split`] splits either stream
+//! into halves of this crate ([`ReadHalf`], [`WriteHalf`]) that keep its
+//! early-data state: a client's halves its early-data outcome, a server's
+//! read half the early data ([`ReadHalf::early_data_reader`]), also in the
+//! early phase. [`tokio::io::split`] works too.
 //! These streams yield when their transport does. The `coop` feature
 //! applies to the buffered adapter.
 //!
@@ -114,7 +117,7 @@ mod handshake;
 mod lazy;
 
 use buffers::{EarlyData, Incoming, Outgoing};
-pub use early_reader::EarlyDataReader;
+pub use early_reader::{EarlyDataReader, SplitEarlyDataReader};
 pub use handshake::{
     Accept, Connect, FallibleAccept, FallibleConnect, TlsAcceptor, TlsConnector,
     TlsConnectorWithAlpn,
@@ -277,6 +280,39 @@ impl<IO, C> TlsStream<IO, C> {
     }
 }
 
+impl<IO, C> TlsStream<IO, C> {
+    /// Splits the stream into a read half and a write half that two tasks
+    /// can use at the same time; [`ReadHalf::reunite`] puts them back
+    /// together.
+    ///
+    /// The halves share the stream and take turns with it, one poll at a
+    /// time, as the halves of the streams at the [crate root](crate) do.
+    /// Neither ever blocks its thread for the other: a half that finds the
+    /// other's poll in progress returns `Pending` and is woken when that
+    /// poll ends. [`ReadHalf::with_stream`] and [`WriteHalf::with_stream`]
+    /// reach the stream's own methods in between.
+    ///
+    /// The halves keep the stream's early-data state:
+    ///
+    /// * A client's halves report the local early-data outcome, and the
+    ///   write half settles and acknowledges it
+    ///   ([`WriteHalf::finish_early_data`],
+    ///   [`WriteHalf::acknowledge_rejected_early_data`]).
+    /// * A server stream may be split in its early phase, returned before
+    ///   the client's Finished (see [`TlsAcceptor::early_data`]): the read
+    ///   half reads the early data as it arrives with
+    ///   [`ReadHalf::early_data_reader`], and the write half's writes go
+    ///   out as 0.5-RTT data when `ServerConfig::send_half_rtt_data` is
+    ///   set. An ordinary read of the read half, and a flush of the write
+    ///   half, complete the handshake first, as on the whole stream.
+    ///
+    /// Both sides' write halves send KeyUpdates
+    /// ([`WriteHalf::refresh_traffic_keys`]).
+    pub fn into_split(self) -> (ReadHalf<Self>, WriteHalf<Self>) {
+        split::split(self)
+    }
+}
+
 impl<IO> TlsStream<IO, UnbufferedClientConnection> {
     /// Returns the local early-data outcome without consuming it.
     pub fn early_data_outcome(&self) -> EarlyDataOutcome {
@@ -288,11 +324,6 @@ impl<IO> TlsStream<IO, UnbufferedClientConnection> {
     /// Subsequent writes may proceed. The caller decides what to send.
     pub fn acknowledge_rejected_early_data(&mut self) -> Option<usize> {
         self.client_early_result.acknowledge()
-    }
-
-    /// Splits the client into halves that share its early-data state.
-    pub fn into_split(self) -> (ReadHalf<Self>, WriteHalf<Self>) {
-        split::split(self)
     }
 }
 
@@ -368,7 +399,14 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> WriteHalf<ClientTlsStream<IO>> {
     pub async fn finish_early_data(&mut self) -> io::Result<EarlyDataOutcome> {
         self.drive(TlsStream::poll_early_data_outcome).await
     }
+}
 
+impl<IO, C, D> WriteHalf<TlsStream<IO, C>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut<Target = UnbufferedConnectionCommon<D>>,
+    D: SideData,
+{
     /// Sends a KeyUpdate on the shared stream and flushes it; see
     /// [`TlsStream::refresh_traffic_keys`].
     pub async fn refresh_traffic_keys(&mut self) -> io::Result<()> {

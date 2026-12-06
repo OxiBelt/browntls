@@ -126,7 +126,7 @@ enum ClientEnd {
     UnifiedWrite(Halves<TlsStream<DuplexStream>>),
 }
 
-/// A server end, likewise. Unbuffered server streams have no `into_split`.
+/// A server end, likewise.
 #[allow(clippy::large_enum_variant)]
 enum ServerEnd {
     Buffered(server::TlsStream<DuplexStream>),
@@ -134,6 +134,8 @@ enum ServerEnd {
     Unified(TlsStream<DuplexStream>),
     BufferedRead(Halves<server::TlsStream<DuplexStream>>),
     BufferedWrite(Halves<server::TlsStream<DuplexStream>>),
+    UnbufferedRead(Halves<unbuffered::ServerTlsStream<DuplexStream>>),
+    UnbufferedWrite(Halves<unbuffered::ServerTlsStream<DuplexStream>>),
     UnifiedRead(Halves<TlsStream<DuplexStream>>),
 }
 
@@ -187,6 +189,8 @@ impl ServerEnd {
             Self::Unified(s) => Ok(f(unified_server(s))),
             Self::BufferedRead(h) => h.read.with_stream(|s| f(s.get_mut().1)).await,
             Self::BufferedWrite(h) => h.write.with_stream(|s| f(s.get_mut().1)).await,
+            Self::UnbufferedRead(h) => h.read.with_stream(|s| f(s.get_mut().1)).await,
+            Self::UnbufferedWrite(h) => h.write.with_stream(|s| f(s.get_mut().1)).await,
             Self::UnifiedRead(h) => h.read.with_stream(|s| f(unified_server(s))).await,
         };
         result.unwrap_or_else(|err| panic!("a half failed: {err}"))
@@ -311,14 +315,14 @@ impl Peers {
                 let (c, s) = self.unbuffered().await;
                 (
                     ClientEnd::UnbufferedRead(Halves::new(c.into_split())),
-                    ServerEnd::Unbuffered(s),
+                    ServerEnd::UnbufferedWrite(Halves::new(s.into_split())),
                 )
             }
             6 => {
                 let (c, s) = self.unbuffered().await;
                 (
                     ClientEnd::UnbufferedWrite(Halves::new(c.into_split())),
-                    ServerEnd::Unbuffered(s),
+                    ServerEnd::UnbufferedRead(Halves::new(s.into_split())),
                 )
             }
             _ => {
@@ -442,6 +446,7 @@ fn server_io(end: &mut ServerEnd) -> (Writer<'_>, Reader<'_>) {
         ServerEnd::Unbuffered(s) => split_ref(s),
         ServerEnd::Unified(s) => split_ref(s),
         ServerEnd::BufferedRead(h) | ServerEnd::BufferedWrite(h) => halves(h),
+        ServerEnd::UnbufferedRead(h) | ServerEnd::UnbufferedWrite(h) => halves(h),
         ServerEnd::UnifiedRead(h) => halves(h),
     }
 }

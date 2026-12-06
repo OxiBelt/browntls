@@ -9,6 +9,7 @@ use browntls_core::server::UnbufferedServerConnection;
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use super::{ServerTlsStream, TlsStream};
+use crate::split::ReadHalf;
 
 impl<IO> TlsStream<IO, UnbufferedServerConnection> {
     /// A reader for the client's 0-RTT ("early") data, or `None` when this
@@ -25,7 +26,9 @@ impl<IO> TlsStream<IO, UnbufferedServerConnection> {
     /// A client sends the end of its early data only after the server's
     /// flight reached it: read a request by its own framing rather than to
     /// the end to answer without that round trip. The reader borrows the
-    /// whole stream, so read the early data before splitting the stream.
+    /// whole stream; on a stream split with
+    /// [`into_split`](TlsStream::into_split), the read half has its own
+    /// ([`ReadHalf::early_data_reader`]).
     ///
     /// Early data is **replayable**; see
     /// [`TlsAcceptor::early_data`](super::TlsAcceptor::early_data).
@@ -87,5 +90,76 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncBufRead for EarlyDataReader<'_, IO
 impl<IO> fmt::Debug for EarlyDataReader<'_, IO> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EarlyDataReader").finish_non_exhaustive()
+    }
+}
+
+impl<IO> ReadHalf<ServerTlsStream<IO>> {
+    /// A reader for the client's 0-RTT ("early") data on the shared
+    /// stream, or `None` when the connection accepted none; see
+    /// [`TlsStream::early_data_reader`].
+    ///
+    /// Finding out whether the connection accepted early data takes a turn
+    /// of this half: this waits while a poll of the write half has the
+    /// stream, and fails, as every operation of a half does, after a panic
+    /// in a poll of either half.
+    ///
+    /// The reader reads in turns of this half, like the half's ordinary
+    /// reads. Meanwhile the write half may answer the early data as 0.5-RTT
+    /// data (with `ServerConfig::send_half_rtt_data`); its flush completes
+    /// the handshake, after which the reader returns the early data left
+    /// and then end of file. The early data the reader does not read stays
+    /// in [`TlsStream::early_data`], within reach of
+    /// [`with_stream`](ReadHalf::with_stream).
+    ///
+    /// Early data is **replayable**; see
+    /// [`TlsAcceptor::early_data`](super::TlsAcceptor::early_data).
+    pub async fn early_data_reader(&mut self) -> io::Result<Option<SplitEarlyDataReader<'_, IO>>> {
+        let accepted = self
+            .with_stream(|stream| stream.conn.is_early_data_accepted())
+            .await?;
+        Ok(accepted.then_some(SplitEarlyDataReader { half: self }))
+    }
+}
+
+/// Reads the client's 0-RTT ("early") data through the read half of a
+/// split server stream; see [`ReadHalf::early_data_reader`].
+///
+/// It reads as [`EarlyDataReader`] does, in turns of the read half: a read
+/// returns `Pending` while a poll of the write half has the stream, and is
+/// woken when that poll ends. Like the read half, it is not an
+/// [`AsyncBufRead`]: the stream's buffer cannot be lent out while the other
+/// half uses the stream.
+///
+/// Everything read here is **replayable** until the handshake completes;
+/// see [`TlsAcceptor::early_data`](super::TlsAcceptor::early_data).
+#[must_use = "readers do nothing unless read"]
+pub struct SplitEarlyDataReader<'a, IO> {
+    half: &'a mut ReadHalf<ServerTlsStream<IO>>,
+}
+
+impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for SplitEarlyDataReader<'_, IO> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if buf.remaining() == 0 {
+            return Poll::Ready(Ok(()));
+        }
+        self.get_mut().half.poll_turn(cx, |stream, cx| {
+            ready!(stream.poll_fill_early(cx))?;
+            let unread = stream.early_data.unread();
+            let len = unread.len().min(buf.remaining());
+            buf.put_slice(&unread[..len]);
+            stream.early_data.consume(len);
+            Poll::Ready(Ok(()))
+        })
+    }
+}
+
+impl<IO> fmt::Debug for SplitEarlyDataReader<'_, IO> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SplitEarlyDataReader")
+            .finish_non_exhaustive()
     }
 }

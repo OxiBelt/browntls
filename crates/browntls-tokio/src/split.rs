@@ -275,6 +275,17 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for WriteHalf<S> {
 }
 
 impl<S> ReadHalf<S> {
+    /// Runs one poll of the stream, `f`, in a turn of this half; `Pending`
+    /// while a poll of the write half has the stream.
+    pub(crate) fn poll_turn<T>(
+        &mut self,
+        cx: &mut Context<'_>,
+        f: impl FnOnce(&mut S, &mut Context<'_>) -> Poll<io::Result<T>>,
+    ) -> Poll<io::Result<T>> {
+        let mut turn = ready!(self.shared.poll_lock(Side::Read, cx))?;
+        f(&mut turn.stream, cx)
+    }
+
     pub(crate) async fn inspect<T>(&mut self, mut f: impl FnMut(&S) -> T) -> io::Result<T> {
         std::future::poll_fn(|cx| {
             self.shared

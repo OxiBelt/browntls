@@ -62,12 +62,12 @@
 //! The [`unbuffered`] module has the same connector, acceptor and lazy
 //! acceptor over `browntls-core`'s unbuffered connection API: its streams
 //! decrypt each record in place in one receive buffer, so [`AsyncBufRead`]
-//! lends the plaintext without a copy and [`AsyncRead`] copies it once. Its
-//! client streams have a native `into_split`; its server streams split with
-//! [`tokio::io::split`]. The `coop` feature does not cover them yet. Its
-//! connector and acceptors have the same `early_data` options as the ones
-//! here: the client writes 0-RTT data, and a server that accepted early
-//! data reads it before the handshake completes and, with
+//! lends the plaintext without a copy and [`AsyncRead`] copies it once.
+//! Its client and server streams have a native `into_split`. The `coop`
+//! feature does not cover them yet. Its connector and acceptors have the
+//! same `early_data` options as the ones here: the client writes 0-RTT
+//! data, and a server that accepted early data reads it before the
+//! handshake completes (also through its read half) and, with
 //! `ServerConfig::send_half_rtt_data`, answers it as 0.5-RTT data.
 //!
 //! # Flushing
@@ -127,9 +127,9 @@
 //!
 //! The streams are single objects, as TLS ties both directions to one
 //! connection state. `into_split` (on [`client::TlsStream`],
-//! [`server::TlsStream`] and [`TlsStream`]) gives a [`ReadHalf`] and a
-//! [`WriteHalf`] for concurrent use from two tasks, and
-//! [`ReadHalf::reunite`] gives the stream back; in between,
+//! [`server::TlsStream`], [`TlsStream`] and [`unbuffered::TlsStream`])
+//! gives a [`ReadHalf`] and a [`WriteHalf`] for concurrent use from two
+//! tasks, and [`ReadHalf::reunite`] gives the stream back; in between,
 //! [`ReadHalf::with_stream`] and [`WriteHalf::with_stream`] reach the
 //! stream (its `get_mut`, its connection). The halves take turns with the
 //! stream, one poll at a time, and never wait for each other's poll: a

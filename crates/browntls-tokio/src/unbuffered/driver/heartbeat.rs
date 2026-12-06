@@ -13,7 +13,6 @@ use super::{Queued, TlsStream};
 use crate::common::write_after_shutdown;
 use crate::heartbeat::heartbeat_error;
 use crate::split::WriteHalf;
-use crate::unbuffered::ClientTlsStream;
 
 impl<IO, C, D> TlsStream<IO, C>
 where
@@ -91,7 +90,12 @@ where
     }
 }
 
-impl<IO: AsyncRead + AsyncWrite + Unpin> WriteHalf<ClientTlsStream<IO>> {
+impl<IO, C, D> WriteHalf<TlsStream<IO, C>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut<Target = UnbufferedConnectionCommon<D>>,
+    D: SideData,
+{
     /// Sends a HeartbeatRequest on the shared stream and flushes it; see
     /// [`TlsStream::send_heartbeat_request`]. Take the response with
     /// [`Self::with_stream`].

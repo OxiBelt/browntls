@@ -600,5 +600,110 @@ class DtlsSrtpTest(DtlsTest):
                 dtls.main()
 
 
+    def run_cbc(self, role, peer, case, fields=None, marker=None, peer_exit=0, copies=1):
+        """Runs one CBC_CASES case against the OpenSSL or Mbed TLS suite."""
+        suite = dtls.MBEDTLS_SUITE if peer == "mbedtls" else dtls.SUITES["openssl"]
+        runner = Run(ARCHES["amd64"], suite, "brown:test")
+        runner.start_server = mock.Mock()
+        runner.wait_for_log = mock.Mock(return_value=True)
+        runner.run_client = mock.Mock()
+        runner.finish_server = mock.Mock()
+        server = role == "server"
+        _, browntls_suite, cid = case
+        record = {
+            "event": "connection", "role": role, "version": "DTLSv1_2",
+            "suite": browntls_suite, "handshake": "Full", "peer_certificates": 1,
+            "closed": True, "sent": dtls.REPLY if server else dtls.REQUEST,
+            "received": dtls.REQUEST if server else dtls.REPLY, **(fields or {}),
+        }
+        brown = Container("brown", 0, (json.dumps(record) + "\n") * copies, "")
+        oracle = Container("peer", peer_exit, dtls.cbc_marker(
+            suite.implementation, browntls_suite, cid) if marker is None else marker, "")
+        runner.run_client.return_value = oracle if server else brown
+        runner.finish_server.return_value = brown if server else oracle
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            passed = dtls.cbc_exchange(runner, role, *case)
+        return passed, runner
+
+    def test_cbc_cases_need_the_suite_etm_and_cids_from_both_sides(self):
+        for peer, cases in dtls.CBC_CASES.items():
+            for case in cases:
+                for role in ("client", "server"):
+                    with self.subTest(peer=peer, case=case, role=role):
+                        passed, runner = self.run_cbc(role, peer, case)
+                        self.assertTrue(passed)
+                        server = runner.start_server.call_args.args[1]
+                        client = runner.run_client.call_args.args[1]
+                        brown, oracle = (server, client) if role == "server" else (client, server)
+                        peer_arg, suite, cid = case
+                        self.assertEqual(oracle, [f"{peer}-dtls",
+                                                  "client" if role == "server" else "server",
+                                                  dtls.SERVER_NAME, dtls.PORT, peer_arg,
+                                                  *(["cid"] if cid else [])])
+                        self.assertEqual(brown[brown.index("--tls") + 1], "1.2")
+                        self.assertEqual(brown[brown.index("--suite") + 1], suite)
+                        self.assertEqual("--dtls-cid" in brown, cid)
+                        marker = dtls.cbc_marker(peer, suite, cid)
+                        if "_CBC_" in suite:
+                            self.assertIn(", EtM", marker)
+                        self.assertEqual("bidirectional CID" in marker, cid)
+                        # Another suite, a missing marker or a failing side fail.
+                        self.assertFalse(self.run_cbc(
+                            role, peer, case, fields={"suite": dtls.TLS12_SUITE
+                                                      if "_CBC_" in suite else
+                                                      "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA"})[0])
+                        self.assertFalse(self.run_cbc(role, peer, case, marker="")[0])
+                        if ", EtM" in marker:
+                            self.assertFalse(self.run_cbc(
+                                role, peer, case, marker=marker.replace(", EtM", ""))[0])
+                        self.assertFalse(self.run_cbc(role, peer, case, peer_exit=1)[0])
+                        self.assertFalse(self.run_cbc(role, peer, case, copies=2)[0])
+                        self.assertFalse(self.run_cbc(
+                            role, peer, case, fields={"handshake": "Resumed"})[0])
+                        self.assertFalse(self.run_cbc(
+                            role, peer, case, fields={"version": "DTLSv1_3"})[0])
+
+    def test_cbc_flag_selects_the_openssl_or_mbedtls_cases(self):
+        for suite_name, suite in (("openssl", dtls.SUITES["openssl"]),
+                                  ("mbedtls", dtls.MBEDTLS_SUITE)):
+            calls = []
+
+            def cbc_exchange(run, role, *case):
+                calls.append((run.suite, role, case))
+                return True
+
+            class Runner:
+                def __init__(self, arch, suite, image):
+                    self.suite, self.peer = suite, "peer"
+
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *args):
+                    return False
+
+                def generate_pki(self, name):
+                    pass
+
+            argv = ["dtls.py", "--arch", "amd64", "--suite", suite_name, "--cbc",
+                    "--skip-peer-build"]
+            with self.subTest(suite=suite_name), mock.patch("sys.argv", argv), \
+                    mock.patch.object(dtls, "image_exists", return_value=True), \
+                    mock.patch.object(dtls, "Run", Runner), \
+                    mock.patch.object(dtls, "cbc_exchange", cbc_exchange):
+                self.assertEqual(dtls.main(), 0)
+                self.assertEqual(calls, [(suite, role, case)
+                                         for case in dtls.CBC_CASES[suite.implementation]
+                                         for role in ("client", "server")])
+        for argv in (["dtls.py", "--arch", "amd64", "--suite", "wolfssl", "--cbc"],
+                     ["dtls.py", "--arch", "amd64", "--suite", "mbedtls"],
+                     ["dtls.py", "--arch", "amd64", "--suite", "openssl", "--cbc", "--srtp"],
+                     ["dtls.py", "--arch", "amd64", "--suite", "openssl", "--cbc",
+                      "--resumption"]):
+            with self.subTest(argv=argv), mock.patch("sys.argv", argv), \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                dtls.main()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -113,8 +113,9 @@ allows it, with browntls as server against the peer's client:
   next to the certificates. browntls must report the key's identity
   (`external_psk_identity`) and no peer certificate. The `ECDHE_PSK`
   AES-GCM and AES-CCM suites of RFC 8442 (`tls12-psk-rfc8442-*`) run
-  between two browntls peers only: OpenSSL and GnuTLS do not implement
-  them;
+  between two browntls peers here: OpenSSL and GnuTLS do not implement
+  them (wolfSSL implements AES-128-GCM, see
+  [extension interoperability](#extension-interoperability));
 - the asynchronous streams of `browntls-tokio`, reached as `browntls::tokio`
   (`browntls-e2e --async`, a single-threaded Tokio runtime, confirmed by
   `"io":"async"` in the output):
@@ -287,8 +288,12 @@ python3 -B tests/e2e/e2e.py build --arch amd64
 python3 -B tests/e2e/boringssl_dc.py --image browntls-e2e:amd64 --build-peer
 ```
 
-This fixture covers TLS 1.3 server authentication. The in-process tests
-cover client credentials, DTLS 1.3 and QUIC-TLS.
+This fixture covers TLS 1.3 server authentication with a browntls client;
+the `delegated-credential-server` scenario of the
+[extension interoperability](#extension-interoperability) runner covers a
+browntls server. The CI job `Extension interoperability` runs both. No
+implementation sends client credentials: the in-process tests cover them,
+DTLS 1.3 and QUIC-TLS.
 
 ## QUIC-TLS interoperability
 
@@ -391,6 +396,32 @@ entries in memory for identical labels, ClientHello randoms, and secrets. It
 does not print or persist key-log contents. The fixture uses ephemeral
 certificates in the run volume and a run-owned Docker network.
 
+[`key_log_wireshark.py`](key_log_wireshark.py) has Wireshark read the key
+logs (RFC 9850):
+
+```sh
+python3 -B tests/e2e/key_log_wireshark.py --image browntls-e2e:key-log --build-peer
+```
+
+tshark from Ubuntu 26.04 (Wireshark 4.6,
+[`peer/tshark.Dockerfile`](peer/tshark.Dockerfile)) captures one
+connection between a browntls client and a browntls server, each writing
+its own key log, for TLS 1.3, TLS 1.3 with Encrypted Client Hello, TLS
+1.2, DTLS 1.3 and DTLS 1.2. It then decrypts the capture with each log in
+turn and must find the request and the reply in the application data and
+the handshake messages that only a decrypting reader sees (TLS 1.3: from
+EncryptedExtensions to Finished; 1.2: the Finished). With ECH it must
+also decrypt the inner ClientHello from the log's `ECH_SECRET` and
+`ECH_CONFIG` records and show the inner server name beside the public
+name. As controls, the same log without those two records decrypts
+nothing, since the traffic secrets are logged under the inner hello's
+random, and without ECH an empty log decrypts nothing. Wireshark decrypts
+ECH over TLS only (its DTLS dissector passes no key log to the ClientHello
+dissector, in 4.6 and on its main branch as of December 2026), so there is
+no DTLS ECH case. The capture container owns the network namespace and the
+server's alias, and the server joins it, so that the capture outlives the
+server. The CI job `Key-log interoperability` runs both harnesses on amd64.
+
 ## Limitations
 
 - The native RISC-V runners have no RVV 1.0, so they exercise the scalar and
@@ -416,10 +447,179 @@ certificates in the run volume and a run-owned Docker network.
   protection matches the Go peer's own RFC 9001 §5 derivation from Go's
   secrets (one packet each way per level, not Go's QUIC stack), not
   that a QUIC stack built on browntls interoperates (no packet number
-  spaces, loss, key updates or Retry). ECH split mode over QUIC is covered
-  in process only.
+  spaces, loss, key updates or Retry). ECH split mode over QUIC runs with
+  `quic-client-facing` (`crates/browntls-e2e/src/quic_client_facing.rs`)
+  in front of a `quic-server --ech-backend`: the Go client's Initial
+  CRYPTO data passes through `ech::split::QuicClientFacing` each way and
+  every other frame unchanged, so the Go client verifies the back-end
+  server's acceptance confirmation, handshake and packets through the
+  relay (accepted, after a HelloRetryRequest, and a stale configuration
+  that the client-facing server rejects itself before forwarding the
+  retry). The transport has no Initial packets, so rebuilding them, which
+  a real QUIC proxy must do, is not tested.
 
 <a id="dtls-13-interoperability"></a>
+
+## Features without an external peer
+
+These features are tested between browntls peers only (in process, and
+some in the Docker harnesses as browntls against browntls), because no
+implementation the project could run has them. The implementations looked
+at in December 2026 were OpenSSL 3.x, GnuTLS 3.5 to 3.8, wolfSSL 5.9,
+Mbed TLS 3.6, Go crypto/tls, BoringSSL, NSS, tlslite-ng and rustls; each
+entry names what was found instead.
+
+- Cached information (RFC 7924): none implements `cached_info`.
+- Client certificate URLs (RFC 6066 §5): none implements
+  `client_certificate_url`; trusted CA indication (§6) runs against
+  wolfSSL ([above](#extension-interoperability)).
+- External session and identity binding (RFC 8844): none implements
+  `external_id_hash` or `external_session_id`.
+- Exported authenticators (RFC 9261): none implements them.
+- TLS-PWD (RFC 8492): none implements the TLS suites (EAP-pwd in
+  hostapd is a different protocol).
+- RFC 8442 ECDHE_PSK suites other than AES-128-GCM: wolfSSL, the only
+  peer with RFC 8442, builds `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`
+  alone.
+- Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
+  and NSS send or accept server credentials only.
+- Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
+  cannot complete an accepted offer, and Wireshark decrypts ECH over TLS
+  only, so the DTLS `ECH_SECRET` and `ECH_CONFIG` key-log records have no
+  external reader either.
+- ECH split mode over QUIC: the Go client runs through the browntls
+  client-facing server on the test transport
+  ([above](#quic-tls-interoperability)); the Initial packet work of a
+  real QUIC proxy has no test, as browntls has no QUIC transport.
+- Certificate Transparency 2.0 (RFC 9162): no public log serves the RFC
+  9162 formats (the logs in service use RFC 6962), so SCTs, tree heads and
+  proofs come from the project's independent Python and OpenSSL artifacts.
+- OpenPGP certificates (RFC 6091) beyond version 4 RSA keys: the GnuTLS
+  3.5 peer reads version 4 RSA and DSA keys only.
+
+## Extension interoperability
+
+[`ext_interop.py`](ext_interop.py) runs TLS extensions and suites that the
+peers of the main matrix do not implement against an external peer that
+does, each scenario one connection with browntls in one role, on the run's
+own network and with the PKI of `peer/gen-pki.sh` (server name
+`tls-server.test`). browntls must report the scenario's fields, the
+version (TLS 1.2 unless the scenario says otherwise), the request and the
+reversed reply; the peer must print its own success
+line, which names what it verified. The CI job `Extension
+interoperability` runs every scenario on amd64.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64
+python3 -B tests/e2e/ext_interop.py --arch amd64 --list
+python3 -B tests/e2e/ext_interop.py --arch amd64
+python3 -B -m unittest discover -s tests/e2e -p 'test_ext_interop.py'
+```
+
+The wolfSSL peer ([image](peer/wolfssl-tls12.Dockerfile), program in
+[`peer/wolfssl-tls12.c`](peer/wolfssl-tls12.c)) is the pinned wolfSSL
+5.9.4 of the DTLS tests, built on Ubuntu 26.04 with its TLS extensions,
+`renegotiation_info`, PSK suites and `WOLFSSL_REQUIRE_TCA`:
+
+- `trusted_ca_keys` (RFC 6066 §6): the peer derives each identifier itself
+  from the CA certificate (SHA-1 of the DER certificate, of the ECDSA
+  `subjectPublicKey` or RSA modulus, the DER subject name, or
+  `pre_agreed`). As a server it presents the ECDSA chain and lists that
+  root's identifier, so that wolfSSL acknowledges a client list that holds
+  it: a browntls client listing it must report
+  `trusted_ca_keys_acknowledged` (`-acknowledged`, each type), and one
+  listing only the RSA root must not (`-unknown-root`). As a client it
+  lists the RSA root, trusts that root alone and, built with
+  `WOLFSSL_REQUIRE_TCA`, fails a handshake without the acknowledgement: the
+  browntls server, whose default chain is the ECDSA one, must pick the RSA
+  chain from the list (`--trusted-ca-chain`, which registers it with
+  `ResolvesServerCertUsingTrustedCaKeys`) and acknowledge it (`-chosen`,
+  each type but `pre_agreed`). The control
+  `trusted-ca-keys-unacknowledged-refused` shows that the wolfSSL client
+  does refuse (`TCA_ABSENT_ERROR`, -434) a server that does not follow the
+  list.
+- RFC 8442 (`tls12-psk-rfc8442-aes128gcm-*`):
+  `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`, the one RFC 8442 suite wolfSSL
+  implements, in both roles without certificates, with the fixed TLS 1.2
+  PSK and identity of the main matrix. browntls must report the suite and
+  the key's identity, and the wolfSSL server checks the identity too.
+
+The GnuTLS peer ([image](peer/gnutls-supplemental.Dockerfile), program in
+[`peer/gnutls-supplemental.c`](peer/gnutls-supplemental.c)) is Ubuntu
+26.04's GnuTLS 3.8, whose SupplementalData framework sends and receives
+the message for types and hello extensions an application registers. No
+library implements a type, so the program writes and parses the RFC 4681
+and RFC 5878 structures itself, from the RFC text. Both sides present the
+ECDSA chain and verify the other's:
+
+- `user_mapping` (RFC 4681): the GnuTLS client's hint
+  `alice@example.test,example.test` must reach a browntls server that
+  requires a client certificate (`user_mapping_hint`,
+  `user-mapping-hint-received`); a browntls client's hint, also one with a
+  user principal name alone, must reach the GnuTLS server, which prints it
+  (`user-mapping-hint-sent*`).
+- `client_authz` and `server_authz` (RFC 5878,
+  `authz-data-exchanged-browntls-*`): one handshake in each role carries
+  authorization data both ways. The GnuTLS client sends a SAML assertion
+  and takes the browntls server's SAML assertion URL; the GnuTLS server
+  sends an attribute certificate URL and takes the browntls client's
+  attribute certificate. A URL entry's hash is the SHA-256 of the URL
+  text, which the GnuTLS side checks; browntls must report each received
+  entry (`peer_authorization_data`). Nothing is fetched.
+
+The GnuTLS 3.5 peer ([image](peer/gnutls-openpgp.Dockerfile), program in
+[`peer/gnutls-openpgp.c`](peer/gnutls-openpgp.c)) runs OpenPGP
+certificates (RFC 6091), which GnuTLS 3.6.0 removed and no maintained
+library implements: Ubuntu 18.04 LTS ships the last release, 3.5.18. Both
+the release and the distribution are out of support; the container talks
+to browntls alone on the run's network. Its OpenSSL 1.1.1 runs
+`gen-pki.sh` with a minimal configuration
+([`peer/gnutls-openpgp-openssl.cnf`](peer/gnutls-openpgp-openssl.cnf))
+so that CA certificates do not carry `basicConstraints` twice. Before the
+scenarios, gpg makes the peer's RSA key
+([`peer/gnutls-openpgp-keygen.sh`](peer/gnutls-openpgp-keygen.sh)) and
+`browntls-e2e openpgp-cert` makes browntls's certificates from the RSA
+keys of the PKI (`OpenPgpCertificateBuilder`, user IDs
+`tls-server.test` and `tls-client`).
+
+- `openpgp-mutual-browntls-*`: GnuTLS allows the OpenPGP type alone, so
+  both sides authenticate with OpenPGP keys. GnuTLS verifies the browntls
+  key against a keyring that holds only it (and, as a client, the user
+  ID against the server name) and prints its user ID; browntls pins the
+  GnuTLS key's fingerprint and must report `certificate_type` `OpenPGP`
+  and the peer's user ID.
+- `*-fingerprint-from-*`: one side sends its key's fingerprint alone
+  (`subkey_cert_fingerprint`); browntls finds it in its `--openpgp-peer`
+  file, GnuTLS in its keyring. GnuTLS sends one only as a client. Each
+  side reports what crossed the wire: GnuTLS reads the key descriptor of
+  each Certificate message in a handshake hook and prints whether each
+  key came in full or as its fingerprint, and browntls reports
+  `openpgp_fingerprint_resolved` when its resolver was asked, which
+  must be false in every other scenario.
+
+GnuTLS 3.5 miscomputes the outer length of its OpenPGP Certificate
+messages (7 bytes short for a key, 12 bytes long for a fingerprint) and
+does not see subpackets marked critical; browntls accepts those two
+lengths and builds certificates without critical subpackets (see
+[Architecture][openpgp]).
+
+[openpgp]: ../../docs/Architecture.md#openpgp-certificates-rfc-6091
+
+The tlslite-ng peer ([image](peer/tlslite-dc.Dockerfile), program in
+[`peer/tlslite-dc-client.py`](peer/tlslite-dc-client.py)) is the pinned
+tlslite-ng 0.9.0b2 release from PyPI, the first with delegated
+credentials (RFC 9345), as a TLS 1.3 client. Before the scenarios
+`gen-pki.sh --delegated-credentials` writes a second PKI under `/pki/dc`
+whose end-entity certificates carry `DelegationUsage`.
+
+- `delegated-credential-server`: the browntls server
+  (`--delegated-credentials`) issues itself an ECDSA P-256 credential.
+  tlslite-ng checks its scheme against its offer, verifies it with the
+  leaf's key and the CertificateVerify with the credential's key; it does
+  not validate paths, so the leaf must be the PKI's server certificate
+  byte for byte. The control `-missing-refused` shows that the client
+  refuses a server without a credential. BoringSSL checks a browntls
+  client ([below](#tls-13-delegated-credentials-with-boringssl)).
 
 ## DTLS interoperability
 
@@ -531,6 +731,37 @@ the wolfSSL client fails every handshake with an `illegal_parameter` alert.
 
 ```sh
 python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite wolfssl-features
+```
+
+The DTLS 1.2 CBC suites, which browntls negotiates with Encrypt-then-MAC
+only (RFC 7366; see [CBC suites][dtls12-cbc]), run with `--cbc` against two
+peers, each case in both browntls roles with
+mutual ECDSA P-256 authentication, a full handshake, both payloads and both
+close alerts. browntls offers or accepts the one suite of the case and must
+report it.
+
+[dtls12-cbc]: ../../docs/DTLS12.md#cbc-suites-with-encrypt-then-mac
+
+- `--suite openssl --cbc`: OpenSSL 3.5 with AES-128-CBC-SHA, AES-128-CBC-SHA256
+  and AES-256-CBC-SHA384. The OpenSSL peer must negotiate the suite and the
+  extended master secret, and must see `encrypt_then_mac` in the
+  ServerHello it sent or received (its message callback; OpenSSL has no
+  accessor for it).
+- `--suite mbedtls --cbc`: Mbed TLS 3.6.8, built from the checksum-pinned
+  upstream release ([image](peer/mbedtls-dtls.Dockerfile), program in
+  [`peer/mbedtls-dtls.c`](peer/mbedtls-dtls.c)), with
+  AES-128-CBC-SHA256 alone and AES-128-CBC-SHA, AES-128-CBC-SHA256 and
+  AES-256-CBC-SHA384 with RFC 9146 connection IDs (browntls `--dtls-cid`,
+  eight-byte IDs on both sides), plus AES-128-GCM with connection IDs as an
+  AEAD reference. Mbed TLS must report the suite, Encrypt-then-MAC in its
+  session for a CBC suite and, with connection IDs, a nonempty ID from
+  browntls; the records of both directions then carry the IDs and, for a
+  CBC suite, the RFC 9146 §5.2 MAC. OpenSSL implements no DTLS connection
+  ID, so Mbed TLS is the only external peer for that combination.
+
+```sh
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite openssl --cbc
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite mbedtls --cbc
 ```
 
 The opt-in `pion` suite uses the pinned Pion DTLS v4.0.2 implementation

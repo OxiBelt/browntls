@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! browntls-e2e info
+//! browntls-e2e openpgp-cert --key FILE --user-id UID --out FILE
 //! browntls-e2e ech-keygen --out DIR --public-name NAME [--config-id N]
 //!                        [--ech-pem [--ech-kem KEM]]
 //! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]
@@ -31,7 +32,16 @@
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //!         --revocation-full-chain
 //! SERVER: --ocsp-staple FILE (repeatable, in chain order)
+//! RFC 6066 §6 (TLS 1.2): client --trusted-ca-key TYPE:CA|pre_agreed,
+//!         server --trusted-ca-chain CA,CERT,KEY (both repeatable; see
+//!         `trusted_ca.rs`)
 //! RFC 6961: --status-request-v2 (client and server)
+//! RFC 6091 (TLS 1.2): --openpgp-cert FILE --openpgp-key FILE,
+//!         --openpgp-peer FILE, --openpgp-send-fingerprint (see
+//!         `openpgp.rs`)
+//! RFC 4681/5878 (TLS 1.2): client --user-mapping-hint UPN,DOMAIN, server
+//!         --accept-user-mapping, both --authz-provide FORMAT:VALUE and
+//!         --authz-accept FORMAT (see `supplemental.rs`)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
 //! ECH-CLIENT: --ech-config-list FILE, --ech-grease, --ech-random-config-id,
@@ -46,6 +56,10 @@
 //! `quic-client` and `quic-server` run QUIC-TLS (RFC 9001) handshakes over a
 //! test transport on TCP (see `quic_peer.rs`); they take `--alpn PROTO`
 //! (repeatable), the ECH options and `--early-data` for 0-RTT.
+//! `quic-client-facing` is the client-facing server of ECH split mode over
+//! the same transport (see `quic_client_facing.rs`): `--backend` as for
+//! `client-facing`, and its back-end servers are `quic-server
+//! --ech-backend`.
 //!
 //! `dtls-client` and `dtls-server` use UDP with the same credentials and
 //! `--tls` options: `1.2` selects DTLS 1.2, `1.3` selects DTLS 1.3, and
@@ -186,13 +200,17 @@ mod ech_options;
 mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
+mod openpgp;
 mod options;
 mod output;
+mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
+mod supplemental;
 mod svcb_client;
 mod tls12_psk;
 mod tls_client;
+mod trusted_ca;
 mod unbuffered_io;
 
 use std::io::{Read, Write};
@@ -333,8 +351,14 @@ fn main() {
         Some((cmd, rest)) if cmd == "quic-client" => {
             Options::parse(rest, cmd).and_then(|o| quic_peer::client(&o))
         }
+        Some((cmd, rest)) if cmd == "quic-client-facing" => {
+            Options::parse(rest, cmd).and_then(|o| quic_client_facing::client_facing(&o))
+        }
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
+        }
+        Some((cmd, rest)) if cmd == "openpgp-cert" => {
+            Options::parse(rest, cmd).and_then(|o| openpgp::make_certificate(&o))
         }
         Some((cmd, rest)) if cmd == "ech-keygen" => {
             Options::parse(rest, cmd).and_then(|o| ech_options::keygen(&o))
@@ -347,8 +371,9 @@ fn main() {
             Ok(())
         }
         _ => Err(concat!(
-            "usage: browntls-e2e info | ech-keygen | server | client-facing | client",
-            " | dtls-server | dtls-client | quic-server | quic-client | svcb-client",
+            "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
+            " | dtls-server | dtls-client | quic-server | quic-client | quic-client-facing",
+            " | svcb-client",
             " | early-data-server | early-data-client [OPTIONS]"
         )
         .into()),
@@ -450,6 +475,17 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     }
     let mut config = if let Some(psks) = tls12_psk::psk_only(o, chain.is_none())? {
         builder.with_tls12_psks_only(psks)
+    } else if !o.trusted_ca_chains.is_empty() {
+        if !o.sni_certs.is_empty() || o.delegated_credentials || !o.ocsp_staples.is_empty() {
+            return Err("--trusted-ca-chain cannot be combined with --sni-cert, \
+                 --delegated-credentials or OCSP staples"
+                .into());
+        }
+        let (chain, key) = chain.ok_or("--cert and --key are required")?;
+        let fallback = CertifiedKey::from_der(chain, key, &provider).map_err(|e| e.to_string())?;
+        let resolver = trusted_ca::resolver(o, Arc::new(fallback))?
+            .ok_or("--trusted-ca-chain without chains")?;
+        builder.with_cert_resolver(resolver)
     } else if o.sni_certs.is_empty() {
         let (chain, key) = chain.ok_or("--cert and --key are required")?;
         if o.delegated_credentials {
@@ -510,6 +546,8 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         config.require_external_psk = true;
     }
     tls12_psk::server(o, &mut config)?;
+    supplemental::server(o, &mut config)?;
+    openpgp::server(o, &mut config)?;
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;
@@ -642,6 +680,8 @@ fn serve(
         "srp_username",
         tls.conn.srp_username().unwrap_or("none").to_owned().into(),
     ));
+    fields.extend(supplemental::server_fields(o, &tls.conn));
+    fields.extend(openpgp::fields(o, &tls.conn));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

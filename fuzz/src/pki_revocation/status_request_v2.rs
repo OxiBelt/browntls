@@ -17,8 +17,9 @@ use browntls_core::pki_types::{CertificateDer, PrivatePkcs8KeyDer, ServerName, U
 use browntls_core::revocation::{PeerEvidence, RevocationDigests, RevocationPolicy};
 use browntls_core::sign::{CertifiedKey, SingleCertAndKey};
 use browntls_core::{
-    ClientConfig, ClientConnection, ConnectionCommon, DigitallySignedStruct, Error, PeerMisbehaved,
-    RootCertStore, ServerConfig, ServerConnection, SideData, SignatureScheme, version,
+    CertificateError, ClientConfig, ClientConnection, ConnectionCommon, DigitallySignedStruct,
+    Error, PeerMisbehaved, RootCertStore, ServerConfig, ServerConnection, SideData,
+    SignatureScheme, version,
 };
 use browntls_pki::Cert;
 use browntls_pki::ocsp::{CertId, CertIdHash, CertIdHashers};
@@ -535,6 +536,20 @@ pub(super) fn run(bytes: &[u8]) {
         matches!(picked[index], Staple::Revoked | Staple::Garbage) && delivered(index)
     }) || (policy != 0 && picked[1] == Staple::Revoked && delivered(1));
     assert!(!(completed && bad), "{answer:?} {picked:?}");
+    // Only staples revoke here (no CRLs): after status_request_v2 that is
+    // reported for bad_certificate_status_response (RFC 6961 §2.2), after
+    // status_request as a plain revocation.
+    if let Err(Error::InvalidCertificate(
+        error @ (CertificateError::Revoked | CertificateError::RevokedByStapledResponse),
+    )) = &rest
+    {
+        let v2 = matches!(answer, Answer::V2Ocsp | Answer::V2Multi);
+        assert_eq!(
+            *error == CertificateError::RevokedByStapledResponse,
+            v2,
+            "{answer:?} {picked:?}"
+        );
+    }
     // An edited ClientHello leaves the two transcripts apart, so the
     // Finished messages cannot agree.
     if policy == 0 {

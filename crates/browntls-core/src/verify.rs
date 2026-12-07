@@ -81,7 +81,12 @@ pub enum ServerCertVerificationContext {
         /// A TLS 1.2 or DTLS 1.2 server acknowledged `status_request_v2`
         /// (RFC 6961): an authenticated "revoked" response stapled for any
         /// certificate of the path must fail verification (§2.2), whatever
-        /// the certificates a revocation policy otherwise covers.
+        /// the certificates a revocation policy otherwise covers. The
+        /// WebPKI verifier then reports
+        /// [`CertificateError::RevokedByStapledResponse`], whose alert is
+        /// `bad_certificate_status_response`.
+        ///
+        /// [`CertificateError::RevokedByStapledResponse`]: crate::CertificateError::RevokedByStapledResponse
         acknowledged_status_request_v2: bool,
     },
     /// Explicit evidence evaluation outside handshake authentication.

@@ -1874,13 +1874,17 @@ certificate, which is the application's job. The hint may itself be
 sensitive (RFC 4681 §5), so the `Debug` output of `UpnDomainHint`, and
 thus of the client configuration, shows only the lengths of its names.
 
-Interoperability: no implementation in the end-to-end matrix sends or
-accepts the extension. GnuTLS 3.8 has a generic SupplementalData
-framework (`gnutls_supplemental_register`, with hello extensions
-registered by the application) but no user mapping type of its own;
-OpenSSL 3 defines the code points (extension 6, handshake type 23) but
-its state machine does not handle them. The tests are therefore
-browntls to browntls only, with wire vectors computed from the RFC.
+Interoperability: no library implements a user mapping type. GnuTLS 3.8
+has a generic SupplementalData framework
+(`gnutls_session_supplemental_register`, with hello extensions registered
+by the application); OpenSSL 3 defines the code points (extension 6,
+handshake type 23) but its state machine does not handle them. The
+extension-interoperability E2E job therefore runs a GnuTLS peer
+(`tests/e2e/peer/gnutls-supplemental.c`) whose RFC 4681 structures are
+written from the RFC text, not from this crate: a hint from GnuTLS
+reaches a browntls server, and one from a browntls client reaches GnuTLS,
+in full TLS 1.2 handshakes with client certificates. The library tests
+add wire vectors computed from the RFC.
 
 #### Authorization data (RFC 5878)
 
@@ -1949,10 +1953,15 @@ lengths of objects and URLs, not their bytes: a bearer SAML assertion is
 a credential, and a URL can carry one (user information, a pre-signed
 query).
 
-Interoperability: as for user mapping, no peer in the end-to-end matrix
-implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its
-own; OpenSSL 3 defines the extension code points only. The tests are
-browntls to browntls, with the RFC 5878 §3.2 example as a codec vector.
+Interoperability: as for user mapping, no library implements RFC 5878
+(GnuTLS 3.8 lists no authorization data type of its own; OpenSSL 3
+defines the extension code points only), so the same GnuTLS peer writes
+and parses the structures itself. One handshake in each role exchanges
+data both ways: a SAML assertion and a SAML assertion URL, or an
+attribute certificate and an attribute certificate URL, each URL with
+the SHA-256 of its text as the hash, which the receiving GnuTLS side
+checks. The library tests add the RFC 5878 §3.2 example as a codec
+vector.
 
 ### TLS-PWD authentication (RFC 8492)
 

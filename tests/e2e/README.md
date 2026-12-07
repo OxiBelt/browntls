@@ -468,6 +468,29 @@ The wolfSSL peer ([image](peer/wolfssl-tls12.Dockerfile), program in
   PSK and identity of the main matrix. browntls must report the suite and
   the key's identity, and the wolfSSL server checks the identity too.
 
+The GnuTLS peer ([image](peer/gnutls-supplemental.Dockerfile), program in
+[`peer/gnutls-supplemental.c`](peer/gnutls-supplemental.c)) is Ubuntu
+26.04's GnuTLS 3.8, whose SupplementalData framework sends and receives
+the message for types and hello extensions an application registers. No
+library implements a type, so the program writes and parses the RFC 4681
+and RFC 5878 structures itself, from the RFC text. Both sides present the
+ECDSA chain and verify the other's:
+
+- `user_mapping` (RFC 4681): the GnuTLS client's hint
+  `alice@example.test,example.test` must reach a browntls server that
+  requires a client certificate (`user_mapping_hint`,
+  `user-mapping-hint-received`); a browntls client's hint, also one with a
+  user principal name alone, must reach the GnuTLS server, which prints it
+  (`user-mapping-hint-sent*`).
+- `client_authz` and `server_authz` (RFC 5878,
+  `authz-data-exchanged-browntls-*`): one handshake in each role carries
+  authorization data both ways. The GnuTLS client sends a SAML assertion
+  and takes the browntls server's SAML assertion URL; the GnuTLS server
+  sends an attribute certificate URL and takes the browntls client's
+  attribute certificate. A URL entry's hash is the SHA-256 of the URL
+  text, which the GnuTLS side checks; browntls must report each received
+  entry (`peer_authorization_data`). Nothing is fetched.
+
 ## DTLS interoperability
 
 Run from the repository root with Docker and the musl Rust target for the

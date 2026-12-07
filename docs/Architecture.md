@@ -6429,10 +6429,13 @@ keys, after the connection's secrets were extracted. So the kernel is
 asked once per cipher and protocol version, with keys of zeros on a
 loopback socket that carries no data, before the first such connection is
 handed over. `AsyncRoutedStream::from_client` and `from_server` do the
-same for `browntls-tokio` streams, whose handshake is done before they are
-placed, except for a stream returned early for 0-RTT data: a server has its
-suite by then and is placed by it, and a client, which has none yet,
-follows the order alone. An `AsyncUserspaceStream` times a write one poll
+same for `browntls-tokio` streams (`from_unbuffered_client` and
+`from_unbuffered_server` for those over unbuffered connections, which
+`AsyncKtlsStream::from_unbuffered_client` and `from_unbuffered_server`
+hand over), whose handshake is done before they are placed, except for a
+stream returned early for 0-RTT data: a server has its suite by then and is
+placed by it, and a client, which has none yet, follows the order alone.
+An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.
 

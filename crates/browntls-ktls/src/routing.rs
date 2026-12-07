@@ -61,7 +61,10 @@
 //!
 //! With the `tokio` feature, `AsyncRoutedStream::from_client` and
 //! `AsyncRoutedStream::from_server` place a `browntls-tokio` stream over a
-//! Tokio TCP socket by the same rules. One placed with the kernel is
+//! Tokio TCP socket by the same rules, and
+//! `AsyncRoutedStream::from_unbuffered_client` and
+//! `from_unbuffered_server` place the streams of
+//! `browntls_tokio::unbuffered` alike. One placed with the kernel is
 //! handed over as by `AsyncKtlsStream`; one that stays in userspace is
 //! kept as it is, in an `AsyncUserspaceStream` that reports what its
 //! writes cost. A write is timed one poll at a time, in processor time of

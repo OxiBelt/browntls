@@ -73,13 +73,15 @@
 //! # Text preparation
 //!
 //! RFC 8492 prepares user names and passwords with the OpaqueString
-//! profile (RFC 8265). Without Unicode tables browntls applies the parts
-//! that need none, to client credentials and to [`PwdRecord::new`] alike:
-//! non-ASCII space characters are mapped to U+0020, control characters
-//! and default-ignorable code points are refused, and so is an empty
-//! string. It does not apply NFC normalisation or the unassigned and Old
-//! Hangul Jamo checks: give NFC-normalised strings. Printable ASCII is
-//! unchanged.
+//! profile (RFC 8265 §4.2), which browntls enforces on client credentials
+//! and on [`PwdRecord::new`] alike: every code point must belong to the
+//! PRECIS FreeformClass (RFC 8264; so no control, default-ignorable,
+//! private-use, unassigned or Old Hangul Jamo code point), non-ASCII space
+//! characters are mapped to U+0020, the result is normalised to NFC and
+//! checked again, with the context rules of ZERO WIDTH JOINER and
+//! NON-JOINER and the other CONTEXTO code points (RFC 5892 Appendix A),
+//! and must not be empty. The tables are those of Unicode 18.0. Printable
+//! ASCII is unchanged.
 //!
 //! # User names
 //!
@@ -181,8 +183,9 @@ impl PwdCredentials {
     ///
     /// # Errors
     ///
-    /// Fails if either is empty or holds a disallowed character, or if the
-    /// user name is longer than [`MAX_USERNAME_LEN`] bytes.
+    /// Fails if OpaqueString refuses either (empty, or a disallowed or
+    /// unassigned character, or a context rule unmet), or if the user name
+    /// is longer than [`MAX_USERNAME_LEN`] bytes.
     pub fn new(username: &str, password: &str) -> Result<Self, Error> {
         let username = prepare_username(username)?;
         let password = prep::prepare(password)?.into_bytes();

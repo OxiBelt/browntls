@@ -1,14 +1,17 @@
 //! The handshake traces of RFC 8448, sections 3 to 7, replayed through the
-//! TLS 1.3 code of this crate from the client's side.
+//! TLS 1.3 code of this crate from each side in turn: the client's, then
+//! the server's.
 //!
 //! Each section is a complete handshake with every record on the wire, the
 //! messages, the secrets and the keys. The replay parses and re-encodes
 //! every handshake message with this crate's codec, frames every plaintext
 //! record, keeps the transcript hash (HelloRetryRequest included), runs the
-//! key schedule stages the client runs, in its order, from the key
-//! exchange's shared secret (checked against the ephemeral keys of the
-//! trace) or the resumption PSK, encrypts each record the client sends and
-//! compares it with the trace, decrypts each record the server sends, and
+//! key schedule stages the replayed side runs, in its order and with its
+//! key installation (the server's 0-RTT read key, its application write key
+//! before the client's Finished), from the key exchange's shared secret
+//! (checked against the side's own ephemeral key and the peer's public key
+//! in the trace) or the resumption PSK, encrypts each record the side sends
+//! and compares it with the trace, decrypts each record the peer sends, and
 //! checks the PSK binder, both Finished MACs, the resumption PSK, the early
 //! exporter and every secret the key log reports. Each CertificateVerify
 //! signature is checked over the content this crate builds: ECDSA with the
@@ -125,6 +128,7 @@ impl Trace {
 
     /// The value of the secret derived with `label` (the `"tls13 ..."`
     /// label, as the RFC writes it).
+    #[cfg(feature = "key-log")]
     fn secret(&self, label: &str) -> &[u8] {
         self.step(Side::Server, &alloc::format!("derive secret \"{label}\""))
             .field("expanded")
@@ -159,7 +163,7 @@ impl KeyLog for Recorder {
 
 // ------------------------------------------------------- the replay
 
-/// The key schedule as the client advances it.
+/// The key schedule as the replayed side advances it.
 enum Stage {
     Start,
     Early(KeyScheduleEarly),
@@ -169,9 +173,11 @@ enum Stage {
     Moved,
 }
 
-/// The client's state while it replays a trace.
-struct Client<'t> {
+/// The state of one side while it replays a trace.
+struct Replay<'t> {
     trace: &'t Trace,
+    /// The side replayed: it sends the records it encrypts.
+    side: Side,
     suite: &'static Tls13CipherSuite,
     algs: &'static WebPkiSupportedAlgorithms,
     common: CommonState,
@@ -179,7 +185,8 @@ struct Client<'t> {
     stage: Stage,
     key_log: Recorder,
     client_random: [u8; 32],
-    /// Whether the client offers 0-RTT data (an EndOfEarlyData follows).
+    /// Whether the client offers 0-RTT data and the server accepts it (an
+    /// EndOfEarlyData follows).
     early_data: bool,
     /// The transcript hash through the server's Finished.
     server_finished_hash: Option<Vec<u8>>,
@@ -193,16 +200,17 @@ struct Client<'t> {
     seen: Vec<HandshakeType>,
 }
 
-impl<'t> Client<'t> {
-    fn new(trace: &'t Trace, (suite, algs): Provider) -> Self {
+impl<'t> Replay<'t> {
+    fn new(trace: &'t Trace, (suite, algs): Provider, side: Side) -> Self {
         let hello = trace.step(Side::Client, "construct a ClientHello");
         let mut client_random = [0; 32];
         client_random.copy_from_slice(&hello.field("ClientHello")[6..38]);
         Self {
             trace,
+            side,
             suite,
             algs,
-            common: CommonState::new(Side::Client),
+            common: CommonState::new(side),
             transcript: HandshakeHashBuffer::new().start_hash(suite.common.hash_provider),
             stage: Stage::Start,
             key_log: Recorder::default(),
@@ -237,7 +245,13 @@ impl<'t> Client<'t> {
     fn record(&mut self, step: &Step) {
         let record = step.field("complete record");
         let payload = step.field("payload");
-        let what = alloc::format!("§{} {:?} {}", self.trace.section, step.actor, step.title);
+        let what = alloc::format!(
+            "§{} as {:?}: {:?} {}",
+            self.trace.section,
+            self.side,
+            step.actor,
+            step.title
+        );
         let inner = match step.title.as_str() {
             "send handshake record:" => ContentType::Handshake,
             "send application_data record:" => ContentType::ApplicationData,
@@ -263,29 +277,26 @@ impl<'t> Client<'t> {
             return;
         }
 
-        match step.actor {
-            Side::Client => {
-                let plain = OutboundPlainMessage {
-                    typ: inner,
-                    version: ProtocolVersion::TLSv1_2,
-                    payload: OutboundChunks::Single(payload),
-                };
-                let sealed = self.common.record_layer.encrypt_outgoing(plain).unwrap();
-                assert_eq!(sealed.encode(), record, "{what}");
-            }
-            Side::Server => {
-                let mut body = record[5..].to_vec();
-                let opaque =
-                    InboundOpaqueMessage::new(ContentType::ApplicationData, version, &mut body);
-                let decrypted = self
-                    .common
-                    .record_layer
-                    .decrypt_incoming(opaque)
-                    .unwrap()
-                    .unwrap();
-                assert_eq!(decrypted.plaintext.typ, inner, "{what}");
-                assert_eq!(decrypted.plaintext.payload, payload, "{what}");
-            }
+        if step.actor == self.side {
+            let plain = OutboundPlainMessage {
+                typ: inner,
+                version: ProtocolVersion::TLSv1_2,
+                payload: OutboundChunks::Single(payload),
+            };
+            let sealed = self.common.record_layer.encrypt_outgoing(plain).unwrap();
+            assert_eq!(sealed.encode(), record, "{what}");
+        } else {
+            let mut body = record[5..].to_vec();
+            let opaque =
+                InboundOpaqueMessage::new(ContentType::ApplicationData, version, &mut body);
+            let decrypted = self
+                .common
+                .record_layer
+                .decrypt_incoming(opaque)
+                .unwrap()
+                .unwrap();
+            assert_eq!(decrypted.plaintext.typ, inner, "{what}");
+            assert_eq!(decrypted.plaintext.payload, payload, "{what}");
         }
         if inner == ContentType::Handshake {
             self.messages(step.actor, payload);
@@ -351,12 +362,27 @@ impl<'t> Client<'t> {
                 // RFC 8446 §4.5: sent under the early traffic key; the
                 // client's next records use its handshake key.
                 self.transcript.add(bytes);
-                let Stage::Handshake(ks) = core::mem::replace(&mut self.stage, Stage::Moved) else {
-                    panic!("EndOfEarlyData out of order");
-                };
-                ks.set_handshake_encrypter(&mut self.common);
-                self.stage = Stage::Handshake(ks);
-                self.enter_traffic();
+                match self.side {
+                    Side::Client => {
+                        let Stage::Handshake(ks) =
+                            core::mem::replace(&mut self.stage, Stage::Moved)
+                        else {
+                            panic!("EndOfEarlyData out of order");
+                        };
+                        ks.set_handshake_encrypter(&mut self.common);
+                        self.stage = Stage::Handshake(ks);
+                        self.enter_traffic();
+                    }
+                    // The server has sent its Finished and writes under its
+                    // application key; it now reads the client's handshake
+                    // key, as `server::tls13::early_data` does.
+                    Side::Server => {
+                        let Stage::Pending(pending) = &self.stage else {
+                            panic!("EndOfEarlyData out of order");
+                        };
+                        pending.update_decrypter(&mut self.common);
+                    }
+                }
             }
             HandshakePayload::NewSessionTicketTls13(ticket) => {
                 let Stage::Traffic(ks) = &self.stage else {
@@ -397,7 +423,11 @@ impl<'t> Client<'t> {
         let early = KeyScheduleEarly::new(self.suite, psk, Protocol::Tls13);
         let tag = early.psk_binder(BinderLabel::Resumption, binder_hash.as_ref());
         assert_eq!(tag.as_ref(), binder.field("finished"));
+        // The server compares the binder the client sent, which ends the
+        // ClientHello, with the one it computes.
         assert!(bytes.ends_with(binder.field("finished")));
+        let sent = &bytes[bytes.len() - tag.as_ref().len()..];
+        assert!(crate::ct::constant_time_eq(tag.as_ref(), sent));
 
         self.transcript.add(bytes);
         let hash = self.hash();
@@ -407,6 +437,8 @@ impl<'t> Client<'t> {
                 .step(Side::Client, "derive secret \"tls13 c e traffic\"")
                 .field("hash")
         );
+        // The client writes its 0-RTT data under the early traffic key;
+        // the server that accepts the data reads it under that key.
         if self.early_data {
             early.client_early_traffic_secret(
                 &hash,
@@ -416,8 +448,12 @@ impl<'t> Client<'t> {
                 16384,
             );
         }
-        // The early exporter's secret reaches the key log (checked there).
-        early.early_exporter(&hash, &self.key_log, &self.client_random);
+        // The early exporter's secret reaches the key log (checked there):
+        // the client's whenever it offers a PSK, the server's when it
+        // accepts 0-RTT data.
+        if self.side == Side::Client || self.early_data {
+            early.early_exporter(&hash, &self.key_log, &self.client_random);
+        }
         self.stage = Stage::Early(early);
     }
 
@@ -438,47 +474,79 @@ impl<'t> Client<'t> {
             Stage::Early(early) => early.into_pre_handshake(),
             _ => panic!("ServerHello out of order"),
         };
-        let ks = pre
-            .into_handshake_with_shared_secret(&SharedSecret::from(ikm))
-            .derive_client_handshake_secrets(
+        let start = pre.into_handshake_with_shared_secret(&SharedSecret::from(ikm));
+        let ks = match self.side {
+            Side::Client => start.derive_client_handshake_secrets(
                 self.early_data,
                 &hash,
                 &self.key_log,
                 &self.client_random,
                 &mut self.common,
-            );
+            ),
+            // As `server::tls13` does: the server's write key at once, the
+            // client's handshake key for reading unless 0-RTT data was
+            // accepted (it is read under the early key until
+            // EndOfEarlyData).
+            Side::Server => {
+                let ks = start.derive_client_handshake_secrets(
+                    true,
+                    &hash,
+                    &self.key_log,
+                    &self.client_random,
+                    &mut self.common,
+                );
+                if !self.early_data {
+                    ks.set_handshake_decrypter(None, &mut self.common);
+                }
+                ks
+            }
+        };
         self.stage = Stage::Handshake(ks);
     }
 
     /// The shared secret of the trace's ephemeral keys (the last pair the
-    /// client made, after a HelloRetryRequest), with this crate's X25519
-    /// or P-256.
+    /// client made, after a HelloRetryRequest) from the replayed side's
+    /// private key and the peer's public key, with this crate's X25519 or
+    /// P-256.
     #[cfg(feature = "native")]
     fn check_key_exchange(&self, ikm: &[u8]) {
         let p256 = self.trace.has(Side::Client, "create an ephemeral P-256");
-        let (client, server) = match p256 {
-            true => ("create an ephemeral P-256", "create an ephemeral P-256"),
-            false => ("create an ephemeral x25519", "create an ephemeral x25519"),
+        let title = match p256 {
+            true => "create an ephemeral P-256",
+            false => "create an ephemeral x25519",
         };
-        let client = self.trace.step(Side::Client, client);
-        let server = self.trace.step(Side::Server, server);
+        let peer = match self.side {
+            Side::Client => Side::Server,
+            Side::Server => Side::Client,
+        };
+        // The last key pair of each side (a HelloRetryRequest makes the
+        // client generate another).
+        let last = |side| {
+            self.trace
+                .steps
+                .iter()
+                .rev()
+                .find(|s| s.actor == side && s.title.starts_with(title))
+                .unwrap_or_else(|| panic!("§{}: no {title:?}", self.trace.section))
+        };
+        let (ours, theirs) = (last(self.side), last(peer));
         let shared = if p256 {
             use browntls_crypto::nist::p256;
-            let ours = p256::SecretKey::from_bytes(client.field("private key")).unwrap();
-            let theirs = p256::PublicKey::from_sec1_bytes(server.field("public key")).unwrap();
-            ours.diffie_hellman(&theirs).unwrap().to_vec()
+            let secret = p256::SecretKey::from_bytes(ours.field("private key")).unwrap();
+            let public = p256::PublicKey::from_sec1_bytes(theirs.field("public key")).unwrap();
+            secret.diffie_hellman(&public).unwrap().to_vec()
         } else {
             use browntls_crypto::curve25519::x25519;
             // RFC 7748 §5 clamps the scalar (RFC 8448 erratum 5645).
-            let scalar: [u8; 32] = client.field("private key").try_into().unwrap();
-            let point: [u8; 32] = server.field("public key").try_into().unwrap();
+            let scalar: [u8; 32] = ours.field("private key").try_into().unwrap();
+            let point: [u8; 32] = theirs.field("public key").try_into().unwrap();
             assert_eq!(
                 x25519::x25519_base(&scalar).as_slice(),
-                client.field("public key")
+                ours.field("public key")
             );
             x25519::x25519(&scalar, &point).to_vec()
         };
-        assert_eq!(shared, ikm, "§{}", self.trace.section);
+        assert_eq!(shared, ikm, "§{} as {:?}", self.trace.section, self.side);
     }
 
     /// Checks a CertificateVerify signature over the content this crate
@@ -534,14 +602,17 @@ impl<'t> Client<'t> {
             .step(Side::Server, "derive secret \"tls13 c ap traffic\"");
         assert_eq!(hash, c_ap.field("hash"), "§{}", self.trace.section);
         self.server_finished_hash = Some(hash);
-        // With 0-RTT, the client sends EndOfEarlyData under the early key
-        // before it moves on (see `message`).
-        if !self.early_data {
+        // The server writes under its application key at once. With
+        // 0-RTT, the client sends EndOfEarlyData under the early key before
+        // it moves on (see `message`).
+        if self.side == Side::Server || !self.early_data {
             self.enter_traffic();
         }
     }
 
-    /// Derives the application secrets and installs the server's.
+    /// Derives the application secrets and installs the server's: the
+    /// server's encrypter (installed by the key schedule on the server's
+    /// side) or the client's decrypter for it.
     fn enter_traffic(&mut self) {
         let Stage::Handshake(ks) = core::mem::replace(&mut self.stage, Stage::Moved) else {
             panic!("application secrets out of order");
@@ -553,7 +624,9 @@ impl<'t> Client<'t> {
             &self.client_random,
             &mut self.common,
         );
-        pending.set_server_application_decrypter(&mut self.common);
+        if self.side == Side::Client {
+            pending.set_server_application_decrypter(&mut self.common);
+        }
         self.stage = Stage::Pending(pending);
     }
 
@@ -590,12 +663,14 @@ impl<'t> Client<'t> {
                         .field("expanded"),
                 ));
             }
-            expected.push((
-                "EARLY_EXPORTER_SECRET",
-                self.trace
-                    .step(Side::Client, "derive secret \"tls13 e exp master\"")
-                    .field("expanded"),
-            ));
+            if self.side == Side::Client || self.early_data {
+                expected.push((
+                    "EARLY_EXPORTER_SECRET",
+                    self.trace
+                        .step(Side::Client, "derive secret \"tls13 e exp master\"")
+                        .field("expanded"),
+                ));
+            }
         }
         for (label, name) in [
             ("CLIENT_HANDSHAKE_TRAFFIC_SECRET", "tls13 c hs traffic"),
@@ -614,7 +689,11 @@ impl<'t> Client<'t> {
                 (label.as_str(), secret.as_slice())
             })
             .collect();
-        assert_eq!(logged, expected, "§{}", self.trace.section);
+        assert_eq!(
+            logged, expected,
+            "§{} as {:?}",
+            self.trace.section, self.side
+        );
     }
 }
 
@@ -625,15 +704,27 @@ type Provider = (
     &'static WebPkiSupportedAlgorithms,
 );
 
-/// Replays section `section` with `provider` and returns the client.
-fn replay(section: u8, provider: Provider) -> Client<'static> {
+/// Replays section `section` with `provider` as `side` and returns the
+/// side's state.
+fn replay(section: u8, provider: Provider, side: Side) -> Replay<'static> {
     let trace = alloc::boxed::Box::leak(alloc::boxed::Box::new(Trace::load(section)));
-    let mut client = Client::new(trace, provider);
-    client.run();
-    assert!(matches!(client.stage, Stage::Traffic(_)), "§{section}");
+    let mut replay = Replay::new(trace, provider, side);
+    replay.run();
+    assert!(
+        matches!(replay.stage, Stage::Traffic(_)),
+        "§{section} as {side:?}"
+    );
     #[cfg(feature = "key-log")]
-    client.check_key_log();
-    client
+    replay.check_key_log();
+    replay
+}
+
+/// Both sides with each provider built.
+fn sides() -> Vec<(Provider, Side)> {
+    providers()
+        .into_iter()
+        .flat_map(|provider| [(provider, Side::Client), (provider, Side::Server)])
+        .collect()
 }
 
 /// Each provider built.
@@ -657,18 +748,18 @@ fn providers() -> Vec<Provider> {
     providers
 }
 
-fn seen(client: &Client<'_>, typ: HandshakeType) -> usize {
-    client.seen.iter().filter(|t| **t == typ).count()
+fn seen(replay: &Replay<'_>, typ: HandshakeType) -> usize {
+    replay.seen.iter().filter(|t| **t == typ).count()
 }
 
 /// §3: a full handshake, a NewSessionTicket, application data and
 /// close_notify both ways.
 #[test]
 fn simple_1rtt_handshake() {
-    for provider in providers() {
-        let client = replay(3, provider);
-        assert_eq!(seen(&client, HandshakeType::NewSessionTicket), 1);
-        assert_eq!(seen(&client, HandshakeType::CertificateVerify), 1);
+    for (provider, side) in sides() {
+        let replayed = replay(3, provider, side);
+        assert_eq!(seen(&replayed, HandshakeType::NewSessionTicket), 1);
+        assert_eq!(seen(&replayed, HandshakeType::CertificateVerify), 1);
     }
 }
 
@@ -677,17 +768,17 @@ fn simple_1rtt_handshake() {
 /// handshake key.
 #[test]
 fn resumed_0rtt_handshake() {
-    for provider in providers() {
-        let first = replay(3, provider);
+    for (provider, side) in sides() {
+        let first = replay(3, provider, side);
         let resumed = Trace::load(4);
         let psk = resumed
             .step(Side::Client, "extract secret \"early\"")
             .field("IKM");
         assert_eq!(first.ticket_psk.as_deref(), Some(psk));
-        let client = replay(4, provider);
-        assert!(client.early_data);
-        assert_eq!(seen(&client, HandshakeType::EndOfEarlyData), 1);
-        assert_eq!(seen(&client, HandshakeType::Certificate), 0);
+        let replayed = replay(4, provider, side);
+        assert!(replayed.early_data);
+        assert_eq!(seen(&replayed, HandshakeType::EndOfEarlyData), 1);
+        assert_eq!(seen(&replayed, HandshakeType::Certificate), 0);
     }
 }
 
@@ -695,11 +786,11 @@ fn resumed_0rtt_handshake() {
 /// the transcript restarted with a message_hash.
 #[test]
 fn hello_retry_request() {
-    for provider in providers() {
-        let client = replay(5, provider);
-        assert_eq!(seen(&client, HandshakeType::ClientHello), 2);
-        assert_eq!(seen(&client, HandshakeType::HelloRetryRequest), 1);
-        assert_eq!(seen(&client, HandshakeType::ServerHello), 1);
+    for (provider, side) in sides() {
+        let replayed = replay(5, provider, side);
+        assert_eq!(seen(&replayed, HandshakeType::ClientHello), 2);
+        assert_eq!(seen(&replayed, HandshakeType::HelloRetryRequest), 1);
+        assert_eq!(seen(&replayed, HandshakeType::ServerHello), 1);
     }
 }
 
@@ -707,11 +798,11 @@ fn hello_retry_request() {
 /// CertificateVerify and Finished share one record.
 #[test]
 fn client_authentication() {
-    for provider in providers() {
-        let client = replay(6, provider);
-        assert_eq!(seen(&client, HandshakeType::CertificateRequest), 1);
-        assert_eq!(seen(&client, HandshakeType::CertificateVerify), 2);
-        assert_eq!(client.certificates.len(), 2);
+    for (provider, side) in sides() {
+        let replayed = replay(6, provider, side);
+        assert_eq!(seen(&replayed, HandshakeType::CertificateRequest), 1);
+        assert_eq!(seen(&replayed, HandshakeType::CertificateVerify), 2);
+        assert_eq!(replayed.certificates.len(), 2);
     }
 }
 
@@ -719,8 +810,8 @@ fn client_authentication() {
 /// change_cipher_spec record from each side.
 #[test]
 fn compatibility_mode() {
-    for provider in providers() {
-        let client = replay(7, provider);
-        assert_eq!(seen(&client, HandshakeType::Finished), 2);
+    for (provider, side) in sides() {
+        let replayed = replay(7, provider, side);
+        assert_eq!(seen(&replayed, HandshakeType::Finished), 2);
     }
 }

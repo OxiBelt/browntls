@@ -16,6 +16,9 @@ use crate::error::{Error, InvalidMessage};
 use crate::msgs::base::PayloadU8;
 use crate::msgs::codec::{Codec, Reader};
 
+mod routing;
+pub use routing::{ConnectionIdRoute, ConnectionIdRoutingKey};
+
 /// Maximum local identifiers issued over one association's entire life,
 /// including the handshake identifier. Peer spare storage has the same cap.
 pub const MAX_CONNECTION_IDS: usize = 16;
@@ -65,6 +68,21 @@ impl Settings {
     /// configuration are unaffected.
     pub fn with_connection_ids(mut self, policy: ConnectionIdPolicy) -> Self {
         self.connection_ids = Some(policy);
+        self
+    }
+
+    /// Issues every receiving CID of a connection under `key`, so that a
+    /// router holding the same key finds the connection from any of them
+    /// ([`ConnectionIdRoutingKey`]): for a back-end server behind ECH split
+    /// mode's client-facing server, whose clients may then move to another
+    /// address under a spare ID (RFC 9853) and still be routed to it.
+    ///
+    /// Requires connection IDs ([`Self::with_connection_ids`] or
+    /// [`Self::with_return_routability_checks`]) whose receiving length is
+    /// [`ConnectionIdRoutingKey::CID_LEN`]: creating a connection with
+    /// other settings fails.
+    pub fn with_connection_id_routing(mut self, key: ConnectionIdRoutingKey) -> Self {
+        self.cid_routing = Some(key);
         self
     }
 }
@@ -164,25 +182,51 @@ pub(crate) struct Cids {
     /// an immediate change (at most [`MAX_CONNECTION_IDS`], oldest first):
     /// still valid for a path left behind with one of them.
     retired: Vec<Vec<u8>>,
+    /// A spare peer ID taken out of `peer` for a path being validated, so
+    /// that what goes there carries an ID no other path saw (RFC 9147 §9,
+    /// RFC 9853 §9), until that path is adopted or given up. Dropped when
+    /// the peer asks for an immediate change.
+    reserved: Option<Vec<u8>>,
+    /// The routing key and this association's route, when every local ID
+    /// names it.
+    routing: Option<(ConnectionIdRoutingKey, ConnectionIdRoute)>,
 }
 
 impl Cids {
     pub(super) fn initialize(
         &mut self,
         policy: Option<ConnectionIdPolicy>,
+        routing: Option<&ConnectionIdRoutingKey>,
         random: &'static dyn SecureRandom,
     ) -> Result<(), Error> {
         self.policy = policy;
         self.random = Some(random);
+        if let Some(key) = routing {
+            if policy.is_none_or(|p| p.receive_len != ConnectionIdRoutingKey::CID_LEN) {
+                return Err(local_error(
+                    "DTLS CID routing needs 16-byte receiving connection IDs",
+                ));
+            }
+            self.routing = Some((key.clone(), key.new_route(random)?));
+        }
         if let Some(policy) = policy {
             let id = if policy.receive_len == 0 {
                 Vec::new()
             } else {
-                crate::rand::random_vec(random, usize::from(policy.receive_len))?
+                self.fresh_id(random, usize::from(policy.receive_len))?
             };
             self.local.push(id);
         }
         Ok(())
+    }
+
+    /// A fresh local ID of `len` bytes: random, or naming this
+    /// association's route.
+    fn fresh_id(&self, random: &dyn SecureRandom, len: usize) -> Result<Vec<u8>, Error> {
+        match &self.routing {
+            Some((key, route)) => key.issue(route, random),
+            None => Ok(crate::rand::random_vec(random, len)?),
+        }
     }
 
     pub(crate) fn offer(&self) -> Option<PayloadU8> {
@@ -300,7 +344,7 @@ impl Cids {
         for _ in 0..count {
             let mut unique = None;
             for _ in 0..4 {
-                let id = crate::rand::random_vec(random, self.receive_len())?;
+                let id = self.fresh_id(random, self.receive_len())?;
                 if !self.local.contains(&id) && !fresh.contains(&id) {
                     unique = Some(id);
                     break;
@@ -351,9 +395,13 @@ impl Cids {
             // The peer chose the ID every path uses from now on.
             self.peer = ids;
             self.retired.clear();
+            self.reserved = None;
         } else {
             for id in ids {
-                if self.peer.len() < MAX_CONNECTION_IDS && !self.peer.contains(&id) {
+                if self.peer.len() < MAX_CONNECTION_IDS
+                    && !self.peer.contains(&id)
+                    && self.reserved.as_ref() != Some(&id)
+                {
                     self.peer.push(id);
                 }
             }
@@ -419,7 +467,11 @@ impl Dtls {
         &mut self,
         random: &'static dyn SecureRandom,
     ) -> Result<(), Error> {
-        self.cid.initialize(self.settings.connection_ids, random)
+        self.cid.initialize(
+            self.settings.connection_ids,
+            self.settings.cid_routing.as_ref(),
+            random,
+        )
     }
 
     pub(super) fn issue_cids(
@@ -475,6 +527,56 @@ impl Dtls {
         }
         self.cid.retired.push(retired);
         Ok(true)
+    }
+
+    /// The peer ID for a path being validated: the one taken for it
+    /// already, or else the first spare of the length in use, taken out of
+    /// the spares so that no other path gets it. `None`, taking nothing,
+    /// without such a spare (DTLS 1.2 never has one). A reservation of
+    /// another length (the caller rotated since) is given up for a spare
+    /// of the length now in use: it went to that path only.
+    pub(super) fn reserve_path_cid(&mut self) -> Option<&[u8]> {
+        let len = self.cid.outbound().len();
+        if self.cid.reserved.as_ref().is_some_and(|id| id.len() != len) {
+            self.cid.reserved = None;
+        }
+        if self.cid.reserved.is_none() {
+            let index = self
+                .cid
+                .peer
+                .iter()
+                .skip(1)
+                .position(|id| id.len() == len)?;
+            self.cid.reserved = Some(self.cid.peer.remove(index + 1));
+        }
+        self.cid.reserved.as_deref()
+    }
+
+    /// Sends with the ID taken for the path just adopted from now on; the
+    /// one used so far stays valid for the path left behind, like a
+    /// rotation's. Returns `false`, keeping the ID in use, when no ID was
+    /// taken or it no longer has the length of the one in use.
+    pub(super) fn adopt_path_cid(&mut self) -> bool {
+        let Some(id) = self.cid.reserved.take() else {
+            return false;
+        };
+        // Taken for a reservation sized with the ID in use, as it still is
+        // unless the caller rotated to a spare of another length since.
+        if id.len() != self.cid.outbound().len() {
+            return false;
+        }
+        let retired = self.cid.swap_outbound(id);
+        if self.cid.retired.len() >= MAX_CONNECTION_IDS {
+            self.cid.retired.remove(0);
+        }
+        self.cid.retired.push(retired);
+        true
+    }
+
+    /// Forgets the ID taken for a path that was given up: it went there,
+    /// so no other path may carry it.
+    pub(super) fn release_path_cid(&mut self) {
+        self.cid.reserved = None;
     }
 
     fn queue_cid(&mut self, typ: HandshakeType, body: &[u8]) {

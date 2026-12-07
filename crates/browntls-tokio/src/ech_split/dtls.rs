@@ -103,7 +103,12 @@
 //! A forward's back-end socket comes from the application: when its
 //! ephemeral port serves a later forward to the same back-end server, a
 //! late datagram of the old back-end handshake reaches the new client,
-//! which cannot authenticate it.
+//! which cannot authenticate it. With connection ID routing, each
+//! relaying forward opens up to `max_paths - 1` back-end sockets of its
+//! own for its client's further addresses, which anyone who saw one of
+//! its connection IDs can make it open, and at most `max_forwards` in all
+//! (a new address beyond that is dropped); the same caveat holds for
+//! their ports.
 //!
 //! Bound each local client's handshake in time
 //! ([`DtlsDriver::set_timeout`](crate::dtls::low_level::DtlsDriver::set_timeout)):
@@ -112,13 +117,22 @@
 //!
 //! # Addresses
 //!
-//! Clients are found by source address only. Connection IDs (RFC 9146)
-//! pass through a forward untouched, and a client that migrates (RFC
-//! 9853) to another address leaves its forward or its local connection
-//! behind: a datagram from the new address is a new address's first
-//! datagram, which is not a ClientHello and is dropped. Leave return
-//! routability checks off in the `settings`: the local connections run on
-//! a [`DtlsDriver`](crate::dtls::low_level::DtlsDriver), which cannot run
+//! Clients are found by source address. Connection IDs (RFC 9146) pass
+//! through a forward untouched. Without connection ID routing, a client
+//! that migrates (RFC 9853) to another address leaves its forward behind:
+//! a datagram from the new address is a new address's first datagram,
+//! which is not a ClientHello and is dropped. With
+//! [`DtlsClientFacingAcceptor::with_connection_id_routing`], and back-end
+//! servers that issue their connection IDs under the same key, a DTLS 1.3
+//! datagram from an address with no client whose connection ID names the
+//! route of a relaying forward goes to that forward's [`Forward::relay`],
+//! which gives the new address a back-end socket of its own (see
+//! [`ech::split::dtls`](browntls_core::ech::split::dtls#migration)). The
+//! route of a forward is known once its back-end ServerHello went by.
+//!
+//! Local connections stay bound to their first address: leave return
+//! routability checks off in the `settings`, since they run on a
+//! [`DtlsDriver`](crate::dtls::low_level::DtlsDriver), which cannot run
 //! them.
 //!
 //! [`DtlsClientFacing`]: browntls_core::ech::split::DtlsClientFacing
@@ -133,7 +147,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-use browntls_core::dtls::ServerConnection;
+use browntls_core::dtls::{ConnectionIdRoute, ServerConnection};
 use browntls_core::ech::EchStatus;
 use browntls_core::ech::split::{DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits};
 use tokio::io::ReadBuf;
@@ -355,6 +369,11 @@ pub enum Decided {
 /// of the client's.
 struct Queued {
     data: Vec<u8>,
+    /// The client address it came from: a forward's first, or one of its
+    /// further paths.
+    from: SocketAddr,
+    /// The path it came on, for a further address of a forward.
+    path: Option<Arc<PathState>>,
     _bytes: OwnedSemaphorePermit,
     _peer: OwnedSemaphorePermit,
 }
@@ -383,7 +402,25 @@ struct Link {
 /// What a forward and the driver share.
 struct ForwardShared {
     validated: AtomicBool,
+    /// Whether the forward only relays: only then may it get paths.
+    relaying: AtomicBool,
 }
+
+/// What the driver and a forward's relay share about one further address
+/// of the forward's client (a path).
+#[derive(Default)]
+struct PathState {
+    /// The back-end server sent on it.
+    answered: AtomicBool,
+    /// The relay dropped it, or the driver gave it up: the address is
+    /// free again.
+    ended: AtomicBool,
+}
+
+/// The routes of forwards' back-end servers that relays learned, with the
+/// forwards' first addresses and the forwards themselves, for the driver
+/// to take up.
+type Routed = Arc<Mutex<Vec<(SocketAddr, ConnectionIdRoute, Arc<ForwardShared>)>>>;
 
 /// A client whose first ClientHello carried an ECH offer that decrypted;
 /// see [`Self::relay`].
@@ -393,6 +430,7 @@ pub struct Forward {
     engine: Box<DtlsClientFacing>,
     link: Link,
     shared: Arc<ForwardShared>,
+    routed: Routed,
     limits: SplitLimits,
     created: Instant,
 }

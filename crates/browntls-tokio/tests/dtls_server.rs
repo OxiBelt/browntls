@@ -516,9 +516,38 @@ async fn event_migration(
     let (handshake, event) = together(client.complete_handshake(), server.next_event()).await;
     handshake.unwrap();
     assert!(matches!(event.unwrap(), ServerEvent::Connected(peer) if peer == admitted));
+    let dtls13 = versions == browntls_core::dtls::Versions::V1_3;
+    let first = server
+        .connection(admitted)
+        .unwrap()
+        .outbound_connection_id()
+        .unwrap()
+        .to_vec();
+    if dtls13 {
+        // Spares for the server to use on the new path (RFC 9853 §9).
+        client
+            .issue_connection_ids(2, browntls_core::dtls::ConnectionIdUsage::Spare)
+            .await
+            .unwrap();
+        let (sent, event) = together(client.send(b"spares"), server.next_event()).await;
+        sent.unwrap();
+        assert!(matches!(event.unwrap(), ServerEvent::Received(_, data) if data == b"spares"));
+        assert_eq!(
+            server
+                .connection(admitted)
+                .unwrap()
+                .spare_outbound_connection_ids(),
+            2
+        );
+    }
     let replacement = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     replacement.connect(remote).await.unwrap();
     let migrated = replacement.local_addr().unwrap();
+    let client_ids: Vec<Vec<u8>> = client
+        .connection()
+        .local_connection_ids()
+        .map(<[u8]>::to_vec)
+        .collect();
     drop(client.replace_socket(replacement).unwrap());
     client.send(b"candidate").await.unwrap();
     together(async {
@@ -526,6 +555,18 @@ async fn event_migration(
         assert!(matches!(event, ServerEvent::PeerAddressChanged(peer, addr) if peer == admitted && addr == migrated));
         assert_eq!(server.peer_addr(admitted), Some(migrated));
         assert!(server.connection(migrated).is_none());
+        let now = server
+            .connection(admitted)
+            .unwrap()
+            .outbound_connection_id()
+            .unwrap()
+            .to_vec();
+        if dtls13 {
+            assert_ne!(now, first);
+            assert!(client_ids.contains(&now));
+        } else {
+            assert_eq!(now, first);
+        }
         server.send_to(b"validated", admitted).await.unwrap();
     }, async {
         let mut buf = [0; 32];

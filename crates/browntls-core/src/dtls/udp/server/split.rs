@@ -5,6 +5,7 @@
 
 use alloc::boxed::Box;
 use alloc::string::String;
+use alloc::vec::Vec;
 use core::time::Duration;
 use std::collections::HashMap;
 use std::io;
@@ -16,14 +17,17 @@ use std::thread::JoinHandle;
 use std::time::Instant;
 
 use super::{ServerEvent, UdpServer};
-use crate::dtls::Accepted;
+use crate::dtls::{Accepted, ConnectionIdRoute};
 use crate::ech::EchStatus;
 use crate::ech::split::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits};
 use crate::error::Error;
 use crate::log::debug;
 use crate::sync::Arc;
 
+mod path;
 mod relay;
+
+use path::Path;
 
 /// How often [`UdpServer::next_event`] looks for what the relay threads
 /// report while forwards exist.
@@ -40,6 +44,11 @@ pub(super) struct Split {
     route: SplitRoute,
     limits: SplitLimits,
     forwards: HashMap<SocketAddr, Forward>,
+    /// The further client addresses of forwards (their paths), to the
+    /// forward's first address.
+    paths: HashMap<SocketAddr, SocketAddr>,
+    /// The routes of the back-end servers' connection IDs, to forwards.
+    routes: HashMap<ConnectionIdRoute, SocketAddr>,
     reports: mpsc::Receiver<Report>,
     reports_tx: mpsc::Sender<Report>,
     /// The public socket, for the relay threads' sends to clients.
@@ -56,6 +65,10 @@ struct Forward {
     /// more datagrams, but its thread may still run until it reports its
     /// end (at most `max_unvalidated` such forwards).
     stopping: bool,
+    /// The paths of the client's further addresses.
+    paths: Vec<Path>,
+    /// Its back-end server's route, once reported.
+    route: Option<ConnectionIdRoute>,
 }
 
 /// What the server's thread and a relay thread share.
@@ -77,6 +90,11 @@ struct State {
 enum Report {
     Validated(SocketAddr),
     Ended(SocketAddr, Option<Error>),
+    /// The route of the back-end server's connection ID.
+    Route(SocketAddr, ConnectionIdRoute),
+    /// A path of a forward (its first address) ended (the client address,
+    /// and which path it was).
+    PathEnded(SocketAddr, SocketAddr, Arc<path::Times>),
 }
 
 impl Shared {
@@ -101,6 +119,15 @@ fn drain(engine: &mut DtlsClientFacing, backend: &UdpSocket, public: &UdpSocket,
             debug!("ECH split: could not send to a client: {err}");
         }
     }
+}
+
+/// Whether `datagram` starts with an unprotected ClientHello record (RFC
+/// 9147 §4: content type, version, epoch 0, sequence number, length, then
+/// the handshake type).
+fn is_client_hello(datagram: &[u8]) -> bool {
+    datagram.first() == Some(&22)
+        && datagram.get(3..5) == Some(&[0, 0])
+        && datagram.get(13) == Some(&1)
 }
 
 fn invalid_input(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -141,19 +168,38 @@ impl UdpServer {
     /// that decrypts, from the address of a connected client of its own,
     /// is ignored.
     ///
-    /// Forwards are found by the client's address only. Connection IDs
-    /// pass through untouched, and a client that migrates (RFC 9146, RFC
-    /// 9853) to another address loses its forward: a datagram from there
-    /// is this server's own, and dropped. A client of this server's own
-    /// that migrates to an address a forward holds keeps its association:
-    /// a record with one of this server's connection IDs is its own. Each
-    /// forward is bounded in number and time by [`SplitLimits`]
-    /// ([`Self::set_split_limits`]), and the client is sent at most three
-    /// times what it sent until its address is validated. Once a forward
-    /// ends, its ephemeral port may serve a later forward to the same
-    /// back-end server, and a late datagram of the old back-end handshake
-    /// then reaches the new client, which cannot authenticate it. Calling
-    /// this again replaces `acceptor` and `route` for new forwards.
+    /// Forwards are found by the client's address. Connection IDs pass through
+    /// untouched, and without connection ID routing a client that migrates (RFC
+    /// 9146, RFC 9853) to another address loses its forward: a datagram from
+    /// there is this server's own, and dropped. With
+    /// [`DtlsClientFacingAcceptor::with_connection_id_routing`] (and the
+    /// back-end servers issuing their IDs under the same key), a DTLS 1.3
+    /// datagram from an unknown address, with no connection of this server's
+    /// own for its connection ID, whose ID names the route of a forward that
+    /// has validated its client and relays goes to that forward on a new path:
+    /// a socket of its own toward the back-end server and a thread that relays
+    /// what comes back to the new address, so that the back-end server
+    /// validates the move itself (see
+    /// [`ech::split::dtls`](crate::ech::split::dtls#migration)). A forward
+    /// keeps at most [`SplitLimits::max_paths`] addresses, its first one
+    /// included, and a new one replaces an unanswered path first (see
+    /// [`SplitLimits::max_paths`]); a path the back-end server has not
+    /// answered within [`SplitLimits::unvalidated_timeout`], or that is idle
+    /// for [`SplitLimits::idle_timeout`], ends, and there are at most
+    /// [`SplitLimits::max_forwards`] paths in all. An address that is a
+    /// forward's or a connected client's is never taken as a path, and a
+    /// ClientHello from the address of an unanswered path ends that path and
+    /// goes to `acceptor`, so that a copied connection ID does not keep an
+    /// address from a handshake. A client of this server's
+    /// own that migrates to an address a forward holds keeps its association: a
+    /// record with one of this server's connection IDs is its own. Each forward
+    /// is bounded in number and time by [`SplitLimits`]
+    /// ([`Self::set_split_limits`]), and the client is sent at most three times
+    /// what it sent until its address is validated. Once a forward ends, its
+    /// ephemeral port may serve a later forward to the same back-end server,
+    /// and a late datagram of the old back-end handshake then reaches the new
+    /// client, which cannot authenticate it. Calling this again replaces
+    /// `acceptor` and `route` for new forwards.
     ///
     /// # Errors
     ///
@@ -190,6 +236,8 @@ impl UdpServer {
             route,
             limits: SplitLimits::default(),
             forwards: HashMap::new(),
+            paths: HashMap::new(),
+            routes: HashMap::new(),
             reports,
             reports_tx,
             public: Arc::new(self.socket.try_clone()?),
@@ -221,7 +269,10 @@ impl UdpServer {
     /// [`SplitLimits::max_unvalidated`] of them may wait for their thread
     /// to exit, which an ending forward's thread does at once (or within
     /// 100 milliseconds): beyond that, new ClientHellos are dropped. So
-    /// there are at most `max_forwards + max_unvalidated` relay threads.
+    /// there are at most `max_forwards + max_unvalidated` relay threads,
+    /// and with connection ID routing at most `max_forwards` path threads
+    /// besides (each with a back-end socket; one more for a moment while a
+    /// new path replaces an old one).
     pub fn forwards(&self) -> usize {
         self.split.as_ref().map_or(0, |split| split.forwards.len())
     }
@@ -250,8 +301,35 @@ impl UdpServer {
                             // It sent its report last: this returns at once.
                             let _ = thread.join();
                         }
+                        for path in forward.paths.drain(..) {
+                            split.paths.remove(&path.client());
+                            path.end();
+                        }
+                        if let Some(route) = forward.route {
+                            split.routes.remove(&route);
+                        }
                         self.events
                             .push_back(ServerEvent::ForwardEnded(peer, error));
+                    }
+                }
+                Report::Route(peer, route) => {
+                    if let Some(forward) = split.forwards.get_mut(&peer)
+                        && forward.route.is_none()
+                        && !forward.stopping
+                        && !split.routes.contains_key(&route)
+                    {
+                        // The first forward with a route keeps it: routes
+                        // are 64 random bits.
+                        split.routes.insert(route, peer);
+                        forward.route = Some(route);
+                    }
+                }
+                Report::PathEnded(peer, client, times) => {
+                    if let Some(forward) = split.forwards.get_mut(&peer)
+                        && let Some(at) = forward.paths.iter().position(|p| p.is(&times))
+                    {
+                        split.paths.remove(&client);
+                        forward.paths.swap_remove(at).end();
                     }
                 }
             }
@@ -263,6 +341,30 @@ impl UdpServer {
         let Some(split) = &mut self.split else {
             return false;
         };
+        if let Some(&first) = split.paths.get(&source) {
+            let Some(forward) = split.forwards.get_mut(&first) else {
+                return true;
+            };
+            let Some(at) = forward.paths.iter().position(|p| p.client() == source) else {
+                return true;
+            };
+            if !forward.paths[at].is_answered() && is_client_hello(&self.buf[..len]) {
+                // Whoever copied a connection ID from this address does
+                // not keep it from a handshake of its own.
+                split.paths.remove(&source);
+                forward.paths.swap_remove(at).end();
+                return false;
+            }
+            if !forward.stopping {
+                // Copies on a path the back-end server never answered do
+                // not keep the forward alive.
+                if forward.paths[at].is_answered() {
+                    forward.shared.lock().last = Instant::now();
+                }
+                forward.paths[at].send_to_backend(&self.buf[..len]);
+            }
+            return true;
+        }
         let Some(forward) = split.forwards.get_mut(&source) else {
             return false;
         };
@@ -280,6 +382,76 @@ impl UdpServer {
             debug!("ECH split: a client's datagram ended its forward: {err}");
             stop(forward, Some(err));
         }
+        true
+    }
+
+    /// Takes a datagram from `source`, an address with no forward, whose
+    /// connection ID names the route of a forward's back-end server
+    /// ([`DtlsClientFacingAcceptor::with_connection_id_routing`]): a client
+    /// that moved to another address (RFC 9853). It goes to the back-end
+    /// server from a new socket of the forward, so that the back-end
+    /// server sees a new address too, which its own return routability
+    /// checks validate; what it sends there goes to `source`. Returns
+    /// whether it was taken (or dropped as the forward's).
+    pub(super) fn split_migrate(&mut self, source: SocketAddr, len: usize) -> bool {
+        let Some(split) = &mut self.split else {
+            return false;
+        };
+        let Some(route) = split.acceptor.connection_id_route(&self.buf[..len]) else {
+            return false;
+        };
+        let Some(&first) = split.routes.get(&route) else {
+            return false;
+        };
+        if self.peers.contains_key(&source) || self.physical.contains_key(&source) {
+            return true;
+        }
+        let Some(forward) = split.forwards.get_mut(&first) else {
+            return false;
+        };
+        if forward.stopping
+            || split.limits.max_paths <= 1
+            || !forward.shared.validated.load(Ordering::Acquire)
+            || !forward.shared.lock().engine.is_relaying()
+        {
+            return true;
+        }
+        let full = forward.paths.len() + 1 >= split.limits.max_paths;
+        if !full && split.paths.len() >= split.limits.max_forwards {
+            // As many paths as forwards in all, so as many threads.
+            return true;
+        }
+        let target = match forward.backend.peer_addr() {
+            Ok(target) => target,
+            Err(err) => {
+                debug!("ECH split: no back-end address for a new path: {err}");
+                return true;
+            }
+        };
+        let path = match Path::open(
+            first,
+            source,
+            target,
+            forward.shared.clone(),
+            split.public.clone(),
+            split.limits,
+            split.reports_tx.clone(),
+        ) {
+            Ok(path) => path,
+            Err(err) => {
+                debug!("ECH split: could not open a path: {err}");
+                return true;
+            }
+        };
+        // A path that cannot open evicts nobody.
+        if full && let Some(at) = path::stalest(&forward.paths) {
+            let old = forward.paths.swap_remove(at);
+            split.paths.remove(&old.client());
+            old.end();
+        }
+        path.send_to_backend(&self.buf[..len]);
+        forward.paths.push(path);
+        split.paths.insert(source, first);
         true
     }
 
@@ -427,6 +599,8 @@ impl Split {
                 thread: Some(thread),
                 created: now,
                 stopping: false,
+                paths: Vec::new(),
+                route: None,
             },
         );
         Some(name)
@@ -438,6 +612,9 @@ fn stop(forward: &mut Forward, reason: Option<Error>) {
     forward.shared.lock().reason = reason;
     forward.shared.stop.store(true, Ordering::Release);
     forward.stopping = true;
+    for path in &forward.paths {
+        path.stop();
+    }
     // The thread blocks on the back-end socket: connected to itself, the
     // socket takes an empty datagram of its own, which wakes the thread at
     // once. Nothing more goes to the back-end server. If this fails, the
@@ -448,7 +625,7 @@ fn stop(forward: &mut Forward, reason: Option<Error>) {
 }
 
 /// Connects `socket` to itself and sends it an empty datagram.
-fn wake(socket: &UdpSocket) -> io::Result<()> {
+pub(super) fn wake(socket: &UdpSocket) -> io::Result<()> {
     let mut own = socket.local_addr()?;
     if own.ip().is_unspecified() {
         own.set_ip(match own {
@@ -461,7 +638,7 @@ fn wake(socket: &UdpSocket) -> io::Result<()> {
 }
 
 /// A socket on an ephemeral port connected to `target`.
-fn connect(target: SocketAddr) -> io::Result<UdpSocket> {
+pub(super) fn connect(target: SocketAddr) -> io::Result<UdpSocket> {
     let local = match target {
         SocketAddr::V4(_) => SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
         SocketAddr::V6(_) => SocketAddr::from((Ipv6Addr::UNSPECIFIED, 0)),
@@ -474,6 +651,9 @@ fn connect(target: SocketAddr) -> io::Result<UdpSocket> {
 impl Drop for Split {
     fn drop(&mut self) {
         for forward in self.forwards.values_mut() {
+            for path in forward.paths.drain(..) {
+                path.end();
+            }
             forward.shared.stop.store(true, Ordering::Release);
             if let Err(err) = wake(&forward.backend) {
                 debug!("ECH split: could not wake a relay thread: {err}");

@@ -354,6 +354,7 @@ this one that have it. The default set is `browntls-core`'s plus `coop`.
 | `native` | yes | The built-in provider backed by `browntls-crypto` |
 | `rustcrypto` | no | A provider backed by the RustCrypto crates. Together with `native` there is no implicit process default: install or pass a provider |
 | `tls12` | yes | TLS 1.2 |
+| `openpgp` | no | OpenPGP certificates for TLS 1.2 (RFC 6091, `browntls::openpgp`), a legacy extension; enables `tls12` in `browntls-core` |
 | `logging` | yes | Debug logging through the `log` crate |
 | `key-log` | no | Opt-in RFC 9850 traffic-secret and ECH callbacks and supported file sink |
 | `prefer-post-quantum` | yes | No effect: X25519MLKEM768 is the only default group; kept so that existing feature lists build |

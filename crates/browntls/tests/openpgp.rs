@@ -2,7 +2,7 @@
 //! builder, the credential, the client and server settings, the pinning
 //! verifier and the peer accessor, every item named through `browntls`.
 
-#![cfg(all(feature = "std", feature = "native", feature = "tls12"))]
+#![cfg(all(feature = "std", feature = "native", feature = "openpgp"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

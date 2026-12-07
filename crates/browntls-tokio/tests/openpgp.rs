@@ -3,7 +3,7 @@
 //! (`TlsConnector`, `TlsAcceptor`) and the unbuffered
 //! (`browntls_tokio::unbuffered`) streams. TLS 1.2 only, as the extension.
 
-#![cfg(all(feature = "tls12", any(feature = "native", feature = "rustcrypto")))]
+#![cfg(all(feature = "openpgp", any(feature = "native", feature = "rustcrypto")))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;

@@ -20,6 +20,11 @@ logging = ["dep:log"]
 key-log = ["alloc", "dep:rustix", "browntls-crypto?/key-log"]
 # Orders X25519MLKEM768 first in the default key-exchange group list.
 prefer-post-quantum = []
+# OpenPGP certificates for TLS 1.2 authentication (RFC 6091, `cert_type`):
+# the `openpgp` module, `ClientConfig::openpgp`, `ServerConfig::openpgp` and
+# `CommonState::peer_openpgp`. Off by default: RFC 6091 is a legacy
+# extension TLS 1.3 removed, so default builds carry no OpenPGP parser.
+openpgp = ["tls12"]
 # Built-in certificate compression (RFC 8879), one feature per algorithm.
 # Each enabled algorithm joins the default compressor and decompressor lists.
 zlib = ["dep:miniz_oxide"]

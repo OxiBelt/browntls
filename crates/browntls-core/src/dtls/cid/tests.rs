@@ -545,7 +545,10 @@ fn routed_ids_name_one_route_only_under_the_key() {
     assert_ne!(routing_key(2).route_of(&a), Some(route));
     assert_eq!(key.route_of(&a[..15]), None);
     assert_eq!(alloc::format!("{route:?}"), "ConnectionIdRoute(..)");
-    assert_eq!(alloc::format!("{key:?}"), "ConnectionIdRoutingKey { .. }");
+    assert_eq!(
+        alloc::format!("{key:?}"),
+        "ConnectionIdRoutingKey { key_id: 0, .. }"
+    );
     assert!(
         ConnectionIdRoutingKey::new(&[1; 15], &crate::crypto::native::default_provider()).is_err()
     );
@@ -599,4 +602,55 @@ fn routing_issues_every_local_id_under_one_route() {
         .unwrap();
     negotiate(&mut cids(0, true), &mut other);
     assert_ne!(key.route_of(other.local_ids().next().unwrap()), Some(route));
+}
+
+#[test]
+fn routed_ids_carry_the_key_id_and_are_read_under_its_key() {
+    let random = alloc::boxed::Box::leak(alloc::boxed::Box::new(Counter(AtomicU8::new(0xff))));
+    let old = routing_key(4);
+    let new = routing_key(5).with_key_id(5).unwrap();
+    assert!(routing_key(5).with_key_id(8).is_err());
+    let route = old.new_route(random).unwrap();
+    let a = old.issue(&route, random).unwrap();
+    let b = new.issue(&route, random).unwrap();
+    // The key ID in the top three bits, the rest of the first byte random.
+    assert_eq!(a[0] >> 5, 0);
+    assert_eq!(b[0] >> 5, 5);
+    assert_eq!(b[0] & 0x1f, 0x1f & b[1]);
+    assert_eq!(old.route_of(&a), Some(route));
+    assert_eq!(new.route_of(&b), Some(route));
+    // A key reads only IDs with its own key ID, even with the same secret.
+    assert_eq!(old.route_of(&b), None);
+    assert_eq!(new.route_of(&a), None);
+    assert_eq!(routing_key(4).with_key_id(1).unwrap().route_of(&a), None);
+    // The key ID is bound into the pad: changing it changes the route.
+    let mut moved = a.clone();
+    moved[0] |= 0x20;
+    assert_ne!(
+        old.clone().with_key_id(1).unwrap().route_of(&moved),
+        Some(route)
+    );
+
+    let mut keys = RoutingKeys::default();
+    assert!(keys.is_empty());
+    assert_eq!(keys.route_of(&a), None);
+    keys.insert(old.clone());
+    keys.insert(new.clone());
+    assert_eq!(keys.key_ids().collect::<Vec<_>>(), [0, 5]);
+    assert_eq!(keys.route_of(&a), Some(route));
+    assert_eq!(keys.route_of(&b), Some(route));
+    assert_eq!(keys.route_of(&a[..15]), None);
+    let mut datagram = alloc::vec![0x3c];
+    datagram.extend_from_slice(&b);
+    datagram.extend_from_slice(&[0, 1, 0, 17]);
+    assert_eq!(keys.route_of_datagram(&datagram), Some(route));
+    // A key with the same ID replaces the old one; removing drops it.
+    keys.insert(routing_key(6).with_key_id(5).unwrap());
+    assert_ne!(keys.route_of(&b), Some(route));
+    keys.remove(5);
+    keys.remove(200);
+    assert_eq!(keys.route_of(&b), None);
+    assert_eq!(keys.route_of_datagram(&datagram), None);
+    keys.remove(0);
+    assert!(keys.is_empty());
 }

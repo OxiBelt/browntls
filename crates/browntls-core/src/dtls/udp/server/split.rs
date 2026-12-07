@@ -199,7 +199,9 @@ impl UdpServer {
     /// ephemeral port may serve a later forward to the same back-end server,
     /// and a late datagram of the old back-end handshake then reaches the new
     /// client, which cannot authenticate it. Calling this again replaces
-    /// `acceptor` and `route` for new forwards.
+    /// `acceptor` and `route` for new forwards, and `acceptor` for finding
+    /// forwards by connection ID: for changing routing keys while serving
+    /// ([rotation]). The routes learned stay.
     ///
     /// # Errors
     ///
@@ -209,6 +211,7 @@ impl UdpServer {
     ///
     /// [`ServerConfig::ech`]: crate::ServerConfig::ech
     /// [`ServerConfig::ech_backend`]: crate::ServerConfig::ech_backend
+    /// [rotation]: crate::dtls::ConnectionIdRoutingKey#rotation
     pub fn set_ech_split(
         &mut self,
         acceptor: DtlsClientFacingAcceptor,

@@ -148,6 +148,33 @@ impl Acceptor {
         })
     }
 
+    /// Issues the connection IDs of the connections made from now on under
+    /// `key` ([`Settings::with_connection_id_routing`]): for changing
+    /// routing keys while serving ([rotation]). Connections made before
+    /// keep issuing under the key they began with.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::General`] when this acceptor's settings have no connection
+    /// IDs of [`ConnectionIdRoutingKey::CID_LEN`] bytes; nothing changes
+    /// then.
+    ///
+    /// [rotation]: super::ConnectionIdRoutingKey#rotation
+    /// [`ConnectionIdRoutingKey::CID_LEN`]: super::ConnectionIdRoutingKey::CID_LEN
+    pub fn set_connection_id_routing(
+        &mut self,
+        key: super::ConnectionIdRoutingKey,
+    ) -> Result<(), Error> {
+        let settings = self
+            .settings
+            .clone()
+            .with_connection_id_routing(key.clone());
+        ServerConnection::new_with_settings(self.config.clone(), &[], settings.clone())?;
+        self.settings = settings;
+        self.restart.cid_routing = Some(key);
+        Ok(())
+    }
+
     /// The configuration of the connections this acceptor makes.
     pub(crate) fn config(&self) -> &Arc<crate::ServerConfig> {
         &self.config

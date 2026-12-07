@@ -110,9 +110,10 @@
 //! routability checks (RFC 9853): without them, the back-end server ignores
 //! the new path. Every back-end server holding the key can read the route
 //! of every other's connection IDs, so it is for back-end servers that
-//! trust each other not to link each other's clients' moves. There is one
-//! key, and no rotation: a client-facing server given another key can no
-//! longer follow the forwards that started under the old one. The ID
+//! trust each other not to link each other's clients' moves. Each ID
+//! carries the ID of the key it was issued under in the clear, so that the
+//! client-facing server can hold several keys while the back-end servers
+//! change keys ([rotation](ConnectionIdRoutingKey#rotation)). The ID
 //! format is browntls's own.
 //!
 //! [`ServerConfig::ech`]: crate::ServerConfig::ech
@@ -137,7 +138,9 @@ use super::super::server::{
 use super::super::{EchServerConfig, EchStatus};
 use crate::dtls::reassembly::{Fragment, Reassembler};
 use crate::dtls::wire::{self, HANDSHAKE_HEADER_LEN, HandshakeHeader, PLAINTEXT_HEADER_LEN};
-use crate::dtls::{ConnectionIdRoute, ConnectionIdRoutingKey, DEFAULT_MTU, MAX_MTU, MIN_MTU};
+use crate::dtls::{
+    ConnectionIdRoute, ConnectionIdRoutingKey, DEFAULT_MTU, MAX_MTU, MIN_MTU, RoutingKeys,
+};
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage};
 use crate::key_log::{KeyLog, NoKeyLog};
@@ -176,7 +179,7 @@ pub struct DtlsClientFacingAcceptor {
     key_log: Arc<dyn KeyLog>,
     backend_mtu: usize,
     max_second_hello: usize,
-    routing: Option<ConnectionIdRoutingKey>,
+    routing: RoutingKeys,
 }
 
 /// What [`DtlsClientFacingAcceptor::accept`] made of a datagram.
@@ -208,7 +211,7 @@ impl DtlsClientFacingAcceptor {
             key_log: Arc::new(NoKeyLog),
             backend_mtu: DEFAULT_MTU,
             max_second_hello: DEFAULT_MAX_SECOND_HELLO,
-            routing: None,
+            routing: RoutingKeys::default(),
         }
     }
 
@@ -220,24 +223,49 @@ impl DtlsClientFacingAcceptor {
     /// [`DtlsClientFacing::connection_id_route`]. Without it a forward is
     /// found by its client's address only.
     ///
+    /// Each call adds a key, replacing the one with the same
+    /// [key ID](ConnectionIdRoutingKey::key_id): with several, each ID is
+    /// read under the key its key ID names, which lets the back-end
+    /// servers change keys ([rotation](ConnectionIdRoutingKey#rotation)).
+    /// A forward keeps the keys of the acceptor that made it, so add a new
+    /// key here at least [`SplitLimits::handshake_timeout`] before the
+    /// back-end servers start issuing under it.
+    ///
     /// [`dtls::Settings::with_connection_id_routing`]: crate::dtls::Settings::with_connection_id_routing
+    /// [`SplitLimits::handshake_timeout`]: super::SplitLimits::handshake_timeout
     #[must_use]
     pub fn with_connection_id_routing(mut self, key: ConnectionIdRoutingKey) -> Self {
-        self.routing = Some(key);
+        self.routing.insert(key);
         self
+    }
+
+    /// Drops the routing key with `key_id`, if any (see
+    /// [`Self::with_connection_id_routing`]): connection IDs carrying that
+    /// key ID route nowhere any more, and forwards made from now on do not
+    /// learn routes under it. Without any key left, forwards are found by
+    /// their client's address only.
+    #[must_use]
+    pub fn without_connection_id_routing(mut self, key_id: u8) -> Self {
+        self.routing.remove(key_id);
+        self
+    }
+
+    /// The key IDs of the routing keys held, in order.
+    pub fn connection_id_routing_key_ids(&self) -> impl Iterator<Item = u8> + '_ {
+        self.routing.key_ids()
     }
 
     /// The route named by the connection ID of the first record of
     /// `datagram`, which arrived from an address with no forward, when it
-    /// has a DTLS 1.3 unified header with one and
-    /// [`Self::with_connection_id_routing`] is set: the forward whose
+    /// has a DTLS 1.3 unified header with one whose key ID names one of
+    /// the keys of [`Self::with_connection_id_routing`]: the forward whose
     /// [`DtlsClientFacing::connection_id_route`] it is gets the datagram,
     /// on a path of its own (see the [module documentation](self)). Any
     /// such ID names some route, and anyone can copy one: a route is a
     /// hint, which only the back-end server's record protection and its
     /// return routability checks confirm.
     pub fn connection_id_route(&self, datagram: &[u8]) -> Option<ConnectionIdRoute> {
-        self.routing.as_ref()?.route_of_datagram(datagram)
+        self.routing.route_of_datagram(datagram)
     }
 
     /// Sends the ECH records of the key log (RFC 9850 §2.3) to `key_log`:
@@ -375,7 +403,7 @@ impl DtlsClientFacingAcceptor {
             error: None,
             routing: self.routing.clone(),
             route: None,
-            route_hello: self.routing.as_ref().map(|_| route_reassembler()),
+            route_hello: (!self.routing.is_empty()).then(route_reassembler),
         };
         let base = walked.fragments.iter().map(|f| f.record_seq).min();
         // The inner ClientHello fits where the outer one did.
@@ -391,6 +419,10 @@ impl fmt::Debug for DtlsClientFacingAcceptor {
         f.debug_struct("DtlsClientFacingAcceptor")
             .field("backend_mtu", &self.backend_mtu)
             .field("max_second_hello", &self.max_second_hello)
+            .field(
+                "connection_id_routing_key_ids",
+                &self.routing.key_ids().collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -450,8 +482,8 @@ pub struct DtlsClientFacing {
     to_backend: Queue,
     to_client: Queue,
     error: Option<Error>,
-    /// The key of [`DtlsClientFacingAcceptor::with_connection_id_routing`].
-    routing: Option<ConnectionIdRoutingKey>,
+    /// The keys of [`DtlsClientFacingAcceptor::with_connection_id_routing`].
+    routing: RoutingKeys,
     /// The route of the back-end server's connection ID, from its
     /// ServerHello.
     route: Option<ConnectionIdRoute>,
@@ -786,7 +818,7 @@ impl DtlsClientFacing {
                 } => sh.extensions.connection_id,
                 _ => None,
             })
-            .and_then(|id| self.routing.as_ref()?.route_of(&id.0));
+            .and_then(|id| self.routing.route_of(&id.0));
         if route.is_some() {
             self.route_hello = None;
             self.route = route;

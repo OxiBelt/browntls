@@ -3,12 +3,13 @@
 //! events), with a back-end `UdpServer` (`ech_backend`) in a thread of its
 //! own that echoes application data.
 //!
-//! Input after the header (bit 0: RustCrypto for both sides, bit 2:
-//! connection ID routing): the limits (`max_forwards` 1 + byte modulo 4,
-//! `max_unvalidated` and `max_unvalidated_per_source` up to it, the
-//! unvalidated and idle timeouts in steps of 50 ms, and with routing
-//! `max_paths` 1 + byte modulo 4), then up to [`MAX_OPS`] operations
-//! (first byte modulo 6):
+//! Input after the header (bit 0: RustCrypto for both sides, bit 2: connection
+//! ID routing, bit 3 with it: the back-end server changes routing keys before
+//! serving, `set_connection_id_routing`, and the client-facing server holds
+//! both): the limits (`max_forwards` 1 + byte modulo 4, `max_unvalidated` and
+//! `max_unvalidated_per_source` up to it, the unvalidated and idle timeouts in
+//! steps of 50 ms, and with routing `max_paths` 1 + byte modulo 4), then up to
+//! [`MAX_OPS`] operations (first byte modulo 6):
 //!
 //! 0. first ClientHello: source (127.0.0.1 to 127.0.0.4), offer (none,
 //!    the server's keys, stale keys, GREASE), from a low-level client on a
@@ -155,8 +156,10 @@ impl Expect {
 pub(super) fn exercise(header: u8, input: &mut Input) {
     let rustcrypto = header & 1 != 0;
     let routed = header & 4 != 0;
+    let rotated = routed && header & 8 != 0;
     let (current, stale) = setup::ech_server_keys();
     let key = setup::routing_key(rustcrypto);
+    let second = setup::second_routing_key(rustcrypto);
     let mut backend = match routed {
         true => UdpServer::new_with_settings(
             setup::ech_backend_config(rustcrypto),
@@ -166,6 +169,11 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
         false => UdpServer::new(setup::ech_backend_config(rustcrypto), loopback()),
     }
     .expect("back end");
+    if rotated {
+        backend
+            .set_connection_id_routing(second.clone())
+            .expect("routed settings");
+    }
     // Basic selection validates a new path at once: enhanced selection
     // probes the old one first, for about a second.
     backend.set_path_selection(browntls_core::dtls::rrc::Selection::Basic);
@@ -173,13 +181,20 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
     let backend_addr = backend.socket().local_addr().expect("address");
     let (_, local) = setup::ech_configs(rustcrypto, EchOffer::None);
     let mut server = UdpServer::new(local, loopback()).expect("server");
+    if rotated {
+        // Its own settings have no routed connection IDs.
+        assert!(server.set_connection_id_routing(second.clone()).is_err());
+    }
     let server_addr = server.socket().local_addr().expect("address");
     let route = move |name: Option<&str>| (name == Some("localhost")).then_some(backend_addr);
     let acceptor = || {
         let split = DtlsClientFacingAcceptor::new(current.clone());
-        match routed {
-            true => split.with_connection_id_routing(key.clone()),
-            false => split,
+        match (routed, rotated) {
+            (true, true) => split
+                .with_connection_id_routing(key.clone())
+                .with_connection_id_routing(second.clone()),
+            (true, false) => split.with_connection_id_routing(key.clone()),
+            (false, _) => split,
         }
     };
     server
@@ -235,7 +250,12 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
                 }
                 sockets.push(socket);
             }
-            1 => handshake(input, &mut server, &mut expect, rustcrypto, routed),
+            1 => {
+                let moved = handshake(input, &mut server, &mut expect, rustcrypto, routed);
+                if moved && rotated {
+                    reached("split moved after a key change");
+                }
+            }
             2 => {
                 let slot = input.choose(sockets.len() + 1);
                 let datagram = shape::datagram(input);
@@ -286,14 +306,15 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
 }
 
 /// A complete handshake through the client-facing server, then, with
-/// routing, copies of the client's connection ID and its move.
+/// routing, copies of the client's connection ID and its move. Returns
+/// whether the client moved.
 fn handshake(
     input: &mut Input,
     server: &mut UdpServer,
     expect: &mut Expect,
     rustcrypto: bool,
     routed: bool,
-) {
+) -> bool {
     let server_addr = server.socket().local_addr().expect("address");
     let socket = socket_from(input, server_addr);
     let peer = socket.local_addr().expect("address");
@@ -344,7 +365,9 @@ fn handshake(
         if moved {
             reached("split moved");
         }
+        return moved;
     }
+    false
 }
 
 /// Sends copies of `client`'s connection ID from `copier`: the back-end

@@ -313,6 +313,25 @@ impl UdpServer {
         })
     }
 
+    /// Issues the connection IDs of clients accepted from now on under
+    /// `key`, for changing routing keys while serving: see
+    /// [`Acceptor::set_connection_id_routing`].
+    ///
+    /// # Errors
+    ///
+    /// [`io::ErrorKind::InvalidInput`] when the settings have no connection
+    /// IDs of [`ConnectionIdRoutingKey::CID_LEN`] bytes.
+    ///
+    /// [`ConnectionIdRoutingKey::CID_LEN`]: crate::dtls::ConnectionIdRoutingKey::CID_LEN
+    pub fn set_connection_id_routing(
+        &mut self,
+        key: crate::dtls::ConnectionIdRoutingKey,
+    ) -> io::Result<()> {
+        self.acceptor
+            .set_connection_id_routing(key)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))
+    }
+
     /// Sets how many handshakes run at once (256 by default, at least 1),
     /// besides the one that each connected client restarted on its address
     /// can have (see [`UdpServer`]).

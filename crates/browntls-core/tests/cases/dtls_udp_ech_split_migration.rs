@@ -10,22 +10,20 @@
 use dtls::ConnectionIdRoutingKey;
 
 /// The client-facing server, routing the hidden name to `backend` and
-/// forwards by connection ID under `key`.
+/// forwards by connection ID under `keys`.
 fn routed_front(
     setup: &EchSetup,
     backend: SocketAddr,
-    key: &ConnectionIdRoutingKey,
+    keys: &[&ConnectionIdRoutingKey],
     limits: SplitLimits,
 ) -> UdpServer {
     let mut front = setup.server();
     let route = move |name: Option<&str>| (name == Some(ECH_INNER)).then_some(backend);
-    front
-        .set_ech_split(
-            DtlsClientFacingAcceptor::new(setup.keys.clone())
-                .with_connection_id_routing(key.clone()),
-            Box::new(route),
-        )
-        .unwrap();
+    let acceptor = keys.iter().fold(
+        DtlsClientFacingAcceptor::new(setup.keys.clone()),
+        |acceptor, key| acceptor.with_connection_id_routing((*key).clone()),
+    );
+    front.set_ech_split(acceptor, Box::new(route)).unwrap();
     front.set_split_limits(limits).unwrap();
     front
 }
@@ -55,27 +53,113 @@ fn routing_needs_ids_of_the_routed_length() {
 }
 
 #[test]
-fn ech_split_forward_follows_a_client_to_a_new_address() {
-    let setup = EchSetup::new(63);
+fn routing_key_ids_are_checked_and_carried() {
     let key = routing_key();
+    assert_eq!(key.key_id(), 0);
+    assert!(routing_key().with_key_id(8).is_err());
+    let rotated = routing_key().with_key_id(7).unwrap();
+    assert_eq!(rotated.key_id(), 7);
+    assert_eq!(
+        format!("{rotated:?}"),
+        "ConnectionIdRoutingKey { key_id: 7, .. }"
+    );
+    let acceptor = DtlsClientFacingAcceptor::new(EchSetup::new(62).keys.clone())
+        .with_connection_id_routing(rotated)
+        .with_connection_id_routing(key.clone())
+        .with_connection_id_routing(key);
+    assert_eq!(
+        acceptor.connection_id_routing_key_ids().collect::<Vec<_>>(),
+        [0, 7]
+    );
+    let acceptor = acceptor
+        .without_connection_id_routing(7)
+        .without_connection_id_routing(9);
+    assert_eq!(
+        acceptor.connection_id_routing_key_ids().collect::<Vec<_>>(),
+        [0]
+    );
+}
+
+#[test]
+fn routing_key_changes_need_routed_ids() {
+    let setup = EchSetup::new(61);
+    let mut server = setup.server();
+    let err = server.set_connection_id_routing(routing_key()).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+}
+
+/// When the back-end server changes routing keys, if at all.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyChange {
+    None,
+    /// Before the client connects: its IDs carry the new key's ID.
+    BeforeConnecting,
+    /// Once the client is connected: its IDs keep the old key's ID.
+    WhileConnected,
+}
+
+#[test]
+fn ech_split_forward_follows_a_client_to_a_new_address() {
+    follow_a_client_to_a_new_address(63, KeyChange::None);
+}
+
+/// The back-end server changed keys while serving: the client-facing
+/// server holding both follows a client whose IDs carry the new key's ID.
+#[test]
+fn ech_split_forward_follows_a_client_after_a_key_change() {
+    follow_a_client_to_a_new_address(70, KeyChange::BeforeConnecting);
+}
+
+/// The back-end server changed keys after the client connected: the
+/// connection keeps issuing under the old key, and the client still moves.
+#[test]
+fn ech_split_forward_follows_a_client_across_a_key_change() {
+    follow_a_client_to_a_new_address(72, KeyChange::WhileConnected);
+}
+
+fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
+    let setup = EchSetup::new(seed);
+    let old = routing_key();
+    let new = ConnectionIdRoutingKey::new(&[0xa5; 32], &provider())
+        .unwrap()
+        .with_key_id(3)
+        .unwrap();
     let backend_settings = dtls::Settings::default()
         .with_return_routability_checks(
             dtls::ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
         )
-        .with_connection_id_routing(key.clone());
+        .with_connection_id_routing(old.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
     let limits = SplitLimits {
         idle_timeout: Duration::from_secs(2),
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &key, limits);
+    let (key, mut front) = match change {
+        KeyChange::BeforeConnecting => {
+            backend.set_connection_id_routing(new.clone()).unwrap();
+            let front = routed_front(&setup, backend_addr, &[&old, &new], limits);
+            assert_eq!(old.route_of(&[0x60; 16]), None);
+            (new.clone(), front)
+        }
+        KeyChange::WhileConnected => (
+            old.clone(),
+            routed_front(&setup, backend_addr, &[&old, &new], limits),
+        ),
+        KeyChange::None => (
+            old.clone(),
+            routed_front(&setup, backend_addr, &[&old], limits),
+        ),
+    };
     let front_addr = front.socket().local_addr().unwrap();
 
     let back = thread::spawn(move || {
         let ServerEvent::Connected(peer) = backend.next_event().unwrap() else {
             panic!("expected a handshake");
         };
+        if change == KeyChange::WhileConnected {
+            backend.set_connection_id_routing(new).unwrap();
+        }
         let first = backend.peer_addr(peer).unwrap();
         let conn = backend.connection(peer).unwrap();
         assert_eq!(conn.ech_status(), EchStatus::Accepted);
@@ -83,6 +167,7 @@ fn ech_split_forward_follows_a_client_to_a_new_address() {
         // Every ID the back-end server issues names one route.
         let ids: Vec<Vec<u8>> = conn.local_connection_ids().map(<[u8]>::to_vec).collect();
         let route = key.route_of(&ids[0]).unwrap();
+        assert!(ids.iter().all(|id| id[0] >> 5 == key.key_id()));
         let mut seen = Vec::new();
         loop {
             match backend.next_event().unwrap() {
@@ -232,7 +317,7 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         idle_timeout: Duration::from_secs(3),
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &key, limits);
+    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
     let front_addr = front.socket().local_addr().unwrap();
 
     // The back-end server echoes, and its first client never moves.

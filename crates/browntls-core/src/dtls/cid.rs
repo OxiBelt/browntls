@@ -17,6 +17,7 @@ use crate::msgs::base::PayloadU8;
 use crate::msgs::codec::{Codec, Reader};
 
 mod routing;
+pub(crate) use routing::RoutingKeys;
 pub use routing::{ConnectionIdRoute, ConnectionIdRoutingKey};
 
 /// Maximum local identifiers issued over one association's entire life,

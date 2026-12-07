@@ -285,6 +285,13 @@ lists the commands, key formats and exit statuses.
   `KeyLogFile` (`--keylog`, warned about on standard error), export keying
   material (`--export-label`) and send a TLS 1.3 KeyUpdate after the
   handshake (`--key-update`), all through the library's public API.
+- Resumption and keys: `connect --resume` reconnects with the same
+  configuration to resume the in-memory session, optionally with 0-RTT
+  data (`--early-data`, through `TlsConnector::early_data` with the
+  resend-if-same-ALPN policy); `serve --max-early-data` reads the early
+  data through `TlsStream::early_data`. TLS 1.3 external PSKs and TLS 1.2
+  PSK suites are configured from separate key files; a PSK client sets
+  `require_external_psk`.
 
 ### Certificate service identity
 

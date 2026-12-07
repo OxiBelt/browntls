@@ -3,6 +3,8 @@
 
 pub(crate) mod connect;
 mod insecure;
+mod psk;
+mod resume;
 pub(crate) mod serve;
 mod session;
 
@@ -77,10 +79,16 @@ impl TlsArgs {
         out
     }
 
+    /// Whether TLS 1.2 was asked for.
+    fn tls12(&self) -> bool {
+        self.versions.contains(&TlsVersion::Tls12)
+    }
+
     /// The native provider with the suites and groups the options ask
     /// for: TLS 1.2 brings its AEAD suites and the classical groups, which
-    /// it needs (it has no hybrid group).
-    fn provider(&self) -> Arc<CryptoProvider> {
+    /// it needs (it has no hybrid group), and `tls12_psk` the TLS 1.2 PSK
+    /// suites.
+    fn provider(&self, tls12_psk: bool) -> Arc<CryptoProvider> {
         use browntls::crypto::native::cipher_suite as cs;
         let mut provider = native::default_provider();
         if self.all_suites {
@@ -94,6 +102,11 @@ impl TlsArgs {
                 cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
                 cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
             ]);
+        }
+        if tls12_psk {
+            provider
+                .cipher_suites
+                .extend(psk::tls12_suites(self.all_suites));
         }
         if self.compat_groups || self.versions.contains(&TlsVersion::Tls12) {
             provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();

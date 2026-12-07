@@ -291,6 +291,54 @@ fn cid_management_checks_empty_directions_and_request_flood_bound() {
     );
 }
 
+#[test]
+fn a_new_path_reserves_one_spare_until_adopted_or_released() {
+    let mut client = cids(8, true);
+    let mut server = cids(0, true);
+    negotiate(&mut client, &mut server);
+    let first = server.outbound().to_vec();
+    let mut dtls = Dtls::new(Side::Server, Settings::default());
+    dtls.cid = server;
+    let spares: [&[u8]; 4] = [&[0x11; 8], &[0x12; 8], &[0x13; 4], &[0x14; 8]];
+    dtls.cid.receive_new(&update(&spares, 1)).unwrap();
+
+    // One spare per path, the same for every record sent there, and out
+    // of reach of rotation.
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x11; 8][..]));
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x11; 8][..]));
+    assert!(!dtls.cid.peer.contains(&alloc::vec![0x11; 8]));
+    // A peer that issues the reserved ID again does not get it reused.
+    dtls.cid.receive_new(&update(&[&[0x11; 8]], 1)).unwrap();
+    assert!(!dtls.cid.peer.contains(&alloc::vec![0x11; 8]));
+    assert!(dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x11; 8]);
+    assert_eq!(dtls.cid.retired, [first]);
+    assert!(!dtls.adopt_path_cid());
+
+    // A path given up burns its spare.
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x12; 8][..]));
+    dtls.release_path_cid();
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x14; 8][..]));
+    // A rotation to another length gives the reservation up for a spare
+    // of the new length, and adopting a stale length changes nothing.
+    let before = dtls.cid.swap_outbound(alloc::vec![9; 4]);
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x13; 4][..]));
+    dtls.cid.swap_outbound(before);
+    assert!(!dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x11; 8]);
+
+    // An immediate update drops the reservation; without a spare there is
+    // none.
+    assert_eq!(dtls.reserve_path_cid(), None);
+    dtls.cid.receive_new(&update(&[&[0x15; 8]], 1)).unwrap();
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x15; 8][..]));
+    dtls.cid.receive_new(&update(&[&[0x16; 8]], 0)).unwrap();
+    assert_eq!(dtls.cid.reserved, None);
+    assert_eq!(dtls.reserve_path_cid(), None);
+    assert!(!dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x16; 8]);
+}
+
 #[cfg(any(feature = "native", feature = "rustcrypto"))]
 mod protected {
     use super::*;

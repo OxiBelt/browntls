@@ -53,6 +53,11 @@ jobs:
       - name: Clippy (riscv64)
         run: cargo clippy --workspace --all-targets --all-features --locked --target riscv64gc-unknown-linux-gnu -- -D warnings
 
+      # The default set, where the `openpgp_off` stubs stand in for the
+      # OpenPGP code (the runs above enable `openpgp`).
+      - name: Clippy (browntls-core default features)
+        run: cargo clippy -p browntls-core --all-targets --locked -- -D warnings
+
       # Every target, tests included, must also build without TLS 1.2.
       - name: Clippy (without tls12)
         run: cargo clippy -p browntls-core --all-targets --no-default-features --features std,native,rustcrypto,logging --locked -- -D warnings

@@ -211,16 +211,17 @@ CI lints that configuration on the x86-64 host target with each provider
 - CI (`.github/workflows/rust.yml`): the workspace jobs build and test the
   crate with every feature at once, where another crate's features can hide
   one the facade fails to pass on; Clippy also runs with the default set,
-  with `tokio` alone, with `ktls` alone, with `std` and `native` only, with
-  `rustcrypto` in place of `native`, and without `std`; the
-  `Facade feature sets` job runs the tests with the default set, `tokio`,
-  `ktls`, `tokio,ktls,ocsp`, and `std` and `native` only (no TLS 1.2,
-  X25519 first), with the kernel's `tls` module loaded.
+  with `tokio` alone, with `ktls` alone, with `tokio` and `openpgp`, with
+  `std` and `native` only, with `rustcrypto` in place of `native`, and
+  without `std`; the `Facade feature sets` job runs the tests with the
+  default set, `tokio`, `ktls`, `tokio,ktls,ocsp`, and `std` and `native`
+  only (no TLS 1.2, X25519 first), and the OpenPGP test with `openpgp`,
+  with the kernel's `tls` module loaded.
 - The [Docker end-to-end](../tests/e2e/README.md) peer `browntls-e2e` depends
   on `browntls` alone (default features off; `std`, `native`, `tls12`,
-  `prefer-post-quantum`, `tokio`, `coop`), so that matrix exercises the
-  blocking connections and the Tokio streams through the paths an
-  application uses. It does not enable `ktls`.
+  `openpgp`, `prefer-post-quantum`, `tokio`, `dtls`, `coop`), so that
+  matrix exercises the blocking connections and the Tokio streams through
+  the paths an application uses. It does not enable `ktls`.
 
 These tests show that the paths and features of the facade reach the crates
 behind it. They are not a second test suite of the protocol, the streams or
@@ -3169,8 +3170,9 @@ feature the module, the configuration fields and
 `CommonState::peer_openpgp` are absent; a client never offers
 `cert_type`, a server ignores it as an X.509-only server may (§3.2), and
 the handshake's OpenPGP state has no value, so its OpenPGP branches are
-never taken (`crates/browntls-core/src/openpgp_off.rs`, checked by
-`crates/browntls-core/tests/openpgp_off.rs`).
+never taken (`crates/browntls-core/src/openpgp_off.rs` and the
+`openpgp_off.rs` stubs of the client and server `tls12` modules, checked
+by `crates/browntls-core/tests/openpgp_off.rs`).
 
 With the feature, both sides are still off by default: with
 `ClientConfig::openpgp` and `ServerConfig::openpgp` both `None` (the
@@ -3355,10 +3357,10 @@ confirm from what they received (GnuTLS from the key descriptor in a
 handshake hook, browntls from its fingerprint resolver). The first run
 found the two GnuTLS 3.5 defects above (the Certificate length and the
 critical subpackets), which browntls now tolerates and avoids. Beside it:
-self-interoperation on both providers (`crates/browntls-core/tests/openpgp*.rs`,
-cases in `tests/cases/openpgp.rs`, buffered and unbuffered, beside the
-PSK suites and, native only, the SRP suites), the Tokio streams
-(`crates/browntls-tokio/tests/openpgp.rs`), the facade
+self-interoperation on both providers (`crates/browntls-core/tests/openpgp.rs`
+and `openpgp_native.rs`, cases in `tests/cases/openpgp.rs`, buffered and
+unbuffered, beside the PSK suites and, native only, the SRP suites), the
+Tokio streams (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the
 `tls_openpgp` fuzz target. Version 6 keys, ECDSA and Ed25519 keys and

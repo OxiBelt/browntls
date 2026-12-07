@@ -85,6 +85,7 @@ fn read_limits(input: &mut Input<'_>) -> SplitLimits {
         unvalidated_timeout: unvalidated,
         handshake_timeout: Duration::from_secs(2),
         idle_timeout: step(input.choose(8)),
+        max_paths: SplitLimits::default().max_paths,
     }
 }
 

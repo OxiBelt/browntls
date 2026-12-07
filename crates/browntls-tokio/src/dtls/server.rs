@@ -38,7 +38,11 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// The caller supplies the runtime, socket, I/O driver and time driver.
 /// No background task is started: poll an operation to advance the server.
 /// Events and methods use the original address as a stable handle.
-/// Negotiated CID/RRC may validate a new physical address.
+/// Negotiated CID/RRC may validate a new physical address. The new address
+/// gets a spare CID that the client issued, from the first probe on, and
+/// the old address the ID it saw, when the client issued one (RFC 9853 §9,
+/// `browntls_core::dtls::UdpPathValidation`); a datagram sealed before the
+/// switch goes to the old address.
 /// Cookie validation through [`Acceptor`] precedes handshake allocation.
 /// There are at most 256 handshakes and 1024 established peers by default;
 /// a new validated handshake evicts the oldest pending handshake, and a
@@ -158,7 +162,9 @@ pub struct UdpServer {
     path_selection: Selection,
     events: VecDeque<ServerEvent>,
     retry: Option<(SocketAddr, Vec<u8>)>,
-    replies: VecDeque<(SocketAddr, SocketAddr, Vec<u8>)>,
+    /// Datagrams to send: owner, destination, data. An owner whose send
+    /// fails is removed; a datagram without one is sent best-effort.
+    replies: VecDeque<(Option<SocketAddr>, SocketAddr, Vec<u8>)>,
     send_cursor: Option<SocketAddr>,
     max_handshakes: usize,
     max_ech_retries: usize,
@@ -427,7 +433,7 @@ impl UdpServer {
         self.physical.remove(&entry.active);
         self.cids.remove(peer);
         self.touched.remove(&peer);
-        self.replies.retain(|(owner, _, _)| *owner != peer);
+        self.replies.retain(|(owner, _, _)| *owner != Some(peer));
         let replacements = std::mem::take(&mut entry.replacements);
         self.keep_replacements(peer, replacements);
         Some(entry.conn)
@@ -691,7 +697,8 @@ impl UdpServer {
                             source,
                             now,
                             &mut |data, destination| {
-                                self.replies.push_back((peer, destination, data.to_vec()));
+                                self.replies
+                                    .push_back((Some(peer), destination, data.to_vec()));
                             },
                         )?
                     } else {
@@ -728,7 +735,7 @@ impl UdpServer {
             // pending handshakes until that ClientHello verifies the
             // address.
             Ok(Accepted::EchRetry(conn)) => {
-                self.replies.push_back((peer, peer, out));
+                self.replies.push_back((Some(peer), peer, out));
                 self.admit(peer, *conn, true, now);
             }
             // Unvalidated traffic has no association to fail. A full
@@ -813,7 +820,17 @@ impl UdpServer {
                 entry.client_auth = true;
             }
             self.cids.replace(peer, entry.conn.local_connection_ids());
-            if let Some(paths) = &entry.paths {
+            if let Some(paths) = &mut entry.paths {
+                if let Some(left) = paths.take_left_path()
+                    && !entry.out.is_empty()
+                {
+                    // Sealed for the path left behind, under the peer CID
+                    // used there: it goes there, never to the new path
+                    // (RFC 9853 §9), best-effort: a failure to reach an
+                    // abandoned address does not end the association.
+                    let out = std::mem::take(&mut entry.out);
+                    self.replies.push_back((None, left, out));
+                }
                 let active = paths.active();
                 if active != entry.active {
                     self.physical.remove(&entry.active);

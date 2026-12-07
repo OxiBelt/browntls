@@ -4786,12 +4786,59 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   back-end socket. An eviction sends the back-end server nothing, so its
   own state for that forward (an ECH retry, say) lasts until its own
   timeout.
-- Connection IDs and migration: forwards are found by client address. A
-  connection ID passes through untouched, but a datagram from a new address
-  belongs to no forward (it goes to the local acceptor, which drops it), so
-  migration through a client-facing server is not supported: routing by
-  connection ID there could not authenticate records. A client that moves
-  loses its forward, which then ends on its idle timeout.
+- Connection IDs and migration: forwards are found by client address, and
+  connection IDs pass through untouched. Without more, a datagram from a new
+  address belongs to no forward (it goes to the local acceptor, which drops it),
+  and a client that moves loses its forward, which then ends on its idle
+  timeout. Keyed routing (`dtls::ConnectionIdRoutingKey`) lets a DTLS 1.3 client
+  move: the back-end servers (`dtls::Settings::with_connection_id_routing`,
+  which needs 16-byte receiving IDs) and the client-facing server
+  (`DtlsClientFacingAcceptor::with_connection_id_routing`) share a secret of at
+  least 16 bytes, from which HKDF-Extract with SHA-256 (the provider's TLS 1.3
+  SHA-256 suite) derives a key. Each back-end connection draws an 8-byte route
+  at random, and issues every ID, its first and each `NewConnectionId`, as 8
+  random bytes `r` followed by the route XOR the first 8 bytes of
+  HKDF-Expand(key, label || `r`): an observer without the key cannot link two
+  IDs of one connection (RFC 9146 §8, RFC 9853 §9), while the client-facing
+  server unmasks the route of any of them. It learns a forward's route from the
+  `connection_id` extension of the back-end ServerHello it relays
+  (`DtlsClientFacing::connection_id_route`; should two forwards draw the same
+  route, the first keeps it). A datagram from an unknown address, whose first
+  record has a unified header with a connection ID that names a forward's route,
+  and that no local connection claims, goes to that forward once it relays, on a
+  new path: the adapters give the address a back-end socket of its own,
+  connected to the same back-end server, and relay what comes back on it to that
+  address. The back-end server thus sees the client's move as a move from one of
+  the client-facing server's sockets to another, and runs its own return
+  routability check (RFC 9853) before it sends there or moves: the route is only
+  a hint, which anyone who saw an ID can copy, and the back-end server's record
+  protection, replay window and path validation are what authenticate the move.
+  Paths per forward are bounded by `SplitLimits::max_paths` (3 by default, the
+  first address included); a new one replaces the oldest path the back-end
+  server never answered, or else the one quiet for longest (the oldest in the
+  Tokio adapter), so that copies of an ID sent from other addresses replace only
+  each other while the client's answered path stays. A path the back-end server
+  sends nothing on within `unvalidated_timeout` (a copied datagram the back-end
+  server drops) ends, and so does one without a datagram either way for
+  `idle_timeout`; there are at most `max_forwards` paths in all (so as many
+  threads and sockets more in the blocking adapter), and a path that cannot open
+  evicts nobody (so there may be one more for a moment). Datagrams on a path the
+  back-end server never answered do not keep the forward alive. An address that
+  is a local client's or a forward's is never taken as a path, and a ClientHello
+  from an unanswered path's address ends that path and goes to the acceptor, so
+  that a copied ID does not keep a victim address from a handshake of its own.
+  Nothing limits the rate of new paths beyond these bounds. Both the client and
+  the back-end server must negotiate RFC 9853 checks, or the back-end server
+  ignores the new address. Every back-end server holding the key reads the
+  routes of the others' IDs, so they must trust each other not to link each
+  other's clients across moves; the key is not rotated (a client-facing server
+  given another key no longer follows the forwards that started under the old
+  one). The route is learnt from the first complete back-end message numbered 1
+  that is a ServerHello with a routed ID; anything else under that number is
+  dropped and the next one awaited. Routed IDs are browntls's own format, so the
+  back-end servers must be browntls (or follow it); the client needs nothing
+  beyond RFC 9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
+  client-facing server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
   `ForwardValidated` and `ForwardEnded`) turns the server into a
@@ -4863,7 +4910,33 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   local clients, which last until their pipe is dropped. The driver
   forgets a client when its forward or pipe is dropped, and drops a
   forward that stays unvalidated past its timeout (and a second of grace)
-  even if no relay runs.
+  even if no relay runs. With connection ID routing, a datagram from an unknown
+  address whose ID names the route of a relaying forward (each relay publishes
+  its route, with its forward, once the engine learnt it, and the driver takes
+  it up only for that same forward) gets an entry that shares the forward's
+  queue and byte budget and a path state shared with the relay (answered,
+  ended), and `Forward::relay` opens the new path's back-end socket (bound to
+  port 0 of the application's back-end socket's local address, connected to the
+  same back-end server) and polls it with the forward's. The driver keeps at
+  most `max_paths - 1` extra addresses per forward, gives a new one the place of
+  the oldest unanswered path or else the oldest, keeps at most `max_forwards`
+  paths in all, and frees the address of a path the relay ended (or that the
+  back-end server never answered, when a ClientHello comes from it) for
+  classification.
+
+Tests of migration through a client-facing server:
+`crates/browntls-core/tests/cases/dtls_udp_ech_split_migration.rs`
+(blocking: a DTLS 1.3 client with RFC 9853 checks and spare connection
+IDs moves to a new socket, the back-end server validates and adopts the
+path, the rotated ID differs from the first and both name one route, and
+data flows from the new address; a routing setup without 16-byte IDs is
+refused) and `a_forward_follows_its_client_to_a_new_address` in
+`crates/browntls-tokio/tests/dtls_ech_split.rs`, with
+`copied_connection_ids_move_nothing_and_hold_no_address` there and
+`ech_split_copied_connection_ids_move_nothing_and_hold_no_address` in the
+blocking cases (the same move over Tokio; and forged records under a
+forward's ID from another address, which the back-end server never answers,
+reach nothing and do not keep a handshake from that address).
 
 Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
 (loopback, blocking: a client through the split `UdpServer` to a back-end
@@ -5314,9 +5387,27 @@ record and handshake details describe DTLS 1.3.
   since appears on the old path; nothing is sent once the server made
   that ID invalid with an immediate update, or if it differs in length
   from the current one. A Tokio client sends ciphertext sealed before the
-  rotation on the old socket or drops it. The server's ID for the client
-  does not change, so the records the server sends still link the two
-  paths: the unlinkability covers the client-to-server direction only.
+  rotation on the old socket or drops it. The other direction works the
+  same way once the client gave the server spare IDs of its own
+  (`issue_connection_ids` with `ConnectionIdUsage::Spare`): a server's
+  `UdpPathValidation` takes the first spare client ID of the length in
+  use for the candidate address, sends its probes and its answers to the
+  client's challenges there under it alone, and sends with it once the
+  candidate is adopted, while the old address (its probes in enhanced
+  validation and all ordinary output until then) keeps the ID it saw. An
+  ID taken for a candidate that is given up is not used again, so each
+  failed, kept or stalled candidate costs the client a spare, which the
+  server does not ask to be replaced: once the spares run out, it sends
+  with the ID in use again. A reservation belongs to the connection, not
+  to one candidate: drop a `UdpPathValidation` only with its connection,
+  or the next one's candidate gets the same ID. A server application that
+  also rotates on `PeerAddressChanged` (`rotate_outbound_connection_id`)
+  spends a second spare. A Tokio server sends a datagram sealed before
+  the switch to the old address, best-effort (a failure there does not
+  end the association); the blocking server seals at send time and has
+  none. Without a spare client ID the server sends with the ID in use on
+  both paths, which links them, and a path probed before the client
+  issued spares has seen the ID in use already.
   A connected client socket receives only from the server, so a client
   never has a peer address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
@@ -6338,21 +6429,41 @@ keys, after the connection's secrets were extracted. So the kernel is
 asked once per cipher and protocol version, with keys of zeros on a
 loopback socket that carries no data, before the first such connection is
 handed over. `AsyncRoutedStream::from_client` and `from_server` do the
-same for `browntls-tokio` streams, whose handshake is done before they are
-placed, except for a stream returned early for 0-RTT data: a server has its
-suite by then and is placed by it, and a client, which has none yet,
-follows the order alone. An `AsyncUserspaceStream` times a write one poll
+same for `browntls-tokio` streams (`from_unbuffered_client` and
+`from_unbuffered_server` for those over unbuffered connections, which
+`AsyncKtlsStream::from_unbuffered_client` and `from_unbuffered_server`
+hand over), whose handshake is done before they are placed, except for a
+stream returned early for 0-RTT data: a server has its suite by then and is
+placed by it, and a client, which has none yet, follows the order alone.
+An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.
+
+`RoutedUnbuffered::new` does the same for a connection of the unbuffered
+API and the buffers of its driver (`UnbufferedParts`). It completes the
+handshake first, reading record by record as the handover's drain does, so
+that the connection is placed by its negotiated suite and a kernel
+handover can follow. The application drives such a connection itself, so
+in userspace there is no stream to return: the connection, its socket and
+the parts go back to the driver (`UnbufferedUserspace`), untouched after
+the handshake when the routing kept the connection there and as the drain
+left them after a kernel refusal. What the drain does not clear (a server
+waiting for a client's answer to a post-handshake CertificateRequest)
+keeps the connection in userspace without a wait, as for a buffered
+connection. The routing cannot time the
+driver's writes on its own; the driver does, with a `WriteMeter` made from
+the connection once its handshake is complete (`WriteMeter::start` before
+the encryption, `WriteTiming::done` once the socket took the records).
 
 Limits, beyond those of the routing as a whole:
 
 - Only new connections move. A process with a few long-lived connections
   is never rebalanced.
 - Userspace is measured by the connections that are there: those kept back
-  to measure it and those the kernel refused. If none of them makes a
-  write long enough to time while the kernel is probed, the probe ends
-  without a comparison and the kernel's present cost is accepted as its
+  to measure it and those the kernel refused (an unbuffered one only if
+  its driver uses the `WriteMeter`). If none of them makes a write long
+  enough to time while the kernel is probed, the probe ends without a
+  comparison and the kernel's present cost is accepted as its
   baseline.
 - Only writes are timed; a connection is placed for both directions by what
   sending costs.

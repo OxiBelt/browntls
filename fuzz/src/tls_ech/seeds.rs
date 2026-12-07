@@ -359,24 +359,27 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // split mode over DTLS: variant (accepted, stale, GREASE, no ECH),
     // back-end server (acceptor, connection, without cookies), MTU byte
     // (255: the default), second hello bound (0: the default), then the
-    // network script (deliver, drop, duplicate, hold, damage, forge) and
-    // junk
-    for (variant, backend, mtu, bound, script) in [
-        (0u8, 0u8, 255u8, 0u8, &[][..]),
-        (0, 1, 0, 0, &[0, 0, 1, 0, 2, 3, 0, 0, 3]),
-        (0, 0, 255, 0, &[0, 3, 0, 0, 0, 1, 2, 2]),
-        (0, 2, 255, 0, &[]),
-        (0, 1, 255, 1, &[]),
-        (0, 0, 255, 0, &[0, 0, 4, 5, 0, 0, 4]),
-        (1, 0, 255, 0, &[]),
-        (2, 1, 255, 0, &[2]),
-        (3, 0, 255, 0, &[]),
+    // network script (deliver, drop, duplicate, hold, damage, forge),
+    // junk and routed connection IDs
+    for (variant, backend, mtu, bound, script, routed) in [
+        (0u8, 0u8, 255u8, 0u8, &[][..], 0u8),
+        (0, 1, 0, 0, &[0, 0, 1, 0, 2, 3, 0, 0, 3], 0),
+        (0, 0, 255, 0, &[0, 3, 0, 0, 0, 1, 2, 2], 0),
+        (0, 2, 255, 0, &[], 0),
+        (0, 1, 255, 1, &[], 0),
+        (0, 0, 255, 0, &[0, 0, 4, 5, 0, 0, 4], 0),
+        (1, 0, 255, 0, &[], 0),
+        (2, 1, 255, 0, &[2], 0),
+        (3, 0, 255, 0, &[], 0),
+        (0, 0, 255, 0, &[], 1),
+        (0, 1, 255, 0, &[0, 0, 2, 0, 1], 1),
     ] {
         let mut seed = handshake_seed(7, false, 7, false, false);
         seed.extend_from_slice(&[variant, backend, mtu, bound]);
         seed.push(u8::try_from(script.len()).expect("short"));
         seed.extend_from_slice(script);
         seed.extend_from_slice(&[6, 40, 0x2f, 1, 2, 3, 4]);
+        seed.push(routed);
         seeds.push(seed);
     }
     // GREASE settings (generated, fixture placeholder, fuzzed placeholder),

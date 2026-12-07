@@ -130,4 +130,4 @@ mod off {
 #[cfg(not(feature = "native"))]
 pub(crate) use off::Meter;
 #[cfg(feature = "native")]
-pub(crate) use on::{Meter, records_of};
+pub(crate) use on::{Meter, Timing, records_of};

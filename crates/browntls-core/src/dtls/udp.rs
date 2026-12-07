@@ -506,9 +506,13 @@ impl UdpClient {
     /// new path does not carry the old path's CID (RFC 9147 §9 and §11);
     /// ask for spares ahead of time with
     /// [`ConnectionCommon::request_connection_ids`] through
-    /// [`Self::connection_mut`]. Without one, the current CID stays. This
-    /// covers what the client sends only: the server's CID for the client
-    /// does not change, so the server's records still link the two paths.
+    /// [`Self::connection_mut`]. Without one, the current CID stays. For
+    /// the server's records, give it spare IDs of this side ahead of time
+    /// ([`ConnectionCommon::issue_connection_ids`] with
+    /// [`ConnectionIdUsage::Spare`](super::ConnectionIdUsage::Spare)): a
+    /// browntls server then probes and adopts the new path under one of
+    /// them ([`UdpPathValidation`]); without one, its records still link
+    /// the two paths.
     ///
     /// For three seconds (the old-path stage of the server's enhanced
     /// validation, and more) the calls that read also read a duplicate of

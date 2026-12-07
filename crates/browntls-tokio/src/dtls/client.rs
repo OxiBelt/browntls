@@ -190,9 +190,11 @@ impl UdpClient {
     /// does not carry the old path's CID (RFC 9147 §9 and §11); ask for
     /// spares ahead of time with [`Self::request_connection_ids`]. A
     /// datagram that an interrupted operation sealed before then, under the
-    /// old CID, goes out on the old socket at once, or is lost. This covers
-    /// what the client sends only: the server's CID for the client does not
-    /// change, so the server's records still link the two paths.
+    /// old CID, goes out on the old socket at once, or is lost. For the
+    /// server's records, give it spare IDs of this side ahead of time
+    /// ([`Self::issue_connection_ids`] with `ConnectionIdUsage::Spare`): a
+    /// browntls server then probes and adopts the new path under one of
+    /// them; without one, its records still link the two paths.
     ///
     /// For three seconds (the old-path stage of the server's enhanced
     /// validation, and more) operations also read a duplicate of the old

@@ -285,7 +285,19 @@ writes to the kernel cost more than they usually do and userspace measures
 cheaper, a growing share of the new connections stays there until the
 kernel has recovered. While kernel TLS is not active every connection
 stays in userspace. `AsyncRoutedStream::from_client` and `from_server`
-(feature `tokio`) do the same for `browntls-tokio` streams.
+(feature `tokio`) do the same for `browntls-tokio` streams, and
+`from_unbuffered_client` and `from_unbuffered_server` for the streams of
+`browntls_tokio::unbuffered`.
+
+`RoutedUnbuffered::new` places a connection of `browntls-core`'s
+unbuffered API, with the buffers its driver keeps (`UnbufferedParts`),
+after completing its handshake as `RoutedStream::new` does. With the
+kernel it becomes a `KtlsStream`, as by `KtlsStream::from_unbuffered`. In
+userspace it is no stream: the connection, the socket and the parts go
+back to the application's driver (`UnbufferedUserspace::into_parts`),
+untouched after the handshake when the routing kept it there, and the
+driver times its writes with a `routing::WriteMeter`
+(`UnbufferedUserspace::write_meter`).
 
 A server that accepts 0-RTT data should read `early_data()` before it
 calls `RoutedStream::new`: what is left unread comes in-band and unmarked

@@ -16,7 +16,8 @@
 //! completes with the back-end server's cookie validating the address, and
 //! the client-facing server then only relays, application data passing
 //! unmodified, while a back-end server without the cookie exchange ends the
-//! forward.
+//! forward; with routed connection IDs, the forward knows the route that the
+//! client's records name, and the acceptor reads the same route from them.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -179,7 +180,9 @@ impl Backend {
 /// GREASE, no ECH), back-end (acceptor, connection, connection without the
 /// cookie exchange), back-end MTU byte (255: the default), second hello
 /// bound byte (0: the default), then the 8-bit-prefixed network script and
-/// junk (damage offset, then forged bytes).
+/// junk (damage offset, then forged bytes), then whether the back-end server
+/// issues routed connection IDs (RFC 9146) that the client-facing server
+/// reads its route from.
 pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     let variant = input.choose(4);
     let backend_kind = input.choose(3);
@@ -187,6 +190,7 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     let max_second = input.byte();
     let script = input.short_field();
     let junk = input.short_field();
+    let routed = input.bool();
 
     let mut acceptor =
         DtlsClientFacingAcceptor::new(current.clone()).with_key_log(Arc::new(NoKeyLogCalls));
@@ -205,6 +209,20 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         acceptor = acceptor.with_max_second_hello(usize::from(max_second) * 64);
     }
     let _ = format!("{acceptor:?}");
+    let key = dtls::ConnectionIdRoutingKey::new(&[0x5a; 32], &crate::native_provider())
+        .expect("routing key");
+    let _ = format!("{key:?}");
+    assert!(dtls::ConnectionIdRoutingKey::new(&[0x5a; 15], &crate::native_provider()).is_err());
+    let mut client_settings = dtls::Settings::default();
+    let mut backend_settings = dtls::Settings::default();
+    if routed {
+        acceptor = acceptor.with_connection_id_routing(key.clone());
+        client_settings = client_settings
+            .with_connection_ids(dtls::ConnectionIdPolicy::new(0, true).expect("policy"));
+        backend_settings = backend_settings
+            .with_connection_ids(dtls::ConnectionIdPolicy::new(16, true).expect("policy"))
+            .with_connection_id_routing(key.clone());
+    }
 
     let mode = match variant {
         0 => match EchConfig::new(current.ech_config_list(), ALL_SUPPORTED_SUITES) {
@@ -218,7 +236,11 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         _ => None,
     };
     let name = ServerName::try_from(SECRET).expect("name");
-    let Ok(mut client) = dtls::ClientConnection::new(Arc::new(client_config(mode)), name) else {
+    let Ok(mut client) = dtls::ClientConnection::new_with_settings(
+        Arc::new(client_config(mode)),
+        name,
+        client_settings,
+    ) else {
         return;
     };
     let mut backend_config: ServerConfig = (*server_config(None, false)).clone();
@@ -233,14 +255,26 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         error: None,
     };
     match backend_kind {
-        0 => backend.acceptor = Some(dtls::Acceptor::new(backend_config).expect("acceptor")),
+        0 => {
+            backend.acceptor = Some(
+                dtls::Acceptor::new_with_settings(backend_config, backend_settings)
+                    .expect("acceptor"),
+            )
+        }
         1 => {
-            backend.conn = Some(dtls::ServerConnection::new(backend_config, PEER).expect("server"))
+            backend.conn = Some(
+                dtls::ServerConnection::new_with_settings(backend_config, PEER, backend_settings)
+                    .expect("server"),
+            )
         }
         _ => {
             backend.conn = Some(
-                dtls::ServerConnection::new_without_cookie_exchange(backend_config, PEER)
-                    .expect("server"),
+                dtls::ServerConnection::new_without_cookie_exchange_with_settings(
+                    backend_config,
+                    PEER,
+                    backend_settings,
+                )
+                .expect("server"),
             );
         }
     }
@@ -311,6 +345,19 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         let mut out = Vec::new();
         client.send(b"hidden", &mut out).expect("send");
         forward.read_client(&out).expect("relay");
+        // With routed IDs, the client's records name the route that the
+        // client-facing server read from the back-end ServerHello.
+        let route = forward.connection_id_route();
+        if routed {
+            let id = client.outbound_connection_id().expect("a connection ID");
+            assert_eq!(id.len(), usize::from(dtls::ConnectionIdRoutingKey::CID_LEN));
+            assert!(route.is_some());
+            assert_eq!(key.route_of(id), route);
+            assert_eq!(run.acceptor.connection_id_route(&out), route);
+        } else {
+            assert_eq!(route, None);
+            assert_eq!(run.acceptor.connection_id_route(&out), None);
+        }
         assert_eq!(forward.take_for_backend(), Some(out));
     }
 }
@@ -534,7 +581,7 @@ mod tests {
             .into_iter()
             .filter(|seed| seed.starts_with(&[7, 7]))
             .collect();
-        assert_eq!(seeds.len(), 9);
+        assert_eq!(seeds.len(), 11);
         for seed in seeds {
             for len in (2..=seed.len()).rev() {
                 crate::tls_ech::run(&seed[..len]);

@@ -81,14 +81,46 @@
 //! have not validated their address, and how long they live: each first
 //! datagram with an offer that decrypts costs an HPKE decryption and a
 //! forward before its address is checked, and the back-end server keeps a
-//! connection for it ([`dtls::Accepted::EchRetry`]). Forwards are found by
-//! client address only: a datagram from a new address, a connection ID
-//! (RFC 9146) or a migration notwithstanding, is not part of any forward.
+//! connection for it ([`dtls::Accepted::EchRetry`]).
+//!
+//! # Migration
+//!
+//! Forwards are found by client address, and, with
+//! [`DtlsClientFacingAcceptor::with_connection_id_routing`], by connection
+//! ID too. The back-end servers then issue every connection ID (RFC 9146)
+//! under a [`ConnectionIdRoutingKey`] they share with the client-facing
+//! server ([`dtls::Settings::with_connection_id_routing`]): eight random
+//! bytes, then the connection's route masked by a pseudorandom function of
+//! them under the key. The client-facing server learns each forward's route
+//! from the back-end ServerHello ([`DtlsClientFacing::connection_id_route`]),
+//! and a DTLS 1.3 datagram from an address with no forward whose connection
+//! ID names that route ([`DtlsClientFacingAcceptor::connection_id_route`])
+//! belongs to it: the adapters give such a client address a path of its
+//! own, with a socket of its own toward the back-end server, so that the
+//! back-end server sees the client's move (RFC 9853) as a move between two
+//! of the client-facing server's sockets and validates the new path with
+//! its own return routability check. An observer sees unlinkable
+//! connection IDs: without the key, the route is hidden. Anyone who saw
+//! one can still copy it: the route only steers a datagram, which the
+//! back-end server's record protection, replay window and path validation
+//! judge. Paths per forward are bounded ([`SplitLimits::max_paths`]), and
+//! one that the back-end server does not answer ends.
+//!
+//! The client and the back-end server must both negotiate return
+//! routability checks (RFC 9853): without them, the back-end server ignores
+//! the new path. Every back-end server holding the key can read the route
+//! of every other's connection IDs, so it is for back-end servers that
+//! trust each other not to link each other's clients' moves. There is one
+//! key, and no rotation: a client-facing server given another key can no
+//! longer follow the forwards that started under the old one. The ID
+//! format is browntls's own.
 //!
 //! [`ServerConfig::ech`]: crate::ServerConfig::ech
 //! [`SplitLimits`]: super::SplitLimits
 //! [`dtls::Acceptor`]: crate::dtls::Acceptor
 //! [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
+//! [`dtls::Settings::with_connection_id_routing`]: crate::dtls::Settings::with_connection_id_routing
+//! [`SplitLimits::max_paths`]: super::SplitLimits::max_paths
 //! [`dtls::Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 
 use alloc::boxed::Box;
@@ -105,7 +137,7 @@ use super::super::server::{
 use super::super::{EchServerConfig, EchStatus};
 use crate::dtls::reassembly::{Fragment, Reassembler};
 use crate::dtls::wire::{self, HANDSHAKE_HEADER_LEN, HandshakeHeader, PLAINTEXT_HEADER_LEN};
-use crate::dtls::{DEFAULT_MTU, MAX_MTU, MIN_MTU};
+use crate::dtls::{ConnectionIdRoute, ConnectionIdRoutingKey, DEFAULT_MTU, MAX_MTU, MIN_MTU};
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
 use crate::error::{Error, InvalidMessage};
 use crate::key_log::{KeyLog, NoKeyLog};
@@ -124,6 +156,14 @@ const MAX_BACKEND_HELLO: usize = 16 * 1024;
 /// How often the inner ClientHello is forwarded again for a client's
 /// retransmission of the same ClientHello.
 const MAX_RESENDS: u8 = 16;
+/// Collects the back-end ServerHello that names a forward's route: the
+/// answer to the second ClientHello.
+fn route_reassembler() -> Reassembler {
+    let mut hello = Reassembler::new(MAX_BACKEND_HELLO, MAX_BACKEND_HELLO);
+    hello.set_next_receive_seq(1);
+    hello
+}
+
 /// RFC 9147 §5.1: what an unvalidated address may be sent, as a multiple
 /// of what it sent.
 const AMPLIFICATION: u64 = 3;
@@ -136,6 +176,7 @@ pub struct DtlsClientFacingAcceptor {
     key_log: Arc<dyn KeyLog>,
     backend_mtu: usize,
     max_second_hello: usize,
+    routing: Option<ConnectionIdRoutingKey>,
 }
 
 /// What [`DtlsClientFacingAcceptor::accept`] made of a datagram.
@@ -167,7 +208,36 @@ impl DtlsClientFacingAcceptor {
             key_log: Arc::new(NoKeyLog),
             backend_mtu: DEFAULT_MTU,
             max_second_hello: DEFAULT_MAX_SECOND_HELLO,
+            routing: None,
         }
+    }
+
+    /// Finds forwards by the connection IDs of their back-end servers too
+    /// (RFC 9146), with the `key` those servers issue them under
+    /// ([`dtls::Settings::with_connection_id_routing`]), so that a client
+    /// moving to another address (RFC 9853) keeps its forward: see
+    /// [`Self::connection_id_route`] and
+    /// [`DtlsClientFacing::connection_id_route`]. Without it a forward is
+    /// found by its client's address only.
+    ///
+    /// [`dtls::Settings::with_connection_id_routing`]: crate::dtls::Settings::with_connection_id_routing
+    #[must_use]
+    pub fn with_connection_id_routing(mut self, key: ConnectionIdRoutingKey) -> Self {
+        self.routing = Some(key);
+        self
+    }
+
+    /// The route named by the connection ID of the first record of
+    /// `datagram`, which arrived from an address with no forward, when it
+    /// has a DTLS 1.3 unified header with one and
+    /// [`Self::with_connection_id_routing`] is set: the forward whose
+    /// [`DtlsClientFacing::connection_id_route`] it is gets the datagram,
+    /// on a path of its own (see the [module documentation](self)). Any
+    /// such ID names some route, and anyone can copy one: a route is a
+    /// hint, which only the back-end server's record protection and its
+    /// return routability checks confirm.
+    pub fn connection_id_route(&self, datagram: &[u8]) -> Option<ConnectionIdRoute> {
+        self.routing.as_ref()?.route_of_datagram(datagram)
     }
 
     /// Sends the ECH records of the key log (RFC 9850 §2.3) to `key_log`:
@@ -303,6 +373,9 @@ impl DtlsClientFacingAcceptor {
             to_backend: Queue::default(),
             to_client: Queue::default(),
             error: None,
+            routing: self.routing.clone(),
+            route: None,
+            route_hello: self.routing.as_ref().map(|_| route_reassembler()),
         };
         let base = walked.fragments.iter().map(|f| f.record_seq).min();
         // The inner ClientHello fits where the outer one did.
@@ -377,12 +450,32 @@ pub struct DtlsClientFacing {
     to_backend: Queue,
     to_client: Queue,
     error: Option<Error>,
+    /// The key of [`DtlsClientFacingAcceptor::with_connection_id_routing`].
+    routing: Option<ConnectionIdRoutingKey>,
+    /// The route of the back-end server's connection ID, from its
+    /// ServerHello.
+    route: Option<ConnectionIdRoute>,
+    /// The ServerHello (`message_seq` 1) being reassembled for its
+    /// connection ID, with a routing key, until the route is known or the
+    /// forward relays.
+    route_hello: Option<Reassembler>,
 }
 
 impl DtlsClientFacing {
     /// The inner ClientHello's server name: the back-end server to choose.
     pub fn server_name(&self) -> Option<&str> {
         self.server_name.as_deref()
+    }
+
+    /// The route of the connection ID that the back-end server chose in its
+    /// ServerHello (RFC 9146), with
+    /// [`DtlsClientFacingAcceptor::with_connection_id_routing`], once that
+    /// ServerHello came: every connection ID of that server for this
+    /// client names it, under the same key. `None` without a key, before
+    /// the ServerHello, or when the back-end server chose no connection ID
+    /// of the length of routed ones.
+    pub fn connection_id_route(&self) -> Option<ConnectionIdRoute> {
+        self.route
     }
 
     /// [`EchStatus::Accepted`]: only an accepted offer is forwarded.
@@ -414,6 +507,9 @@ impl DtlsClientFacing {
             // retransmits no ClientHello any more.
             self.stage = Stage::Established;
             self.cache = Vec::new();
+            // The client has the whole ServerHello, which came through
+            // `read_backend` first.
+            self.route_hello = None;
         }
         let mut resend = false;
         let mut forwarded = false;
@@ -459,6 +555,11 @@ impl DtlsClientFacing {
     pub fn read_backend(&mut self, datagram: &[u8]) -> Result<(), Error> {
         self.check_failed()?;
         if matches!(self.stage, Stage::Handshake | Stage::Established) {
+            if self.route_hello.is_some() {
+                for f in &Walked::new(datagram, false).fragments {
+                    self.route_fragment(f);
+                }
+            }
             self.queue_for_client(datagram.to_vec());
             return Ok(());
         }
@@ -467,6 +568,7 @@ impl DtlsClientFacing {
             self.client_seq = self.client_seq.max(seq.saturating_add(1));
         }
         for f in &walked.fragments {
+            self.route_fragment(f);
             self.backend_fragment(f)?;
         }
         if let Some(kept) = walked.kept_datagram(datagram) {
@@ -526,6 +628,7 @@ impl DtlsClientFacing {
         self.cache = Vec::new();
         self.second = None;
         self.backend_hellos = None;
+        self.route_hello = None;
         self.error = Some(error.clone());
         error
     }
@@ -659,6 +762,39 @@ impl DtlsClientFacing {
         self.cache = datagrams;
         self.cache_seq = message_seq;
         self.resends = 0;
+    }
+
+    /// Adds a fragment of the back-end server's ServerHello, which answers
+    /// the second ClientHello (`message_seq` 1), to learn the route of its
+    /// connection ID.
+    fn route_fragment(&mut self, f: &HelloFragment<'_>) {
+        let Some(hello) = &mut self.route_hello else {
+            return;
+        };
+        if f.header.message_seq != 1 || hello.push(&f.header, f.bytes, 0) != Fragment::Accepted {
+            return;
+        }
+        let Some((_, bytes)) = hello.peek() else {
+            return;
+        };
+        let route = parse_hello(bytes)
+            .ok()
+            .and_then(|m| match m.payload {
+                MessagePayload::Handshake {
+                    parsed: HandshakeMessagePayload(HandshakePayload::ServerHello(sh)),
+                    ..
+                } => sh.extensions.connection_id,
+                _ => None,
+            })
+            .and_then(|id| self.routing.as_ref()?.route_of(&id.0));
+        if route.is_some() {
+            self.route_hello = None;
+            self.route = route;
+        } else {
+            // Something else, damaged or forged under that number: wait
+            // for the real one (or the end of the hello exchange).
+            self.route_hello = Some(route_reassembler());
+        }
     }
 
     /// Classifies the back-end server's hello messages.

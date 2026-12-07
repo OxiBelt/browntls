@@ -1119,6 +1119,106 @@ class QuicTest(unittest.TestCase):
             self.check("quic-tls-ech-grease", [client], [go], ("browntls", "go")), []
         )
 
+    def test_split_mode_commands_and_images(self):
+        sc = self.scenario("quic-tls-ech-split-retry-configs")
+        backend, front = e2e.quic_split_commands(sc)
+        self.assertEqual(backend[0], "quic-server")
+        self.assertIn("--ech-backend", backend)
+        self.assertNotIn("--ech-key", backend)
+        # The back-end server sees only the forwarded retry.
+        self.assertEqual(backend[backend.index("--accept") + 1], "1")
+        self.assertEqual(front[0], "quic-client-facing")
+        self.assertEqual(front[front.index("--accept") + 1], "2")
+        self.assertIn(e2e.pki(sc.key, "public.pem"), front)
+        self.assertIn(f"{e2e.SERVER_ALIAS}={e2e.BACKEND_ALIAS}:{e2e.PORT}", front)
+        hrr = self.scenario("quic-tls-ech-split-hello-retry-request")
+        self.assertIn("secp256r1", e2e.quic_split_commands(hrr)[0])
+        # The peer can only be the client: both servers are browntls.
+        for name in ("quic-tls-ech-split", sc.name, hrr.name):
+            self.assertEqual(self.scenario(name).roles_for(e2e.SUITES["go"]), ("server",))
+
+        class FakeRun:
+            suite = e2e.SUITES["go"]
+            image, peer = "browntls-image", "peer-image"
+
+            def __init__(self):
+                self.started = []
+
+            def start_server(self, image, cmd, env, alias=e2e.SERVER_ALIAS):
+                self.started.append((image, cmd[0], alias))
+                return e2e.Container("s")
+
+            def wait_for_log(self, c, needle, timeout):
+                return True
+
+            def run_client(self, image, cmd, env):
+                self.started.append((image, cmd[0], None))
+                return e2e.Container("c")
+
+            def finish_server(self, c, wait):
+                return c
+
+        run = FakeRun()
+        _, containers = e2e.run_quic_scenario(run, sc, "server")
+        self.assertEqual(
+            run.started,
+            [
+                ("browntls-image", "quic-server", e2e.BACKEND_ALIAS),
+                ("browntls-image", "quic-client-facing", e2e.SERVER_ALIAS),
+                ("peer-image", "go-peer", None),
+            ],
+        )
+        self.assertEqual(set(containers), {"client", "server", "client-facing"})
+
+    def test_split_mode_rejection_and_forwarding(self):
+        sc = self.scenario("quic-tls-ech-split-retry-configs")
+        listening = '{"event":"listening","ech_config_list":"0102"}'
+        client_closed = '{"event":"closed","role":"client","by":"local","code":"0x0179"}'
+        rejected = '{"event":"ech-rejected","code":"0x0179","retry_config_list":"0102"}'
+        front = [
+            listening,
+            (
+                '{"event":"client-facing","index":0,"decision":"Local","ech":"Rejected",'
+                '"server_name":"ech-public.test"}'
+            ),
+            '{"event":"closed","role":"server","index":0,"by":"peer","code":"0x0179"}',
+            (
+                '{"event":"client-facing","index":1,"decision":"Forward","ech":"Accepted",'
+                f'"server_name":"{e2e.SERVER_ALIAS}"}}'
+            ),
+            '{"event":"relayed","index":1,"to_backend":3,"to_client":5}',
+        ]
+        client = [client_closed, rejected, quic_events("client", 1, ech="Accepted")]
+        # The back-end server numbers the forwarded retry as its first.
+        backend = [quic_events("server", ech="Accepted")]
+
+        def check(client, backend, front, impl="browntls"):
+            c = e2e.Container("c", 0, "\n".join(client))
+            b = e2e.Container("b", 0, "\n".join(backend))
+            f = e2e.Container("f", 0, "\n".join(front))
+            return e2e.check_quic(sc, impl, c, "browntls", b, f) + e2e.check_quic_front(sc, f)
+
+        go_client = [client_closed, rejected, quic_events("client", 1, ech_accepted=True)]
+        self.assertEqual(check(go_client, backend, front, "go"), [])
+        self.assertEqual(check(client, backend, front), [])
+        # Retry configurations other than the client-facing server's.
+        problems = check([client_closed, rejected.replace("0102", "0103"), client[2]], backend, front)
+        self.assertEqual(problems, ["browntls client: retry configurations differ from the server's"])
+        # A client-facing server that forwarded the stale offer too.
+        forwarded = [front[0], front[1].replace("Local", "Forward"), *front[2:]]
+        problems = check(client, backend, forwarded)
+        self.assertEqual(len(problems), 2)
+        self.assertIn("client-facing decisions", problems[0])
+        self.assertEqual(problems[1], "client-facing forwarded 'ech-public.test'")
+        # A connection completed by the client-facing server instead of the
+        # back-end server.
+        problems = check(client, [], [*front, quic_events("server", 1, ech="Accepted")])
+        self.assertIn("browntls server: 0 connections, expected 1", problems)
+        self.assertIn("client-facing completed a connection itself", problems)
+        # A relay that saw nothing come back.
+        problems = check(client, backend, [*front[:4], front[4].replace('"to_client":5', '"to_client":0')])
+        self.assertEqual(problems, ["relayed 3 up, 0 down"])
+
     def test_alpn_mismatch_closes_with_no_application_protocol(self):
         server = ['{"event":"closed","role":"server","by":"local","code":"0x0178"}']
         client = ['{"event":"closed","role":"client","by":"peer","code":"0x0178"}']

@@ -444,6 +444,12 @@ class Quic:
     restricts the server to P-256, for a HelloRetryRequest. With
     `alpn_mismatch` the client offers another protocol and the server must
     close with no_application_protocol (CRYPTO_ERROR 0x0178).
+
+    `split` (with `ech`) puts ECH split mode between the client and the
+    server: a browntls client-facing server (`quic-client-facing`) forwards
+    each connection it can decrypt to a browntls back-end server
+    (`quic-server --ech-backend`) and completes a stale offer itself, with
+    the retry configurations.
     """
 
     ech: str | None = None
@@ -452,6 +458,7 @@ class Quic:
     refuse_zero_rtt: bool = False
     hrr: bool = False
     alpn_mismatch: bool = False
+    split: bool = False
 
     @property
     def connections(self) -> int:
@@ -1136,6 +1143,18 @@ SCENARIOS: tuple[Scenario, ...] = (
     _quic("quic-tls-ech-resumption", Quic(ech="enable", resumption=True)),
     _quic("quic-tls-ech-retry-configs", Quic(ech="stale")),
     _quic("quic-tls-ech-grease", Quic(ech="grease"), roles=("client",)),
+    # Split mode has browntls servers only: the peer can only be the client.
+    _quic("quic-tls-ech-split", Quic(ech="enable", split=True), roles=("server",)),
+    _quic(
+        "quic-tls-ech-split-retry-configs",
+        Quic(ech="stale", split=True),
+        roles=("server",),
+    ),
+    _quic(
+        "quic-tls-ech-split-hello-retry-request",
+        Quic(ech="enable", split=True, hrr=True),
+        roles=("server",),
+    ),
 )
 
 
@@ -2197,6 +2216,63 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
     return cmd
 
 
+def quic_split_commands(sc: Scenario) -> tuple[list[str], list[str]]:
+    """The browntls back-end and client-facing servers of a split-mode
+    QUIC-TLS scenario."""
+    q = sc.quic
+    assert q is not None
+    common = ["--alpn", QUIC_ALPN, "--tls", "1.3", "--suite", sc.suite or QUIC_SUITE]
+    backend = ["quic-server", "--listen", f"0.0.0.0:{PORT}", "--accept", str(q.connections)]
+    backend += ["--cert", pki(sc.key, "server.pem"), "--key", pki(sc.key, "server.key")]
+    backend += [*common, "--ech-backend"]
+    if q.zero_rtt:
+        backend.append("--early-data")
+    if q.hrr:
+        backend += ["--group", "secp256r1"]
+    front = ["quic-client-facing", "--listen", f"0.0.0.0:{PORT}", "--accept", str(q.accept)]
+    front += ["--cert", pki(sc.key, "public.pem"), "--key", pki(sc.key, "public.key")]
+    front += [*common, "--ech-config", ech_file("current", "ech-config")]
+    front += ["--ech-key", ech_file("current", "ech-key")]
+    front += ["--backend", f"{SERVER_ALIAS}={BACKEND_ALIAS}:{PORT}", "--wait", str(CONNECT_WAIT)]
+    return backend, front
+
+
+def check_quic_front(sc: Scenario, front: Container) -> list[str]:
+    """The decisions of a split-mode client-facing server: a stale offer
+    completed locally (and refused by the client), every other connection
+    forwarded for the inner name and relayed both ways."""
+    q = sc.quic
+    assert q is not None
+    evs = events(front.stdout)
+    problems = [f"client-facing error: {e.get('message')}" for e in evs if e.get("event") == "error"]
+    if front.exit_code != 0:
+        problems.append(f"client-facing exit status {front.exit_code}")
+    expected = [("Local", "Rejected")] if q.ech == "stale" else []
+    expected += [("Forward", "Accepted")] * q.connections
+    decisions = [(e.get("decision"), e.get("ech")) for e in evs if e.get("event") == "client-facing"]
+    if decisions != expected:
+        problems.append(f"client-facing decisions {decisions}, expected {expected}")
+    for e in evs:
+        forwarded = e.get("event") == "client-facing" and e.get("decision") == "Forward"
+        if forwarded and e.get("server_name") != SERVER_ALIAS:
+            problems.append(f"client-facing forwarded {e.get('server_name')!r}")
+    relayed = [e for e in evs if e.get("event") == "relayed"]
+    if len(relayed) != q.connections:
+        problems.append(f"{len(relayed)} relayed connections, expected {q.connections}")
+    for e in relayed:
+        if not (e.get("to_backend") and e.get("to_client")):
+            problems.append(f"relayed {e.get('to_backend')!r} up, {e.get('to_client')!r} down")
+    # A rejection: the client-facing server's own connection, which the
+    # client ends with ech_required; nothing else closes.
+    closes = [(e.get("by"), e.get("code")) for e in evs if e.get("event") == "closed"]
+    want = [("peer", QUIC_ECH_REQUIRED)] if q.ech == "stale" else []
+    if closes != want:
+        problems.append(f"client-facing closes {closes}, expected {want}")
+    if any(e.get("event") == "connection" for e in evs):
+        problems.append("client-facing completed a connection itself")
+    return problems
+
+
 def quic_client_command(sc: Scenario, impl: str) -> list[str]:
     """The QUIC-TLS client of `sc`: browntls or the Go peer."""
     q = sc.quic
@@ -2254,9 +2330,16 @@ def quic_ech_problems(q: Quic, impl: str, role: str, e: dict) -> list[str]:
 
 
 def check_quic(
-    sc: Scenario, client_impl: str, client: Container, server_impl: str, server: Container
+    sc: Scenario,
+    client_impl: str,
+    client: Container,
+    server_impl: str,
+    server: Container,
+    front: Container | None = None,
 ) -> list[str]:
-    """Problems with a QUIC-TLS exchange, from both sides' events."""
+    """Problems with a QUIC-TLS exchange, from both sides' events. In split
+    mode `server` is the back-end server and `front` the client-facing
+    server, which rejects a stale offer itself."""
     q = sc.quic
     assert q is not None
     evs = {"client": events(client.stdout), "server": events(server.stdout)}
@@ -2304,8 +2387,9 @@ def check_quic(
     # A rejection: the client closes with ech_required and reports the
     # server's retry configurations, then its retry completes.
     rejected = [e for e in evs["client"] if e.get("event") == "ech-rejected"]
+    rejecting = server if front is None else front
     if q.ech == "stale":
-        listening = [e for e in evs["server"] if e.get("event") == "listening"]
+        listening = [e for e in events(rejecting.stdout) if e.get("event") == "listening"]
         retry = listening[0].get("ech_config_list") if listening else None
         if len(rejected) != 1:
             problems.append(f"{client_impl} client: {len(rejected)} ECH rejections, expected 1")
@@ -2315,6 +2399,9 @@ def check_quic(
             if not retry or e.get("retry_config_list") != retry:
                 problems.append(f"{client_impl} client: retry configurations differ from the server's")
         for role, by in (("client", "local"), ("server", "peer")):
+            if front is not None and role == "server":
+                # The client-facing server's (check_quic_front).
+                continue
             if closed(role) != [(by, QUIC_ECH_REQUIRED)]:
                 problems.append(
                     f"{impls[role]} {role} closes {closed(role)}, "
@@ -2327,6 +2414,10 @@ def check_quic(
             if closed(role):
                 problems.append(f"{impls[role]} {role} closes {closed(role)}")
 
+    if front is not None and q.ech == "stale" and closed("server"):
+        problems.append(f"back-end server closes {closed('server')}")
+    # The back-end server never sees the rejected first attempt.
+    skipped = 1 if front is not None and q.ech == "stale" else 0
     peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
     for i, (c, s) in enumerate(zip(conns["client"], conns["server"])):
         resumed = i > 0
@@ -2361,9 +2452,11 @@ def check_quic(
                 if v is not None and e.get(k) != v:
                     problems.append(f"{who}: {k}={e.get(k)!r}, expected {v!r}")
             problems += quic_ech_problems(q, impls[role], role, e)
-        for k in ("index", "group"):
-            if c.get(k) != s.get(k):
-                problems.append(f"#{i}: {k} {c.get(k)!r} on the client, {s.get(k)!r} on the server")
+        if c.get("group") != s.get("group"):
+            problems.append(f"#{i}: group {c.get('group')!r} on the client, {s.get('group')!r} on the server")
+        index = s.get("index")
+        if not isinstance(index, int) or c.get("index") != index + skipped:
+            problems.append(f"#{i}: index {c.get('index')!r} on the client, {index!r} on the server")
         exporter = c.get("exporter")
         if not exporter or len(exporter) != 64 or exporter != s.get("exporter"):
             problems.append(f"#{i}: exporters differ: {exporter!r}, {s.get('exporter')!r}")
@@ -2379,6 +2472,19 @@ def run_quic_scenario(run: Run, sc: Scenario, role: str) -> tuple[list[str], dic
     # Against itself both sides are the browntls image.
     image = {impl: run.peer, "browntls": run.image}
     problems: list[str] = []
+    if sc.quic is not None and sc.quic.split:
+        backend_cmd, front_cmd = quic_split_commands(sc)
+        server = run.start_server(run.image, backend_cmd, {}, alias=BACKEND_ALIAS)
+        front = run.start_server(run.image, front_cmd, {})
+        for what, c in (("back-end server", server), ("client-facing server", front)):
+            if not run.wait_for_log(c, '"event":"listening"', CONNECT_WAIT):
+                problems.append(f"{what} did not start listening")
+        client = run.run_client(image[client_impl], quic_client_command(sc, client_impl), {})
+        front = run.finish_server(front, wait=20)
+        server = run.finish_server(server, wait=20)
+        problems += check_quic(sc, client_impl, client, "browntls", server, front)
+        problems += check_quic_front(sc, front)
+        return problems, {"client": client, "server": server, "client-facing": front}
     server = run.start_server(image[server_impl], quic_server_command(sc, server_impl), {})
     if not run.wait_for_log(server, '"event":"listening"', CONNECT_WAIT):
         problems.append(f"{server_impl} server did not start listening")

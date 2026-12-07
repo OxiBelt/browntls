@@ -701,6 +701,8 @@ async fn copied_connection_ids_move_nothing_and_hold_no_address() {
     let limits = SplitLimits {
         unvalidated_timeout: Duration::from_millis(500),
         idle_timeout: Duration::from_secs(2),
+        // Copies come back to back: no per-forward interval in between.
+        path_interval: Duration::ZERO,
         ..SplitLimits::default()
     };
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
@@ -809,4 +811,125 @@ async fn copied_connection_ids_move_nothing_and_hold_no_address() {
     .unwrap();
     run.unwrap();
     assert_eq!(peers, [client_addr, spoof_addr]);
+}
+
+/// A forward opens at most one path per `SplitLimits::path_interval`: after
+/// a copy of the client's connection ID from another address opened one,
+/// the client's own move gets no path within the interval, while its first
+/// address still works.
+#[tokio::test]
+async fn a_forward_opens_one_path_per_interval() {
+    use browntls_core::dtls::{ConnectionIdPolicy, ConnectionIdRoutingKey, ConnectionIdUsage};
+
+    let pki = Pki::new();
+    let keys = ech_keys(59);
+    let provider = browntls_core::crypto::native::default_provider();
+    let key = ConnectionIdRoutingKey::new(&[0x36; 32], &provider).unwrap();
+    let backend_settings = Settings::default()
+        .with_return_routability_checks(
+            ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
+        )
+        .with_connection_id_routing(key.clone());
+    let mut backend = UdpServer::new_with_settings(
+        backend_config(&pki),
+        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        backend_settings,
+    )
+    .unwrap();
+    backend.set_read_timeout(Some(DEADLINE));
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        idle_timeout: Duration::from_secs(5),
+        path_interval: Duration::from_secs(86_400),
+        ..SplitLimits::default()
+    };
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let front_addr = socket.local_addr().unwrap();
+    let (mut listener, driver) = ClientFacingListener::new(
+        DtlsClientFacingAcceptor::new(keys.clone()).with_connection_id_routing(key),
+        local_config(&pki, &keys),
+        socket,
+        Settings::default(),
+        limits,
+        QueueLimits::default(),
+    )
+    .unwrap();
+    let settings = Settings::default()
+        .with_return_routability_checks(ConnectionIdPolicy::new(8, true).unwrap());
+    let mut client = UdpClient::new_with_settings(
+        client_config(&pki, enabled(&keys)),
+        localhost(),
+        connected_socket("127.0.0.1", front_addr).await,
+        settings,
+    )
+    .unwrap();
+    client.set_timeout(Some(DEADLINE));
+    let spoof = connected_socket("127.0.0.1", front_addr).await;
+    let moved = connected_socket("127.0.0.1", front_addr).await;
+
+    let serve = async move {
+        let forward = match listener.accept().await.unwrap() {
+            Decided::Forward(forward) => forward,
+            other => panic!("{other:?}"),
+        };
+        let socket = connected_socket("127.0.0.1", backend_addr).await;
+        forward.relay(socket).await.unwrap();
+        drop(listener);
+    };
+    let back = async {
+        loop {
+            match backend.next_event().await.unwrap() {
+                ServerEvent::Received(peer, data) => {
+                    backend.send_to(&data, peer).await.unwrap();
+                }
+                ServerEvent::Closed(_) => break,
+                _ => {}
+            }
+        }
+    };
+    let talk = async {
+        client.complete_handshake().await.unwrap();
+        client.request_connection_ids(2).await.unwrap();
+        client
+            .issue_connection_ids(2, ConnectionIdUsage::Spare)
+            .await
+            .unwrap();
+        let mut buf = [0; 16];
+        while client.connection().spare_outbound_connection_ids() == 0 {
+            client.send(b"before").await.unwrap();
+            assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(6));
+        }
+        // A copy from another address takes the forward's path for the day.
+        let id = client.connection().outbound_connection_id().unwrap();
+        let mut forged = vec![0x3c];
+        forged.extend_from_slice(id);
+        forged.extend_from_slice(&[0, 7, 0, 24]);
+        forged.extend_from_slice(&[0xa5; 24]);
+        spoof.send(&forged).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let first = client.replace_socket(moved).unwrap();
+        for _ in 0..6 {
+            client.send(b"after").await.unwrap();
+            let got = timeout(Duration::from_millis(250), client.recv(&mut buf)).await;
+            assert!(got.is_err(), "{got:?}");
+        }
+        // The first address still reaches the back-end server.
+        drop(client.replace_socket(first).unwrap());
+        loop {
+            client.send(b"back").await.unwrap();
+            if let Ok(Ok(Recv::Data(4))) =
+                timeout(Duration::from_millis(250), client.recv(&mut buf)).await
+                && &buf[..4] == b"back"
+            {
+                break;
+            }
+        }
+        client.close().await.unwrap();
+    };
+    let (run, (), (), ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(driver.run(), serve, back, talk)
+    })
+    .await
+    .unwrap();
+    run.unwrap();
 }

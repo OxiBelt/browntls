@@ -63,6 +63,9 @@ struct Entry {
     path: Option<(SocketAddr, Arc<PathState>)>,
     /// For a forward's first address, its further addresses, oldest first.
     paths: Vec<(SocketAddr, Arc<PathState>)>,
+    /// For a forward's first address, when it last opened a path
+    /// ([`SplitLimits::path_interval`]).
+    last_path: Option<Instant>,
 }
 
 impl Entry {
@@ -73,6 +76,7 @@ impl Entry {
             forward,
             path: None,
             paths: Vec::new(),
+            last_path: None,
         }
     }
 
@@ -132,6 +136,8 @@ pub struct ClientFacingDriver {
     /// What relays learned, and the table it goes into.
     routed: Routed,
     routes: HashMap<ConnectionIdRoute, SocketAddr>,
+    /// The rate of new paths ([`SplitLimits::max_new_paths_per_second`]).
+    path_rate: PathRate,
 }
 
 impl ClientFacingDriver {
@@ -148,6 +154,7 @@ impl ClientFacingDriver {
             out: Vec::new(),
             routed: Arc::new(Mutex::new(Vec::new())),
             routes: HashMap::new(),
+            path_rate: PathRate::default(),
         }
     }
 
@@ -352,7 +359,8 @@ impl ClientFacingDriver {
     /// relay opens it. A forward has at most `max_paths` addresses: a
     /// further one replaces its oldest path that the back-end server never
     /// answered, or else its oldest. There are at most `max_forwards` paths
-    /// in all.
+    /// in all, a forward opens at most one per `path_interval`, and all of
+    /// them together at most `max_new_paths_per_second`.
     fn migrate(&mut self, peer: SocketAddr, len: usize, route: ConnectionIdRoute) {
         self.take_routes();
         let limits = self.parts.limits;
@@ -381,6 +389,15 @@ impl ClientFacingDriver {
         let Some(entry) = self.peers.get(&first) else {
             return;
         };
+        let now = Instant::now();
+        // Before the prune below: copies of a forward's IDs within its
+        // interval cost no walk over the table.
+        if entry
+            .last_path
+            .is_some_and(|last| now < last + limits.path_interval)
+        {
+            return;
+        }
         let evicted = (entry.paths.len() + 1 >= limits.max_paths)
             .then(|| {
                 entry
@@ -397,15 +414,20 @@ impl ClientFacingDriver {
         if evicted.is_none() && count(&self.peers) >= limits.max_forwards {
             // Paths that ended go first: their relays do not wake the
             // driver.
-            self.prune(Instant::now());
+            self.prune(now);
             if count(&self.peers) >= limits.max_forwards {
                 // As many paths as forwards in all.
                 return;
             }
         }
-        let Some(entry) = self.peers.get(&first) else {
+        let Some(entry) = self.peers.get_mut(&first) else {
             return;
         };
+        if !self.path_rate.admit(now, limits.max_new_paths_per_second) {
+            return;
+        }
+        entry.last_path = Some(now);
+        let entry = &*entry;
         let state = Arc::new(PathState::default());
         let path = Entry {
             tx: entry.tx.clone(),
@@ -414,6 +436,7 @@ impl ClientFacingDriver {
             forward: entry.forward.clone(),
             path: Some((first, state.clone())),
             paths: Vec::new(),
+            last_path: None,
         };
         if let Some(evicted) = evicted {
             self.end_path(evicted);
@@ -555,6 +578,29 @@ impl fmt::Debug for ClientFacingDriver {
     }
 }
 
+/// The token bucket of [`SplitLimits::max_new_paths_per_second`], as a
+/// generic cell rate algorithm: the time the bucket would be empty again.
+#[derive(Default)]
+struct PathRate {
+    full_at: Option<Instant>,
+}
+
+impl PathRate {
+    /// Whether a new path may open at `now`, at most `per_second` a
+    /// second in a burst of as many; takes a token if so.
+    fn admit(&mut self, now: Instant, per_second: usize) -> bool {
+        let per_second = u32::try_from(per_second.max(1)).unwrap_or(u32::MAX);
+        let each = Duration::from_secs(1) / per_second;
+        let burst = Duration::from_secs(1) - each;
+        let at = self.full_at.map_or(now, |at| at.max(now));
+        if at > now + burst {
+            return false;
+        }
+        self.full_at = Some(at + each);
+        true
+    }
+}
+
 /// Whether `datagram` starts with an unprotected ClientHello record (RFC
 /// 9147 §4: content type, version, epoch 0, sequence number, length, then
 /// the handshake type).
@@ -562,4 +608,23 @@ fn is_client_hello(datagram: &[u8]) -> bool {
     datagram.first() == Some(&22)
         && datagram.get(3..5) == Some(&[0, 0])
         && datagram.get(13) == Some(&1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_paths_come_in_bursts_then_at_the_rate() {
+        let start = Instant::now();
+        let mut rate = PathRate::default();
+        assert!((0..4).all(|_| rate.admit(start, 4)));
+        assert!(!rate.admit(start, 4));
+        assert!(!rate.admit(start + Duration::from_millis(200), 4));
+        assert!(rate.admit(start + Duration::from_millis(250), 4));
+        assert!(!rate.admit(start + Duration::from_millis(250), 4));
+        let later = start + Duration::from_secs(5);
+        assert!((0..4).all(|_| rate.admit(later, 4)));
+        assert!(!rate.admit(later, 4));
+    }
 }

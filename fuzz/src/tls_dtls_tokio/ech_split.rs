@@ -12,11 +12,11 @@
 //! keys). The input after the MTU byte holds the split limits (`max_forwards`
 //! 1 + byte modulo 4, `max_unvalidated` and `max_unvalidated_per_source` up to
 //! it, the unvalidated and idle timeouts in steps of 50 ms, and with routing
-//! `max_paths` 1 + byte modulo 4), the queue limits (`max_local` and
+//! the path bounds of `setup::path_limits`), the queue limits (`max_local` and
 //! `accept_queue` 1 + byte modulo 4, `peer_queue` the smallest the listener
 //! accepts, one transmission burst of 10, + byte modulo 4), then up to
 //! [`MAX_OPS`] operations (first byte modulo 5), none started after
-//! [`OPS_BUDGET`]:
+//! [`OPS_BUDGET`] (and no copies or moves of op 1 after [`MOVES_BUDGET`]):
 //!
 //! 0. first ClientHello: source (127.0.0.1 to 127.0.0.4), offer (none,
 //!    the server's keys, stale keys, GREASE), from a low-level client; an
@@ -94,32 +94,36 @@ fn read_limits(input: &mut Input<'_>, routed: bool) -> SplitLimits {
     let max_unvalidated = 1 + input.choose(max_forwards);
     let step = |n: usize| Duration::from_millis(50 * (1 + n as u64));
     let unvalidated = step(input.choose(8));
-    SplitLimits {
+    let limits = SplitLimits {
         max_forwards,
         max_unvalidated,
         max_unvalidated_per_source: 1 + input.choose(max_unvalidated),
         unvalidated_timeout: unvalidated,
         handshake_timeout: Duration::from_secs(2),
         idle_timeout: step(input.choose(8)),
-        max_paths: match routed {
-            true => 1 + input.choose(4),
-            false => SplitLimits::default().max_paths,
-        },
+        ..SplitLimits::default()
+    };
+    if !routed {
+        return limits;
+    }
+    let (max_paths, path_interval, max_new_paths_per_second) = setup::path_limits(input.byte());
+    SplitLimits {
+        max_paths,
+        path_interval,
+        max_new_paths_per_second,
+        ..limits
     }
 }
 
-/// A socket for sending copies of a connection ID, from an address
-/// (127.0.0.5 to 127.0.0.8) that no client of the input has, so that
-/// nothing meant for a client can reach it.
-async fn copier(input: &mut Input<'_>, server: SocketAddr) -> UdpSocket {
-    let ip = std::net::Ipv4Addr::new(127, 0, 0, 5 + input.choose(4) as u8);
-    let socket = bounded(UdpSocket::bind((ip, 0))).await.expect("socket");
-    bounded(socket.connect(server)).await.expect("connect");
-    socket
+async fn socket_from(input: &mut Input<'_>, server: SocketAddr) -> UdpSocket {
+    socket_at(1 + input.choose(4) as u8, server).await
 }
 
-async fn socket_from(input: &mut Input<'_>, server: SocketAddr) -> UdpSocket {
-    let ip = std::net::Ipv4Addr::new(127, 0, 0, 1 + input.choose(4) as u8);
+/// A socket on 127.0.0.`last`, connected to `server`. Copies of a
+/// connection ID come from 127.0.0.5 to 127.0.0.8, which no client of the
+/// input has, so that nothing meant for a client can reach them.
+async fn socket_at(last: u8, server: SocketAddr) -> UdpSocket {
+    let ip = std::net::Ipv4Addr::new(127, 0, 0, last);
     let socket = bounded(UdpSocket::bind((ip, 0))).await.expect("socket");
     bounded(socket.connect(server)).await.expect("connect");
     socket
@@ -321,15 +325,17 @@ async fn forward(
     let from = socket.local_addr().unwrap();
     let (config, _) = setup::ech_configs(input.bool(), EchOffer::Current);
     let moves = if routed { input.choose(4) } else { 0 };
-    // Late in the input, the copies and the move are left out.
-    let moves = if in_time { moves } else { 0 };
-    let copier = match moves & 1 != 0 {
-        true => Some(copier(input, server).await),
-        false => None,
+    let copy_from = (moves & 1 != 0).then(|| 5 + input.choose(4) as u8);
+    let move_from = (moves & 2 != 0).then(|| 1 + input.choose(4) as u8);
+    // Late in the input, the copies and the move are left out; their bytes
+    // are read all the same, so that the rest of the input reads alike.
+    let copier = match copy_from.filter(|_| in_time) {
+        Some(last) => Some(socket_at(last, server).await),
+        None => None,
     };
-    let moved = match moves & 2 != 0 {
-        true => Some(socket_from(input, server).await),
-        false => None,
+    let moved = match move_from.filter(|_| in_time) {
+        Some(last) => Some(socket_at(last, server).await),
+        None => None,
     };
     let settings = match routed {
         true => setup::routed_client_settings(),

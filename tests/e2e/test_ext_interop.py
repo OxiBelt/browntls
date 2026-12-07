@@ -125,6 +125,36 @@ class ExtInteropTest(unittest.TestCase):
                          "x509_attr_cert_url:https://a.test/:SHA256:"
                          "72745e75dfc5db5e0ba5b2c2e00a1aab8e6bae2dd8142303c2ae005769b41664")
 
+    def test_openpgp_runs_both_roles_and_fingerprints(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp"}
+        self.assertEqual(sorted(sc.role for sc in cases.values()).count("server"), 3)
+        for sc in cases.values():
+            self.assertIn(("certificate_type", "OpenPGP"), sc.record)
+            self.assertIn("--openpgp-peer", sc.browntls)
+            # A browntls client presents no X.509 certificate.
+            self.assertEqual(sc.pki is None, sc.role == "client")
+            fingerprint = ("--openpgp-send-fingerprint" in sc.browntls
+                           or "fingerprint" in sc.command)
+            self.assertEqual("-fingerprint-" in sc.name, fingerprint)
+        gnutls_sends = cases["openpgp-mutual-browntls-server-fingerprint-from-gnutls"]
+        self.assertTrue(gnutls_sends.marker.endswith("own key sent as its fingerprint"))
+
+    def test_peer_setup_runs_after_the_pki(self):
+        sc = next(sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp")
+        order = []
+        with mock.patch.object(ext_interop, "image_exists", return_value=True), \
+                mock.patch.object(ext_interop, "build_peer_image"), \
+                mock.patch.object(ext_interop, "Run") as run_class, \
+                mock.patch.object(ext_interop, "run_scenario",
+                                  side_effect=lambda run, sc: order.append(sc.name) or True), \
+                mock.patch.dict(ext_interop.PEER_SETUP,
+                                {"gnutls-openpgp": lambda run: order.append("setup")}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            run = run_class.return_value.__enter__.return_value = run_class.return_value
+            run.generate_pki.side_effect = lambda name: order.append("pki")
+            self.assertEqual(ext_interop.main(["--scenario", sc.name]), 0)
+        self.assertEqual(order, ["pki", "setup", sc.name])
+
     def test_list_and_selection(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

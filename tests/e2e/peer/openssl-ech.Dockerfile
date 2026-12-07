@@ -1,5 +1,5 @@
 # Independent RFC 9934 test peer. The OpenSSL 3.x images use their own builds.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
 RUN apk add --no-cache build-base ca-certificates curl linux-headers perl
 WORKDIR /build
 # SHA-256 from the upstream OpenSSL 4.1.1 release assets.
@@ -16,7 +16,7 @@ COPY openssl-ech.c /build/
 RUN cc -std=c11 -O2 -Wall -Wextra -Werror -I/opt/openssl/include \
       /build/openssl-ech.c -L/opt/openssl/lib -lssl -lcrypto -pthread -o /build/openssl-ech
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 COPY --from=build /opt/openssl/bin/openssl /usr/local/bin/openssl
 COPY --from=build /opt/openssl/ssl/openssl.cnf /opt/openssl/ssl/openssl.cnf
 COPY --from=build /build/openssl-ech /usr/local/bin/openssl-ech

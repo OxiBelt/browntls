@@ -2,7 +2,7 @@
 # without `--enable-heartbeat-support` (off by default), so their
 # `--heartbeat` negotiates nothing: build the pinned upstream release with
 # it, and only what gnutls-cli and gnutls-serv need.
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
 RUN apk add --no-cache build-base ca-certificates curl gmp-dev libtasn1-dev \
       libunistring-dev linux-headers nettle-dev xz
 WORKDIR /build
@@ -24,7 +24,7 @@ RUN ./configure --prefix=/usr/local --enable-heartbeat-support \
     && rm -rf /usr/local/share /usr/local/include /usr/local/lib/pkgconfig \
       /usr/local/lib/*.a /usr/local/lib/*.la
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 RUN apk add --no-cache gmp libtasn1 libunistring nettle openssl
 COPY --from=build /usr/local /usr/local
 COPY gen-pki.sh no-etm.cnf /usr/local/share/browntls-e2e/

@@ -40,5 +40,11 @@ alias.example.test. 60 IN HTTPS \\# 26 000000010773657276696365076578616d706c650
             svcb_dns.parse_answers("", "service.example.test.", "HTTPS")
 
 
+    def test_tsv_lines_carry_query_owner_type_and_rdata(self):
+        records = [{"queried_name": "a.test.", "owner": "b.test.", "type": "HTTPS",
+                    "hex_rdata": "0001"}]
+        self.assertEqual(svcb_dns.tsv(records), "a.test.\tb.test.\tHTTPS\t0001\n")
+
+
 if __name__ == "__main__":
     unittest.main()

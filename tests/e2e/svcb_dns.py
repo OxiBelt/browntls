@@ -138,13 +138,26 @@ def collect(bind_image, zone_text=ZONE, queries=QUERIES):
             run("docker", "rm", "-f", container, check=False)
 
 
+def tsv(records):
+    """The lines BROWNTLS_SVCB_DNS_TSV names: query, owner, type, RDATA."""
+    return "".join(
+        "\t".join((r["queried_name"], r["owner"], r["type"], r["hex_rdata"])) + "\n"
+        for r in records)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bind-image", default=BIND_IMAGE,
                         help="local BIND 9 image (default: %(default)s)")
+    parser.add_argument("--tsv", action="store_true",
+                        help="print the tab-separated lines the Rust test reads, not JSON")
     args = parser.parse_args()
     try:
-        print(json.dumps(collect(args.bind_image), sort_keys=True))
+        records = collect(args.bind_image)
+        if args.tsv:
+            sys.stdout.write(tsv(records))
+        else:
+            print(json.dumps(records, sort_keys=True))
         return 0
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f"SVCB DNS oracle failed: {error}", file=sys.stderr)

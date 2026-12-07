@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 import e2e
-from svcb_dns import ZONE, collect, run
+from svcb_dns import BIND_IMAGE, ZONE, collect, run
 
 HERE = Path(__file__).resolve().parent
 ORIGIN = "origin.example.test"
@@ -81,7 +81,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--client", required=True, type=Path)
     parser.add_argument("--go-image", default=e2e.peer_image_tag("go"))
-    parser.add_argument("--bind-image", required=True)
+    parser.add_argument("--bind-image", default=BIND_IMAGE)
     args = parser.parse_args()
     try:
         exercise(str(args.client.resolve()), args.go_image, args.bind_image)

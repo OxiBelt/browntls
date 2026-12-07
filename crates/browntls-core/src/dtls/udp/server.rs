@@ -580,7 +580,9 @@ impl UdpServer {
         // A record with one of the server's connection IDs is a local
         // client's, even from an address a forward holds (a client that
         // migrated there): its association authenticates it.
-        if !(has_cid && peer.is_some()) && self.split_input(source, len) {
+        if !(has_cid && peer.is_some())
+            && (self.split_input(source, len) || (has_cid && self.split_migrate(source, len)))
+        {
             return;
         }
         if self.restart_input(source, peer, has_cid, len, now) {

@@ -29,3 +29,4 @@ include!("cases/dtls_udp_exported_authenticators.rs");
 include!("cases/dtls_udp_srtp.rs");
 include!("cases/dtls_udp_ech.rs");
 include!("cases/dtls_udp_ech_split.rs");
+include!("cases/dtls_udp_ech_split_migration.rs");

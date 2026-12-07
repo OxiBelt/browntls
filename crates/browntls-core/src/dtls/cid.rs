@@ -16,6 +16,9 @@ use crate::error::{Error, InvalidMessage};
 use crate::msgs::base::PayloadU8;
 use crate::msgs::codec::{Codec, Reader};
 
+mod routing;
+pub use routing::{ConnectionIdRoute, ConnectionIdRoutingKey};
+
 /// Maximum local identifiers issued over one association's entire life,
 /// including the handshake identifier. Peer spare storage has the same cap.
 pub const MAX_CONNECTION_IDS: usize = 16;
@@ -65,6 +68,21 @@ impl Settings {
     /// configuration are unaffected.
     pub fn with_connection_ids(mut self, policy: ConnectionIdPolicy) -> Self {
         self.connection_ids = Some(policy);
+        self
+    }
+
+    /// Issues every receiving CID of a connection under `key`, so that a
+    /// router holding the same key finds the connection from any of them
+    /// ([`ConnectionIdRoutingKey`]): for a back-end server behind ECH split
+    /// mode's client-facing server, whose clients may then move to another
+    /// address under a spare ID (RFC 9853) and still be routed to it.
+    ///
+    /// Requires connection IDs ([`Self::with_connection_ids`] or
+    /// [`Self::with_return_routability_checks`]) whose receiving length is
+    /// [`ConnectionIdRoutingKey::CID_LEN`]: creating a connection with
+    /// other settings fails.
+    pub fn with_connection_id_routing(mut self, key: ConnectionIdRoutingKey) -> Self {
+        self.cid_routing = Some(key);
         self
     }
 }
@@ -169,25 +187,46 @@ pub(crate) struct Cids {
     /// RFC 9853 §9), until that path is adopted or given up. Dropped when
     /// the peer asks for an immediate change.
     reserved: Option<Vec<u8>>,
+    /// The routing key and this association's route, when every local ID
+    /// names it.
+    routing: Option<(ConnectionIdRoutingKey, ConnectionIdRoute)>,
 }
 
 impl Cids {
     pub(super) fn initialize(
         &mut self,
         policy: Option<ConnectionIdPolicy>,
+        routing: Option<&ConnectionIdRoutingKey>,
         random: &'static dyn SecureRandom,
     ) -> Result<(), Error> {
         self.policy = policy;
         self.random = Some(random);
+        if let Some(key) = routing {
+            if policy.is_none_or(|p| p.receive_len != ConnectionIdRoutingKey::CID_LEN) {
+                return Err(local_error(
+                    "DTLS CID routing needs 16-byte receiving connection IDs",
+                ));
+            }
+            self.routing = Some((key.clone(), key.new_route(random)?));
+        }
         if let Some(policy) = policy {
             let id = if policy.receive_len == 0 {
                 Vec::new()
             } else {
-                crate::rand::random_vec(random, usize::from(policy.receive_len))?
+                self.fresh_id(random, usize::from(policy.receive_len))?
             };
             self.local.push(id);
         }
         Ok(())
+    }
+
+    /// A fresh local ID of `len` bytes: random, or naming this
+    /// association's route.
+    fn fresh_id(&self, random: &dyn SecureRandom, len: usize) -> Result<Vec<u8>, Error> {
+        match &self.routing {
+            Some((key, route)) => key.issue(route, random),
+            None => Ok(crate::rand::random_vec(random, len)?),
+        }
     }
 
     pub(crate) fn offer(&self) -> Option<PayloadU8> {
@@ -305,7 +344,7 @@ impl Cids {
         for _ in 0..count {
             let mut unique = None;
             for _ in 0..4 {
-                let id = crate::rand::random_vec(random, self.receive_len())?;
+                let id = self.fresh_id(random, self.receive_len())?;
                 if !self.local.contains(&id) && !fresh.contains(&id) {
                     unique = Some(id);
                     break;
@@ -428,7 +467,11 @@ impl Dtls {
         &mut self,
         random: &'static dyn SecureRandom,
     ) -> Result<(), Error> {
-        self.cid.initialize(self.settings.connection_ids, random)
+        self.cid.initialize(
+            self.settings.connection_ids,
+            self.settings.cid_routing.as_ref(),
+            random,
+        )
     }
 
     pub(super) fn issue_cids(

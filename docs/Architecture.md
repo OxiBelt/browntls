@@ -4786,12 +4786,59 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   back-end socket. An eviction sends the back-end server nothing, so its
   own state for that forward (an ECH retry, say) lasts until its own
   timeout.
-- Connection IDs and migration: forwards are found by client address. A
-  connection ID passes through untouched, but a datagram from a new address
-  belongs to no forward (it goes to the local acceptor, which drops it), so
-  migration through a client-facing server is not supported: routing by
-  connection ID there could not authenticate records. A client that moves
-  loses its forward, which then ends on its idle timeout.
+- Connection IDs and migration: forwards are found by client address, and
+  connection IDs pass through untouched. Without more, a datagram from a new
+  address belongs to no forward (it goes to the local acceptor, which drops it),
+  and a client that moves loses its forward, which then ends on its idle
+  timeout. Keyed routing (`dtls::ConnectionIdRoutingKey`) lets a DTLS 1.3 client
+  move: the back-end servers (`dtls::Settings::with_connection_id_routing`,
+  which needs 16-byte receiving IDs) and the client-facing server
+  (`DtlsClientFacingAcceptor::with_connection_id_routing`) share a secret of at
+  least 16 bytes, from which HKDF-Extract with SHA-256 (the provider's TLS 1.3
+  SHA-256 suite) derives a key. Each back-end connection draws an 8-byte route
+  at random, and issues every ID, its first and each `NewConnectionId`, as 8
+  random bytes `r` followed by the route XOR the first 8 bytes of
+  HKDF-Expand(key, label || `r`): an observer without the key cannot link two
+  IDs of one connection (RFC 9146 §8, RFC 9853 §9), while the client-facing
+  server unmasks the route of any of them. It learns a forward's route from the
+  `connection_id` extension of the back-end ServerHello it relays
+  (`DtlsClientFacing::connection_id_route`; should two forwards draw the same
+  route, the first keeps it). A datagram from an unknown address, whose first
+  record has a unified header with a connection ID that names a forward's route,
+  and that no local connection claims, goes to that forward once it relays, on a
+  new path: the adapters give the address a back-end socket of its own,
+  connected to the same back-end server, and relay what comes back on it to that
+  address. The back-end server thus sees the client's move as a move from one of
+  the client-facing server's sockets to another, and runs its own return
+  routability check (RFC 9853) before it sends there or moves: the route is only
+  a hint, which anyone who saw an ID can copy, and the back-end server's record
+  protection, replay window and path validation are what authenticate the move.
+  Paths per forward are bounded by `SplitLimits::max_paths` (3 by default, the
+  first address included); a new one replaces the oldest path the back-end
+  server never answered, or else the one quiet for longest, so that copies of an
+  ID sent from other addresses replace only each other while the client's
+  answered path stays. A path the back-end server sends nothing on within
+  `unvalidated_timeout` (a copied datagram the back-end server drops) ends, and
+  so does one without a datagram either way for `idle_timeout`; there are at
+  most `max_forwards` paths in all (so as many threads and sockets more in the
+  blocking adapter), and a path that cannot open evicts nobody (so there may be
+  one more for a moment). Datagrams on a path the back-end server never answered
+  do not keep the forward alive. An address that is a local client's or a
+  forward's is never taken as a path, and a ClientHello from an unanswered
+  path's address ends that path and goes to the acceptor, so that a copied ID
+  does not keep a victim address from a handshake of its own. Nothing limits the
+  rate of new paths beyond these bounds. Both the client and the back-end server
+  must negotiate RFC 9853 checks, or the back-end server ignores the new
+  address. Every back-end server holding the key reads the routes of the others'
+  IDs, so they must trust each other not to link each other's clients across
+  moves; the key is not rotated (a client-facing server given another key no
+  longer follows the forwards that started under the old one). The route is
+  learnt from the first complete back-end message numbered 1 that is a
+  ServerHello with a routed ID; anything else under that number is dropped and
+  the next one awaited. Routed IDs are browntls's own format, so the back-end
+  servers must be browntls (or follow it); the client needs nothing beyond RFC
+  9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
+  client-facing server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
   `ForwardValidated` and `ForwardEnded`) turns the server into a
@@ -4864,6 +4911,14 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   forgets a client when its forward or pipe is dropped, and drops a
   forward that stays unvalidated past its timeout (and a second of grace)
   even if no relay runs.
+
+Tests of migration through a client-facing server:
+`crates/browntls-core/tests/cases/dtls_udp_ech_split_migration.rs`
+(blocking: a DTLS 1.3 client with RFC 9853 checks and spare connection
+IDs moves to a new socket, the back-end server validates and adopts the
+path, the rotated ID differs from the first and both name one route, and
+data flows from the new address; a routing setup without 16-byte IDs is
+refused).
 
 Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
 (loopback, blocking: a client through the split `UdpServer` to a back-end

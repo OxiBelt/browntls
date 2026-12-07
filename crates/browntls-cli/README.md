@@ -333,6 +333,27 @@ off by default for that reason. The report adds "Revocation" (good or
 indeterminate). `--ocsp` is refused with a PSK, whose handshake has no
 server certificate.
 
+### Certificate Transparency
+
+`connect --ct-log OID=FILE` (repeatable) requires Certificate
+Transparency 2.0 (RFC 9162) evidence for the server's certificate: SCTs
+from the logs given by their log ID (a dotted OID) and public key (P-256
+or Ed25519), found in the `transparency_info` extension, a stapled OCSP
+response or the certificate. `--ct-min-scts` and `--ct-min-logs` (both 1
+by default) set how many verified SCTs, from how many distinct logs, are
+needed; with fewer the handshake fails with status 1. The report adds
+"Transparency" (verified SCTs, distinct logs, and SCTs whose inclusion
+was proven). `--request-transparency` asks for the extension without a
+policy, and `--save-transparency-info FILE` writes the `TransItemList`
+the server sent (to a new file). `connect` does not check RFC 6962
+(version 1) SCTs, and refuses `--ct-log` with a PSK, whose handshake has
+no server certificate.
+
+`serve --transparency-info FILE` sends a binary RFC 9162 `TransItemList`
+to clients that offer `transparency_info`, and `serve --sct-list FILE` an
+RFC 6962 `SignedCertificateTimestampList` to clients that ask for SCTs.
+Both must parse; the SCTs in them are not verified.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with

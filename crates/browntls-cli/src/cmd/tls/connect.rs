@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use browntls::ClientConfig;
+use browntls::client::WebPkiServerVerifier;
 use browntls::pki_types::ServerName;
 use browntls::tokio::TlsConnector;
 use browntls::tokio::client::TlsStream;
@@ -16,6 +17,7 @@ use tokio::net::TcpStream;
 use super::psk::{self, PskArgs};
 use super::revocation::{self, OcspClientArgs};
 use super::session::{SessionArgs, SessionOutcome};
+use super::transparency::CtClientArgs;
 use super::{
     TlsArgs, chain_and_key, handshake_error, insecure, pump, resume, roots, runtime,
     save_peer_certs, session_report,
@@ -62,6 +64,8 @@ pub(crate) struct ConnectArgs {
     psk: PskArgs,
     #[command(flatten)]
     ocsp: OcspClientArgs,
+    #[command(flatten)]
+    ct: CtClientArgs,
     /// First make a full handshake and close, then connect again and
     /// resume that session (a TLS 1.3 ticket, or a TLS 1.2 session ID or
     /// ticket). The report describes the second connection and the kind of
@@ -157,6 +161,7 @@ pub(crate) fn run(args: &ConnectArgs) -> Result<()> {
         }
         let mut report = session_report(state);
         report = revocation::report(psk::report(report, state), state);
+        report = args.ct.report(report, state)?;
         let mut report = outcome.add_to(report);
         if args.resume {
             report = resume::report(report, first, early_outcome);
@@ -233,14 +238,17 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         versions
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
-    } else if args.ocsp.enabled() {
+    } else if args.ocsp.enabled() || args.ct.enabled() {
+        let builder = WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots(&args.roots)?),
+            Arc::clone(&provider),
+        );
         let verifier = args
-            .ocsp
-            .verifier(roots(&args.roots)?, Arc::clone(&provider))?;
-        match verifier {
-            Some(verifier) => versions.with_webpki_verifier(verifier),
-            None => versions.with_root_certificates(roots(&args.roots)?),
-        }
+            .ct
+            .apply(args.ocsp.apply(builder))?
+            .build()
+            .map_err(|e| Error::new(format!("unusable verifier settings: {e}")))?;
+        versions.with_webpki_verifier(verifier)
     } else if args.psk.any() && args.roots.is_empty() {
         // The server authenticates with the key: no trust anchor is
         // needed, and a server certificate is refused.
@@ -261,6 +269,7 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         _ => builder.with_no_client_auth(),
     };
     config.alpn_protocols = args.tls.alpn()?;
+    config.request_transparency_info = args.ct.request();
     if args.psk.any() {
         config.external_psks.extend(args.psk.tls13_key()?);
         config.tls12_psks.extend(args.psk.tls12_key()?);

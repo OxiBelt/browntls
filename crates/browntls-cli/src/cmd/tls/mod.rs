@@ -8,6 +8,7 @@ mod resume;
 mod revocation;
 pub(crate) mod serve;
 mod session;
+mod transparency;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

@@ -167,7 +167,12 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // back-end server, first ClientHellos of every offer from several
     // sources past the limits, junk, waits for expiries, new limits (one
     // refused) and a replaced acceptor, on both providers.
-    let split: [(u8, &[u8]); 3] = [
+    //
+    // With connection ID routing (header bit 2): limits with `max_paths`,
+    // then handshakes whose client's ID is copied from another address and
+    // that move to a new socket (three paths; one path, so no move), on
+    // both providers.
+    let split: [(u8, &[u8]); 5] = [
         // Every offer, a handshake, an expiry and junk.
         (
             0xa2,
@@ -190,6 +195,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
                 3, 1, 0, 7, 7, 0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 2, 1, 3, 7, 5, 0,
             ],
         ),
+        // Routed: copies, then a move, then copies of a second client.
+        (0xa6, &[3, 3, 3, 7, 7, 2, 1, 0, 3, 0, 1, 1, 1, 1, 2, 3, 7]),
+        // Routed, one path: the move finds no room; a replaced acceptor.
+        (0xa7, &[3, 3, 3, 7, 7, 0, 1, 2, 2, 3, 5, 1, 1]),
     ];
     for (header, ops) in split {
         let mut seed = vec![header];

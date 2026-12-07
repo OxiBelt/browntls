@@ -396,6 +396,32 @@ entries in memory for identical labels, ClientHello randoms, and secrets. It
 does not print or persist key-log contents. The fixture uses ephemeral
 certificates in the run volume and a run-owned Docker network.
 
+[`key_log_wireshark.py`](key_log_wireshark.py) has Wireshark read the key
+logs (RFC 9850):
+
+```sh
+python3 -B tests/e2e/key_log_wireshark.py --image browntls-e2e:key-log --build-peer
+```
+
+tshark from Ubuntu 26.04 (Wireshark 4.6,
+[`peer/tshark.Dockerfile`](peer/tshark.Dockerfile)) captures one
+connection between a browntls client and a browntls server, each writing
+its own key log, for TLS 1.3, TLS 1.3 with Encrypted Client Hello, TLS
+1.2, DTLS 1.3 and DTLS 1.2. It then decrypts the capture with each log in
+turn and must find the request and the reply in the application data and
+the handshake messages that only a decrypting reader sees (TLS 1.3: from
+EncryptedExtensions to Finished; 1.2: the Finished). With ECH it must
+also decrypt the inner ClientHello from the log's `ECH_SECRET` and
+`ECH_CONFIG` records and show the inner server name beside the public
+name. As controls, the same log without those two records decrypts
+nothing, since the traffic secrets are logged under the inner hello's
+random, and without ECH an empty log decrypts nothing. Wireshark decrypts
+ECH over TLS only (its DTLS dissector passes no key log to the ClientHello
+dissector, in 4.6 and on its main branch as of December 2026), so there is
+no DTLS ECH case. The capture container owns the network namespace and the
+server's alias, and the server joins it, so that the capture outlives the
+server. The CI job `Key-log interoperability` runs both harnesses on amd64.
+
 ## Limitations
 
 - The native RISC-V runners have no RVV 1.0, so they exercise the scalar and
@@ -433,6 +459,43 @@ certificates in the run volume and a run-owned Docker network.
   a real QUIC proxy must do, is not tested.
 
 <a id="dtls-13-interoperability"></a>
+
+## Features without an external peer
+
+These features are tested between browntls peers only (in process, and
+some in the Docker harnesses as browntls against browntls), because no
+implementation the project could run has them. The implementations looked
+at in December 2026 were OpenSSL 3.x, GnuTLS 3.5 to 3.8, wolfSSL 5.9,
+Mbed TLS 3.6, Go crypto/tls, BoringSSL, NSS, tlslite-ng and rustls; each
+entry names what was found instead.
+
+- Cached information (RFC 7924): none implements `cached_info`.
+- Client certificate URLs (RFC 6066 §5): none implements
+  `client_certificate_url`; trusted CA indication (§6) runs against
+  wolfSSL ([above](#extension-interoperability)).
+- External session and identity binding (RFC 8844): none implements
+  `external_id_hash` or `external_session_id`.
+- Exported authenticators (RFC 9261): none implements them.
+- TLS-PWD (RFC 8492): none implements the TLS suites (EAP-pwd in
+  hostapd is a different protocol).
+- RFC 8442 ECDHE_PSK suites other than AES-128-GCM: wolfSSL, the only
+  peer with RFC 8442, builds `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`
+  alone.
+- Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
+  and NSS send or accept server credentials only.
+- Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
+  cannot complete an accepted offer, and Wireshark decrypts ECH over TLS
+  only, so the DTLS `ECH_SECRET` and `ECH_CONFIG` key-log records have no
+  external reader either.
+- ECH split mode over QUIC: the Go client runs through the browntls
+  client-facing server on the test transport
+  ([above](#quic-tls-interoperability)); the Initial packet work of a
+  real QUIC proxy has no test, as browntls has no QUIC transport.
+- Certificate Transparency 2.0 (RFC 9162): no public log serves the RFC
+  9162 formats (the logs in service use RFC 6962), so SCTs, tree heads and
+  proofs come from the project's independent Python and OpenSSL artifacts.
+- OpenPGP certificates (RFC 6091) beyond version 4 RSA keys: the GnuTLS
+  3.5 peer reads version 4 RSA and DSA keys only.
 
 ## Extension interoperability
 

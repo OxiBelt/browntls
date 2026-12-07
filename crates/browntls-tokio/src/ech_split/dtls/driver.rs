@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use browntls_core::dtls::{Accepted, Acceptor};
+use browntls_core::dtls::{Accepted, Acceptor, ConnectionIdRoute};
 use browntls_core::ech::EchStatus;
 use browntls_core::ech::split::{
     DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits,
@@ -22,8 +22,8 @@ use tokio::sync::{Notify, OwnedSemaphorePermit as Permit, Semaphore, mpsc};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    DatagramPipe, Decided, Forward, ForwardShared, Lease, Link, Local, PEER_BYTES, QueueLimits,
-    Queued, UNVALIDATED_BYTES,
+    DatagramPipe, Decided, Forward, ForwardShared, Lease, Link, Local, PEER_BYTES, PathState,
+    QueueLimits, Queued, Routed, UNVALIDATED_BYTES,
 };
 use crate::dtls::address_bytes;
 
@@ -57,6 +57,11 @@ struct Entry {
     /// A forward's validation and when it was created; `None` for a
     /// local client.
     forward: Option<(Arc<ForwardShared>, Instant)>,
+    /// For a further address of a forward (a path), the forward's first
+    /// address and the path.
+    path: Option<(SocketAddr, Arc<PathState>)>,
+    /// For a forward's first address, its further addresses, oldest first.
+    paths: Vec<(SocketAddr, Arc<PathState>)>,
 }
 
 impl Entry {
@@ -65,7 +70,19 @@ impl Entry {
             tx,
             bytes: Arc::new(Semaphore::new(PEER_BYTES)),
             forward,
+            path: None,
+            paths: Vec::new(),
         }
+    }
+
+    /// Whether this is a path that ended, or that the back-end server
+    /// never answered and `datagram` from its address is a ClientHello:
+    /// a copied connection ID does not keep an address from a handshake.
+    fn is_ended_path(&self, datagram: &[u8]) -> bool {
+        self.path.as_ref().is_some_and(|(_, state)| {
+            state.ended.load(Ordering::Acquire)
+                || (!state.answered.load(Ordering::Acquire) && is_client_hello(datagram))
+        })
     }
 
     /// Takes `charge` bytes of this client's share and of `total`, or
@@ -111,6 +128,9 @@ pub struct ClientFacingDriver {
     bytes: Arc<Semaphore>,
     buf: Vec<u8>,
     out: Vec<u8>,
+    /// What relays learned, and the table it goes into.
+    routed: Routed,
+    routes: HashMap<ConnectionIdRoute, SocketAddr>,
 }
 
 impl ClientFacingDriver {
@@ -125,6 +145,8 @@ impl ClientFacingDriver {
             bytes,
             buf: vec![0; MAX_DATAGRAM],
             out: Vec::new(),
+            routed: Arc::new(Mutex::new(Vec::new())),
+            routes: HashMap::new(),
         }
     }
 
@@ -194,8 +216,9 @@ impl ClientFacingDriver {
         }
     }
 
-    /// Forgets the clients whose queue is gone, and the forwards that
-    /// stayed unvalidated too long (their relay then ends).
+    /// Forgets the clients whose queue is gone, the forwards that stayed
+    /// unvalidated too long (their relay then ends) and the paths that
+    /// ended, and takes up the routes relays learned.
     fn prune(&mut self, now: Instant) {
         let limits = &self.parts.limits;
         let unvalidated = limits.unvalidated_timeout + GRACE;
@@ -204,7 +227,53 @@ impl ClientFacingDriver {
                 && entry
                     .unvalidated()
                     .is_none_or(|created| now < created + unvalidated)
+                && !entry.is_ended_path(&[])
         });
+        for entry in self.peers.values_mut() {
+            entry
+                .paths
+                .retain(|(_, state)| !state.ended.load(Ordering::Acquire));
+        }
+        let peers = &self.peers;
+        self.routes.retain(|_, first| peers.contains_key(first));
+        self.take_routes();
+    }
+
+    /// Takes up the routes that relays learned, for forwards that are still
+    /// there: the first forward with a route keeps it (routes are 64
+    /// random bits).
+    fn take_routes(&mut self) {
+        let routed = std::mem::take(
+            &mut *self
+                .routed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        for (first, route, shared) in routed {
+            let current = self.peers.get(&first).is_some_and(|entry| {
+                entry.path.is_none()
+                    && entry
+                        .forward
+                        .as_ref()
+                        .is_some_and(|(forward, _)| Arc::ptr_eq(forward, &shared))
+            });
+            if current {
+                self.routes.entry(route).or_insert(first);
+            }
+        }
+    }
+
+    /// Forgets the path at `peer` (its address is free again).
+    fn end_path(&mut self, peer: SocketAddr) {
+        let Some(entry) = self.peers.remove(&peer) else {
+            return;
+        };
+        if let Some((first, state)) = entry.path {
+            state.ended.store(true, Ordering::Release);
+            if let Some(forward) = self.peers.get_mut(&first) {
+                forward.paths.retain(|(addr, _)| *addr != peer);
+            }
+        }
     }
 
     /// When the next unvalidated forward expires.
@@ -219,6 +288,13 @@ impl ClientFacingDriver {
     }
 
     fn datagram(&mut self, peer: SocketAddr, len: usize) {
+        if self
+            .peers
+            .get(&peer)
+            .is_some_and(|entry| entry.is_ended_path(&self.buf[..len]))
+        {
+            self.end_path(peer);
+        }
         if let Some(entry) = self.peers.get(&peer) {
             if !entry.tx.is_closed() {
                 // Over the byte budget, the client's share or its queue:
@@ -226,6 +302,8 @@ impl ClientFacingDriver {
                 if let Some((bytes, share)) = entry.charge(&self.bytes, len.max(1)) {
                     let queued = Queued {
                         data: self.buf[..len].to_vec(),
+                        from: peer,
+                        path: entry.path.as_ref().map(|(_, state)| state.clone()),
                         _bytes: bytes,
                         _peer: share,
                     };
@@ -236,6 +314,11 @@ impl ClientFacingDriver {
             // Its forward or pipe is gone: the address is new again.
             self.peers.remove(&peer);
             self.tidy = true;
+        }
+        // A forward's client on a new address: never a ClientHello.
+        if let Some(route) = self.parts.split.connection_id_route(&self.buf[..len]) {
+            self.migrate(peer, len, route);
+            return;
         }
         if self.parts.decided.is_closed() {
             return;
@@ -248,12 +331,103 @@ impl ClientFacingDriver {
         }
     }
 
+    /// Queues a datagram from `peer`, an address with no entry, for the
+    /// forward of the back-end server whose connection ID route `route`
+    /// names, as a path of its own (see [`Forward::relay`]); the forward's
+    /// relay opens it. A forward has at most `max_paths` addresses: a
+    /// further one replaces its oldest path that the back-end server never
+    /// answered, or else its oldest. There are at most `max_forwards` paths
+    /// in all.
+    fn migrate(&mut self, peer: SocketAddr, len: usize, route: ConnectionIdRoute) {
+        self.take_routes();
+        let limits = self.parts.limits;
+        let Some(&first) = self.routes.get(&route) else {
+            return;
+        };
+        let Some(entry) = self.peers.get_mut(&first) else {
+            return;
+        };
+        let relaying = entry
+            .forward
+            .as_ref()
+            .is_some_and(|(shared, _)| shared.relaying.load(Ordering::Acquire));
+        if !relaying || entry.tx.is_closed() || limits.max_paths <= 1 {
+            return;
+        }
+        let ended: Vec<SocketAddr> = entry
+            .paths
+            .iter()
+            .filter(|(_, state)| state.ended.load(Ordering::Acquire))
+            .map(|(addr, _)| *addr)
+            .collect();
+        for addr in ended {
+            self.end_path(addr);
+        }
+        let Some(entry) = self.peers.get(&first) else {
+            return;
+        };
+        let evicted = (entry.paths.len() + 1 >= limits.max_paths)
+            .then(|| {
+                entry
+                    .paths
+                    .iter()
+                    .find(|(_, state)| !state.answered.load(Ordering::Acquire))
+                    .or(entry.paths.first())
+                    .map(|(addr, _)| *addr)
+            })
+            .flatten();
+        let count = |peers: &HashMap<SocketAddr, Entry>| {
+            peers.values().filter(|e| e.path.is_some()).count()
+        };
+        if evicted.is_none() && count(&self.peers) >= limits.max_forwards {
+            // Paths that ended go first: their relays do not wake the
+            // driver.
+            self.prune(Instant::now());
+            if count(&self.peers) >= limits.max_forwards {
+                // As many paths as forwards in all.
+                return;
+            }
+        }
+        let Some(entry) = self.peers.get(&first) else {
+            return;
+        };
+        let state = Arc::new(PathState::default());
+        let path = Entry {
+            tx: entry.tx.clone(),
+            // One share for every address of the forward.
+            bytes: entry.bytes.clone(),
+            forward: entry.forward.clone(),
+            path: Some((first, state.clone())),
+            paths: Vec::new(),
+        };
+        if let Some(evicted) = evicted {
+            self.end_path(evicted);
+        }
+        if let Some((bytes, share)) = path.charge(&self.bytes, len.max(1)) {
+            let _ = path.tx.try_send(Queued {
+                data: self.buf[..len].to_vec(),
+                from: peer,
+                path: Some(state.clone()),
+                _bytes: bytes,
+                _peer: share,
+            });
+        }
+        self.peers.insert(peer, path);
+        if let Some(entry) = self.peers.get_mut(&first) {
+            entry.paths.push((peer, state));
+        }
+    }
+
     /// Admits a forward under the limits.
     fn forward(&mut self, peer: SocketAddr, engine: Box<DtlsClientFacing>) {
         let now = Instant::now();
         self.prune(now);
         let limits = self.parts.limits;
-        let forwards = self.peers.values().filter(|e| e.forward.is_some()).count();
+        let forwards = self
+            .peers
+            .values()
+            .filter(|e| e.forward.is_some() && e.path.is_none())
+            .count();
         let full = forwards >= limits.max_forwards;
         let (mut count, mut same, mut oldest) = (0, 0, None::<(Instant, SocketAddr)>);
         for (addr, created) in self
@@ -286,11 +460,13 @@ impl ClientFacingDriver {
         let (tx, rx) = mpsc::channel(self.parts.queues.peer_queue);
         let shared = Arc::new(ForwardShared {
             validated: AtomicBool::new(false),
+            relaying: AtomicBool::new(false),
         });
         permit.send(Decided::Forward(Forward {
             engine,
             link: self.link(rx, peer),
             shared: shared.clone(),
+            routed: self.routed.clone(),
             limits,
             created: now,
         }));
@@ -362,4 +538,13 @@ impl fmt::Debug for ClientFacingDriver {
             .field("peers", &self.peers.len())
             .finish_non_exhaustive()
     }
+}
+
+/// Whether `datagram` starts with an unprotected ClientHello record (RFC
+/// 9147 §4: content type, version, epoch 0, sequence number, length, then
+/// the handshake type).
+fn is_client_hello(datagram: &[u8]) -> bool {
+    datagram.first() == Some(&22)
+        && datagram.get(3..5) == Some(&[0, 0])
+        && datagram.get(13) == Some(&1)
 }

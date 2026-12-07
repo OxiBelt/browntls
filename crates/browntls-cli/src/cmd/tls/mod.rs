@@ -5,6 +5,7 @@ pub(crate) mod connect;
 mod insecure;
 mod psk;
 mod resume;
+mod revocation;
 pub(crate) mod serve;
 mod session;
 
@@ -252,7 +253,7 @@ fn save_peer_certs(state: &CommonState, path: &Path) -> Result<()> {
 }
 
 /// A current-thread Tokio runtime.
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

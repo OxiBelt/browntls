@@ -2,11 +2,10 @@
 //! resumes the session of the first, optionally sending 0-RTT data.
 
 use std::num::NonZeroUsize;
-use std::sync::Arc;
 
+use browntls::HandshakeKind;
 use browntls::tokio::client::TlsStream;
 use browntls::tokio::{EarlyDataOutcome, RejectedEarlyDataPolicy, TlsConnector};
-use browntls::{ClientConfig, HandshakeKind};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 
@@ -37,13 +36,13 @@ impl EarlyData {
     pub(super) async fn connect(
         &self,
         target: &Target<'_>,
-        config: Arc<ClientConfig>,
+        connector: TlsConnector,
     ) -> Result<(TlsStream<TcpStream>, Option<EarlyDataOutcome>)> {
-        let connector = TlsConnector::from(config)
-            .early_data(true)
-            .rejected_early_data_policy(RejectedEarlyDataPolicy::ResendIfSameAlpn {
+        let connector = connector.early_data(true).rejected_early_data_policy(
+            RejectedEarlyDataPolicy::ResendIfSameAlpn {
                 max_bytes: self.len,
-            });
+            },
+        );
         let mut tls = target.handshake(connector).await?;
         let early = async {
             tls.write_all(&self.data).await?;

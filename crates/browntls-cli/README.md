@@ -23,6 +23,8 @@ browntls cert issue --csr req.csr --ca-cert ca.pem --ca-key ca.key --days 90 -o 
 browntls cert inspect cert.pem
 browntls cert verify cert.pem --roots ca.pem --hostname example.com
 browntls crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert cert.pem -o ca.crl
+browntls ocsp respond --cert cert.pem --ca-cert ca.pem --ca-key ca.key -o good.der
+browntls ocsp fetch --cert cert.pem --issuer ca.pem --save response.der
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
 browntls connect example.com --handshake-only
@@ -46,6 +48,8 @@ output.
 | `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
 | `cert verify` | Path validation to `--roots` with `browntls-pki` (the verifier of TLS connections): signatures, validity at now or `--at`, constraints, purpose, `--hostname`, and revocation with `--crl` |
 | `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
+| `ocsp request`, `ocsp respond` | The OCSP request for a certificate, and a response about it signed by its CA (good, revoked or unknown), both DER |
+| `ocsp check`, `ocsp fetch` | Verify an OCSP response for a certificate (signature, signer, freshness) and show its status, from a file or from the certificate's responder over HTTP |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
 | `connect` | A TLS client: reports the session, then carries standard input to the server and its data to standard output |
@@ -161,6 +165,33 @@ numbers are copied exactly as encoded, since relying parties compare the
 octets); the result is parsed back and its signature verified before it
 is written. The `cert verify` report says which revocation policy was
 applied.
+
+## OCSP
+
+`ocsp request --cert C --issuer I` writes the RFC 5019 request for `C`
+(DER, no nonce; the certificate identifier uses SHA-1, as RFC 5019
+responders expect, or SHA-256 with `--id-hash sha256`). `ocsp respond`
+signs a response with the CA's own key, naming it by name, stating
+`--status good` (the default), `revoked` (with `--revoked-at` and
+`--reason`) or `unknown`, valid for `--days` (7) from now; it is verified
+with `browntls-pki` before it is written. It exists for tests and for
+stapling with `serve --ocsp-response`: the tool runs no responder.
+
+`ocsp check RESPONSE --cert C --issuer I` verifies a response with
+`browntls-pki` (`OcspResponse::verify`): signed by the issuer or by a
+responder certificate the issuer delegated to, about `C`, and fresh under
+the policy for a stapled response (at most ten days old), or with
+`--fetched` the policy for a fetched one (`nextUpdate` required); `--at`
+checks at another time. It reports the status and validity times and
+exits with 0 for a good certificate and 1 for a revoked or unknown one or
+a response that does not verify. `ocsp fetch` sends the request to `--url`
+or to the first `http://` responder the certificate names, as an HTTP/1.0
+`POST` with no redirects and a bounded answer, then verifies and reports
+the answer as `check --fetched` does; `--save` keeps it.
+
+`cert self-signed` and `cert issue` take `--ocsp-url URL` (the
+authority information access extension) and `--must-staple` (the TLS
+feature extension of RFC 7633); `cert inspect` shows both.
 
 ## TLS connections
 
@@ -281,6 +312,27 @@ authenticated the session is reported ("PSK identity") and logged. A PSK
 handshake replaces the certificate checks, so `serve --client-ca` is
 refused together with a PSK rather than silently skipped.
 
+### OCSP in TLS
+
+`serve --ocsp-response FILE` staples a DER OCSP response for its
+certificate to the handshakes of clients that ask for one; the file must
+parse as a response, but its status and freshness are not checked.
+`connect --ocsp require` checks the server's certificate with the
+library's `RevocationPolicy`: it needs fresh, authenticated evidence that
+the certificate is not revoked, or the handshake fails with status 1;
+`--ocsp best-effort` continues without it and reports the status as
+indeterminate. Either way an authenticated "revoked" fails, and a
+certificate with Must-Staple needs a stapled response.
+`--ocsp-full-chain` covers the intermediate CA certificates too. With
+`--ocsp-fetch`, a certificate without usable stapled evidence is checked
+by asking its `http://` responder during the handshake (at most 5
+seconds), through the `browntls::tokio` revocation fetcher and the HTTP
+client of `ocsp fetch`. The responder's address comes from the server's
+certificate, so the server chooses where the tool connects; the option is
+off by default for that reason. The report adds "Revocation" (good or
+indeterminate). `--ocsp` is refused with a PSK, whose handshake has no
+server certificate.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -291,7 +343,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a refused peer certificate in `connect` and `serve`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate in `connect` and `serve`) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
@@ -331,6 +383,14 @@ accepts and echoes and early data that a session allows none of, connects
 with a TLS 1.3 PSK to a server without a certificate (and fails with a
 wrong key or identity), with a SHA-384 PSK to a server that also has a
 certificate, and with a TLS 1.2 PSK suite, and checks the option errors.
+`tests/ocsp.rs` checks good, revoked and unknown responses, one about
+another certificate, an expired one and a tampered one; `ocsp fetch`
+against a responder on loopback (the request it receives is the one `ocsp
+request` writes); stapling in TLS 1.3 and 1.2, a stapled "revoked" in both
+modes, a missing staple in both modes, Must-Staple, and `connect
+--ocsp-fetch` with good and revoked answers. Where `openssl` is installed
+it checks that `openssl ocsp` writes the same request and verifies the good
+and revoked responses.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

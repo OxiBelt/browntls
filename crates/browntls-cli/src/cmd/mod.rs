@@ -6,6 +6,7 @@ pub(crate) mod crl;
 pub(crate) mod csr;
 pub(crate) mod digest;
 pub(crate) mod key;
+pub(crate) mod ocsp;
 pub(crate) mod rand;
 pub(crate) mod tls;
 pub(crate) mod verify;

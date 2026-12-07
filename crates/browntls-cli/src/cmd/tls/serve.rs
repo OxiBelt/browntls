@@ -17,6 +17,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
 use super::psk::{self, PskArgs};
+use super::revocation::OcspServerArgs;
 use super::session::{Exporter, SessionArgs, SessionOutcome};
 use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime, session_report};
 use crate::error::{Error, Result};
@@ -74,6 +75,8 @@ pub(crate) struct ServeArgs {
     session: SessionArgs,
     #[command(flatten)]
     psk: PskArgs,
+    #[command(flatten)]
+    ocsp: OcspServerArgs,
     /// Accept up to this many bytes of 0-RTT ("early") data from clients
     /// that resume a TLS 1.3 session (0, the default, accepts none). Early
     /// data is replayable; this server reads it like other data (echoed,
@@ -203,7 +206,7 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
         (Some(cert), Some(key)) => {
             let (chain, key) = chain_and_key(cert, key)?;
             builder
-                .with_single_cert(chain, key)
+                .with_single_cert_with_ocsp(chain, key, args.ocsp.response()?)
                 .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?
         }
         // No certificate: clients must authenticate the server with a

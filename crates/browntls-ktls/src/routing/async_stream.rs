@@ -21,7 +21,7 @@ use tokio::net::TcpStream;
 use crate::meter::{Meter, records_of};
 use crate::stream::permanent;
 use crate::stream::unsupported;
-use crate::tokio_stream::{AsyncKtlsStream, StreamHandoffError};
+use crate::tokio_stream::{AsyncKtlsStream, HandoffCheck, StreamHandoffError};
 
 mod sealed {
     pub trait Sealed {}
@@ -44,10 +44,12 @@ pub trait AsyncOffload: sealed::Sealed + AsyncRead + AsyncWrite + Unpin + Sized 
     #[doc(hidden)]
     fn handoff_blocker(&self) -> Option<KernelHandoffBlocker>;
 
-    /// [`AsyncKtlsStream::from_client`] or [`AsyncKtlsStream::from_server`].
+    /// [`AsyncKtlsStream::from_client`] or [`AsyncKtlsStream::from_server`],
+    /// asking `check` before the keys are installed.
     #[doc(hidden)]
     fn into_kernel(
         self,
+        check: Option<HandoffCheck>,
     ) -> impl Future<Output = Result<AsyncKtlsStream<Self::Data>, StreamHandoffError<Self>>> + Send;
 }
 
@@ -137,14 +139,20 @@ impl<T: AsyncOffload> AsyncRoutedStream<T> {
         let ready = match stream.handoff_blocker() {
             Some(blocker) if permanent(blocker, conn.is_handshaking()) => Err(unsupported(blocker)),
             Some(blocker @ KernelHandoffBlocker::RevocationPending) => Err(unsupported(blocker)),
-            // A client in its 0-RTT phase has no suite yet: the kernel
-            // must take every cipher it could end up with.
             _ => super::probe::ready(suite, socket.as_fd()),
         };
         if let Err(error) = ready {
             return userspace(stream, Vec::new(), 0, Some(error));
         }
-        match stream.into_kernel().await {
+        // A client in its 0-RTT phase has no suite yet, and may end with
+        // any it offered: the kernel is asked about the one its handshake
+        // chose once the handover has completed it, before the keys are
+        // given. A refusal then leaves the stream in userspace with what
+        // the handover took.
+        let check = suite
+            .is_none()
+            .then_some(super::probe::ready_chosen as HandoffCheck);
+        match stream.into_kernel(check).await {
             Ok(stream) => Ok(Self::Kernel(stream)),
             Err(StreamHandoffError::Refused {
                 stream,
@@ -170,7 +178,7 @@ impl<T: AsyncOffload> AsyncRoutedStream<T> {
 /// The placement of a `browntls-tokio` stream, for either side, over a
 /// buffered or an unbuffered connection.
 macro_rules! routed {
-    ($name:ident, $stream:ty, $data:ty, $side:literal) => {
+    ($name:ident, $checked:ident, $stream:ty, $data:ty, $side:literal) => {
         impl sealed::Sealed for $stream {}
 
         impl AsyncOffload for $stream {
@@ -187,9 +195,10 @@ macro_rules! routed {
 
             fn into_kernel(
                 self,
+                check: Option<HandoffCheck>,
             ) -> impl Future<Output = Result<AsyncKtlsStream<$data>, StreamHandoffError<Self>>> + Send
             {
-                AsyncKtlsStream::$name(self)
+                AsyncKtlsStream::$checked(self, check)
             }
         }
 
@@ -217,7 +226,11 @@ macro_rules! routed {
             /// whose handshake has not chosen one yet (a client in its
             /// 0-RTT phase) follows the order alone: it goes to the
             /// kernel while kernel TLS is active, whatever the routing
-            /// has measured.
+            /// has measured. Whether the kernel takes the cipher of the
+            /// suite its handshake chooses is asked once the handover has
+            /// completed the handshake, before the keys are given: if it
+            /// does not, the stream stays in userspace, its handshake
+            /// complete.
             ///
             /// # Errors
             ///
@@ -241,24 +254,28 @@ macro_rules! routed {
 
 routed!(
     from_client,
+    from_client_checked,
     client::TlsStream<TcpStream>,
     ClientConnectionData,
     "client stream"
 );
 routed!(
     from_server,
+    from_server_checked,
     server::TlsStream<TcpStream>,
     ServerConnectionData,
     "server stream"
 );
 routed!(
     from_unbuffered_client,
+    from_unbuffered_client_checked,
     unbuffered::ClientTlsStream<TcpStream>,
     ClientConnectionData,
     "client stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
 );
 routed!(
     from_unbuffered_server,
+    from_unbuffered_server_checked,
     unbuffered::ServerTlsStream<TcpStream>,
     ServerConnectionData,
     "server stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
@@ -537,11 +554,12 @@ mod tests {
 
     use std::sync::Arc;
 
+    use browntls_core::SupportedCipherSuite;
     use browntls_tokio::{TlsAcceptor, TlsConnector};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::common::{Pki, localhost, offloadable_suites, tcp_pair};
+    use crate::common::{Pki, kernel_tls, localhost, offloadable_suites, tcp_pair};
 
     /// What a refused handover had taken out of the stream is read first,
     /// in pieces, then what the stream yields.
@@ -593,5 +611,102 @@ mod tests {
         tls.read_exact(&mut [0u8; 4]).await.unwrap();
         let (_, received) = tls.into_parts();
         assert_eq!(received, b"456789");
+    }
+
+    /// The suite the check of a client handed over in its 0-RTT phase
+    /// was asked about.
+    static ASKED: std::sync::Mutex<Option<Option<SupportedCipherSuite>>> =
+        std::sync::Mutex::new(None);
+
+    /// A kernel that refuses every cipher, once asked.
+    fn refuse(suite: Option<SupportedCipherSuite>, _: BorrowedFd<'_>) -> io::Result<()> {
+        *ASKED.lock().unwrap() = Some(suite);
+        Err(io::Error::new(io::ErrorKind::Unsupported, "refused"))
+    }
+
+    /// The check the routing gives the handover of a client in its 0-RTT
+    /// phase is asked about the suite the handshake chose, before the keys
+    /// are installed, and its refusal returns the stream with its
+    /// handshake complete and its 0-RTT data delivered once. The routing
+    /// itself, whose state is process-wide, is left to the integration
+    /// tests.
+    #[tokio::test]
+    async fn a_check_after_the_handshake_refuses_a_0rtt_client() {
+        if !kernel_tls() {
+            return;
+        }
+        let pki = Pki::new();
+        let suite = offloadable_suites()
+            .into_iter()
+            .find(|suite| suite.tls13().is_some())
+            .unwrap();
+        let mut client_config = pki.client_config(suite);
+        client_config.enable_early_data = true;
+        let mut server_config = pki.server_config(suite);
+        server_config.max_early_data_size = 1024;
+        server_config.session_storage = browntls_core::server::ServerSessionMemoryCache::new(8);
+        let connector = TlsConnector::from(Arc::new(client_config)).early_data(true);
+        let acceptor = TlsAcceptor::from(Arc::new(server_config)).early_data(true);
+        let pair = || {
+            let (client, server) = tcp_pair();
+            let tokio = |tcp: std::net::TcpStream| {
+                tcp.set_nonblocking(true).unwrap();
+                TcpStream::from_std(tcp).unwrap()
+            };
+            (tokio(client), tokio(server))
+        };
+
+        // A first connection leaves the client a ticket.
+        let (client_tcp, server_tcp) = pair();
+        let (client, server) = tokio::join!(
+            connector.connect(localhost(), client_tcp),
+            acceptor.accept(server_tcp),
+        );
+        let (mut client, mut server) = (client.unwrap(), server.unwrap());
+        server.write_all(b"t").await.unwrap();
+        server.shutdown().await.unwrap();
+        let mut ticket = Vec::new();
+        client.read_to_end(&mut ticket).await.unwrap();
+
+        let (client_tcp, server_tcp) = pair();
+        let server = tokio::spawn(async move {
+            let mut tls = acceptor.accept(server_tcp).await.unwrap();
+            let mut got = Vec::new();
+            tls.early_data()
+                .unwrap()
+                .read_to_end(&mut got)
+                .await
+                .unwrap();
+            assert_eq!(got, b"early");
+            let mut later = [0u8; 6];
+            tls.read_exact(&mut later).await.unwrap();
+            assert_eq!(&later, b" later");
+            tls.write_all(b"reply").await.unwrap();
+            tls.shutdown().await.unwrap();
+        });
+        let mut client = connector.connect(localhost(), client_tcp).await.unwrap();
+        assert_eq!(client.get_ref().1.negotiated_cipher_suite(), None);
+        client.write_all(b"early").await.unwrap();
+        let Err(StreamHandoffError::Refused {
+            stream: mut client,
+            received,
+            early_data_len,
+            error,
+        }) = AsyncKtlsStream::from_client_checked(client, Some(refuse)).await
+        else {
+            panic!("handed over although the check refused");
+        };
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+        assert_eq!(*ASKED.lock().unwrap(), Some(Some(suite)));
+        let conn = client.get_ref().1;
+        assert!(!conn.is_handshaking());
+        assert_eq!(conn.negotiated_cipher_suite(), Some(suite));
+        assert_eq!(early_data_len, 0);
+        assert!(received.is_empty());
+        client.write_all(b" later").await.unwrap();
+        let mut reply = Vec::new();
+        client.read_to_end(&mut reply).await.unwrap();
+        assert_eq!(reply, b"reply");
+        server.await.unwrap();
     }
 }

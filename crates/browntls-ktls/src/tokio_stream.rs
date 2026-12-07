@@ -15,10 +15,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker, ready};
 use std::time::Instant;
 
-use browntls_core::SideData;
 use browntls_core::client::ClientConnectionData;
 use browntls_core::kernel::KernelConnection;
 use browntls_core::server::ServerConnectionData;
+use browntls_core::{SideData, SupportedCipherSuite};
 use browntls_tokio::{client, server, unbuffered};
 use tokio::io::{AsyncRead, AsyncWrite, Interest, ReadBuf};
 use tokio::net::TcpStream;
@@ -522,9 +522,15 @@ fn room(socket: &TcpStream) -> io::Result<Room> {
     }
 }
 
+/// A question asked once a stream is readied for its handover, before the
+/// keys are installed: its error refuses the stream. It is given the
+/// negotiated cipher suite and the socket, which carries the `tls` upper
+/// layer protocol.
+pub(crate) type HandoffCheck = fn(Option<SupportedCipherSuite>, BorrowedFd<'_>) -> io::Result<()>;
+
 /// The handover of a `browntls-tokio` stream, for either side.
 macro_rules! from_stream {
-    ($name:ident, $stream:ty, $data:ty, $side:literal) => {
+    ($name:ident, $checked:ident, $stream:ty, $data:ty, $side:literal) => {
         impl AsyncKtlsStream<$data> {
             #[doc = concat!("Hands a `browntls-tokio` ", $side, " over a Tokio TCP socket to the kernel.")]
             ///
@@ -550,6 +556,16 @@ macro_rules! from_stream {
             // The error hands the stream back, once per connection.
             #[allow(clippy::result_large_err)]
             pub async fn $name(stream: $stream) -> Result<Self, StreamHandoffError<$stream>> {
+                Self::$checked(stream, None).await
+            }
+
+            /// The handover above, asking `check` once the stream is
+            /// readied, before the keys are installed.
+            #[allow(clippy::result_large_err)]
+            pub(crate) async fn $checked(
+                stream: $stream,
+                check: Option<HandoffCheck>,
+            ) -> Result<Self, StreamHandoffError<$stream>> {
                 let (socket, conn) = stream.get_ref();
                 let ready = match conn.kernel_handoff_blocker() {
                     Some(blocker) if permanent(blocker, conn.is_handshaking()) => {
@@ -581,7 +597,13 @@ macro_rules! from_stream {
                 };
                 let early_data_len = handoff.early_data_len();
                 let (socket, conn) = handoff.get_ref();
-                if let Err(error) = check_record_size(conn.max_tx_payload_len(), socket.as_fd()) {
+                let ready = match check {
+                    Some(check) => check(conn.negotiated_cipher_suite(), socket.as_fd()),
+                    None => Ok(()),
+                };
+                let ready =
+                    ready.and_then(|()| check_record_size(conn.max_tx_payload_len(), socket.as_fd()));
+                if let Err(error) = ready {
                     let (stream, received) = handoff.into_stream();
                     return Err(StreamHandoffError::Refused {
                         stream,
@@ -606,24 +628,28 @@ macro_rules! from_stream {
 
 from_stream!(
     from_client,
+    from_client_checked,
     client::TlsStream<TcpStream>,
     ClientConnectionData,
     "client stream"
 );
 from_stream!(
     from_server,
+    from_server_checked,
     server::TlsStream<TcpStream>,
     ServerConnectionData,
     "server stream"
 );
 from_stream!(
     from_unbuffered_client,
+    from_unbuffered_client_checked,
     unbuffered::ClientTlsStream<TcpStream>,
     ClientConnectionData,
     "client stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
 );
 from_stream!(
     from_unbuffered_server,
+    from_unbuffered_server_checked,
     unbuffered::ServerTlsStream<TcpStream>,
     ServerConnectionData,
     "server stream over an unbuffered connection (`browntls_tokio::unbuffered`)"

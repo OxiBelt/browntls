@@ -33,8 +33,7 @@ enum Form {
 }
 
 impl Form {
-    /// The forms of TLS 1.3, the version of a connection that sends or
-    /// accepts 0-RTT data.
+    #[cfg(test)]
     const TLS13: [Self; 4] = [
         Self::Tls13Aes128Gcm,
         Self::Tls13Aes256Gcm,
@@ -218,16 +217,12 @@ fn takes_form(form: Form) -> io::Result<()> {
     answer.map_err(|error| refusal(Some(&error)))
 }
 
-/// The forms a connection with `suite` can have: its own or, while it has
-/// no suite yet (a client in its 0-RTT phase), those of TLS 1.3. A suite
-/// without a form here is left to the handover, which refuses what has no
+/// The form of the records of a connection with `suite`. None while it
+/// has no suite yet (a client in its 0-RTT phase), and for a suite without
+/// a form here, which is left to the handover: it refuses what has no
 /// kernel form before it takes anything.
-fn forms(suite: Option<SupportedCipherSuite>) -> impl Iterator<Item = Form> {
-    let (own, any) = match suite {
-        Some(suite) => (Form::of(suite), &[][..]),
-        None => (None, &Form::TLS13[..]),
-    };
-    own.into_iter().chain(any.iter().copied())
+fn form(suite: Option<SupportedCipherSuite>) -> Option<Form> {
+    suite.and_then(Form::of)
 }
 
 /// Readies `socket` for the handover of a connection with `suite`:
@@ -235,16 +230,47 @@ fn forms(suite: Option<SupportedCipherSuite>) -> impl Iterator<Item = Form> {
 /// takes keys of the connection's record protection. A cipher known to be
 /// refused leaves the socket untouched.
 ///
+/// A connection without a suite yet (a client in its 0-RTT phase, which
+/// may end with any suite it offered) gets the upper layer protocol only:
+/// ask again once its handshake has chosen one, before the keys are given
+/// to the kernel.
+///
 /// # Errors
 ///
 /// What the kernel answered: the connection stays in userspace.
 /// [`io::ErrorKind::Unsupported`] when it refused such keys.
 pub(super) fn ready(suite: Option<SupportedCipherSuite>, socket: BorrowedFd<'_>) -> io::Result<()> {
-    if forms(suite).any(|form| known(form) == REFUSED) {
+    let form = form(suite);
+    if form.is_some_and(|form| known(form) == REFUSED) {
         return Err(refusal(None));
     }
     sys::set_ulp_tls(socket)?;
-    forms(suite).try_for_each(takes_form)
+    form.map_or(Ok(()), takes_form)
+}
+
+/// [`ready`] for a connection whose handshake has chosen its suite, asked
+/// once its handover is readied and before the keys are given: it is the
+/// last word on whether the kernel gets the keys, so every error is a
+/// refusal ([`io::ErrorKind::Unsupported`]) and the connection stays in
+/// userspace, and so is a connection without a suite, whose cipher cannot
+/// be asked about.
+pub(super) fn ready_chosen(
+    suite: Option<SupportedCipherSuite>,
+    socket: BorrowedFd<'_>,
+) -> io::Result<()> {
+    if suite.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "the handshake chose no cipher suite to ask the kernel about",
+        ));
+    }
+    ready(suite, socket).map_err(|error| match error.kind() {
+        io::ErrorKind::Unsupported => error,
+        _ => io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("the kernel could not be asked about the connection's cipher: {error}"),
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -269,7 +295,7 @@ mod tests {
     #[test]
     fn the_kernel_is_asked_for_each_form() {
         for suite in offloadable_suites() {
-            assert_eq!(forms(Some(suite)).count(), 1, "{suite:?}");
+            assert!(form(Some(suite)).is_some(), "{suite:?}");
         }
         // So does every TLS 1.2 PSK suite whose keys can be exported.
         #[cfg(all(feature = "tls12", any(feature = "native", feature = "rustcrypto")))]
@@ -277,9 +303,9 @@ mod tests {
             let name = format!("{:?}", suite.suite());
             let exported =
                 !name.contains("CBC") && !name.contains("CCM_8") && !name.contains("AES_256_CCM");
-            assert_eq!(forms(Some(suite)).count(), usize::from(exported), "{name}");
+            assert_eq!(form(Some(suite)).is_some(), exported, "{name}");
         }
-        assert!(forms(None).eq(Form::TLS13));
+        assert_eq!(form(None), None);
         let all = || Form::TLS13.into_iter().chain(Form::TLS12);
         let mut lens: Vec<usize> = all()
             .map(|form| form.crypto_info().unwrap().as_bytes().len())
@@ -289,6 +315,11 @@ mod tests {
 
         let (socket, _peer) = tcp_pair();
         forget();
+        // Once the handshake is over, a connection without a suite is
+        // refused, and the kernel is asked nothing.
+        let error = ready_chosen(None, socket.as_fd()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported, "{error}");
+        assert_eq!(KNOWN.load(Relaxed), 0);
         if !kernel_tls()
             && let Err(error) = ready(None, socket.as_fd())
         {
@@ -299,6 +330,9 @@ mod tests {
             assert_eq!(KNOWN.load(Relaxed), 0);
             return;
         }
+        // Without a suite the kernel is asked nothing yet.
+        ready(None, socket.as_fd()).unwrap();
+        assert_eq!(KNOWN.load(Relaxed), 0);
         for form in all() {
             takes_form(form).unwrap_or_else(|error| panic!("{form:?}: {error}"));
             // The answer is kept.
@@ -331,8 +365,16 @@ mod tests {
         KNOWN.fetch_or(REFUSED << shift, Relaxed);
         let error = takes_form(Form::Tls13Aes128Ccm).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
-        let error = ready(None, untouched.as_fd()).unwrap_err();
+        let ccm = offloadable_suites()
+            .into_iter()
+            .find(|suite| form(Some(*suite)) == Some(Form::Tls13Aes128Ccm))
+            .unwrap();
+        let error = ready(Some(ccm), untouched.as_fd()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        let error = ready_chosen(Some(ccm), untouched.as_fd()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+        // A connection without a suite yet is not refused for it.
+        ready(None, untouched.as_fd()).unwrap();
         takes_form(Form::Tls13Aes128Gcm).unwrap();
         assert_eq!(known(Form::Tls13Aes128Ccm), REFUSED);
         assert_eq!(known(Form::Tls13Aes128Gcm), TAKEN);

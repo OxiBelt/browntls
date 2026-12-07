@@ -297,7 +297,7 @@ impl UdpServer {
             },
         );
         self.touched.remove(&peer);
-        self.replies.retain(|(owner, _, _)| *owner != peer);
+        self.replies.retain(|(owner, _, _)| *owner != Some(peer));
         if !old.retiring {
             self.events.push_back(ServerEvent::Failed(peer, replaced()));
         }

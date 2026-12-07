@@ -470,3 +470,279 @@ async fn the_listener_checks_its_configuration() {
     let gone = listener.accept().await.unwrap_err();
     assert_eq!(gone.kind(), io::ErrorKind::BrokenPipe);
 }
+
+/// A client that moves to another address under a spare connection ID of
+/// the back-end server keeps its forward: the client-facing server finds it
+/// by that ID's route, and the back-end server validates the new path
+/// through the forward's new socket (RFC 9853).
+#[tokio::test]
+async fn a_forward_follows_its_client_to_a_new_address() {
+    use browntls_core::dtls::{ConnectionIdPolicy, ConnectionIdRoutingKey, ConnectionIdUsage};
+
+    let pki = Pki::new();
+    let keys = ech_keys(52);
+    let provider = browntls_core::crypto::native::default_provider();
+    let key = ConnectionIdRoutingKey::new(&[0x33; 32], &provider).unwrap();
+    let backend_settings = Settings::default()
+        .with_return_routability_checks(
+            ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
+        )
+        .with_connection_id_routing(key.clone());
+    let mut backend = UdpServer::new_with_settings(
+        backend_config(&pki),
+        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        backend_settings,
+    )
+    .unwrap();
+    backend.set_read_timeout(Some(DEADLINE));
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        idle_timeout: Duration::from_millis(500),
+        ..SplitLimits::default()
+    };
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let front_addr = socket.local_addr().unwrap();
+    let (mut listener, driver) = ClientFacingListener::new(
+        DtlsClientFacingAcceptor::new(keys.clone()).with_connection_id_routing(key),
+        local_config(&pki, &keys),
+        socket,
+        Settings::default(),
+        limits,
+        QueueLimits::default(),
+    )
+    .unwrap();
+    let socket = connected_socket("127.0.0.1", front_addr).await;
+    let client_addr = socket.local_addr().unwrap();
+    let settings = Settings::default()
+        .with_return_routability_checks(ConnectionIdPolicy::new(8, true).unwrap());
+    let mut client = UdpClient::new_with_settings(
+        client_config(&pki, enabled(&keys)),
+        localhost(),
+        socket,
+        settings,
+    )
+    .unwrap();
+    client.set_timeout(Some(DEADLINE));
+
+    let serve = async move {
+        let forward = match listener.accept().await.unwrap() {
+            Decided::Forward(forward) => forward,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(forward.peer_addr(), client_addr);
+        let socket = connected_socket("127.0.0.1", backend_addr).await;
+        forward.relay(socket).await.unwrap();
+        drop(listener);
+    };
+    let back = async {
+        let ServerEvent::Connected(peer) = backend.next_event().await.unwrap() else {
+            panic!("expected a handshake");
+        };
+        let first = backend.peer_addr(peer).unwrap();
+        assert!(
+            backend
+                .connection(peer)
+                .unwrap()
+                .return_routability_checks_negotiated()
+        );
+        let mut moved = None;
+        loop {
+            match backend.next_event().await.unwrap() {
+                ServerEvent::Received(addr, data) => {
+                    assert_eq!(addr, peer);
+                    backend.send_to(&data, peer).await.unwrap();
+                }
+                ServerEvent::PeerAddressChanged(addr, to) => {
+                    assert_eq!(addr, peer);
+                    moved = Some(to);
+                }
+                ServerEvent::Closed(addr) => break assert_eq!(addr, peer),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+        // The forward's new socket, neither its first nor the client's.
+        let moved = moved.expect("the back-end server saw no new path");
+        assert_ne!(moved, first);
+        assert_ne!(moved, client_addr);
+    };
+    let talk = async {
+        client.complete_handshake().await.unwrap();
+        assert_eq!(client.connection().ech_status(), EchStatus::Accepted);
+        client.request_connection_ids(2).await.unwrap();
+        client
+            .issue_connection_ids(2, ConnectionIdUsage::Spare)
+            .await
+            .unwrap();
+        let mut buf = [0; 16];
+        while client.connection().spare_outbound_connection_ids() == 0 {
+            client.send(b"before").await.unwrap();
+            assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(6));
+        }
+        let old_id = client
+            .connection()
+            .outbound_connection_id()
+            .unwrap()
+            .to_vec();
+        let replacement = connected_socket("127.0.0.1", front_addr).await;
+        drop(client.replace_socket(replacement).unwrap());
+        // A spare ID the client-facing server never saw.
+        assert_ne!(
+            client.connection().outbound_connection_id().unwrap(),
+            old_id
+        );
+        loop {
+            client.send(b"after").await.unwrap();
+            match timeout(Duration::from_millis(250), client.recv(&mut buf)).await {
+                Ok(Ok(Recv::Data(5))) if &buf[..5] == b"after" => break,
+                Ok(Ok(Recv::Data(6))) => assert_eq!(&buf[..6], b"before"),
+                Ok(other) => panic!("{other:?}"),
+                Err(_) => {}
+            }
+        }
+        client.close().await.unwrap();
+    };
+    let (run, (), (), ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(driver.run(), serve, back, talk)
+    })
+    .await
+    .unwrap();
+    run.unwrap();
+}
+
+/// Datagrams that copy a forward's connection ID from another address
+/// move nothing: the back-end server never answers them, nothing reaches
+/// that address, and a handshake from there right after one is a new
+/// client's.
+#[tokio::test]
+async fn copied_connection_ids_move_nothing_and_hold_no_address() {
+    use browntls_core::dtls::{ConnectionIdPolicy, ConnectionIdRoutingKey};
+
+    let pki = Pki::new();
+    let keys = ech_keys(53);
+    let provider = browntls_core::crypto::native::default_provider();
+    let key = ConnectionIdRoutingKey::new(&[0x34; 32], &provider).unwrap();
+    let backend_settings = Settings::default()
+        .with_return_routability_checks(
+            ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
+        )
+        .with_connection_id_routing(key.clone());
+    let mut backend = UdpServer::new_with_settings(
+        backend_config(&pki),
+        UdpSocket::bind("127.0.0.1:0").await.unwrap(),
+        backend_settings,
+    )
+    .unwrap();
+    backend.set_read_timeout(Some(DEADLINE));
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        unvalidated_timeout: Duration::from_millis(500),
+        idle_timeout: Duration::from_secs(2),
+        ..SplitLimits::default()
+    };
+    let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let front_addr = socket.local_addr().unwrap();
+    let (mut listener, driver) = ClientFacingListener::new(
+        DtlsClientFacingAcceptor::new(keys.clone()).with_connection_id_routing(key.clone()),
+        local_config(&pki, &keys),
+        socket,
+        Settings::default(),
+        limits,
+        QueueLimits::default(),
+    )
+    .unwrap();
+    let new_client = |socket| {
+        let settings = Settings::default()
+            .with_return_routability_checks(ConnectionIdPolicy::new(8, true).unwrap());
+        let mut client = UdpClient::new_with_settings(
+            client_config(&pki, enabled(&keys)),
+            localhost(),
+            socket,
+            settings,
+        )
+        .unwrap();
+        client.set_timeout(Some(DEADLINE));
+        client
+    };
+    let socket = connected_socket("127.0.0.1", front_addr).await;
+    let client_addr = socket.local_addr().unwrap();
+    let mut client = new_client(socket);
+    let spoof = connected_socket("127.0.0.1", front_addr).await;
+    let spoof_addr = spoof.local_addr().unwrap();
+
+    let serve = async move {
+        let mut relays = Vec::new();
+        let mut peers = Vec::new();
+        for _ in 0..2 {
+            let forward = match listener.accept().await.unwrap() {
+                Decided::Forward(forward) => forward,
+                other => panic!("{other:?}"),
+            };
+            peers.push(forward.peer_addr());
+            let socket = connected_socket("127.0.0.1", backend_addr).await;
+            relays.push(tokio::spawn(forward.relay(socket)));
+        }
+        for relay in relays {
+            relay.await.unwrap().unwrap();
+        }
+        drop(listener);
+        peers
+    };
+    let back = async {
+        let mut closed = 0;
+        while closed < 2 {
+            match backend.next_event().await.unwrap() {
+                ServerEvent::Connected(_) => {}
+                ServerEvent::Received(peer, data) => {
+                    backend.send_to(&data, peer).await.unwrap();
+                }
+                ServerEvent::Closed(_) => closed += 1,
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    };
+    let talk = async {
+        let mut buf = [0; 256];
+        client.complete_handshake().await.unwrap();
+        assert_eq!(client.connection().ech_status(), EchStatus::Accepted);
+        client.send(b"one").await.unwrap();
+        assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(3));
+        let id = client
+            .connection()
+            .outbound_connection_id()
+            .unwrap()
+            .to_vec();
+        assert!(key.route_of(&id).is_some());
+        // A record under that ID that no one can authenticate.
+        let mut forged = vec![0x3c];
+        forged.extend_from_slice(&id);
+        forged.extend_from_slice(&[0, 7, 0, 24]);
+        forged.extend_from_slice(&[0xa5; 24]);
+        spoof.send(&forged).await.unwrap();
+        spoof.send(&forged).await.unwrap();
+        assert!(
+            timeout(Duration::from_millis(1500), spoof.recv(&mut buf))
+                .await
+                .is_err()
+        );
+        client.send(b"two").await.unwrap();
+        assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(3));
+        // Right before a handshake from that address.
+        spoof.send(&forged).await.unwrap();
+        let mut second = new_client(spoof);
+        second.complete_handshake().await.unwrap();
+        assert_eq!(second.connection().ech_status(), EchStatus::Accepted);
+        second.send(b"three").await.unwrap();
+        assert_eq!(second.recv(&mut buf).await.unwrap(), Recv::Data(5));
+        client.send(b"four").await.unwrap();
+        assert_eq!(client.recv(&mut buf).await.unwrap(), Recv::Data(4));
+        second.close().await.unwrap();
+        client.close().await.unwrap();
+    };
+    let (run, peers, (), ()) = timeout(Duration::from_secs(20), async {
+        tokio::join!(driver.run(), serve, back, talk)
+    })
+    .await
+    .unwrap();
+    run.unwrap();
+    assert_eq!(peers, [client_addr, spoof_addr]);
+}

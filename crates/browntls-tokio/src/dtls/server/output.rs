@@ -38,6 +38,10 @@ impl UdpServer {
             self.replies.pop_front();
             *budget -= 1;
             if let Err(err) = result {
+                let Some(owner) = owner else {
+                    // Best-effort, to a path its association left.
+                    continue;
+                };
                 self.fail_send(owner, &err);
                 if target == Some(owner) {
                     return Err(err);

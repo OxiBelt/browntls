@@ -153,8 +153,9 @@ where
     /// must have been made with `enable_secret_extraction` set, as for
     /// [`KtlsStream::new`]. A connection that the kernel cannot take (no
     /// `tls` module, a cipher suite or a configuration without a kernel
-    /// form, a cipher the running kernel does not have) stays in
-    /// userspace, and [`UserspaceStream::kernel_refusal`] tells why. The
+    /// form, a cipher the running kernel does not have, a peer's
+    /// `record_size_limit` that needs a newer kernel) stays in userspace,
+    /// and [`UserspaceStream::kernel_refusal`] tells why. The
     /// kernel is asked for the cipher once, with keys of zeros on a
     /// loopback socket of its own, since its refusal of a connection's
     /// own keys would come too late for the connection.
@@ -363,9 +364,10 @@ impl<C, S> UserspaceStream<C, S> {
     /// Why the kernel did not take the connection, when the routing had
     /// placed it there: the kernel did not attach the `tls` upper layer
     /// protocol (without the `tls` module: [`io::ErrorKind::NotFound`]),
-    /// or the connection has no kernel form or a cipher the running kernel
-    /// does not take ([`io::ErrorKind::Unsupported`]).
-    /// `None` for a connection the routing kept in userspace.
+    /// or the connection has no kernel form, a cipher the running kernel
+    /// does not take, or smaller records than the kernel can be told to
+    /// make ([`io::ErrorKind::Unsupported`]). `None` for a connection the
+    /// routing kept in userspace.
     pub fn kernel_refusal(&self) -> Option<&io::Error> {
         self.refusal.as_ref()
     }

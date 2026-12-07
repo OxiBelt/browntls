@@ -202,6 +202,39 @@ where
     D: SideData,
     S: Read + Write,
 {
+    drive(conn, socket, parts, false)
+}
+
+/// Drives `conn` as [`ready`] does until its handshake is complete and
+/// the connection may write, and no further: what it received after that
+/// stays in `parts`, and blockers of a handover are not looked at. Reads
+/// record by record as well, so that a handover can follow.
+#[cfg(feature = "native")]
+pub(crate) fn complete_handshake<C, D, S>(
+    conn: &mut C,
+    socket: &mut S,
+    parts: &mut UnbufferedParts,
+) -> io::Result<()>
+where
+    C: Handover<Data = D> + DerefMut<Target = UnbufferedConnectionCommon<D>>,
+    D: SideData,
+    S: Read + Write,
+{
+    drive(conn, socket, parts, true)
+}
+
+/// [`ready`], or [`complete_handshake`] when `handshake_only`.
+fn drive<C, D, S>(
+    conn: &mut C,
+    socket: &mut S,
+    parts: &mut UnbufferedParts,
+    handshake_only: bool,
+) -> io::Result<()>
+where
+    C: Handover<Data = D> + DerefMut<Target = UnbufferedConnectionCommon<D>>,
+    D: SideData,
+    S: Read + Write,
+{
     let mut peer_closed = false;
     loop {
         write_out(socket, &mut parts.outgoing_tls)?;
@@ -263,6 +296,7 @@ where
         match next? {
             Next::Again => {}
             Next::Read => read_record_part(socket, &mut parts.incoming_tls)?,
+            Next::Settle if handshake_only && !conn.handshaking() => return socket.flush(),
             Next::Settle => {
                 // The connection reports the peer's close_notify once:
                 // after a refused attempt only its state tells (it then

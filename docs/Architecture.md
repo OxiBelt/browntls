@@ -1494,10 +1494,14 @@ TLS 1.2 and only after sending the list (otherwise `unsupported_extension`
 in TLS 1.2 and `illegal_parameter` in TLS 1.3; `decode_error` for a body),
 and reports it through `trusted_ca_keys_acknowledged()` on the buffered and
 unbuffered client connections. The list travels in the clear and reveals
-which roots the client trusts (RFC 6066 §11.4). No peer of the end-to-end
-interoperability matrix implements the extension (OpenSSL, GnuTLS and Go
-ignore it), so it is tested between browntls peers only, on both
-providers, with the Tokio streams and through the `browntls` facade.
+which roots the client trusts (RFC 6066 §11.4). OpenSSL, GnuTLS and Go
+ignore the extension; wolfSSL implements it (`HAVE_TRUSTED_CA`), and the
+[extension interoperability](../tests/e2e/README.md#extension-interoperability)
+tests run every identifier type against it in both roles: a wolfSSL server
+acknowledges a browntls list naming its root, and a wolfSSL client that
+requires the acknowledgement gets the chain its list names from
+`ResolvesServerCertUsingTrustedCaKeys`. The tests between browntls peers
+cover both providers, the Tokio streams and the `browntls` facade.
 
 `client_certificate_url`: negotiated in TLS 1.2 when both sides enable
 it; see [client certificate URLs](#client-certificate-urls-rfc-6066-5)

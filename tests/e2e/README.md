@@ -113,8 +113,9 @@ allows it, with browntls as server against the peer's client:
   next to the certificates. browntls must report the key's identity
   (`external_psk_identity`) and no peer certificate. The `ECDHE_PSK`
   AES-GCM and AES-CCM suites of RFC 8442 (`tls12-psk-rfc8442-*`) run
-  between two browntls peers only: OpenSSL and GnuTLS do not implement
-  them;
+  between two browntls peers here: OpenSSL and GnuTLS do not implement
+  them (wolfSSL implements AES-128-GCM, see
+  [extension interoperability](#extension-interoperability));
 - the asynchronous streams of `browntls-tokio`, reached as `browntls::tokio`
   (`browntls-e2e --async`, a single-threaded Tokio runtime, confirmed by
   `"io":"async"` in the output):
@@ -420,6 +421,52 @@ certificates in the run volume and a run-owned Docker network.
   in process only.
 
 <a id="dtls-13-interoperability"></a>
+
+## Extension interoperability
+
+[`ext_interop.py`](ext_interop.py) runs TLS extensions and suites that the
+peers of the main matrix do not implement against an external peer that
+does, each scenario one connection with browntls in one role, on the run's
+own network and with the PKI of `peer/gen-pki.sh` (server name
+`tls-server.test`). browntls must report the scenario's fields, TLS 1.2,
+the request and the reversed reply; the peer must print its own success
+line, which names what it verified. The CI job `Extension
+interoperability` runs every scenario on amd64.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64
+python3 -B tests/e2e/ext_interop.py --arch amd64 --list
+python3 -B tests/e2e/ext_interop.py --arch amd64
+python3 -B -m unittest discover -s tests/e2e -p 'test_ext_interop.py'
+```
+
+The wolfSSL peer ([image](peer/wolfssl-tls12.Dockerfile), program in
+[`peer/wolfssl-tls12.c`](peer/wolfssl-tls12.c)) is the pinned wolfSSL
+5.9.4 of the DTLS tests, built on Ubuntu 26.04 with its TLS extensions,
+`renegotiation_info`, PSK suites and `WOLFSSL_REQUIRE_TCA`:
+
+- `trusted_ca_keys` (RFC 6066 §6): the peer derives each identifier itself
+  from the CA certificate (SHA-1 of the DER certificate, of the ECDSA
+  `subjectPublicKey` or RSA modulus, the DER subject name, or
+  `pre_agreed`). As a server it presents the ECDSA chain and lists that
+  root's identifier, so that wolfSSL acknowledges a client list that holds
+  it: a browntls client listing it must report
+  `trusted_ca_keys_acknowledged` (`-acknowledged`, each type), and one
+  listing only the RSA root must not (`-unknown-root`). As a client it
+  lists the RSA root, trusts that root alone and, built with
+  `WOLFSSL_REQUIRE_TCA`, fails a handshake without the acknowledgement: the
+  browntls server, whose default chain is the ECDSA one, must pick the RSA
+  chain from the list (`--trusted-ca-chain`, which registers it with
+  `ResolvesServerCertUsingTrustedCaKeys`) and acknowledge it (`-chosen`,
+  each type but `pre_agreed`). The control
+  `trusted-ca-keys-unacknowledged-refused` shows that the wolfSSL client
+  does refuse (`TCA_ABSENT_ERROR`, -434) a server that does not follow the
+  list.
+- RFC 8442 (`tls12-psk-rfc8442-aes128gcm-*`):
+  `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`, the one RFC 8442 suite wolfSSL
+  implements, in both roles without certificates, with the fixed TLS 1.2
+  PSK and identity of the main matrix. browntls must report the suite and
+  the key's identity, and the wolfSSL server checks the identity too.
 
 ## DTLS interoperability
 

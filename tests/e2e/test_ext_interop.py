@@ -132,6 +132,67 @@ class ExtInteropTest(unittest.TestCase):
         context = refused[0].browntls[refused[0].browntls.index("--external-psk-import-context") + 1]
         self.assertNotEqual(context, ext_interop.IMPORT_CONTEXT)
 
+    def test_tls_pwd_covers_every_suite_and_curve_in_both_roles(self):
+        cases = [sc for sc in ext_interop.SCENARIOS if sc.peer == "tlsattacker-pwd"]
+        clear = [sc for sc in cases if sc.name.endswith(("-client", "-server"))
+                 and "protected" not in sc.name]
+        self.assertEqual(
+            sorted((sc.role, dict(sc.record)["suite"]) for sc in clear),
+            sorted((role, suite) for _, suite, _ in ext_interop.PWD_CASES
+                   for role in ("client", "server")))
+        curves = {group for _, _, group in ext_interop.PWD_CASES}
+        self.assertEqual(curves, {"secp256r1", "secp384r1", "secp521r1"})
+        for sc in cases:
+            self.assertIsNone(sc.pki)
+            self.assertEqual(sc.version, "TLSv1_2")
+        for sc in clear:
+            self.assertTrue(sc.marker.endswith("in pwd_clear"))
+            # Only the server is given the salt; the client learns it.
+            self.assertEqual("--pwd-salt" in sc.browntls, sc.role == "server")
+        names = {sc.name: sc for sc in cases}
+        protected = names["tls-pwd-protected-username-server"]
+        self.assertIn("--pwd-protect-key", protected.browntls)
+        self.assertIn(("pwd_username", ext_interop.PWD_USER), protected.record)
+        self.assertTrue(protected.marker.endswith("in pwd_protect"))
+        refused = names["tls-pwd-wrong-password-refused"]
+        self.assertIsNotNone(refused.peer_error)
+        self.assertNotIn(ext_interop.PWD_PASSWORD, refused.command)
+
+    def test_pwd_protection_key_pair_matches(self):
+        # P-256: the point is the secret times the generator.
+        p = 2**256 - 2**224 + 2**192 + 2**96 - 1
+        g = (0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296,
+             0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5)
+
+        def add(a, b):
+            if a is None:
+                return b
+            if a[0] == b[0] and a[1] == b[1]:
+                slope = (3 * a[0] * a[0] - 3) * pow(2 * a[1], -1, p) % p
+            else:
+                slope = (b[1] - a[1]) * pow(b[0] - a[0], -1, p) % p
+            x = (slope * slope - a[0] - b[0]) % p
+            return x, (slope * (a[0] - x) - a[1]) % p
+
+        point, k, base = None, int.from_bytes(ext_interop.PWD_PROTECT_SECRET, "big"), g
+        while k:
+            if k & 1:
+                point = add(point, base)
+            base, k = add(base, base), k >> 1
+        encoded = bytes.fromhex(ext_interop.PWD_PROTECT_POINT)
+        self.assertEqual(encoded, b"\x04" + point[0].to_bytes(32, "big")
+                         + point[1].to_bytes(32, "big"))
+        self.assertEqual(ext_interop.pwd_point(), (str(point[0]), str(point[1])))
+
+    def test_pwd_keys_writes_single_octal_escapes(self):
+        run = mock.Mock(volume="vol", peer="peer")
+        run.label.return_value = ()
+        with mock.patch.object(ext_interop, "docker") as docker:
+            ext_interop.pwd_keys(run)
+        script = docker.call_args.args[-1]
+        self.assertIn("printf '\\140\\141", script)
+        self.assertNotIn("\\\\", script)
+
     def test_supplemental_data_runs_both_ways(self):
         cases = {sc.name: sc for sc in ext_interop.SCENARIOS
                  if sc.peer == "gnutls-supplemental"}

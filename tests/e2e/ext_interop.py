@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import hashlib
+import shlex
 import sys
 
 from collections.abc import Callable
@@ -78,6 +79,8 @@ PEERS = {
     "tlslite-dc": Suite("tlslite-dc", "tlslite-ng 0.9.0b2 delegated credentials",
                         "tlslite-ng", "tlslite-dc", frozenset()),
     "botan": Suite("botan", "Botan 3.14.1", "botan", "botan", frozenset()),
+    "tlsattacker-pwd": Suite("tlsattacker-pwd", "TLS-Attacker 7.14.0a TLS-PWD", "tls-attacker",
+                             "tlsattacker-pwd", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -170,10 +173,64 @@ def dc_pki(run: Run) -> None:
            timeout=600)
 
 
+# RFC 8492: RFC 8492's example user, password and salt (Appendix A), and
+# a fixed P-256 test key pair for pwd_protect: the browntls server's
+# secret, its public key as an uncompressed point, and that point's
+# coordinates for TLS-Attacker.
+PWD_USER = "fred"
+PWD_PASSWORD = "barney"
+PWD_SALT = "963c77cdc13a2a8d75cdddd1e0449929843711c21d47ce6e6383cdda37e47da3"
+PWD = "/pki/pwd"
+PWD_PROTECT_SECRET = bytes(range(0x60, 0x80))
+PWD_PROTECT_POINT = (
+    "04bf97d0ee1866aac6f80826ebadc42f3d81e1b6b8f298f5d3ebe7542b7cb483a7"
+    "de8f14ddde9aa2e765b2e60ece60cfa1b095683a8f6f62af8bacee7f4dfa18ea"
+)
+
+
+def pwd_keys(run: Run) -> None:
+    """The protection secret's file, as octal escapes for `printf`."""
+    def octal(data: bytes) -> str:
+        return shlex.quote("".join(f"\\{b:03o}" for b in data))
+
+    docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint", "sh",
+           run.peer, "-c",
+           f"mkdir -p {PWD} && printf {octal(PWD_PROTECT_SECRET)} > {PWD}/protect.key"
+           f" && chmod 644 {PWD}/protect.key",
+           timeout=300)
+
+
+def pwd_point() -> tuple[str, str]:
+    """PWD_PROTECT_POINT's coordinates in decimal."""
+    point = bytes.fromhex(PWD_PROTECT_POINT)
+    return (str(int.from_bytes(point[1:33], "big")), str(int.from_bytes(point[33:], "big")))
+
+
+# The TLS-PWD suites, each on one curve (TLS-Attacker's name for it).
+PWD_CASES = (
+    ("aes128gcm", "TLS_ECCPWD_WITH_AES_128_GCM_SHA256", "secp256r1"),
+    ("aes256gcm", "TLS_ECCPWD_WITH_AES_256_GCM_SHA384", "secp384r1"),
+    ("aes128ccm", "TLS_ECCPWD_WITH_AES_128_CCM_SHA256", "secp256r1"),
+    ("aes256ccm", "TLS_ECCPWD_WITH_AES_256_CCM_SHA384", "secp521r1"),
+)
+
+
+def tls_pwd(suite: str, group: str, password: str = PWD_PASSWORD) -> tuple[str, ...]:
+    return ("--tls", "1.2", "--suite", suite, "--group", group,
+            "--pwd-user", PWD_USER, "--pwd-password", password)
+
+
+def tlsattacker(role: str, suite: str, group: str, *extra: str,
+                password: str = PWD_PASSWORD) -> tuple[str, ...]:
+    return ("tlsattacker-pwd", role, SERVER_NAME, str(PORT), suite, group.upper(),
+            PWD_USER, password, *extra)
+
+
 # Per-peer steps after the PKI.
 PEER_SETUP: dict[str, Callable[[Run], None]] = {
     "gnutls-openpgp": openpgp_keys,
     "tlslite-dc": dc_pki,
+    "tlsattacker-pwd": pwd_keys,
 }
 
 
@@ -297,6 +354,44 @@ SCENARIOS: tuple[Scenario, ...] = (
         botan("client", "psk-import", "AES-128/GCM", IMPORT_CONTEXT), (), "",
         peer_error="received alert decrypt_error",
         browntls_error="ExternalPskRequired",
+    ),
+    # RFC 8492: TLS-Attacker computes the password element, commits and
+    # pwd_protect itself; RFC 8492's example user, password and salt.
+    # browntls reports no key-exchange group for TLS-PWD: the curve is
+    # checked by the peer, which names the one it selected.
+    *(
+        Scenario(
+            f"tls-pwd-{short}-{role}", "tlsattacker-pwd", role,
+            tls_pwd(suite, group) + (("--pwd-salt", PWD_SALT) if role == "server" else ()),
+            tlsattacker(other(role), suite, group),
+            (("suite", suite), ("peer_certificates", 0),
+             *((("pwd_username", PWD_USER),) if role == "server" else ())),
+            f"verified TLSv1.2 {suite} on {group.upper()}, user {PWD_USER} in pwd_clear",
+            pki=None,
+        )
+        for short, suite, group in PWD_CASES
+        for role in ("client", "server")
+    ),
+    # pwd_protect: the TLS-Attacker client encrypts the name under the
+    # browntls server's protection key.
+    Scenario(
+        "tls-pwd-protected-username-server", "tlsattacker-pwd", "server",
+        tls_pwd(PWD_CASES[0][1], "secp256r1")
+        + ("--pwd-salt", PWD_SALT, "--pwd-protect-key", f"{PWD}/protect.key"),
+        tlsattacker("client", PWD_CASES[0][1], "secp256r1", "protect", *pwd_point()),
+        (("suite", PWD_CASES[0][1]), ("pwd_username", PWD_USER), ("peer_certificates", 0)),
+        f"verified TLSv1.2 {PWD_CASES[0][1]} on SECP256R1, user {PWD_USER} in pwd_protect",
+        pki=None,
+    ),
+    # The control: a TLS-Attacker client with another password fails the
+    # browntls server's Finished check.
+    Scenario(
+        "tls-pwd-wrong-password-refused", "tlsattacker-pwd", "server",
+        tls_pwd(PWD_CASES[0][1], "secp256r1") + ("--pwd-salt", PWD_SALT),
+        tlsattacker("client", PWD_CASES[0][1], "secp256r1", password="wilma"),
+        (), "", pki=None,
+        peer_error="the workflow did not run as planned",
+        browntls_error="cannot decrypt peer's message",
     ),
     # RFC 4681: the GnuTLS client's hint reaches the browntls server, which
     # requires its certificate; a browntls client's hint reaches the GnuTLS

@@ -1,0 +1,58 @@
+--- a/de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java
++++ b/de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java
+@@ -77,7 +77,9 @@
+ 
+         boolean found = false;
+         int counter = 0;
+-        int n = (curve.getModulus().bitLength() + 64) / Bits.IN_A_BYTE;
++        // RFC 8492: n = len(p) + 64 bits, the first n bits of the PRF output.
++        int nBits = curve.getModulus().bitLength() + 64;
++        int n = (nBits + Bits.IN_A_BYTE - 1) / Bits.IN_A_BYTE;
+         byte[] context;
+         if (chooser.getSelectedProtocolVersion().is13()) {
+             context = chooser.getClientRandom();
+@@ -100,6 +102,7 @@
+             byte[] tmp = prf(chooser, seed, context, n);
+             BigInteger tmpX =
+                     new BigInteger(1, tmp)
++                            .shiftRight(n * Bits.IN_A_BYTE - nBits)
+                             .mod(curve.getModulus().subtract(BigInteger.ONE))
+                             .add(BigInteger.ONE);
+             Point tempPoint = curve.createAPointOnCurve(tmpX, false);
+@@ -118,9 +121,11 @@
+ 
+         // use the lsb of the saved seed and Y to determine which of the two
+         // possible roots should be used
+-        int lsbSeed = savedSeed[0] & 1;
++        // RFC 8492 Figure 3: PE = (x, y) when lsb(y) == lsb(save), the
++        // last bit of the seed.
++        int lsbSeed = savedSeed[savedSeed.length - 1] & 1;
+         int lsbY = createdPoint.getFieldY().getData().getLowestSetBit() == 0 ? 1 : 0;
+-        if (lsbSeed == lsbY) {
++        if (lsbSeed != lsbY) {
+             createdPoint = curve.inverse(createdPoint);
+         }
+         return createdPoint;
+--- a/de/rub/nds/tlsattacker/core/protocol/preparator/extension/PWDProtectExtensionPreparator.java
++++ b/de/rub/nds/tlsattacker/core/protocol/preparator/extension/PWDProtectExtensionPreparator.java
+@@ -100,13 +100,17 @@
+                         HKDFunction.extract(
+                                 hkdfAlgorithm,
+                                 null,
+-                                DataConverter.bigIntegerToByteArray(sharedSecret)),
++                                DataConverter.bigIntegerToByteArray(
++                                        sharedSecret,
++                                        (curve.getModulus().bitLength() + 7) / Bits.IN_A_BYTE,
++                                        true)),
+                         new byte[0],
+                         curve.getModulus().bitLength() / Bits.IN_A_BYTE);
+         LOGGER.debug("Username encryption key: {}", key);
+ 
+-        byte[] ctrKey = Arrays.copyOfRange(key, 0, key.length / 2);
+-        byte[] macKey = Arrays.copyOfRange(key, key.length / 2, key.length);
++        // RFC 5297: the first half is the S2V (MAC) key, the second the CTR key.
++        byte[] macKey = Arrays.copyOfRange(key, 0, key.length / 2);
++        byte[] ctrKey = Arrays.copyOfRange(key, key.length / 2, key.length);
+         if (ctrKey.length != 16 && ctrKey.length != 24 && ctrKey.length != 32) {
+             LOGGER.warn("PWD ctrkey is of incorrect size. Padding to 16 byte");
+             ctrKey = Arrays.copyOf(ctrKey, 16);

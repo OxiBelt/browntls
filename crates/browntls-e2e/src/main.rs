@@ -40,6 +40,9 @@
 //!         server --trusted-ca-chain CA,CERT,KEY (both repeatable; see
 //!         `trusted_ca.rs`)
 //! RFC 6961: --status-request-v2 (client and server)
+//! RFC 8492 (TLS 1.2): --pwd-user NAME --pwd-password TEXT, server
+//!         --pwd-salt HEX --pwd-protect-key FILE, client --pwd-protect-peer
+//!         FILE (see `pwd.rs`)
 //! RFC 6091 (TLS 1.2): --openpgp-cert FILE --openpgp-key FILE,
 //!         --openpgp-peer FILE, --openpgp-send-fingerprint (see
 //!         `openpgp.rs`)
@@ -207,6 +210,7 @@ mod observed_zstd;
 mod openpgp;
 mod options;
 mod output;
+mod pwd;
 mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
@@ -457,6 +461,7 @@ where
 /// the common options and the ECH keys of `ech`.
 fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<ServerConfig>> {
     let srp = o.srp_server()?;
+    let pwd = pwd::server(o)?;
     let chain = o.chain()?;
     let provider = o.provider();
     let builder = ServerConfig::builder_with_provider(provider.clone())
@@ -471,6 +476,15 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         None => builder.with_no_client_auth(),
     };
     if chain.is_none() && o.tls12_psk_file.is_none() {
+        // TLS-PWD without a certificate (RFC 8492 §2).
+        if let Some(pwd) = pwd {
+            if srp.is_some() {
+                return Err("SRP and TLS-PWD need a certificate to share a server".into());
+            }
+            let mut config = builder.with_pwd_only(pwd);
+            config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
+            return Ok(Arc::new(config));
+        }
         // SRP without a certificate (RFC 5054 §2.7).
         let srp = srp.ok_or("--cert and --key are required")?;
         let mut config = builder.with_srp_only(srp);
@@ -526,6 +540,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     };
     config.allow_mac_then_encrypt = o.allow_mac_then_encrypt;
     config.srp = srp;
+    config.pwd = pwd;
     if let Some(limit) = o.record_size_limit {
         config.record_size_limit = limit;
     }
@@ -683,6 +698,10 @@ fn serve(
     fields.push((
         "srp_username",
         tls.conn.srp_username().unwrap_or("none").to_owned().into(),
+    ));
+    fields.push((
+        "pwd_username",
+        tls.conn.pwd_username().unwrap_or("none").to_owned().into(),
     ));
     fields.extend(supplemental::server_fields(o, &tls.conn));
     fields.extend(openpgp::fields(o, &tls.conn));

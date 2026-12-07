@@ -468,8 +468,8 @@ implementation the project could run has them. The implementations looked
 at in December 2026 were OpenSSL 3.x and its main branch, GnuTLS 3.5 to
 3.8, wolfSSL 5.9 and its main branch, Mbed TLS 3.6, Go crypto/tls,
 BoringSSL, NSS, tlslite-ng, rustls, Botan 3.14, Bouncy Castle's TLS API,
-s2n-tls, picotls and Erlang/OTP's `ssl`; each entry names what was found
-instead.
+s2n-tls, picotls, Erlang/OTP's `ssl` and TLS-Attacker 7.14; each entry
+names what was found instead.
 
 - Cached information (RFC 7924): none implements `cached_info`.
 - Client certificate URLs (RFC 6066 §5): none implements
@@ -479,8 +479,10 @@ instead.
 - External session and identity binding (RFC 8844): none implements
   `external_id_hash` or `external_session_id`.
 - Exported authenticators (RFC 9261): none implements them.
-- TLS-PWD (RFC 8492): none implements the TLS suites (EAP-pwd in
-  hostapd is a different protocol).
+- TLS-PWD username protection sent by a browntls client (RFC 8492
+  §4.3): the one peer, TLS-Attacker, keeps the NULL padding RFC 8492
+  recommends as part of the recovered name; the browntls server side runs
+  against it ([above](#extension-interoperability)).
 - Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
   and NSS send or accept server credentials only.
 - Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
@@ -572,6 +574,50 @@ and the program checks the version, key exchange and key it negotiated:
   another context: it must find no key in the Botan client's offer and
   refuse it with `decrypt_error`, the alert of a wrong key, since unknown
   identities are hidden (browntls reports `ExternalPskRequired`).
+
+The TLS-Attacker peer ([image](peer/tlsattacker-pwd.Dockerfile), program
+in [`peer/TlsAttackerPwd.java`](peer/TlsAttackerPwd.java)) is TLS-Attacker
+7.14.0a, the protocol analysis framework of Ruhr University Bochum, from
+Maven Central with each file pinned; it is the one implementation of the
+TLS-PWD suites (RFC 8492) the project found. It computes the password
+element, the commits and the username protection itself, with fixed
+private values from its configuration. 7.14.0a departs from RFC 8492 in
+four places, which [`peer/tlsattacker-pwd.patch`](peer/tlsattacker-pwd.patch)
+corrects in the image (without them, against any peer that follows the
+RFC, about every second handshake fails, every secp521r1 one and every
+`pwd_protect` one):
+
+- the password element's y-coordinate: Figure 3 keeps (x, y) when
+  lsb(y) == lsb(save), the seed's last bit; 7.14.0a negates the point on
+  equality and reads the bit of the seed's first octet;
+- n = len(p) + 64 bits of the hunting-and-pecking PRF output: 7.14.0a
+  rounds down to whole octets, 584 bits instead of 585 for secp521r1;
+- the AES-SIV key of `pwd_protect`: RFC 5297 takes the first half as the
+  S2V (MAC) key and the second as the CTR key; 7.14.0a swaps them;
+- HKDF-extract over Z.x of `pwd_protect`: the coordinate at the field
+  length, where 7.14.0a drops leading zero octets.
+
+A fifth is left as it is, as no scenario reaches it: for a secp521r1
+protection key 7.14.0a expands 65 octets where §4.3 gives l = 512 bits.
+The image's corrections match browntls's readings, so the secp521r1
+scenarios cannot confirm the 585 bits (no other implementation exists to
+settle it); see
+[Architecture](../../docs/Architecture.md#tls-pwd-authentication-rfc-8492).
+
+The scenarios use RFC 8492's example user `fred`, password `barney` and,
+on a browntls server, its salt; neither side has a certificate:
+
+- `tls-pwd-*-client` and `tls-pwd-*-server`: each of the four suites
+  (AES-128-GCM and AES-128-CCM on secp256r1, AES-256-GCM on secp384r1,
+  AES-256-CCM on secp521r1) in both roles with `pwd_clear`. TLS-Attacker
+  checks the suite and curve it selected and the peer's Finished; a
+  browntls server must report the user (`pwd_username`).
+- `tls-pwd-protected-username-server`: the TLS-Attacker client sends the
+  name in `pwd_protect` under the browntls server's fixed P-256 test key
+  (`--pwd-protect-key`), which must recover it.
+- The control `tls-pwd-wrong-password-refused`: a TLS-Attacker client
+  with another password must fail against the browntls server, which
+  cannot decrypt its Finished.
 
 The GnuTLS peer ([image](peer/gnutls-supplemental.Dockerfile), program in
 [`peer/gnutls-supplemental.c`](peer/gnutls-supplemental.c)) is Ubuntu

@@ -16,7 +16,10 @@
 //! identity on both sides; a handshake where the client's PSK differs
 //! (key, identity, import context or hash) never completes with a PSK, and
 //! against a server without a certificate it fails on both sides with an
-//! error, not a panic.
+//! error, not a panic, and with the alert of a wrong binder whatever the
+//! deviation (`unknown_psk_identity` for a key the server does not find
+//! when it reveals unknown identities); the client is never told
+//! `unknown_psk_identity` otherwise.
 //!
 //! Input: up to 32 operations, each an operation byte followed by its
 //! arguments (see [`run`]); at most four handshakes per input.
@@ -34,8 +37,8 @@ use browntls_core::psk::{
     ImportedIdentity, ResolvesExternalPsk,
 };
 use browntls_core::{
-    CipherSuite, ClientConfig, ClientConnection, Error, HandshakeKind, ProtocolVersion,
-    RootCertStore, ServerConfig, ServerConnection, version,
+    AlertDescription, CipherSuite, ClientConfig, ClientConnection, Error, HandshakeKind,
+    ProtocolVersion, RootCertStore, ServerConfig, ServerConnection, version,
 };
 
 use crate::input::{Input, put_field, put_short_field};
@@ -493,7 +496,9 @@ enum ServerMode {
 /// empty), key length and an 8-bit-prefixed key prefix, import flag and
 /// context, suite flag and selector, early data limit (16 bits, 0 for
 /// none), server name flag, deviation selector and its argument byte,
-/// server mode, 8-bit-prefixed early data, then omit-replay-policy flag.
+/// server mode, 8-bit-prefixed early data, omit-replay-policy flag,
+/// reveal-unknown-identities flag, then a flag for an RFC 9973 offer
+/// whatever the server mode.
 fn handshake(input: &mut Input) {
     let hash = if input.bool() {
         HashAlgorithm::SHA384
@@ -577,6 +582,8 @@ fn handshake(input: &mut Input) {
     };
     let early_data = input.short_field();
     let replay_policy = !input.bool();
+    let reveal = input.bool();
+    let offer_rfc9973 = input.bool();
 
     let pki = pki();
     let provider = Arc::new(crate::native_provider());
@@ -602,6 +609,7 @@ fn handshake(input: &mut Input) {
         }
     };
     server_config.max_early_data_size = shared.early;
+    server_config.reveal_unknown_psk_identities = reveal;
     if replay_policy {
         server_config.external_psk_replay_policy = Some(Arc::new(SingleReplayMark::default()));
     }
@@ -613,9 +621,10 @@ fn handshake(input: &mut Input) {
         .with_root_certificates(pki.roots.clone())
         .with_no_client_auth();
     client_config.external_psks = vec![client_psk.clone()];
-    client_config.cert_with_extern_psk = mode == ServerMode::CertWithPsk;
+    client_config.cert_with_extern_psk = mode == ServerMode::CertWithPsk || offer_rfc9973;
     client_config.enable_early_data = shared.early != 0;
 
+    let client_config_offers_rfc9973 = client_config.cert_with_extern_psk;
     let name = ServerName::try_from("localhost").expect("name");
     let mut client = ClientConnection::new(Arc::new(client_config), name).expect("client");
     let mut server = ServerConnection::new(Arc::new(server_config)).expect("server");
@@ -691,6 +700,13 @@ fn handshake(input: &mut Input) {
         assert!(server.external_psk_identity().is_none(), "{deviation:?}");
         assert!(client.peer_certificates().is_some());
     }
+    let client_alert = match &client_res {
+        Err(Error::AlertReceived(alert)) => Some(*alert),
+        _ => None,
+    };
+    if !reveal {
+        assert_ne!(client_alert, Some(AlertDescription::UnknownPSKIdentity));
+    }
     match mode {
         ServerMode::PskOnly => {
             assert!(
@@ -698,6 +714,27 @@ fn handshake(input: &mut Input) {
                 "PSK-only server accepted {deviation:?}"
             );
             assert!(client_res.is_err(), "client missed the failure");
+            // Every PSK the server cannot select gets the alert of a wrong
+            // binder, unless the server reveals unknown identities
+            // (RFC 9846 §6.2).
+            let wrong_binder = match client_config_offers_rfc9973 {
+                true => AlertDescription::IllegalParameter,
+                false => AlertDescription::DecryptError,
+            };
+            // An imported key under another hash is found all the same
+            // (the identity names the hash), and fails its binder, unless
+            // the key is pinned to a suite of its own hash: then it cannot
+            // be used, as an unknown one.
+            let found = match deviation {
+                Deviation::Key => true,
+                Deviation::Hash => shared.context.is_some() && shared.suite.is_none(),
+                _ => false,
+            };
+            let expected = match reveal && !found {
+                true => AlertDescription::UnknownPSKIdentity,
+                false => wrong_binder,
+            };
+            assert_eq!(client_alert, Some(expected), "{deviation:?} {client_res:?}");
         }
         ServerMode::Cert | ServerMode::CertWithPsk => {
             // The server does not recognise the identity it was offered,
@@ -805,7 +842,14 @@ pub fn seeds() -> Vec<Vec<u8>> {
             seed.push(0); // no server name
             seed.extend_from_slice(&[deviation, 5, mode]);
             put_short_field(&mut seed, b"");
-            seeds.push(seed);
+            seeds.push(seed.clone());
+            // The same with a server that reveals unknown identities, with
+            // an RFC 9973 offer, and with both.
+            for (reveal, rfc9973) in [(1, 0), (0, 1), (1, 1)] {
+                let mut seed = seed.clone();
+                seed.extend_from_slice(&[0, reveal, rfc9973]);
+                seeds.push(seed);
+            }
         }
     }
     for (hash, imported, deviation, mode) in [
@@ -827,6 +871,13 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seed.extend_from_slice(&[0, 0, 0, 1]);
         seed.extend_from_slice(&[deviation, 6, mode]);
         put_short_field(&mut seed, b"");
+        if deviation != 0 && mode == 0 {
+            // Revealing too: an imported key under another hash is still
+            // found, and fails its binder.
+            let mut seed = seed.clone();
+            seed.extend_from_slice(&[0, 1]);
+            seeds.push(seed);
+        }
         seeds.push(seed);
     }
     // A pinned suite with 0-RTT data, with and without replay protection.

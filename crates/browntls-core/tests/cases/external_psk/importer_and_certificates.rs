@@ -308,6 +308,17 @@ fn server_requiring_an_external_psk_refuses_certificate_clients() {
         server_res.unwrap_err(),
         Error::PeerIncompatible(PeerIncompatible::ExternalPskRequired)
     );
+    // It offered a PSK the server does not know: the alert of a wrong
+    // binder, which hides that the identity is unknown.
+    assert_eq!(
+        client_res.unwrap_err(),
+        Error::AlertReceived(AlertDescription::DecryptError)
+    );
+
+    // A client that offers no PSK at all gets handshake_failure.
+    let mut client = ClientConnection::new(Arc::new(client_config(&chain)), server_name()).unwrap();
+    let mut server = ServerConnection::new(server_config.clone()).unwrap();
+    let (client_res, _) = do_handshake_until_error(&mut client, &mut server);
     assert_eq!(
         client_res.unwrap_err(),
         Error::AlertReceived(AlertDescription::HandshakeFailure)

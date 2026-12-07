@@ -61,8 +61,23 @@ fn tls12_psk_suites_on_the_unbuffered_path() {
         assert_eq!(s.conn.external_psk_identity(), Some(&b"unbuffered-psk"[..]));
     }
 
-    // An identity the server does not know ends both sides.
+    // An identity the server does not know ends both sides: by default at
+    // the client's Finished, as for a wrong key (RFC 4279 §2), and at once
+    // with `reveal_unknown_psk_identities`.
     let (cc, sc) = tls12_psk_configs(&chain, b"stranger");
+    let mut c = ub_client(&cc, Feed::Whole);
+    let mut s = ub_server(&sc, Feed::Whole);
+    pump(&mut c, &mut s);
+    assert!(s.error.is_some());
+    assert_eq!(
+        c.error,
+        Some(Error::AlertReceived(
+            browntls_core::AlertDescription::BadRecordMac
+        ))
+    );
+    let mut revealing = (*sc).clone();
+    revealing.reveal_unknown_psk_identities = true;
+    let sc = Arc::new(revealing);
     let mut c = ub_client(&cc, Feed::Whole);
     let mut s = ub_server(&sc, Feed::Whole);
     pump(&mut c, &mut s);

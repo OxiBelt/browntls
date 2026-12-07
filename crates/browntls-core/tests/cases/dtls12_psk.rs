@@ -17,6 +17,14 @@ mod dtls12_psk_cases {
     fn configs(
         suite: browntls_core::SupportedCipherSuite,
     ) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+        configs_with(suite, key(), false)
+    }
+
+    fn configs_with(
+        suite: browntls_core::SupportedCipherSuite,
+        client_key: Arc<Tls12Psk>,
+        reveal_unknown_psk_identities: bool,
+    ) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
         let chain = server_chain(KeyType::EcdsaP256);
         let mut provider = prov::default_provider();
         provider.cipher_suites = vec![suite];
@@ -27,13 +35,14 @@ mod dtls12_psk_cases {
             .dangerous()
             .with_custom_certificate_verifier(PinnedServerVerifier::new(&chain))
             .with_no_client_auth();
-        client.tls12_psks = vec![key()];
+        client.tls12_psks = vec![client_key];
         let mut server = ServerConfig::builder_with_provider(provider)
             .with_protocol_versions(&[&version::TLS12])
             .unwrap()
             .with_no_client_auth()
             .with_tls12_psks_only(Arc::new(vec![key()]));
         server.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
+        server.reveal_unknown_psk_identities = reveal_unknown_psk_identities;
         (Arc::new(client), Arc::new(server))
     }
 
@@ -85,5 +94,47 @@ mod dtls12_psk_cases {
                 pair.exchange(&mut sim, "psk");
             }
         }
+    }
+
+    /// How a handshake with `client_key` ends.
+    fn outcome(
+        suite: browntls_core::SupportedCipherSuite,
+        client_key: Arc<Tls12Psk>,
+        reveal: bool,
+    ) -> String {
+        let (client, server) = configs_with(suite, client_key, reveal);
+        let mut pair = Pair {
+            client: dtls::ClientConnection::new_with_versions(
+                client,
+                server_name(),
+                dtls::Versions::V1_2,
+            )
+            .unwrap(),
+            server: dtls::ServerConnection::new_with_versions(server, PEER, dtls::Versions::V1_2)
+                .unwrap(),
+        };
+        let result = pair.handshake(&mut Sim::perfect());
+        assert!(pair.server.external_psk_identity().is_none());
+        format!("{:?}", result.unwrap_err())
+    }
+
+    /// An unknown identity ends the handshake as a wrong key does (RFC 4279
+    /// §2), unless the server reveals it with `unknown_psk_identity`.
+    #[test]
+    fn dtls12_unknown_identity_is_hidden() {
+        let suite = prov::TLS12_PSK_CIPHER_SUITES[0];
+        let stranger = || Arc::new(Tls12Psk::new(b"stranger".to_vec(), vec![0x3c; 32]).unwrap());
+        let wrong_key = Arc::new(Tls12Psk::new(IDENTITY.to_vec(), vec![0x11; 32]).unwrap());
+        assert_eq!(
+            outcome(suite, stranger(), false),
+            outcome(suite, wrong_key, false)
+        );
+        // Over DTLS the server drops the client's Finished, which does not
+        // authenticate, so the client gives up retransmitting.
+        assert!(outcome(suite, stranger(), false).contains("retransmissions"));
+        assert_eq!(
+            outcome(suite, stranger(), true),
+            "Server(PeerIncompatible(UnknownPskIdentity))"
+        );
     }
 }

@@ -31,14 +31,18 @@
 //!   first such key and ignores the server's identity hint (RFC 4279
 //!   §5.2).
 //! - A server looks the identity of the ClientKeyExchange up with its
-//!   [`ResolvesServerTls12Psk`], and answers an identity it does not know
-//!   with `unknown_psk_identity` (RFC 4279 §2).
+//!   [`ResolvesServerTls12Psk`]. An identity it does not know fails, by
+//!   default, as a wrong key does, at the client's Finished, so that a
+//!   client cannot probe which identities exist (RFC 4279 §2); see
+//!   [`ServerConfig::reveal_unknown_psk_identities`](crate::ServerConfig::reveal_unknown_psk_identities)
+//!   for `unknown_psk_identity` instead.
 //! - The `PSK` suites have no forward secrecy: a server ranks them after
 //!   every other suite ([`CipherSuite::lacks_forward_secrecy`]).
 //! - AES-256 suites need a key of at least 192 bits (RFC 8442 §5,
 //!   [`Tls12Psk::MIN_AES_256_KEY_LEN`]; applied to the AES-256 suites of RFC
 //!   5487 and RFC 6655 too): a client with a shorter key does not offer
-//!   them, and a server refuses such a key with them. The ChaCha20-Poly1305
+//!   them, and a server refuses such a key with them (as an unknown
+//!   identity, unless it reveals those). The ChaCha20-Poly1305
 //!   suites take any accepted key, as RFC 7905 sets no such bound.
 //! - Sessions established with a PSK suite are not resumed: the server
 //!   issues no session ID or ticket and the client stores none, so a

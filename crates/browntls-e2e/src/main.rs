@@ -27,7 +27,11 @@
 //!         --key-log (logs only in diagnostic builds with SSLKEYLOGFILE),
 //!         --zstd-cert-compression (only when built with browntls/zstd),
 //!         --key-update, --heartbeat,
-//!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`)
+//!         --tls12-psk-file FILE --tls12-psk-identity ID (see `tls12_psk.rs`),
+//!         TLS 1.3 --external-psk-file FILE --external-psk-identity ID
+//!         [--external-psk-import-context TEXT] (RFC 9258 importer only)
+//!         [--external-psk-plain] (the PSK alone, without the RFC 9973
+//!         certificate required otherwise)
 //! CLIENT: --ticket-request NEW,RESUMPTION, --padding N
 //!         --reference-id dns:NAME|ip:ADDR|uri:URI|srv:ID (repeatable)
 //!         --revocation-full-chain
@@ -541,8 +545,8 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     }
     if let Some(psk) = o.external_psk()? {
         config.external_psks = Some(Arc::new(vec![psk]));
-        config.cert_with_extern_psk = true;
-        config.require_cert_with_extern_psk = true;
+        config.cert_with_extern_psk = !o.external_psk_plain;
+        config.require_cert_with_extern_psk = !o.external_psk_plain;
         config.require_external_psk = true;
     }
     tls12_psk::server(o, &mut config)?;

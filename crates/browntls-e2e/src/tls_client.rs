@@ -75,8 +75,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
     }
     if let Some(psk) = o.external_psk()? {
         config.external_psks.push(psk);
-        config.cert_with_extern_psk = true;
-        config.require_cert_with_extern_psk = true;
+        config.cert_with_extern_psk = !o.external_psk_plain;
+        config.require_cert_with_extern_psk = !o.external_psk_plain;
         config.require_external_psk = true;
     }
     config.enable_status_request_v2 = o.status_request_v2;

@@ -533,6 +533,37 @@ the wolfSSL client fails every handshake with an `illegal_parameter` alert.
 python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite wolfssl-features
 ```
 
+The DTLS 1.2 CBC suites, which browntls negotiates with Encrypt-then-MAC
+only (RFC 7366; see [CBC suites][dtls12-cbc]), run with `--cbc` against two
+peers, each case in both browntls roles with
+mutual ECDSA P-256 authentication, a full handshake, both payloads and both
+close alerts. browntls offers or accepts the one suite of the case and must
+report it.
+
+[dtls12-cbc]: ../../docs/DTLS12.md#cbc-suites-with-encrypt-then-mac
+
+- `--suite openssl --cbc`: OpenSSL 3.5 with AES-128-CBC-SHA, AES-128-CBC-SHA256
+  and AES-256-CBC-SHA384. The OpenSSL peer must negotiate the suite and the
+  extended master secret, and must see `encrypt_then_mac` in the
+  ServerHello it sent or received (its message callback; OpenSSL has no
+  accessor for it).
+- `--suite mbedtls --cbc`: Mbed TLS 3.6.8, built from the checksum-pinned
+  upstream release ([image](peer/mbedtls-dtls.Dockerfile), program in
+  [`peer/mbedtls-dtls.c`](peer/mbedtls-dtls.c)), with
+  AES-128-CBC-SHA256 alone and AES-128-CBC-SHA, AES-128-CBC-SHA256 and
+  AES-256-CBC-SHA384 with RFC 9146 connection IDs (browntls `--dtls-cid`,
+  eight-byte IDs on both sides), plus AES-128-GCM with connection IDs as an
+  AEAD reference. Mbed TLS must report the suite, Encrypt-then-MAC in its
+  session for a CBC suite and, with connection IDs, a nonempty ID from
+  browntls; the records of both directions then carry the IDs and, for a
+  CBC suite, the RFC 9146 §5.2 MAC. OpenSSL implements no DTLS connection
+  ID, so Mbed TLS is the only external peer for that combination.
+
+```sh
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite openssl --cbc
+python3 -B tests/e2e/dtls.py --arch amd64 --image browntls-e2e:dtls-amd64 --suite mbedtls --cbc
+```
+
 The opt-in `pion` suite uses the pinned Pion DTLS v4.0.2 implementation
 with its RFC 9853 path validation enabled. It checks the following
 mutually authenticated exchanges over one association per case.

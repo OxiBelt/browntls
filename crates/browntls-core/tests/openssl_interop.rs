@@ -89,6 +89,21 @@ fn openssl() -> Option<&'static Path> {
     .as_deref()
 }
 
+/// `(major, minor)` from an `openssl version` line.
+fn major_minor(version: &str) -> Option<(u32, u32)> {
+    let mut parts = version.strip_prefix("OpenSSL ")?.split(['.', ' ']);
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// `(major, minor)` of `openssl`, or `None` when its version line cannot be
+/// read.
+fn openssl_major_minor(openssl: &Path) -> Option<(u32, u32)> {
+    let out = Command::new(openssl).arg("version").output().ok()?;
+    major_minor(&String::from_utf8_lossy(&out.stdout))
+}
+
 /// The OpenSSL binary, or `None` after reporting the skip (or failing when
 /// `BROWNTLS_OPENSSL_INTEROP=require`).
 fn openssl_or_skip() -> Option<&'static Path> {
@@ -256,6 +271,9 @@ impl Pki {
     }
 }
 
+/// Subject name of every generated CA.
+const CA_SUBJECT: &str = "/CN=browntls interop CA";
+
 fn make_pki(openssl: &Path, key: KeyType) -> Pki {
     let dir = TempDir::new();
     let d = dir.0.as_path();
@@ -279,7 +297,7 @@ fn make_pki(openssl: &Path, key: KeyType) -> Pki {
             "-key",
             "ca.key",
             "-subj",
-            "/CN=browntls interop CA",
+            CA_SUBJECT,
             "-days",
             "2",
             "-out",

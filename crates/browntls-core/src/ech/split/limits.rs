@@ -13,6 +13,9 @@ use crate::error::Error;
 /// adapter, a thread).
 const MAX_FORWARDS: usize = 4096;
 
+/// The most paths [`SplitLimits::validate`] allows per forward.
+const MAX_PATHS: usize = 16;
+
 /// The longest timeout [`SplitLimits::validate`] allows: a day.
 const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -34,6 +37,7 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// | [`unvalidated_timeout`](Self::unvalidated_timeout) | 10 s |
 /// | [`handshake_timeout`](Self::handshake_timeout) | 30 s |
 /// | [`idle_timeout`](Self::idle_timeout) | 120 s |
+/// | [`max_paths`](Self::max_paths) | 3 |
 ///
 /// Eviction is oldest first, and nothing limits the rate of ClientHellos:
 /// an attacker that sends about `max_unvalidated` spoofed first
@@ -82,6 +86,27 @@ pub struct SplitLimits {
     /// `close_notify`, so this is how a finished connection's forward
     /// ends.
     pub idle_timeout: Duration,
+    /// The most client addresses (paths) one forward relays at once, its
+    /// first included, each with a socket of its own toward the back-end
+    /// server (and, in the blocking adapter, a thread), when forwards are
+    /// found by connection ID too
+    /// ([`DtlsClientFacingAcceptor::with_connection_id_routing`]): a
+    /// client that moves to another address (RFC 9853) gets a new one.
+    /// When there are as many already, it replaces the oldest path the
+    /// back-end server never sent on, or else the one quiet for longest
+    /// (the blocking adapter) or the oldest (the Tokio one):
+    /// a copied datagram, which the back-end server does not answer,
+    /// never replaces a path it answered while an unanswered one is
+    /// there. A path the back-end server sends nothing on within
+    /// [`unvalidated_timeout`](Self::unvalidated_timeout) ends, and so
+    /// does one without a datagram from either side for
+    /// [`idle_timeout`](Self::idle_timeout). There are at most
+    /// [`max_forwards`](Self::max_forwards) further paths in all; a new
+    /// address of a forward that has room is dropped beyond that. 1 turns
+    /// migration off.
+    ///
+    /// [`DtlsClientFacingAcceptor::with_connection_id_routing`]: super::DtlsClientFacingAcceptor::with_connection_id_routing
+    pub max_paths: usize,
 }
 
 impl Default for SplitLimits {
@@ -93,6 +118,7 @@ impl Default for SplitLimits {
             unvalidated_timeout: Duration::from_secs(10),
             handshake_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(120),
+            max_paths: 3,
         }
     }
 }
@@ -103,13 +129,15 @@ impl SplitLimits {
     /// # Errors
     ///
     /// [`Error::General`] unless `1 <= max_unvalidated_per_source <=
-    /// max_unvalidated <= max_forwards <= 4096`, every timeout is nonzero
-    /// and at most a day, and `unvalidated_timeout <= handshake_timeout`.
+    /// max_unvalidated <= max_forwards <= 4096`, `1 <= max_paths <= 16`,
+    /// every timeout is nonzero and at most a day, and
+    /// `unvalidated_timeout <= handshake_timeout`.
     pub fn validate(self) -> Result<Self, Error> {
         let counts = 1 <= self.max_unvalidated_per_source
             && self.max_unvalidated_per_source <= self.max_unvalidated
             && self.max_unvalidated <= self.max_forwards
-            && self.max_forwards <= MAX_FORWARDS;
+            && self.max_forwards <= MAX_FORWARDS
+            && (1..=MAX_PATHS).contains(&self.max_paths);
         let times = !self.unvalidated_timeout.is_zero()
             && !self.idle_timeout.is_zero()
             && self.unvalidated_timeout <= self.handshake_timeout
@@ -188,6 +216,14 @@ mod tests {
             },
             SplitLimits {
                 handshake_timeout: Duration::MAX,
+                ..limits
+            },
+            SplitLimits {
+                max_paths: 0,
+                ..limits
+            },
+            SplitLimits {
+                max_paths: 17,
                 ..limits
             },
         ];

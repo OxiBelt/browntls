@@ -75,10 +75,25 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
             replacements: Vec::new(),
         },
     );
+    // A best-effort datagram, sealed for a path its association left,
+    // fails alone.
+    server.replies.push_back((None, invalid, vec![0]));
+    poll_fn(|cx| {
+        let result = server.poll_output(cx, &mut 4, Some(owner));
+        assert!(result.is_ok());
+        if server.replies.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await;
+    assert!(server.connection(owner).is_some());
+    assert!(server.events.is_empty());
     // A socket error on one failed reply discards the rest of that
     // association's batch and is observable to both callers and events.
-    server.replies.push_back((owner, invalid, vec![1]));
-    server.replies.push_back((owner, invalid, vec![2]));
+    server.replies.push_back((Some(owner), invalid, vec![1]));
+    server.replies.push_back((Some(owner), invalid, vec![2]));
     let error = poll_fn(|cx| {
         let result = server.poll_output(cx, &mut 4, Some(owner));
         if result.is_ok() && !server.replies.is_empty() {

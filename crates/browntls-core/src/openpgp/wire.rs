@@ -62,6 +62,12 @@ const SUBKEY_CERT_FINGERPRINT: u8 = 3;
 /// an 8-bit length and the key with a 24-bit length (or, for
 /// `empty_cert`, a 24-bit zero). An empty body (outer length 0), which
 /// GnuTLS also read as no certificate, is read as `empty_cert` too.
+///
+/// GnuTLS 3.5 computes that outer length wrongly for a certificate (7
+/// bytes short) and for a fingerprint (12 bytes long), and its reader
+/// ignores it; this crate sends the right length and accepts those two
+/// exact wrong ones, and no other mismatch (checked with GnuTLS 3.5.18 in
+/// the extension-interoperability end-to-end tests).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum OpenPgpCertificatePayload {
     /// `empty_cert`: a client without a certificate (§3.5).
@@ -111,11 +117,23 @@ impl Codec<'_> for OpenPgpCertificatePayload {
         }
     }
 
+    /// Reads the structure from the rest of `r`, which must be the whole
+    /// Certificate message body: the outer length is checked against what
+    /// follows it rather than used to frame it, so that the two lengths
+    /// GnuTLS 3.5 gets wrong can be told apart from other mismatches (see
+    /// [`GNUTLS_SUBKEY_CERT_SHORTFALL`]).
+    ///
+    /// Unlike other `Codec` types it consumes everything left in `r`, so
+    /// it must not be read from inside a larger structure.
     fn read(r: &mut Reader<'_>) -> Result<Self, InvalidMessage> {
-        let len = usize::from(u24::read(r)?);
-        let mut sub = r.sub(len)?;
-        if !sub.any_left() {
-            return Ok(Self::Empty);
+        let declared = usize::from(u24::read(r)?);
+        let mut sub = Reader::init(r.rest());
+        let actual = sub.left();
+        if actual == 0 {
+            return match declared {
+                0 => Ok(Self::Empty),
+                _ => Err(InvalidMessage::MissingData("OpenPGP Certificate")),
+            };
         }
         let key_id = |sub: &mut Reader<'_>| -> Result<Vec<u8>, InvalidMessage> {
             let len = usize::from(u8::read(sub)?);
@@ -165,7 +183,53 @@ impl Codec<'_> for OpenPgpCertificatePayload {
             }
         };
         sub.expect_empty("OpenPGP Certificate")?;
-        Ok(out)
+        if declared == actual || out.is_gnutls_3_5_length(declared, actual) {
+            Ok(out)
+        } else if declared > actual {
+            Err(InvalidMessage::MissingData("OpenPGP Certificate"))
+        } else {
+            Err(InvalidMessage::TrailingData("OpenPGP Certificate"))
+        }
+    }
+}
+
+/// How much shorter than the structure the outer length of a GnuTLS 3.5
+/// `subkey_cert` is. `gen_openpgp_certificate` starts its total at 7 (the
+/// outer length, the descriptor type and the key's length), overwrites it
+/// with the return value of the key ID lookup (0), adds the key ID with
+/// its length and the key, and writes the total less 3: the descriptor
+/// type and the key's 3-byte length go uncounted, and the outer length is
+/// subtracted although it no longer is in the total.
+const GNUTLS_SUBKEY_CERT_SHORTFALL: usize = 7;
+
+/// How much longer than the structure the outer length of a GnuTLS 3.5
+/// `subkey_cert_fingerprint` is: `gen_openpgp_certificate_fpr` counts the
+/// key ID as long as the 20-byte fingerprint, though it sends the 8-byte
+/// key ID.
+const GNUTLS_FINGERPRINT_EXCESS: usize = 12;
+
+impl OpenPgpCertificatePayload {
+    /// Whether `declared` is the outer length GnuTLS 3.5 sends for a
+    /// structure of `actual` bytes like this one, with a version 4 key ID
+    /// (8 bytes) and fingerprint (20 bytes), the only ones it sends. Its
+    /// reader never checks that length, so GnuTLS peers interoperate with
+    /// each other; accepting exactly these two values, and no other
+    /// mismatch, changes nothing about what the structure says.
+    fn is_gnutls_3_5_length(&self, declared: usize, actual: usize) -> bool {
+        match self {
+            Self::SubkeyCert { key_id, .. } => {
+                key_id.len() == 8 && declared + GNUTLS_SUBKEY_CERT_SHORTFALL == actual
+            }
+            Self::SubkeyCertFingerprint {
+                key_id,
+                fingerprint,
+            } => {
+                key_id.len() == 8
+                    && fingerprint.len() == 20
+                    && declared == actual + GNUTLS_FINGERPRINT_EXCESS
+            }
+            Self::Empty => false,
+        }
     }
 }
 

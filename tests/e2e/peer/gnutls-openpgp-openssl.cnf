@@ -1,0 +1,8 @@
+# OPENSSL_CONF of the gnutls-openpgp image, for gen-pki.sh. OpenSSL 1.1.1's
+# default configuration gives `req -x509` the v3_ca extensions, so the CA
+# certificates would carry basicConstraints twice (also from -addext), which
+# RFC 5280 §4.2 forbids and browntls refuses. Without x509_extensions,
+# -addext alone sets them, as with OpenSSL 3.
+[req]
+distinguished_name = dn
+[dn]

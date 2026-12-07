@@ -81,6 +81,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
     }
     config.enable_status_request_v2 = o.status_request_v2;
     super::tls12_psk::client(o, &mut config)?;
+    super::trusted_ca::client(o, &mut config)?;
+    super::supplemental::client(o, &mut config)?;
+    super::openpgp::client(o, &mut config)?;
     config.tls13_ticket_request = o.ticket_request;
     if let Some(n) = o.padding {
         config.client_hello_padding = ClientHelloPadding::AtLeast(n);
@@ -180,6 +183,12 @@ pub(super) fn client(o: &Options) -> Result<()> {
         fields.extend(super::key_update_field(o));
         fields.extend(heartbeat);
         fields.push(("ech", format!("{:?}", tls.conn.ech_status()).into()));
+        fields.push((
+            "trusted_ca_keys_acknowledged",
+            Value::Bool(tls.conn.trusted_ca_keys_acknowledged()),
+        ));
+        fields.extend(super::supplemental::client_fields(o, &tls.conn));
+        fields.extend(super::openpgp::fields(o, &tls.conn));
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));
         fields.push((

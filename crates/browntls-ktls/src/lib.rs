@@ -68,7 +68,9 @@
 //! With the `native` feature, the `routing` module makes kernel TLS the
 //! first place for a connection's records under the native provider's
 //! load-aware routing: `routing::RoutedStream::new` hands a connection to
-//! the kernel or leaves it in userspace, as the routing places it.
+//! the kernel or leaves it in userspace, as the routing places it, and
+//! `routing::RoutedUnbuffered::new` does the same for a connection of the
+//! unbuffered API.
 //!
 //! # Tokio
 //!

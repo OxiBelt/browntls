@@ -4,6 +4,7 @@
 pub(crate) mod connect;
 mod insecure;
 pub(crate) mod serve;
+mod session;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

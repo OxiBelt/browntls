@@ -241,8 +241,8 @@ the doctest hook for the README.
 `crates/browntls-cli` builds the `browntls` binary. It is an application of
 the libraries, not part of them: it depends on `browntls-crypto` for
 primitives and on the `browntls` facade (default features off; `std`,
-`native`, `tls12`, `tokio`) for PEM decoding and TLS connections, and adds
-no code that another crate uses.
+`native`, `tls12`, `tokio`, `key-log`) for PEM decoding and TLS
+connections, and adds no code that another crate uses.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
 standard input, reports print as text or JSON, and `browntls completions`
@@ -281,6 +281,10 @@ lists the commands, key formats and exit statuses.
   through the library's `dangerous()` builder, but still checks the
   handshake signature with the presented certificate's key; it warns on
   standard error and marks the report.
+- Session tools: both commands write the RFC 9850 key log through
+  `KeyLogFile` (`--keylog`, warned about on standard error), export keying
+  material (`--export-label`) and send a TLS 1.3 KeyUpdate after the
+  handshake (`--key-update`), all through the library's public API.
 
 ### Certificate service identity
 

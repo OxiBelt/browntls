@@ -93,7 +93,8 @@ pub struct SplitLimits {
     /// ([`DtlsClientFacingAcceptor::with_connection_id_routing`]): a
     /// client that moves to another address (RFC 9853) gets a new one.
     /// When there are as many already, it replaces the oldest path the
-    /// back-end server never sent on, or else the one quiet for longest:
+    /// back-end server never sent on, or else the one quiet for longest
+    /// (the blocking adapter) or the oldest (the Tokio one):
     /// a copied datagram, which the back-end server does not answer,
     /// never replaces a path it answered while an unanswered one is
     /// there. A path the back-end server sends nothing on within

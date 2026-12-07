@@ -4815,29 +4815,29 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   protection, replay window and path validation are what authenticate the move.
   Paths per forward are bounded by `SplitLimits::max_paths` (3 by default, the
   first address included); a new one replaces the oldest path the back-end
-  server never answered, or else the one quiet for longest, so that copies of an
-  ID sent from other addresses replace only each other while the client's
-  answered path stays. A path the back-end server sends nothing on within
-  `unvalidated_timeout` (a copied datagram the back-end server drops) ends, and
-  so does one without a datagram either way for `idle_timeout`; there are at
-  most `max_forwards` paths in all (so as many threads and sockets more in the
-  blocking adapter), and a path that cannot open evicts nobody (so there may be
-  one more for a moment). Datagrams on a path the back-end server never answered
-  do not keep the forward alive. An address that is a local client's or a
-  forward's is never taken as a path, and a ClientHello from an unanswered
-  path's address ends that path and goes to the acceptor, so that a copied ID
-  does not keep a victim address from a handshake of its own. Nothing limits the
-  rate of new paths beyond these bounds. Both the client and the back-end server
-  must negotiate RFC 9853 checks, or the back-end server ignores the new
-  address. Every back-end server holding the key reads the routes of the others'
-  IDs, so they must trust each other not to link each other's clients across
-  moves; the key is not rotated (a client-facing server given another key no
-  longer follows the forwards that started under the old one). The route is
-  learnt from the first complete back-end message numbered 1 that is a
-  ServerHello with a routed ID; anything else under that number is dropped and
-  the next one awaited. Routed IDs are browntls's own format, so the back-end
-  servers must be browntls (or follow it); the client needs nothing beyond RFC
-  9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
+  server never answered, or else the one quiet for longest (the oldest in the
+  Tokio adapter), so that copies of an ID sent from other addresses replace only
+  each other while the client's answered path stays. A path the back-end server
+  sends nothing on within `unvalidated_timeout` (a copied datagram the back-end
+  server drops) ends, and so does one without a datagram either way for
+  `idle_timeout`; there are at most `max_forwards` paths in all (so as many
+  threads and sockets more in the blocking adapter), and a path that cannot open
+  evicts nobody (so there may be one more for a moment). Datagrams on a path the
+  back-end server never answered do not keep the forward alive. An address that
+  is a local client's or a forward's is never taken as a path, and a ClientHello
+  from an unanswered path's address ends that path and goes to the acceptor, so
+  that a copied ID does not keep a victim address from a handshake of its own.
+  Nothing limits the rate of new paths beyond these bounds. Both the client and
+  the back-end server must negotiate RFC 9853 checks, or the back-end server
+  ignores the new address. Every back-end server holding the key reads the
+  routes of the others' IDs, so they must trust each other not to link each
+  other's clients across moves; the key is not rotated (a client-facing server
+  given another key no longer follows the forwards that started under the old
+  one). The route is learnt from the first complete back-end message numbered 1
+  that is a ServerHello with a routed ID; anything else under that number is
+  dropped and the next one awaited. Routed IDs are browntls's own format, so the
+  back-end servers must be browntls (or follow it); the client needs nothing
+  beyond RFC 9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
   client-facing server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
@@ -4910,7 +4910,19 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   local clients, which last until their pipe is dropped. The driver
   forgets a client when its forward or pipe is dropped, and drops a
   forward that stays unvalidated past its timeout (and a second of grace)
-  even if no relay runs.
+  even if no relay runs. With connection ID routing, a datagram from an unknown
+  address whose ID names the route of a relaying forward (each relay publishes
+  its route, with its forward, once the engine learnt it, and the driver takes
+  it up only for that same forward) gets an entry that shares the forward's
+  queue and byte budget and a path state shared with the relay (answered,
+  ended), and `Forward::relay` opens the new path's back-end socket (bound to
+  port 0 of the application's back-end socket's local address, connected to the
+  same back-end server) and polls it with the forward's. The driver keeps at
+  most `max_paths - 1` extra addresses per forward, gives a new one the place of
+  the oldest unanswered path or else the oldest, keeps at most `max_forwards`
+  paths in all, and frees the address of a path the relay ended (or that the
+  back-end server never answered, when a ClientHello comes from it) for
+  classification.
 
 Tests of migration through a client-facing server:
 `crates/browntls-core/tests/cases/dtls_udp_ech_split_migration.rs`
@@ -4918,7 +4930,13 @@ Tests of migration through a client-facing server:
 IDs moves to a new socket, the back-end server validates and adopts the
 path, the rotated ID differs from the first and both name one route, and
 data flows from the new address; a routing setup without 16-byte IDs is
-refused).
+refused) and `a_forward_follows_its_client_to_a_new_address` in
+`crates/browntls-tokio/tests/dtls_ech_split.rs`, with
+`copied_connection_ids_move_nothing_and_hold_no_address` there and
+`ech_split_copied_connection_ids_move_nothing_and_hold_no_address` in the
+blocking cases (the same move over Tokio; and forged records under a
+forward's ID from another address, which the back-end server never answers,
+reach nothing and do not keep a handshake from that address).
 
 Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
 (loopback, blocking: a client through the split `UdpServer` to a back-end

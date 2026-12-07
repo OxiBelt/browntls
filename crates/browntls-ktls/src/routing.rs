@@ -25,6 +25,13 @@
 //! the routing compares. [`KtlsStream`] and `AsyncKtlsStream` report
 //! theirs however they were made.
 //!
+//! [`RoutedUnbuffered::new`] places a connection of `browntls-core`'s
+//! unbuffered API by the same rules, after completing its handshake. With
+//! the kernel it becomes a [`KtlsStream`], as by
+//! [`KtlsStream::from_unbuffered`]; in userspace the connection, its socket
+//! and its driver's buffers go back to the application's own driver,
+//! which times its writes with a [`WriteMeter`].
+//!
 //! ```no_run
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let config: std::sync::Arc<browntls_core::ClientConfig> = unimplemented!();
@@ -79,9 +86,11 @@ use crate::stream::{HandoffError, KtlsStream, Offload, refused, transient, unsup
 #[cfg(feature = "tokio")]
 mod async_stream;
 mod probe;
+mod unbuffered;
 #[cfg(feature = "tokio")]
 #[cfg_attr(docsrs, doc(cfg(feature = "tokio")))]
 pub use async_stream::{AsyncOffload, AsyncRoutedStream, AsyncUserspaceStream};
+pub use unbuffered::{RoutedUnbuffered, UnbufferedUserspace, WriteMeter, WriteTiming};
 
 /// Puts kernel TLS at the head of the routing order, if the running
 /// kernel has it: from now on [`RoutedStream::new`] hands connections to
@@ -223,7 +232,7 @@ where
         // What the kernel cannot take is found out before anything is
         // consumed, and is no error here: the next place takes it.
         if let Some(blocker) = conn.kernel_handoff_blocker()
-            && !transient(blocker, &conn)
+            && !transient(blocker, conn.is_handshaking())
         {
             return userspace(conn, socket, Vec::new(), Some(unsupported(blocker)));
         }
@@ -350,8 +359,9 @@ impl<C, S> UserspaceStream<C, S> {
 
     /// Why the kernel did not take the connection, when the routing had
     /// placed it there: the kernel did not attach the `tls` upper layer
-    /// protocol, or the connection has no kernel form or a cipher the
-    /// running kernel does not take ([`io::ErrorKind::Unsupported`]).
+    /// protocol (without the `tls` module: [`io::ErrorKind::NotFound`]),
+    /// or the connection has no kernel form or a cipher the running kernel
+    /// does not take ([`io::ErrorKind::Unsupported`]).
     /// `None` for a connection the routing kept in userspace.
     pub fn kernel_refusal(&self) -> Option<&io::Error> {
         self.refusal.as_ref()

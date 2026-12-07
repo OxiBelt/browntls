@@ -6436,14 +6436,31 @@ follows the order alone. An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.
 
+`RoutedUnbuffered::new` does the same for a connection of the unbuffered
+API and the buffers of its driver (`UnbufferedParts`). It completes the
+handshake first, reading record by record as the handover's drain does, so
+that the connection is placed by its negotiated suite and a kernel
+handover can follow. The application drives such a connection itself, so
+in userspace there is no stream to return: the connection, its socket and
+the parts go back to the driver (`UnbufferedUserspace`), untouched after
+the handshake when the routing kept the connection there and as the drain
+left them after a kernel refusal. What the drain does not clear (a server
+waiting for a client's answer to a post-handshake CertificateRequest)
+keeps the connection in userspace without a wait, as for a buffered
+connection. The routing cannot time the
+driver's writes on its own; the driver does, with a `WriteMeter` made from
+the connection once its handshake is complete (`WriteMeter::start` before
+the encryption, `WriteTiming::done` once the socket took the records).
+
 Limits, beyond those of the routing as a whole:
 
 - Only new connections move. A process with a few long-lived connections
   is never rebalanced.
 - Userspace is measured by the connections that are there: those kept back
-  to measure it and those the kernel refused. If none of them makes a
-  write long enough to time while the kernel is probed, the probe ends
-  without a comparison and the kernel's present cost is accepted as its
+  to measure it and those the kernel refused (an unbuffered one only if
+  its driver uses the `WriteMeter`). If none of them makes a write long
+  enough to time while the kernel is probed, the probe ends without a
+  comparison and the kernel's present cost is accepted as its
   baseline.
 - Only writes are timed; a connection is placed for both directions by what
   sending costs.

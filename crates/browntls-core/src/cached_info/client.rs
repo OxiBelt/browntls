@@ -218,7 +218,7 @@ pub(crate) fn take_certificate(
             },
         ) if offer.acknowledged.contains(typ) => {
             let object = offer.restore(common, typ, body.bytes())?;
-            object.certificate_chain()
+            object.certificate_chain(common.tls12_peer_raw_key)
         }
         (
             offer,

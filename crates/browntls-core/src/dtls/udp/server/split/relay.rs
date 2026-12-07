@@ -68,6 +68,7 @@ impl Relay {
     /// Relays until the forward ends; returns why.
     fn relay(&self) -> Option<Error> {
         let mut buf = alloc::vec![0; MAX_DATAGRAM];
+        let mut routed = false;
         loop {
             if self.shared.stop.load(Ordering::Acquire) {
                 return self.shared.lock().reason.take();
@@ -99,7 +100,12 @@ impl Relay {
             let result = state.engine.read_backend(&buf[..len]);
             drain(&mut state.engine, &self.backend, &self.public, self.peer);
             let validated = state.engine.is_address_validated();
+            let route = state.engine.connection_id_route().filter(|_| !routed);
             drop(state);
+            if let Some(route) = route {
+                routed = true;
+                let _ = self.reports.send(Report::Route(self.peer, route));
+            }
             if validated && !self.shared.validated.swap(true, Ordering::AcqRel) {
                 let _ = self.reports.send(Report::Validated(self.peer));
             }
@@ -125,6 +131,7 @@ impl Relay {
                 timeout("the handshake timed out"),
             )
         } else {
+            // `last` counts the datagrams of every path of the forward.
             (state.last + limits.idle_timeout, None)
         }
     }

@@ -70,21 +70,21 @@
 //!
 //! # Text preparation
 //!
-//! RFC 5054 §2.3 prepares user names and passwords with SASLprep (RFC 4013).
-//! Without Unicode tables browntls applies the parts of it that need none,
-//! to client credentials and to [`SrpVerifier::new`] alike: non-ASCII space
-//! characters are mapped to U+0020 (RFC 4013 §2.1), the characters
-//! "commonly mapped to nothing" (RFC 3454 Table B.1) are removed, and the
-//! prohibited characters of RFC 4013 §2.3 (control, private use,
-//! non-character, change-display and tagging code points) are refused. It
-//! does not apply NFKC normalisation, the bidirectional checks or the
-//! unassigned code point check: give NFKC-normalised strings. ZERO WIDTH
-//! SPACE (U+200B) is in RFC 3454 Table C.1.2 and is mapped to U+0020 as a
-//! non-ASCII space (RFC 4013 §2.1), as the RFC text says; some SASLprep
-//! implementations take it from Table B.1 and remove it instead, so a
-//! credential containing it can differ between peers. Printable
-//! ASCII strings are unchanged by SASLprep and by this, and are what other
-//! implementations (GnuTLS, OpenSSL, which apply no preparation) agree on.
+//! RFC 5054 §2.3 prepares user names and passwords with SASLprep (RFC
+//! 4013), which browntls applies to client credentials and to
+//! [`SrpVerifier::new`] alike, as to stored strings: non-ASCII space
+//! characters are mapped to U+0020 and the characters "commonly mapped to
+//! nothing" (RFC 3454 Table B.1) removed (RFC 4013 §2.1), the result is
+//! normalised to NFKC of Unicode 3.2 (§2.2), and prohibited output
+//! (control, private use, non-character, change-display and tagging code
+//! points, §2.3), a string that fails the bidirectional rules of RFC 3454
+//! §6 (§2.4) and a code point unassigned in Unicode 3.2 (§2.5) are refused.
+//! ZERO WIDTH SPACE (U+200B) is in RFC 3454 Table C.1.2 and is mapped to
+//! U+0020 as a non-ASCII space (RFC 4013 §2.1), as the RFC text says; some
+//! SASLprep implementations take it from Table B.1 and remove it instead,
+//! so a credential containing it can differ between peers. Printable ASCII
+//! strings are unchanged by SASLprep, and are what other implementations
+//! (GnuTLS, OpenSSL, which apply no preparation) agree on.
 //!
 //! # Unknown users
 //!
@@ -156,7 +156,8 @@ impl SrpCredentials {
     ///
     /// # Errors
     ///
-    /// Fails if either holds a prohibited character, or if the prepared
+    /// Fails if SASLprep refuses either (a prohibited or unassigned
+    /// character, or a failed bidirectional check), or if the prepared
     /// user name is empty or longer than [`MAX_USERNAME_LEN`] bytes.
     pub fn new(username: &str, password: &str) -> Result<Self, Error> {
         let username = prepare_username(username)?;

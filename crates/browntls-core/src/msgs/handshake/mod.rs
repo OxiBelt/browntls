@@ -15,6 +15,8 @@ use core::fmt;
 use browntls_pki::CertificateDer;
 
 pub(crate) use certificate_url::CertificateUrlPayload;
+#[cfg(feature = "tls12")]
+pub(crate) use certs::encode_tls12_raw_key;
 pub(crate) use certs::{
     CertificateChain, CertificatePayloadTls13, CertificateRequestExtensions,
     CertificateRequestPayload, CertificateRequestPayloadTls13, CertificateStatus,
@@ -393,6 +395,38 @@ impl<'a> HandshakePayload<'a> {
     }
 }
 
+/// Reads one complete TLS 1.2 or DTLS 1.2 handshake message (type, 24-bit
+/// length, body) when the peer's Certificate carries an RFC 7250 raw public
+/// key (`peer_raw_key`): its body is read by [`certs::read_tls12_raw_key`]
+/// into a [`HandshakePayload::Certificate`], and the message bytes, as sent,
+/// still enter the transcript. `None` leaves every other message, and every
+/// message without a negotiated raw key, to the usual reader.
+pub(crate) fn read_tls12_raw_key_certificate(
+    bytes: &[u8],
+    vers: ProtocolVersion,
+    peer_raw_key: bool,
+) -> Option<Result<HandshakeMessagePayload<'_>, InvalidMessage>> {
+    if !peer_raw_key
+        || vers != ProtocolVersion::TLSv1_2
+        || bytes.first() != Some(&u8::from(HandshakeType::Certificate))
+    {
+        return None;
+    }
+    let mut r = Reader::init(&bytes[1..]);
+    Some((|| {
+        let len = u24::read(&mut r)?.0;
+        if len > MAX_HANDSHAKE_SIZE {
+            return Err(InvalidMessage::HandshakePayloadTooLarge);
+        }
+        let mut sub = r.sub(len as usize)?;
+        let chain = certs::read_tls12_raw_key(&mut sub)?;
+        r.expect_empty("HandshakeMessagePayload")?;
+        Ok(HandshakeMessagePayload(HandshakePayload::Certificate(
+            chain,
+        )))
+    })())
+}
+
 /// Reads the handshake payload for `typ` from `sub`, which holds exactly the
 /// payload bytes. `vers` selects version-dependent formats.
 pub(crate) fn read_payload<'a>(
@@ -479,6 +513,72 @@ mod tests {
             Err(InvalidMessage::MissingData("SessionID"))
         );
         assert!(SessionId::empty().is_empty());
+    }
+
+    #[cfg(feature = "tls12")]
+    #[test]
+    fn tls12_raw_key_certificate() {
+        use alloc::vec;
+
+        let tls12 = ProtocolVersion::TLSv1_2;
+        let key = [0x30, 3, 2, 1, 0];
+        // RFC 7250 §3: type, message length, key length, key; no list.
+        let mut message = vec![11, 0, 0, 8, 0, 0, 5];
+        message.extend_from_slice(&key);
+        assert_eq!(encode_tls12_raw_key(Some(&key)), message[4..]);
+        let read = |bytes: &[u8], raw| {
+            read_tls12_raw_key_certificate(bytes, tls12, raw).map(|r| {
+                r.map(|m| match m.0 {
+                    HandshakePayload::Certificate(chain) => chain.into_owned(),
+                    _ => panic!("not a Certificate"),
+                })
+            })
+        };
+        assert_eq!(
+            read(&message, true),
+            Some(Ok(CertificateChain(vec![
+                CertificateDer::from_slice(&key).into_owned()
+            ])))
+        );
+        // Not negotiated, another version or another message: left alone.
+        assert!(read(&message, false).is_none());
+        assert!(read_tls12_raw_key_certificate(&message, ProtocolVersion::TLSv1_3, true).is_none());
+        assert!(read(&[14, 0, 0, 0], true).is_none());
+        // No key: a zero length, both ways.
+        assert_eq!(encode_tls12_raw_key(None), [0, 0, 0]);
+        assert_eq!(
+            read(&[11, 0, 0, 3, 0, 0, 0], true),
+            Some(Ok(CertificateChain(vec![])))
+        );
+        // The X.509 list form reads as a key that is no SubjectPublicKeyInfo,
+        // for the verifier to refuse. A short key, trailing bytes and an
+        // oversized message are refused here.
+        let mut listed = vec![11, 0, 0, 11, 0, 0, 8, 0, 0, 5];
+        listed.extend_from_slice(&key);
+        assert_eq!(
+            read(&listed, true),
+            Some(Ok(CertificateChain(vec![
+                CertificateDer::from_slice(&listed[7..]).into_owned()
+            ])))
+        );
+        assert!(matches!(
+            read(&message[..message.len() - 1], true),
+            Some(Err(_))
+        ));
+        let mut trailing = message.clone();
+        trailing.push(0);
+        assert!(matches!(read(&trailing, true), Some(Err(_))));
+        trailing[3] += 1;
+        assert!(matches!(read(&trailing, true), Some(Err(_))));
+        assert_eq!(
+            read(&[11, 1, 0, 0], true),
+            Some(Err(InvalidMessage::HandshakePayloadTooLarge))
+        );
+        // A key longer than any certificate browntls takes.
+        assert_eq!(
+            certs::read_tls12_raw_key(&mut Reader::init(&[1, 0, 1])),
+            Err(InvalidMessage::CertificatePayloadTooLarge)
+        );
     }
 
     #[test]

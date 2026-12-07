@@ -296,6 +296,20 @@ recipient certificate (`FUZZ_FINDINGS_RECIPIENT`, see
 the Actions cache, which pull requests can read (the failing input may be a
 corpus entry).
 
+### Unicode tables
+
+The text preparation of SRP (SASLprep, Unicode 3.2) and TLS-PWD (the PRECIS
+OpaqueString profile, current Unicode) reads tables in
+`crates/browntls-core/src/unicode/` that
+`scripts/unicode/generate_tables.py` generates, with the test oracles beside
+them. The Unicode 3.2 tables come from Python's frozen `ucd_3_2_0` database
+and `stringprep` module. The current-version tables come from the Unicode
+Character Database files of a pinned ICU release, fetched from GitHub and
+checked against SHA-256 digests in the script; they are Unicode 18.0 (ICU
+79.1). Regenerate them for a new Unicode version: update the release tag,
+the version and the digests, run the script, and review the changed code
+points, since a newly assigned code point stops being refused as unassigned.
+
 The original prerequisites, which remain the bar for each new crate or
 boundary:
 

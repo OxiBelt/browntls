@@ -2,8 +2,16 @@
 //! trying out peers and configurations, over Tokio and `browntls::tokio`.
 
 pub(crate) mod connect;
+mod dtls;
+mod ech;
 mod insecure;
+mod psk;
+mod resume;
+mod revocation;
+mod rpk;
 pub(crate) mod serve;
+mod session;
+mod transparency;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -76,10 +84,24 @@ impl TlsArgs {
         out
     }
 
+    /// Whether TLS 1.2 was asked for.
+    fn tls12(&self) -> bool {
+        self.versions.contains(&TlsVersion::Tls12)
+    }
+
+    /// The DTLS versions matching the TLS versions chosen.
+    fn dtls_versions(&self) -> browntls::dtls::Versions {
+        dtls::versions(
+            self.tls12(),
+            self.versions.is_empty() || self.versions.contains(&TlsVersion::Tls13),
+        )
+    }
+
     /// The native provider with the suites and groups the options ask
     /// for: TLS 1.2 brings its AEAD suites and the classical groups, which
-    /// it needs (it has no hybrid group).
-    fn provider(&self) -> Arc<CryptoProvider> {
+    /// it needs (it has no hybrid group), and `tls12_psk` the TLS 1.2 PSK
+    /// suites.
+    fn provider(&self, tls12_psk: bool) -> Arc<CryptoProvider> {
         use browntls::crypto::native::cipher_suite as cs;
         let mut provider = native::default_provider();
         if self.all_suites {
@@ -93,6 +115,11 @@ impl TlsArgs {
                 cs::TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256,
                 cs::TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256,
             ]);
+        }
+        if tls12_psk {
+            provider
+                .cipher_suites
+                .extend(psk::tls12_suites(self.all_suites));
         }
         if self.compat_groups || self.versions.contains(&TlsVersion::Tls12) {
             provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
@@ -214,6 +241,24 @@ fn session_report(state: &CommonState) -> Report {
                 .map_or_else(|| "(none)".to_owned(), |k| format!("{k:?}")),
         );
     let certs = state.peer_certificates().unwrap_or_default();
+    // A raw public key (RFC 7250) arrives as a lone SubjectPublicKeyInfo.
+    if let [only] = certs
+        && certinfo::parse(only).is_err()
+        && let Ok(key) = crate::key::PublicKey::from_spki_der(only)
+    {
+        let sha256 = browntls_crypto::hash::DynHash::digest(
+            browntls_crypto::hash::HashAlgorithm::Sha256,
+            only,
+        );
+        return report.str(
+            "Peer raw public key",
+            format!(
+                "{} (SPKI SHA-256 {})",
+                key.describe(),
+                crate::encoding::colon_hex(sha256.as_ref())
+            ),
+        );
+    }
     report = report.strs(
         "Peer certificates",
         certs.iter().map(|der| match certinfo::parse(der) {
@@ -231,14 +276,24 @@ fn session_report(state: &CommonState) -> Report {
 /// Writes the peer's certificates as PEM to `path`.
 fn save_peer_certs(state: &CommonState, path: &Path) -> Result<()> {
     let mut pem = String::new();
-    for der in state.peer_certificates().unwrap_or_default() {
-        pem.push_str(&crate::encoding::pem("CERTIFICATE", der.as_ref()));
+    let certs = state.peer_certificates().unwrap_or_default();
+    for der in certs {
+        // A raw public key (RFC 7250) is a lone SubjectPublicKeyInfo.
+        let label = if certs.len() == 1
+            && certinfo::parse(der).is_err()
+            && crate::key::PublicKey::from_spki_der(der).is_ok()
+        {
+            "PUBLIC KEY"
+        } else {
+            "CERTIFICATE"
+        };
+        pem.push_str(&crate::encoding::pem(label, der.as_ref()));
     }
     std::fs::write(path, pem).context(path.display())
 }
 
 /// A current-thread Tokio runtime.
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -252,7 +307,7 @@ fn handshake_error(e: &std::io::Error) -> Error {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<browntls::Error>());
     match tls {
-        Some(err @ browntls::Error::InvalidCertificate(_)) => {
+        Some(err @ (browntls::Error::InvalidCertificate(_) | browntls::Error::RejectedEch(_))) => {
             Error::negative(format!("handshake failed: {err}"))
         }
         _ => Error::new(format!("handshake failed: {e}")),

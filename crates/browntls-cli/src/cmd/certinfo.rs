@@ -5,7 +5,7 @@ use std::path::Path;
 
 use browntls::pki_types::extensions::KeyUsageBit;
 use browntls::pki_types::pem::{self, SectionKind};
-use browntls::pki_types::{Cert, CertificateDer, GeneralName};
+use browntls::pki_types::{Cert, CertificateDer, GeneralName, ocsp};
 use browntls_crypto::hash::{DynHash, HashAlgorithm};
 
 use crate::encoding;
@@ -175,6 +175,15 @@ pub(crate) fn report(der: &[u8]) -> Result<Report> {
         .and_then(|a| a.key_identifier())
     {
         report = report.str("Authority key ID", encoding::colon_hex(id));
+    }
+    if let Ok(uris) = ocsp::ocsp_responder_uris(&cert) {
+        let uris: Vec<String> = uris.map(str::to_owned).collect();
+        if !uris.is_empty() {
+            report = report.strs("OCSP responders", uris);
+        }
+    }
+    if ocsp::must_staple(&cert).unwrap_or(false) {
+        report = report.bool("Must-Staple", true);
     }
     Ok(report
         .bool("Self-signed", self_signed(&cert, key.as_ref()))

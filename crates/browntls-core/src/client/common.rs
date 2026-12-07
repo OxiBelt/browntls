@@ -180,6 +180,9 @@ pub(super) struct ClientHelloDetails {
     /// A TLS 1.2 server acknowledged `client_certificate_url` (RFC 6066
     /// §5): a CertificateURL message may replace our Certificate.
     pub(super) certificate_url_accepted: bool,
+    /// A TLS 1.2 server granted our RFC 7250 raw public key: it changes the
+    /// encoding of our Certificate.
+    pub(super) own_raw_key: bool,
     /// A TLS 1.2 server acknowledged `status_request_v2` (RFC 6961 §2.2):
     /// its CertificateStatus may be an `ocsp_multi` list.
     pub(super) status_request_v2_acked: bool,
@@ -226,6 +229,7 @@ impl ClientHelloDetails {
             #[cfg(feature = "tls12")]
             cached_info: None,
             certificate_url_accepted: false,
+            own_raw_key: false,
             status_request_v2_acked: false,
             #[cfg(all(feature = "tls12", feature = "native"))]
             pwd_name: None,

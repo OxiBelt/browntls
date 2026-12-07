@@ -48,9 +48,53 @@ pub(crate) fn oid_string(contents: &[u8]) -> String {
     out
 }
 
+/// The DER OBJECT IDENTIFIER contents of dotted-decimal `text` (at least
+/// two arcs, the first 0 to 2 and, below 2, the second at most 39).
+pub(crate) fn oid_from_dotted(text: &str) -> Option<Vec<u8>> {
+    let arcs: Vec<u64> = text
+        .split('.')
+        .map(|arc| {
+            if arc.is_empty() || (arc.len() > 1 && arc.starts_with('0')) {
+                None
+            } else {
+                arc.parse().ok()
+            }
+        })
+        .collect::<Option<_>>()?;
+    let (&first, rest) = arcs.split_first()?;
+    let (&second, rest) = rest.split_first()?;
+    if first > 2 || (first < 2 && second > 39) {
+        return None;
+    }
+    let mut out = Vec::new();
+    for arc in
+        std::iter::once(first.checked_mul(40)?.checked_add(second)?).chain(rest.iter().copied())
+    {
+        let mut groups = vec![(arc & 0x7f) as u8];
+        let mut value = arc >> 7;
+        while value > 0 {
+            groups.push((value & 0x7f) as u8 | 0x80);
+            value >>= 7;
+        }
+        out.extend(groups.iter().rev());
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dotted_oids() {
+        for text in ["2.5.4.3", "1.2.840.113549.1.1.11", "2.999", "1.3.101.80.7"] {
+            let der = oid_from_dotted(text).unwrap_or_default();
+            assert_eq!(oid_string(&der), text);
+        }
+        for bad in ["", "1", "3.1", "1.40", "1..2", "1.02", "a.b", "1.2."] {
+            assert_eq!(oid_from_dotted(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn oids() {

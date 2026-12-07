@@ -251,6 +251,47 @@ pub(crate) fn authority_key_identifier(id: &[u8]) -> Vec<u8> {
     )
 }
 
+/// `authorityInfoAccess` (RFC 5280 §4.2.2.1).
+const OID_AUTHORITY_INFO_ACCESS: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x01];
+/// `id-ad-ocsp` (RFC 5280 §4.2.2.1).
+const OID_AD_OCSP: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01];
+/// The TLS feature extension (RFC 7633 §6).
+const OID_TLS_FEATURE: &[u8] = &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x01, 0x18];
+
+/// `authorityInfoAccess` naming OCSP responders by URI, not critical (RFC
+/// 5280 §4.2.2.1 forbids marking it critical).
+pub(crate) fn ocsp_responders(urls: &[String]) -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = urls
+        .iter()
+        .map(|url| der::sequence(&[&der::oid(OID_AD_OCSP), &der::tlv(0x86, url.as_bytes())]))
+        .collect();
+    let refs: Vec<&[u8]> = entries.iter().map(Vec::as_slice).collect();
+    extension(OID_AUTHORITY_INFO_ACCESS, false, &der::sequence(&refs))
+}
+
+/// The TLS feature extension listing `status_request` ("OCSP
+/// Must-Staple", RFC 7633), not critical as RFC 7633 §4.2 recommends.
+pub(crate) fn must_staple() -> Vec<u8> {
+    // Features ::= SEQUENCE OF INTEGER; status_request is 5.
+    extension(
+        OID_TLS_FEATURE,
+        false,
+        &der::sequence(&[&der::unsigned_integer(&[5])]),
+    )
+}
+
+/// Checks a URL for `authorityInfoAccess`: `http://` (RFC 5019 §5: OCSP
+/// over HTTP), printable ASCII without spaces.
+pub(crate) fn check_ocsp_url(url: &str) -> Result<()> {
+    let rest = url.strip_prefix("http://").unwrap_or("");
+    if rest.is_empty() || !url.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(Error::new(format!(
+            "{url:?} is not an http:// URL (OCSP is served over HTTP)"
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

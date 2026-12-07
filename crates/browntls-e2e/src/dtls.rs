@@ -64,6 +64,9 @@ pub(super) fn client(options: &Options) -> Result<()> {
     config.enable_post_handshake_auth = options.post_handshake_auth;
     config.enable_early_data = options.early_data;
     config.ech_mode = options.ech_client(None)?;
+    if options.key_log {
+        config.key_log = Arc::new(browntls::KeyLogFile::new());
+    }
     if let Some(mechanism) = options.dtls12_resumption.as_deref() {
         config.resumption =
             Resumption::in_memory_sessions(4).tls12_resumption(if mechanism == "session-id" {

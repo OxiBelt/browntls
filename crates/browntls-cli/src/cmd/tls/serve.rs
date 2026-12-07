@@ -9,12 +9,21 @@ use std::time::Duration;
 
 use browntls::ServerConfig;
 use browntls::server::WebPkiClientVerifier;
+use browntls::sign::CertifiedKey;
 use browntls::tokio::TlsAcceptor;
+use browntls::tokio::server::TlsStream;
 use clap::{Args, ValueEnum};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+use super::dtls::DtlsServer;
+use super::ech::{self, EchServerArgs};
+use super::psk::{self, PskArgs};
+use super::revocation::OcspServerArgs;
+use super::rpk::RpkServerArgs;
+use super::session::{Exporter, SessionArgs, SessionOutcome};
+use super::transparency::CtServerArgs;
 use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime, session_report};
 use crate::error::{Error, Result};
 use crate::output::Format;
@@ -42,27 +51,70 @@ pub(crate) struct ServeArgs {
     /// printed to standard error).
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:4433")]
     listen: SocketAddr,
-    /// Server certificate chain (PEM or DER), end-entity first.
-    #[arg(long, value_name = "FILE")]
-    cert: PathBuf,
+    /// Server certificate chain (PEM or DER), end-entity first (needed
+    /// unless a PSK or a raw key is given).
+    #[arg(
+        long,
+        value_name = "FILE",
+        requires = "key",
+        required_unless_present_any = ["psk_identity", "tls12_psk_identity", "raw_key"]
+    )]
+    cert: Option<PathBuf>,
     /// Private key of `--cert`.
-    #[arg(long, value_name = "FILE")]
-    key: PathBuf,
+    #[arg(long, value_name = "FILE", requires = "cert")]
+    key: Option<PathBuf>,
     /// Require client certificates issued under these trust anchors,
-    /// repeatable.
-    #[arg(long, value_name = "FILE")]
+    /// repeatable. Not with a PSK, which would replace the check.
+    #[arg(
+        long,
+        value_name = "FILE",
+        conflicts_with_all = ["psk_identity", "tls12_psk_identity"]
+    )]
     client_ca: Vec<PathBuf>,
     /// With `--client-ca`, also accept clients without a certificate.
     #[arg(long, requires = "client_ca")]
     client_auth_optional: bool,
     #[command(flatten)]
     tls: TlsArgs,
+    #[command(flatten)]
+    session: SessionArgs,
+    #[command(flatten)]
+    psk: PskArgs,
+    #[command(flatten)]
+    ocsp: OcspServerArgs,
+    #[command(flatten)]
+    ct: CtServerArgs,
+    #[command(flatten)]
+    rpk: RpkServerArgs,
+    #[command(flatten)]
+    ech: EchServerArgs,
+    /// Accept up to this many bytes of 0-RTT ("early") data from clients
+    /// that resume a TLS 1.3 session (0, the default, accepts none). Early
+    /// data is replayable; this server reads it like other data (echoed,
+    /// relayed, or the start of an HTTP request) and logs its size.
+    #[arg(long, value_name = "BYTES", default_value_t = 0)]
+    max_early_data: u32,
+    /// TLS 1.3 session tickets sent after each handshake (0 to 16).
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 2,
+        value_parser = clap::value_parser!(u8).range(0..=16)
+    )]
+    tickets: u8,
     /// What to do with each connection.
     #[arg(long, value_enum, default_value_t = Reply::Echo)]
     reply: Reply,
-    /// Serve one connection, then exit with its result.
+    /// Serve one connection, then exit with its result (with `--dtls`, the
+    /// first connection whose handshake completes).
     #[arg(long)]
     once: bool,
+    /// Serve DTLS over UDP instead of TLS over TCP: DTLS 1.3 (RFC 9147),
+    /// or DTLS 1.2 (RFC 6347) with `--tls-version 1.2`. Clients first
+    /// prove their address with a HelloRetryRequest cookie. Echo and
+    /// standard I/O work per datagram; `--reply http` is not available.
+    #[arg(long, conflicts_with = "max_early_data")]
+    dtls: bool,
     /// Connections served at the same time.
     #[arg(long, value_name = "N", default_value_t = 64)]
     max_connections: usize,
@@ -90,8 +142,27 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
     if args.max_connections == 0 {
         return Err(Error::new("--max-connections must be at least 1"));
     }
-    let acceptor = TlsAcceptor::from(Arc::new(config(args)?));
+    let exporter = args.session.exporter()?;
+    let config = config(args)?;
     let rt = runtime()?;
+    if args.dtls {
+        let server = DtlsServer {
+            listen: args.listen,
+            versions: args.tls.dtls_versions(),
+            reply: args.reply,
+            once: args.once,
+            max_sessions: args.max_connections,
+            handshake_timeout: Duration::from_secs(args.timeout),
+            idle_timeout: Duration::from_secs(args.idle_timeout),
+            exporter,
+            key_update: args.session.key_update(),
+            ech: args.ech.enabled(),
+        };
+        let result = rt.block_on(server.run(config));
+        rt.shutdown_background();
+        return result;
+    }
+    let acceptor = TlsAcceptor::from(Arc::new(config));
     let result = rt.block_on(async {
         let listener = TcpListener::bind(args.listen)
             .await
@@ -103,6 +174,9 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
             reply: args.reply,
             handshake_timeout: Duration::from_secs(args.timeout),
             idle_timeout: Duration::from_secs(args.idle_timeout),
+            exporter,
+            key_update: args.session.key_update(),
+            ech: args.ech.enabled(),
         });
         if args.once {
             let (sock, peer) = listener.accept().await?;
@@ -139,16 +213,23 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
 
 /// The server configuration of the options.
 fn config(args: &ServeArgs) -> Result<ServerConfig> {
-    let provider = args.tls.provider();
+    if args.psk.tls12() && !args.tls.tls12() {
+        return Err(Error::new(
+            "--tls12-psk-identity needs --tls-version with 1.2",
+        ));
+    }
+    let provider = args.tls.provider(args.psk.tls12());
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&args.tls.versions())
         .map_err(|e| Error::new(format!("unusable protocol versions: {e}")))?;
-    let builder = if args.client_ca.is_empty() {
+    let builder = if let Some(verifier) = args.rpk.client_verifier(&provider)? {
+        builder.with_client_cert_verifier(verifier)
+    } else if args.client_ca.is_empty() {
         builder.with_no_client_auth()
     } else {
         let mut verifier = WebPkiClientVerifier::builder_with_provider(
             Arc::new(roots(&args.client_ca)?),
-            provider,
+            Arc::clone(&provider),
         );
         if args.client_auth_optional {
             verifier = verifier.allow_unauthenticated();
@@ -158,11 +239,43 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
             .map_err(|e| Error::new(format!("unusable client trust anchors: {e}")))?;
         builder.with_client_cert_verifier(verifier)
     };
-    let (chain, key) = chain_and_key(&args.cert, &args.key)?;
-    let mut config = builder
-        .with_single_cert(chain, key)
-        .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?;
+    let tls13_psk = args.psk.tls13_key()?;
+    let tls12_psk = args.psk.tls12_key()?;
+    let mut config = match (&args.cert, &args.key) {
+        (Some(cert), Some(key)) => {
+            let (chain, key) = chain_and_key(cert, key)?;
+            let mut certified = CertifiedKey::from_der(chain, key, &provider)
+                .map_err(|e| Error::new(format!("unusable certificate or key: {e}")))?;
+            let ocsp = args.ocsp.response()?;
+            if !ocsp.is_empty() {
+                certified.ocsp = Some(ocsp);
+            }
+            args.ct.apply(&mut certified)?;
+            builder.with_single_certified_key(certified)
+        }
+        _ => match args.rpk.resolver(&provider)? {
+            Some(raw_key) => builder.with_cert_resolver(raw_key),
+            // No certificate: clients must authenticate the server with a
+            // key.
+            None => match &tls13_psk {
+                Some(psk) => builder.with_external_psks_only(Arc::new(vec![Arc::clone(psk)])),
+                None => builder.with_tls12_psks_only(Arc::new(Vec::new())),
+            },
+        },
+    };
+    if let Some(psk) = tls13_psk {
+        config.external_psks = Some(Arc::new(vec![psk]));
+    }
+    if let Some(psk) = tls12_psk {
+        config.tls12_psks = Some(Arc::new(vec![psk]));
+    }
+    args.ech.apply(&mut config)?;
+    config.max_early_data_size = args.max_early_data;
+    config.send_tls13_tickets = usize::from(args.tickets);
     config.alpn_protocols = args.tls.alpn()?;
+    if let Some(key_log) = args.session.key_log()? {
+        config.key_log = key_log;
+    }
     Ok(config)
 }
 
@@ -172,6 +285,12 @@ struct Connection {
     reply: Reply,
     handshake_timeout: Duration,
     idle_timeout: Duration,
+    /// The keying material to export from each session.
+    exporter: Option<Exporter>,
+    /// Whether to send a KeyUpdate after each handshake.
+    key_update: bool,
+    /// Whether ECH keys are configured (and their outcome logged).
+    ech: bool,
 }
 
 impl Connection {
@@ -199,11 +318,43 @@ impl Connection {
             .await
             .map_err(|_| Error::new("no handshake in time"))?
             .map_err(|e| handshake_error(&e))?;
+        let mut outcome = SessionOutcome::default();
+        if self.key_update {
+            self.idle(tls.refresh_traffic_keys())
+                .await
+                .map_err(|e| e.context("cannot send a KeyUpdate"))?;
+            outcome.key_update_sent = true;
+        }
         let state = tls.get_ref().1;
-        eprintln!("{peer}: {}", summary(state));
+        if let Some(exporter) = &self.exporter {
+            outcome.exported = Some(exporter.derive(state)?);
+        }
+        let early = read_early_data(&mut tls).await?;
+        let state = tls.get_ref().1;
+        let mut early_note = match &early {
+            Some(data) => format!(" early data {} bytes", data.len()),
+            None => String::new(),
+        };
+        if self.ech {
+            early_note.push_str(&ech_note(state.ech_status(), state.server_name()));
+        }
+        eprintln!(
+            "{peer}: {}{early_note}{}",
+            summary(state),
+            outcome.summary()
+        );
+        let early = early.unwrap_or_default();
         match self.reply {
-            Reply::Stdio => pump(tls).await,
+            Reply::Stdio => {
+                let mut stdout = tokio::io::stdout();
+                stdout.write_all(&early).await?;
+                stdout.flush().await?;
+                pump(tls).await
+            }
             Reply::Echo => {
+                if !early.is_empty() {
+                    self.idle(tls.write_all(&early)).await?;
+                }
                 let mut buf = vec![0; 16 * 1024];
                 loop {
                     let n = self.idle(tls.read(&mut buf)).await?;
@@ -219,10 +370,13 @@ impl Connection {
             Reply::Http => {
                 // One deadline for the whole head: a client sending a byte
                 // at a time cannot extend it.
-                tokio::time::timeout(self.idle_timeout, read_request_head(&mut tls))
+                tokio::time::timeout(self.idle_timeout, read_request_head(&mut tls, early))
                     .await
                     .map_err(|_| Error::new("no complete HTTP request head in time"))??;
-                let body = session_report(tls.get_ref().1).render(Format::Text);
+                let state = tls.get_ref().1;
+                let body = outcome
+                    .add_to(psk::report(session_report(state), state))
+                    .render(Format::Text);
                 let response = format!(
                     "HTTP/1.1 200 OK\r\nContent-Type: text/plain; charset=utf-8\r\n\
                      Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -237,8 +391,33 @@ impl Connection {
     }
 }
 
+/// The 0-RTT data the client sent, read in full (the handshake is
+/// complete, so it is all buffered), or `None` when it sent none or the
+/// server declined it.
+async fn read_early_data(tls: &mut TlsStream<TcpStream>) -> Result<Option<Vec<u8>>> {
+    let Some(mut reader) = tls.early_data() else {
+        return Ok(None);
+    };
+    let mut data = Vec::new();
+    reader
+        .read_to_end(&mut data)
+        .await
+        .map_err(|e| Error::new(format!("cannot read the early data: {e}")))?;
+    Ok(Some(data))
+}
+
+/// The ECH outcome and server name for the log, starting with a space.
+/// With ECH accepted, the name is the inner ClientHello's.
+pub(super) fn ech_note(status: browntls::ech::EchStatus, name: Option<&str>) -> String {
+    format!(
+        " ECH {} SNI {}",
+        ech::status_name(status),
+        name.unwrap_or("(none)").escape_debug()
+    )
+}
+
 /// A one-line summary of the session for the log.
-fn summary(state: &browntls::CommonState) -> String {
+pub(super) fn summary(state: &browntls::CommonState) -> String {
     let version = state
         .protocol_version()
         .map_or_else(|| "?".to_owned(), |v| format!("{v:?}"));
@@ -251,12 +430,27 @@ fn summary(state: &browntls::CommonState) -> String {
     );
     let client_cert = state.peer_certificates().is_some_and(|c| !c.is_empty());
     let alpn = alpn.escape_debug();
-    format!("{version} {suite} ALPN {alpn} client certificate {client_cert}")
+    let kind = state
+        .handshake_kind()
+        .map_or_else(|| "?".to_owned(), |k| format!("{k:?}"));
+    let mut line =
+        format!("{version} {suite} ALPN {alpn} client certificate {client_cert} handshake {kind}");
+    if let Some(identity) = state.external_psk_identity() {
+        line.push_str(&format!(
+            " PSK {}",
+            String::from_utf8_lossy(identity).escape_debug()
+        ));
+    }
+    line
 }
 
-/// Reads an HTTP request head (up to the blank line) and discards it.
-async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(tls: &mut S) -> Result<()> {
-    let mut head = Vec::new();
+/// Reads an HTTP request head (up to the blank line), after the `early`
+/// bytes already received, and discards it.
+async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(
+    tls: &mut S,
+    early: Vec<u8>,
+) -> Result<()> {
+    let mut head = early;
     let mut buf = [0u8; 1024];
     while !head.windows(4).any(|w| w == b"\r\n\r\n") {
         if head.len() > MAX_REQUEST_HEAD {

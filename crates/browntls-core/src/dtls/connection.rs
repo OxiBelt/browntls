@@ -256,39 +256,46 @@ impl<Data: SideData> ConnectionCommon<Data> {
             let version = common
                 .negotiated_version
                 .unwrap_or(ProtocolVersion::TLSv1_2);
-            let result =
-                match HandshakeMessagePayload::read_dtls(&mut Reader::init(&bytes), version) {
-                    Ok(parsed) => {
-                        #[cfg(feature = "tls12")]
-                        let canonical;
-                        let encoded = &bytes;
-                        #[cfg(feature = "tls12")]
-                        let encoded = if dtls_of(common).is_v12()
-                            && bytes.first()
-                                != Some(&u8::from(crate::enums::HandshakeType::ClientHello))
-                        {
-                            canonical = super::v12::canonical(&bytes, dtls_of(common).received_seq);
-                            &canonical
-                        } else {
-                            encoded
-                        };
-                        ConnectionCore::process_msg(
-                            common,
-                            &mut self.core.data,
-                            state,
-                            Message {
-                                version,
-                                payload: MessagePayload::Handshake {
-                                    parsed,
-                                    encoded: Payload::Borrowed(encoded),
-                                },
+            let parsed = crate::msgs::handshake::read_tls12_raw_key_certificate(
+                &bytes,
+                version,
+                common.tls12_peer_raw_key,
+            )
+            .unwrap_or_else(|| {
+                HandshakeMessagePayload::read_dtls(&mut Reader::init(&bytes), version)
+            });
+            let result = match parsed {
+                Ok(parsed) => {
+                    #[cfg(feature = "tls12")]
+                    let canonical;
+                    let encoded = &bytes;
+                    #[cfg(feature = "tls12")]
+                    let encoded = if dtls_of(common).is_v12()
+                        && bytes.first()
+                            != Some(&u8::from(crate::enums::HandshakeType::ClientHello))
+                    {
+                        canonical = super::v12::canonical(&bytes, dtls_of(common).received_seq);
+                        &canonical
+                    } else {
+                        encoded
+                    };
+                    ConnectionCore::process_msg(
+                        common,
+                        &mut self.core.data,
+                        state,
+                        Message {
+                            version,
+                            payload: MessagePayload::Handshake {
+                                parsed,
+                                encoded: Payload::Borrowed(encoded),
                             },
-                        )
-                    }
-                    Err(err) => {
-                        Err(common.send_fatal_alert(AlertDescription::from(err), Error::from(err)))
-                    }
-                };
+                        },
+                    )
+                }
+                Err(err) => {
+                    Err(common.send_fatal_alert(AlertDescription::from(err), Error::from(err)))
+                }
+            };
             state = match result {
                 Ok(next) => next,
                 Err(err) => return Err(self.fail(err)),

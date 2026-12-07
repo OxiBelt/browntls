@@ -177,6 +177,23 @@ impl Output {
     }
 }
 
+/// Writes public data to a new file, never replacing one (for outputs of
+/// commands without `--force`).
+pub(crate) fn write_new(path: &Path, data: &[u8]) -> Result<()> {
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                Error::new(format!("{}: already exists", path.display()))
+            } else {
+                Error::from(e).context(path.display())
+            }
+        })?;
+    file.write_all(data).context(path.display())
+}
+
 /// The error of creating `path`, with a hint when it already exists.
 fn exists_error(path: &Path, e: io::Error) -> Error {
     if e.kind() == io::ErrorKind::AlreadyExists {

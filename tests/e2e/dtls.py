@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run full mutual DTLS exchanges with wolfSSL, OpenSSL and Pion in containers."""
+"""Run full mutual DTLS exchanges with wolfSSL, OpenSSL, Mbed TLS and Pion in containers."""
 
 import argparse
 import dataclasses
@@ -30,6 +30,7 @@ SUITES = {
 PQC_SUITE = Suite("dtls13-pqc", "wolfSSL DTLS 1.3 RFC 10024", "wolfssl-pqc", "wolfssl", frozenset())
 CID_SUITE = Suite("dtls-cid", "wolfSSL DTLS CID", "wolfssl-cid", "wolfssl", frozenset())
 PION_SUITE = Suite("dtls-migration", "Pion DTLS migration", "pion", "pion", frozenset())
+MBEDTLS_SUITE = Suite("dtls12-cbc", "Mbed TLS DTLS 1.2", "mbedtls", "mbedtls-dtls", frozenset())
 FEATURE_SUITE = Suite("dtls13-features", "wolfSSL DTLS 1.3 features", "wolfssl-features",
                       "wolfssl", frozenset())
 # Pion v4.0.2 can validate a remote move with both versions. AddPath is DTLS 1.3.
@@ -44,6 +45,40 @@ PKI = "/pki/ecdsa-p256"
 REQUEST = "hello from browntls"
 REPLY = REQUEST[::-1]
 ECH_DIR = "/pki/ech/current"
+
+# DTLS 1.2 CBC suites, which browntls negotiates with Encrypt-then-MAC only
+# (RFC 7366): (peer argument, browntls suite, RFC 9146 connection IDs). The
+# OpenSSL peer takes its mode name, the Mbed TLS peer the IANA code point
+# and `cid`. OpenSSL implements no DTLS connection ID; Mbed TLS implements
+# them together with the CBC suites (RFC 9146 §5.2 MAC).
+CBC_CASES = {
+    "openssl": (
+        ("cbc-sha", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", False),
+        ("cbc-sha256", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256", False),
+        ("cbc-sha384", "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384", False),
+    ),
+    "mbedtls": (
+        ("c023", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256", False),
+        ("c009", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA", True),
+        ("c023", "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256", True),
+        ("c024", "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384", True),
+        # An AEAD suite with connection IDs, as a reference for the CBC ones.
+        ("c02b", TLS12_SUITE, True),
+    ),
+}
+OPENSSL_NAMES = {"TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA": "ECDHE-ECDSA-AES128-SHA",
+                 "TLS_ECDHE_ECDSA_WITH_AES_128_CBC_SHA256": "ECDHE-ECDSA-AES128-SHA256",
+                 "TLS_ECDHE_ECDSA_WITH_AES_256_CBC_SHA384": "ECDHE-ECDSA-AES256-SHA384"}
+
+
+def cbc_marker(implementation: str, suite: str, cid: bool) -> str:
+    """The success line of the OpenSSL or Mbed TLS peer for a CBC_CASES case."""
+    tail = "mTLS, full handshake, payloads and close_notify"
+    if implementation == "openssl":
+        return f"verified DTLSv1.2, {OPENSSL_NAMES[suite]}, EMS, EtM, {tail}"
+    etm = "" if "_GCM_" in suite else ", EtM"
+    return (f"verified DTLSv1.2, {suite.replace('_', '-')}{etm}"
+            f"{', bidirectional CID' if cid else ''}, {tail}")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -338,6 +373,62 @@ def exchange(run: Run, browntls_role: str, versions: tuple[str, ...],
     return passed
 
 
+def cbc_exchange(run: Run, browntls_role: str, peer_arg: str, suite: str, cid: bool) -> bool:
+    """One mutually authenticated DTLS 1.2 exchange with a CBC_CASES case."""
+    implementation = run.suite.implementation
+    browntls_server = browntls_role == "server"
+    browntls_args = ["--tls", "1.2", "--group", "secp256r1", "--suite", suite,
+                     *(["--dtls-cid"] if cid else [])]
+    peer_role = "client" if browntls_server else "server"
+    peer_command = [f"{implementation}-dtls", peer_role, SERVER_NAME, PORT, peer_arg,
+                    *(["cid"] if cid else [])]
+    server_command, client_command = (
+        (["dtls-server", "--listen", f"0.0.0.0:{PORT}", "--cert", f"{PKI}/server.pem",
+          "--key", f"{PKI}/server.key", "--client-ca", f"{PKI}/ca.pem", *browntls_args],
+         peer_command)
+        if browntls_server else
+        (peer_command,
+         ["dtls-client", "--connect", f"{SERVER_NAME}:{PORT}", "--server-name", SERVER_NAME,
+          "--ca", f"{PKI}/ca.pem", "--cert", f"{PKI}/client.pem", "--key", f"{PKI}/client.key",
+          *browntls_args])
+    )
+    print(f"{run.suite.description}, browntls {browntls_role}, {suite}"
+          f"{', connection IDs' if cid else ''}", flush=True)
+    server = run.start_server(run.image if browntls_server else run.peer, server_command, {},
+                              alias=SERVER_NAME)
+    if not run.wait_for_log(server, "listening", 10):
+        server = run.finish_server(server, 1)
+        print(f"server did not become ready (exit {server.exit_code})", file=sys.stderr)
+        print(output_tail(server.stdout, server.stderr), file=sys.stderr)
+        return False
+    client = run.run_client(run.peer if browntls_server else run.image, client_command, {})
+    server = run.finish_server(server, 8)
+    brown, peer = (server, client) if browntls_server else (client, server)
+    records = [record for record in events(brown.stdout) if record.get("event") == "connection"]
+    sent, received = (REPLY, REQUEST) if browntls_server else (REQUEST, REPLY)
+    passed = (
+        brown.exit_code == peer.exit_code == 0
+        and cbc_marker(implementation, suite, cid) in peer.stdout.splitlines()
+        and len(records) == 1
+        and records[0].get("role") == browntls_role
+        and records[0].get("version") == "DTLSv1_2"
+        and records[0].get("suite") == suite
+        and records[0].get("handshake") == "Full"
+        and records[0].get("peer_certificates", 0) > 0
+        and records[0].get("sent") == sent
+        and records[0].get("received") == received
+        and records[0].get("closed") is True
+    )
+    for role, container in (("server", server), ("client", client)):
+        if passed:
+            print(f"{role}: {summarize(container, role) if container is brown else peer_command[0]}",
+                  flush=True)
+        else:
+            print(f"{role} (exit {container.exit_code})", file=sys.stderr)
+            print(output_tail(container.stdout, container.stderr), file=sys.stderr)
+    return passed
+
+
 def feature_exchange(run: Run, browntls_role: str, name: str) -> bool:
     """One mutually authenticated DTLS 1.3 exchange with a FEATURES case."""
     feature = FEATURES[name]
@@ -402,11 +493,14 @@ def main() -> int:
     parser.add_argument("--arch", required=True, choices=sorted(ARCHES))
     parser.add_argument("--image", help="browntls E2E image for the selected architecture")
     parser.add_argument("--suite", choices=["all", *SUITES, "wolfssl-cid", "wolfssl-pqc",
-                                            "wolfssl-features", "pion"], default="all")
+                                            "wolfssl-features", "pion", "mbedtls"],
+                        default="all")
     parser.add_argument("--resumption", action="store_true",
                         help="only four DTLS 1.2 ID/ticket resumption cases (requires --suite openssl)")
     parser.add_argument("--srtp", action="store_true",
                         help="only the four DTLS-SRTP cases (requires --suite openssl)")
+    parser.add_argument("--cbc", action="store_true",
+                        help="only the DTLS 1.2 CBC cases (requires --suite openssl or mbedtls)")
     parser.add_argument("--skip-peer-build", action="store_true")
     parser.add_argument("--peer-image", help="use this local peer image with --skip-peer-build")
     args = parser.parse_args()
@@ -416,9 +510,14 @@ def main() -> int:
         parser.error("--resumption requires --suite openssl")
     if args.srtp and (args.suite != "openssl" or args.resumption):
         parser.error("--srtp requires --suite openssl and no --resumption")
+    if args.cbc and (args.suite not in ("openssl", "mbedtls") or args.resumption or args.srtp):
+        parser.error("--cbc requires --suite openssl or mbedtls, without --resumption or --srtp")
+    if args.suite == "mbedtls" and not args.cbc:
+        parser.error("--suite mbedtls runs the CBC cases only: pass --cbc")
     image = args.image or image_tag(args.arch)
     suites = (list(SUITES.values()) if args.suite == "all" else
               [PION_SUITE if args.suite == "pion" else
+               MBEDTLS_SUITE if args.suite == "mbedtls" else
                CID_SUITE if args.suite == "wolfssl-cid" else
                PQC_SUITE if args.suite == "wolfssl-pqc" else
                FEATURE_SUITE if args.suite == "wolfssl-features" else SUITES[args.suite]])
@@ -436,7 +535,11 @@ def main() -> int:
                 raise DockerError(f"{suite.description} image {run.peer} is missing")
             with run:
                 run.generate_pki(SERVER_NAME)
-                if args.srtp:
+                if args.cbc:
+                    results.extend(cbc_exchange(run, role, *case)
+                                   for case in CBC_CASES[suite.implementation]
+                                   for role in ("client", "server"))
+                elif args.srtp:
                     results.extend(exchange(run, role, ("1.2",), srtp=profile)
                                    for profile in OPENSSL_MODES
                                    for role in ("client", "server"))

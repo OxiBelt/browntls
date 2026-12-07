@@ -289,6 +289,12 @@ pub enum CertificateError {
     },
     /// The certificate was revoked.
     Revoked,
+    /// An authenticated OCSP response that a TLS 1.2 or DTLS 1.2 server
+    /// stapled after acknowledging `status_request_v2` (RFC 6961) revoked a
+    /// certificate of the path. RFC 6961 §2.2 has the client abort with
+    /// `bad_certificate_status_response` rather than `certificate_revoked`;
+    /// any other revocation is [`Self::Revoked`].
+    RevokedByStapledResponse,
     /// The certificate has an unknown critical extension.
     UnhandledCriticalExtension,
     /// No path to a trust anchor exists.
@@ -356,6 +362,7 @@ impl From<CertificateError> for AlertDescription {
                 Self::CertificateExpired
             }
             Revoked => Self::CertificateRevoked,
+            RevokedByStapledResponse => Self::BadCertificateStatusResponse,
             UnknownIssuer
             | UnknownRevocationStatus
             | ExpiredRevocationList

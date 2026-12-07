@@ -241,8 +241,8 @@ the doctest hook for the README.
 `crates/browntls-cli` builds the `browntls` binary. It is an application of
 the libraries, not part of them: it depends on `browntls-crypto` for
 primitives and on the `browntls` facade (default features off; `std`,
-`native`, `tls12`, `tokio`) for PEM decoding and TLS connections, and adds
-no code that another crate uses.
+`native`, `tls12`, `tokio`, `key-log`, `ocsp`, `dtls`) for PEM decoding and
+TLS and DTLS connections, and adds no code that another crate uses.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
 standard input, reports print as text or JSON, and `browntls completions`
@@ -281,6 +281,46 @@ lists the commands, key formats and exit statuses.
   through the library's `dangerous()` builder, but still checks the
   handshake signature with the presented certificate's key; it warns on
   standard error and marks the report.
+- Session tools: both commands write the RFC 9850 key log through
+  `KeyLogFile` (`--keylog`, warned about on standard error), export keying
+  material (`--export-label`) and send a TLS 1.3 KeyUpdate after the
+  handshake (`--key-update`), all through the library's public API.
+- Resumption and keys: `connect --resume` reconnects with the same
+  configuration to resume the in-memory session, optionally with 0-RTT
+  data (`--early-data`, through `TlsConnector::early_data` with the
+  resend-if-same-ALPN policy); `serve --max-early-data` reads the early
+  data through `TlsStream::early_data`. TLS 1.3 external PSKs and TLS 1.2
+  PSK suites are configured from separate key files; a PSK client sets
+  `require_external_psk`.
+- OCSP: `browntls ocsp` encodes requests with `browntls-pki`
+  (`ocsp::encode_request`), signs test responses with its own encoder
+  (`src/cmd/ocsp/`), verifies them with `OcspResponse::verify` and fetches
+  them with a minimal HTTP/1.0 client of its own (no redirects, bounded
+  answers). `serve --ocsp-response` staples through the `ocsp` field of the
+  served `CertifiedKey`; `connect --ocsp` builds the WebPKI verifier
+  with a `RevocationPolicy` and, with `--ocsp-fetch`, attaches a
+  `RevocationFetcher` (the facade's `ocsp` feature) that uses that
+  client.
+- Certificate Transparency: `connect --ct-log` adds `CtV2Requirements` to
+  the same WebPKI verifier builder and reports
+  `peer_transparency_status`; `serve --transparency-info` and `--sct-list`
+  set the lists on the served `CertifiedKey`.
+- DTLS: `connect --dtls` drives a `browntls::tokio::dtls::UdpClient` and
+  `serve --dtls` a `UdpServer` event loop (one task for every
+  association, with a cookie key from `TicketRotator`), both with the
+  configurations built for TLS; the facade's `dtls` feature.
+- Encrypted Client Hello: `browntls ech` makes keys with
+  `EchServerKey::generate` and stores them through `EchPem` (RFC 9934,
+  `NATIVE_PKCS8_CODEC`); `serve --ech-key` installs
+  `EchServerConfig::from_pems` as `ServerConfig::ech`, and
+  `connect --ech-config` sets `ClientConfig::ech_mode`. On
+  `Error::RejectedEch` the client can save the retry list and retry once.
+- Raw public keys (RFC 7250): the library has no ready verifier for them,
+  so `src/cmd/tls/rpk.rs` implements one server and client certificate
+  verifier that accepts only pinned `SubjectPublicKeyInfo`s (compared
+  after re-encoding) and checks signatures with
+  `verify_tls1{2,3}_signature_with_raw_key`, and one resolver that
+  presents a key's `SubjectPublicKeyInfo` with `only_raw_public_keys`.
 
 ### Certificate service identity
 
@@ -1494,10 +1534,14 @@ TLS 1.2 and only after sending the list (otherwise `unsupported_extension`
 in TLS 1.2 and `illegal_parameter` in TLS 1.3; `decode_error` for a body),
 and reports it through `trusted_ca_keys_acknowledged()` on the buffered and
 unbuffered client connections. The list travels in the clear and reveals
-which roots the client trusts (RFC 6066 §11.4). No peer of the end-to-end
-interoperability matrix implements the extension (OpenSSL, GnuTLS and Go
-ignore it), so it is tested between browntls peers only, on both
-providers, with the Tokio streams and through the `browntls` facade.
+which roots the client trusts (RFC 6066 §11.4). OpenSSL, GnuTLS and Go
+ignore the extension; wolfSSL implements it (`HAVE_TRUSTED_CA`), and the
+[extension interoperability](../tests/e2e/README.md#extension-interoperability)
+tests run every identifier type against it in both roles: a wolfSSL server
+acknowledges a browntls list naming its root, and a wolfSSL client that
+requires the acknowledgement gets the chain its list names from
+`ResolvesServerCertUsingTrustedCaKeys`. The tests between browntls peers
+cover both providers, the Tokio streams and the `browntls` facade.
 
 `client_certificate_url`: negotiated in TLS 1.2 when both sides enable
 it; see [client certificate URLs](#client-certificate-urls-rfc-6066-5)
@@ -1659,11 +1703,15 @@ ServerHello acknowledgement the client did not ask for is
 empty `extension_data`). A malformed `ocsp_multi` list, or one after
 `status_request` alone was acknowledged, is `decode_error`; a list with
 more responses than the chain has certificates is `illegal_parameter`
-(§2.2: "MUST NOT be more responses"). A revoked certificate is
-`certificate_revoked` and an invalid response
-`bad_certificate_status_response`, as for `status_request`: browntls keeps
-its existing `certificate_revoked` where §2.2 names
-`bad_certificate_status_response` for every unacceptable response.
+(§2.2: "MUST NOT be more responses"). An invalid response is
+`bad_certificate_status_response`, as for `status_request`, and so,
+after the acknowledgement, is an authenticated "revoked" response for
+any certificate of the path: §2.2 names that alert for a "revoked"
+status or any other unacceptable response. The WebPKI verifier reports
+it as `CertificateError::RevokedByStapledResponse` rather than
+`Revoked`; a certificate that a CRL or CRLite data revokes, with no
+stapled response saying so, stays `Revoked` and `certificate_revoked`,
+as does a revoked response delivered through `status_request` alone.
 
 With the settings off nothing on the wire changes: the extension bodies
 are only parsed when the setting asks for them. One reply changed: a
@@ -1736,14 +1784,21 @@ the wire changes: a client without credentials offers no SRP suite and no
   SHA-1 states that hash the password are zeroised; moved-from copies on
   the stack and the SHA-1 compression function's message schedule are
   not.
-- **Text.** User names and passwords are prepared with the table-free part
-  of SASLprep (RFC 4013): non-ASCII spaces become U+0020, the "mapped to
-  nothing" characters are removed and the prohibited ones refused. NFKC,
-  the bidirectional checks and the unassigned code point check are not
-  applied, so a peer that applies them can disagree on a name or password
-  that needs them; ASCII credentials are unaffected. U+200B, in both RFC
-  3454 Table C.1.2 and Table B.1, becomes a space here where some
-  implementations remove it. A user name has 1 to 255 bytes.
+- **Text.** User names and passwords are prepared with SASLprep (RFC
+  4013) as stored strings: non-ASCII spaces become U+0020 and the "mapped
+  to nothing" characters are removed (§2.1), the result is normalised to
+  NFKC of Unicode 3.2 (§2.2), and prohibited output (§2.3), a failed
+  bidirectional check (§2.4, RFC 3454 §6) or a code point unassigned in
+  Unicode 3.2 (§2.5, Table A.1) is refused. The tables
+  (`crates/browntls-core/src/unicode/`) are generated by
+  `scripts/unicode/generate_tables.py` from Python's frozen Unicode 3.2
+  database and `stringprep` module; the tests check every scalar value
+  against a reference implementation over those, and NFKC against Python
+  on the Unicode conformance sequences. U+200B, in both RFC 3454 Table
+  C.1.2 and Table B.1, becomes a space here where some implementations
+  remove it. A user name has 1 to 255 bytes. GnuTLS and OpenSSL apply no
+  preparation, so they agree with browntls on credentials SASLprep leaves
+  unchanged (printable ASCII among them).
 - **Server.** An `SrpVerifierStore` returns an `SrpVerifier` (group, salt,
   verifier) by user name; `SrpVerifier::new` and `generate` compute one,
   `from_parts` loads a stored one. The salt is used as bytes (§2.4), but
@@ -1870,13 +1925,17 @@ certificate, which is the application's job. The hint may itself be
 sensitive (RFC 4681 §5), so the `Debug` output of `UpnDomainHint`, and
 thus of the client configuration, shows only the lengths of its names.
 
-Interoperability: no implementation in the end-to-end matrix sends or
-accepts the extension. GnuTLS 3.8 has a generic SupplementalData
-framework (`gnutls_supplemental_register`, with hello extensions
-registered by the application) but no user mapping type of its own;
-OpenSSL 3 defines the code points (extension 6, handshake type 23) but
-its state machine does not handle them. The tests are therefore
-browntls to browntls only, with wire vectors computed from the RFC.
+Interoperability: no library implements a user mapping type. GnuTLS 3.8
+has a generic SupplementalData framework
+(`gnutls_session_supplemental_register`, with hello extensions registered
+by the application); OpenSSL 3 defines the code points (extension 6,
+handshake type 23) but its state machine does not handle them. The
+extension-interoperability E2E job therefore runs a GnuTLS peer
+(`tests/e2e/peer/gnutls-supplemental.c`) whose RFC 4681 structures are
+written from the RFC text, not from this crate: a hint from GnuTLS
+reaches a browntls server, and one from a browntls client reaches GnuTLS,
+in full TLS 1.2 handshakes with client certificates. The library tests
+add wire vectors computed from the RFC.
 
 #### Authorization data (RFC 5878)
 
@@ -1945,10 +2004,15 @@ lengths of objects and URLs, not their bytes: a bearer SAML assertion is
 a credential, and a URL can carry one (user information, a pre-signed
 query).
 
-Interoperability: as for user mapping, no peer in the end-to-end matrix
-implements RFC 5878. GnuTLS 3.8 lists no authorization data type of its
-own; OpenSSL 3 defines the extension code points only. The tests are
-browntls to browntls, with the RFC 5878 §3.2 example as a codec vector.
+Interoperability: as for user mapping, no library implements RFC 5878
+(GnuTLS 3.8 lists no authorization data type of its own; OpenSSL 3
+defines the extension code points only), so the same GnuTLS peer writes
+and parses the structures itself. One handshake in each role exchanges
+data both ways: a SAML assertion and a SAML assertion URL, or an
+attribute certificate and an attribute certificate URL, each URL with
+the SHA-256 of its text as the hash, which the receiving GnuTLS side
+checks. The library tests add the RFC 5878 §3.2 example as a codec
+vector.
 
 ### TLS-PWD authentication (RFC 8492)
 
@@ -2059,14 +2123,18 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   `PwdCredentials::with_username_protection` the client sends
   `pwd_protect` instead (§4.3): an ephemeral `c` with `1 < c < q - 1`,
   `k = HKDF(NULL, x(c * S), "")` (SHA-256 and a 32-byte AES-SIV key on
-  P-256, SHA-512 and 64 bytes on P-521) and `x(cG) | AES-SIV(k, name
-  padded with zero bytes to 128 bytes)`. A second ClientHello repeats
-  the first one's protection. The server lifts `x(cG)` to a point,
-  checks it, and treats a name it cannot recover (no key, a wrong key,
-  a failed tag) as an unknown user. P-384 protection keys are refused:
-  §4.3.1 pairs P-384 with AES-SIV-CMAC-384, which needs AES-192.
+  P-256, SHA-384 and 48 bytes on P-384, SHA-512 and 64 bytes on P-521)
+  and `x(cG) | AES-SIV(k, name padded with zero bytes to 128 bytes)`. A
+  second ClientHello repeats the first one's protection. The server
+  lifts `x(cG)` to a point, checks it, and treats a name it cannot
+  recover (no key, a wrong key, a failed tag) as an unknown user.
   AES-SIV and CMAC (RFC 5297, RFC 4493, SP 800-38B) are in
-  `browntls_crypto::siv`, checked against the RFC vectors. Both
+  `browntls_crypto::siv`, with AES-128, AES-192 (for P-384's
+  AES-SIV-CMAC-384) and AES-256, checked against the RFC and SP 800-38B
+  vectors and every Wycheproof AES-CMAC and AES-SIV-CMAC vector. AES-192
+  is the block cipher alone (`browntls_crypto::aes::Aes192`) and runs on
+  every AES backend but the riscv64 vector one, whose code has only ten-
+  and fourteen-round paths; there it uses the portable code. Both
   extensions in one ClientHello are `illegal_parameter`. Protection
   stops a passive observer from reading the name, nothing more: the
   ServerKeyExchange carries the user's salt in the clear and the salt is
@@ -2074,12 +2142,19 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   observer can link one user's handshakes, and an active attacker can
   learn a protected name by probing `pwd_clear` names and comparing the
   salts. This is inherent to RFC 8492 over TLS 1.2.
-- **Text.** User names and passwords get the table-free part of the
-  OpaqueString profile (RFC 8265): non-ASCII spaces become U+0020;
-  control characters, default-ignorable code points and empty strings
-  are refused. NFC normalisation and the unassigned code point checks
-  are not applied: ASCII credentials are unaffected, others should be
-  given in NFC.
+- **Text.** User names and passwords are enforced with the OpaqueString
+  profile (RFC 8265 §4.2): the string must consist of FreeformClass code
+  points (RFC 8264 §8), non-ASCII spaces become U+0020, the result is
+  normalised to NFC and checked again, with the CONTEXTJ and CONTEXTO
+  rules of RFC 5892 Appendix A, and an empty result is refused. The
+  derived property, the context rule data and NFC are those of Unicode
+  18.0, generated by `scripts/unicode/generate_tables.py` from the
+  Unicode Character Database files of a pinned ICU release; NFC is
+  checked against the Unicode conformance file (`NormalizationTest.txt`)
+  for every scalar value and sequence, and the profile against the
+  generator's reference implementation for every scalar value. A code
+  point assigned after Unicode 18.0 is refused as unassigned until the
+  tables are regenerated.
 - **Unknown users.** By default simulated (§4.5.1.1): the salt and base
   come from HMAC-SHA256 of a server seed and the name, so the salt is
   stable per name; the handshake derives the password element and
@@ -3105,6 +3180,24 @@ browntls's requests, and browntls answers the request `gnutls-serv` sends
 for its `**HEARTBEAT**` command. OpenSSL removed heartbeat support in
 1.1.0, so no OpenSSL peer applies.
 
+### Raw public keys (RFC 7250)
+
+A side whose certificate resolver says `only_raw_public_keys` presents
+the `SubjectPublicKeyInfo` of its key, and a verifier that says
+`requires_raw_public_keys` expects one from the peer; the types are
+negotiated with the `client_certificate_type` and `server_certificate_type`
+extensions. The key is carried as a one-entry chain inside the library
+(`peer_certificates` returns it). On the wire, TLS 1.3 sends it as the one
+`CertificateEntry`; TLS 1.2 and DTLS 1.2 send the key alone behind its
+24-bit length, without the `certificate_list` around it (RFC 7250 §3,
+`opaque ASN.1_subjectPublicKeyInfo<1..2^24-1>`). A zero length stands for
+no key, as for an empty X.509 list: a client asked for a certificate it
+does not have sends it, as OpenSSL does. A peer's TLS 1.2 Certificate is
+read in that form once a raw key was negotiated for it; RFC 7924 cached
+objects may hold either form, decided when one is restored. (Before this
+encoding was fixed, browntls wrapped the key in a one-entry list, which
+OpenSSL refuses; it no longer reads or writes that form.)
+
 ### OpenPGP certificates (RFC 6091)
 
 `browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP
@@ -3180,7 +3273,11 @@ read as OpenPGP only once OpenPGP was selected (`openpgp::state`), so the
 X.509 path never sees it. Its body is a 24-bit length and one descriptor:
 `empty_cert` (1), `subkey_cert` (2: a key ID of 8 bytes and the
 transferable public key) or `subkey_cert_fingerprint` (3: a key ID and a
-20- or 32-byte primary key fingerprint). A peer sends `subkey_cert`, or
+20- or 32-byte primary key fingerprint). GnuTLS 3.5 writes that 24-bit
+length wrongly, 7 bytes short for `subkey_cert` and 12 bytes long for
+`subkey_cert_fingerprint` (its reader ignores the length); those two
+exact values are accepted, and any other disagreement with the structure
+is `decode_error`. A peer sends `subkey_cert`, or
 `subkey_cert_fingerprint` when the `send_fingerprint` setting says the
 other side holds the certificate already. A server that sends its
 fingerprint fails, with `certificate_unobtainable`, with every client that
@@ -3263,7 +3360,10 @@ API: `OpenPgpCertificate` (`parse`, `fingerprint`, `key_ids`, `validate`),
 `subject_public_key_info`), `OpenPgpCredential::new` (checks the
 certificate and that the signing key is the selected key),
 `OpenPgpCertificateBuilder` (version 4 certificates for signing keys an
-application holds, for tests and provisioning), `OpenPgpClientConfig`,
+application holds, for tests and provisioning; like GnuPG it marks no
+subpacket critical, since GnuTLS 3.5 reads a critical signature creation
+time, key expiry or key flags subpacket as unknown and then refuses the
+signature or ignores the expiry), `OpenPgpClientConfig`,
 `OpenPgpServerConfig`, `OpenPgpHashes` (the hash functions, from the
 provider: `crypto::native::OPENPGP_HASHES` and
 `crypto::rustcrypto::OPENPGP_HASHES`) and `Fingerprint` and `KeyId`. After
@@ -3273,20 +3373,26 @@ every connection type (buffered, unbuffered, `browntls-tokio`, the facade);
 OpenPGP are not resumed: the server issues no session ID or ticket that
 would resume them, and the client stores none.
 
-Testing limits: no maintained TLS implementation supports RFC 6091 any
-more (GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never
-had it), so the end-to-end matrix has no peer for it and there is no
-third-party interoperability evidence. The evidence is self-interoperation
-on both providers (`crates/browntls-core/tests/openpgp*.rs`, cases in
-`tests/cases/openpgp.rs`, buffered and unbuffered, beside the PSK suites
-and, native only, the SRP suites), the Tokio streams
+Testing: no maintained TLS implementation supports RFC 6091 any more
+(GnuTLS removed it in 3.6.0; OpenSSL, Go crypto/tls and rustls never had
+it). The extension-interoperability E2E job runs GnuTLS 3.5.18, the last
+release with it (Ubuntu 18.04), in both roles with OpenPGP certificates
+both ways: each side verifies the other's key (GnuTLS against a keyring
+holding only the browntls certificate, and the server's user ID against
+the server name; browntls by a pinned fingerprint), and a client or
+server sends its fingerprint alone in three more cases, which both sides
+confirm from what they received (GnuTLS from the key descriptor in a
+handshake hook, browntls from its fingerprint resolver). The first run
+found the two GnuTLS 3.5 defects above (the Certificate length and the
+critical subpackets), which browntls now tolerates and avoids. Beside it:
+self-interoperation on both providers (`crates/browntls-core/tests/openpgp*.rs`,
+cases in `tests/cases/openpgp.rs`, buffered and unbuffered, beside the
+PSK suites and, native only, the SRP suites), the Tokio streams
 (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the
-`tls_openpgp` fuzz target. The Certificate message layout, with its outer
-24-bit length that the RFC's structure does not show, was checked against
-the GnuTLS 3.5 source (`lib/auth/cert.c`, `gen_openpgp_certificate` and
-`_gnutls_proc_openpgp_server_crt`), not against GnuTLS itself.
+`tls_openpgp` fuzz target. Version 6 keys, ECDSA and Ed25519 keys and
+subkeys have no peer (GnuTLS 3.5 has version 4 RSA and DSA keys only).
 
 ### Connection APIs
 
@@ -3953,8 +4059,14 @@ key schedule written over independent primitives
 (`crates/browntls-core/tests/ech_native/key_log_fixture.rs`), for a buffered
 connection and one HPKE suite (X25519, HKDF-SHA256, AES-128-GCM). The tests
 of the unbuffered, Tokio and facade entry points check the labels and the
-identifier, not the values. No Wireshark run and no other implementation's
-log has been compared yet.
+identifier, not the values. In the Docker E2E job `Key-log
+interoperability`, the logs of the E2E peer are compared with OpenSSL
+3.0's for the same TLS 1.2 and 1.3 connections (`tests/e2e/key_log.py`),
+and Wireshark 4.6 decrypts captured browntls connections with either
+side's log, the inner ClientHello from `ECH_SECRET` and `ECH_CONFIG`
+included, while the same log without those two records decrypts nothing
+(`tests/e2e/key_log_wireshark.py`). Wireshark decrypts no ECH over DTLS,
+so the DTLS ECH records have no external reader.
 
 ### Linux kernel TLS (`browntls-ktls`)
 
@@ -4828,12 +4940,59 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   back-end socket. An eviction sends the back-end server nothing, so its
   own state for that forward (an ECH retry, say) lasts until its own
   timeout.
-- Connection IDs and migration: forwards are found by client address. A
-  connection ID passes through untouched, but a datagram from a new address
-  belongs to no forward (it goes to the local acceptor, which drops it), so
-  migration through a client-facing server is not supported: routing by
-  connection ID there could not authenticate records. A client that moves
-  loses its forward, which then ends on its idle timeout.
+- Connection IDs and migration: forwards are found by client address, and
+  connection IDs pass through untouched. Without more, a datagram from a new
+  address belongs to no forward (it goes to the local acceptor, which drops it),
+  and a client that moves loses its forward, which then ends on its idle
+  timeout. Keyed routing (`dtls::ConnectionIdRoutingKey`) lets a DTLS 1.3 client
+  move: the back-end servers (`dtls::Settings::with_connection_id_routing`,
+  which needs 16-byte receiving IDs) and the client-facing server
+  (`DtlsClientFacingAcceptor::with_connection_id_routing`) share a secret of at
+  least 16 bytes, from which HKDF-Extract with SHA-256 (the provider's TLS 1.3
+  SHA-256 suite) derives a key. Each back-end connection draws an 8-byte route
+  at random, and issues every ID, its first and each `NewConnectionId`, as 8
+  random bytes `r` followed by the route XOR the first 8 bytes of
+  HKDF-Expand(key, label || `r`): an observer without the key cannot link two
+  IDs of one connection (RFC 9146 §8, RFC 9853 §9), while the client-facing
+  server unmasks the route of any of them. It learns a forward's route from the
+  `connection_id` extension of the back-end ServerHello it relays
+  (`DtlsClientFacing::connection_id_route`; should two forwards draw the same
+  route, the first keeps it). A datagram from an unknown address, whose first
+  record has a unified header with a connection ID that names a forward's route,
+  and that no local connection claims, goes to that forward once it relays, on a
+  new path: the adapters give the address a back-end socket of its own,
+  connected to the same back-end server, and relay what comes back on it to that
+  address. The back-end server thus sees the client's move as a move from one of
+  the client-facing server's sockets to another, and runs its own return
+  routability check (RFC 9853) before it sends there or moves: the route is only
+  a hint, which anyone who saw an ID can copy, and the back-end server's record
+  protection, replay window and path validation are what authenticate the move.
+  Paths per forward are bounded by `SplitLimits::max_paths` (3 by default, the
+  first address included); a new one replaces the oldest path the back-end
+  server never answered, or else the one quiet for longest (the oldest in the
+  Tokio adapter), so that copies of an ID sent from other addresses replace only
+  each other while the client's answered path stays. A path the back-end server
+  sends nothing on within `unvalidated_timeout` (a copied datagram the back-end
+  server drops) ends, and so does one without a datagram either way for
+  `idle_timeout`; there are at most `max_forwards` paths in all (so as many
+  threads and sockets more in the blocking adapter), and a path that cannot open
+  evicts nobody (so there may be one more for a moment). Datagrams on a path the
+  back-end server never answered do not keep the forward alive. An address that
+  is a local client's or a forward's is never taken as a path, and a ClientHello
+  from an unanswered path's address ends that path and goes to the acceptor, so
+  that a copied ID does not keep a victim address from a handshake of its own.
+  Nothing limits the rate of new paths beyond these bounds. Both the client and
+  the back-end server must negotiate RFC 9853 checks, or the back-end server
+  ignores the new address. Every back-end server holding the key reads the
+  routes of the others' IDs, so they must trust each other not to link each
+  other's clients across moves; the key is not rotated (a client-facing server
+  given another key no longer follows the forwards that started under the old
+  one). The route is learnt from the first complete back-end message numbered 1
+  that is a ServerHello with a routed ID; anything else under that number is
+  dropped and the next one awaited. Routed IDs are browntls's own format, so the
+  back-end servers must be browntls (or follow it); the client needs nothing
+  beyond RFC 9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
+  client-facing server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
   `ForwardValidated` and `ForwardEnded`) turns the server into a
@@ -4905,7 +5064,33 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   local clients, which last until their pipe is dropped. The driver
   forgets a client when its forward or pipe is dropped, and drops a
   forward that stays unvalidated past its timeout (and a second of grace)
-  even if no relay runs.
+  even if no relay runs. With connection ID routing, a datagram from an unknown
+  address whose ID names the route of a relaying forward (each relay publishes
+  its route, with its forward, once the engine learnt it, and the driver takes
+  it up only for that same forward) gets an entry that shares the forward's
+  queue and byte budget and a path state shared with the relay (answered,
+  ended), and `Forward::relay` opens the new path's back-end socket (bound to
+  port 0 of the application's back-end socket's local address, connected to the
+  same back-end server) and polls it with the forward's. The driver keeps at
+  most `max_paths - 1` extra addresses per forward, gives a new one the place of
+  the oldest unanswered path or else the oldest, keeps at most `max_forwards`
+  paths in all, and frees the address of a path the relay ended (or that the
+  back-end server never answered, when a ClientHello comes from it) for
+  classification.
+
+Tests of migration through a client-facing server:
+`crates/browntls-core/tests/cases/dtls_udp_ech_split_migration.rs`
+(blocking: a DTLS 1.3 client with RFC 9853 checks and spare connection
+IDs moves to a new socket, the back-end server validates and adopts the
+path, the rotated ID differs from the first and both name one route, and
+data flows from the new address; a routing setup without 16-byte IDs is
+refused) and `a_forward_follows_its_client_to_a_new_address` in
+`crates/browntls-tokio/tests/dtls_ech_split.rs`, with
+`copied_connection_ids_move_nothing_and_hold_no_address` there and
+`ech_split_copied_connection_ids_move_nothing_and_hold_no_address` in the
+blocking cases (the same move over Tokio; and forged records under a
+forward's ID from another address, which the back-end server never answers,
+reach nothing and do not keep a handshake from that address).
 
 Tests of the adapters: `crates/browntls-core/tests/cases/dtls_udp_ech_split.rs`
 (loopback, blocking: a client through the split `UdpServer` to a back-end
@@ -4958,7 +5143,11 @@ browntls does not implement. Tests:
 (accepted with and without a HelloRetryRequest, GREASE, no offer, a stale
 configuration completed locally and its retry configurations then
 forwarded, byte-by-byte input, a handshake message too long, a message
-that is no ClientHello) and the `tls_quic` fuzz target.
+that is no ClientHello), the `tls_quic` fuzz target, and the Docker E2E
+scenarios `quic-tls-ech-split*`, where the Go crypto/tls client connects
+through `browntls-e2e quic-client-facing` (Initial CRYPTO data through
+`QuicClientFacing`, everything else relayed unchanged, over the matrix's
+test transport rather than QUIC packets) to a browntls back-end server.
 
 Not implemented: migration (RFC 9146, RFC 9853) through a
 client-facing server over DTLS, and a client-facing server that inspects
@@ -5356,9 +5545,27 @@ record and handshake details describe DTLS 1.3.
   since appears on the old path; nothing is sent once the server made
   that ID invalid with an immediate update, or if it differs in length
   from the current one. A Tokio client sends ciphertext sealed before the
-  rotation on the old socket or drops it. The server's ID for the client
-  does not change, so the records the server sends still link the two
-  paths: the unlinkability covers the client-to-server direction only.
+  rotation on the old socket or drops it. The other direction works the
+  same way once the client gave the server spare IDs of its own
+  (`issue_connection_ids` with `ConnectionIdUsage::Spare`): a server's
+  `UdpPathValidation` takes the first spare client ID of the length in
+  use for the candidate address, sends its probes and its answers to the
+  client's challenges there under it alone, and sends with it once the
+  candidate is adopted, while the old address (its probes in enhanced
+  validation and all ordinary output until then) keeps the ID it saw. An
+  ID taken for a candidate that is given up is not used again, so each
+  failed, kept or stalled candidate costs the client a spare, which the
+  server does not ask to be replaced: once the spares run out, it sends
+  with the ID in use again. A reservation belongs to the connection, not
+  to one candidate: drop a `UdpPathValidation` only with its connection,
+  or the next one's candidate gets the same ID. A server application that
+  also rotates on `PeerAddressChanged` (`rotate_outbound_connection_id`)
+  spends a second spare. A Tokio server sends a datagram sealed before
+  the switch to the old address, best-effort (a failure there does not
+  end the association); the blocking server seals at send time and has
+  none. Without a spare client ID the server sends with the ID in use on
+  both paths, which links them, and a path probed before the client
+  issued spares has seen the ID in use already.
   A connected client socket receives only from the server, so a client
   never has a peer address to select and has no path selection setting.
   A single-socket server responds to a valid probe on its preferred
@@ -6380,21 +6587,41 @@ keys, after the connection's secrets were extracted. So the kernel is
 asked once per cipher and protocol version, with keys of zeros on a
 loopback socket that carries no data, before the first such connection is
 handed over. `AsyncRoutedStream::from_client` and `from_server` do the
-same for `browntls-tokio` streams, whose handshake is done before they are
-placed, except for a stream returned early for 0-RTT data: a server has its
-suite by then and is placed by it, and a client, which has none yet,
-follows the order alone. An `AsyncUserspaceStream` times a write one poll
+same for `browntls-tokio` streams (`from_unbuffered_client` and
+`from_unbuffered_server` for those over unbuffered connections, which
+`AsyncKtlsStream::from_unbuffered_client` and `from_unbuffered_server`
+hand over), whose handshake is done before they are placed, except for a
+stream returned early for 0-RTT data: a server has its suite by then and is
+placed by it, and a client, which has none yet, follows the order alone.
+An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.
+
+`RoutedUnbuffered::new` does the same for a connection of the unbuffered
+API and the buffers of its driver (`UnbufferedParts`). It completes the
+handshake first, reading record by record as the handover's drain does, so
+that the connection is placed by its negotiated suite and a kernel
+handover can follow. The application drives such a connection itself, so
+in userspace there is no stream to return: the connection, its socket and
+the parts go back to the driver (`UnbufferedUserspace`), untouched after
+the handshake when the routing kept the connection there and as the drain
+left them after a kernel refusal. What the drain does not clear (a server
+waiting for a client's answer to a post-handshake CertificateRequest)
+keeps the connection in userspace without a wait, as for a buffered
+connection. The routing cannot time the
+driver's writes on its own; the driver does, with a `WriteMeter` made from
+the connection once its handshake is complete (`WriteMeter::start` before
+the encryption, `WriteTiming::done` once the socket took the records).
 
 Limits, beyond those of the routing as a whole:
 
 - Only new connections move. A process with a few long-lived connections
   is never rebalanced.
 - Userspace is measured by the connections that are there: those kept back
-  to measure it and those the kernel refused. If none of them makes a
-  write long enough to time while the kernel is probed, the probe ends
-  without a comparison and the kernel's present cost is accepted as its
+  to measure it and those the kernel refused (an unbuffered one only if
+  its driver uses the `WriteMeter`). If none of them makes a write long
+  enough to time while the kernel is probed, the probe ends without a
+  comparison and the kernel's present cost is accepted as its
   baseline.
 - Only writes are timed; a connection is placed for both directions by what
   sending costs.

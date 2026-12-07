@@ -17,6 +17,11 @@ use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
 
 /// A back-end server for the hidden name, with its cookie exchange.
 fn split_backend(setup: &EchSetup) -> UdpServer {
+    split_backend_with(setup, dtls::Settings::default())
+}
+
+/// [`split_backend`] with `settings`.
+fn split_backend_with(setup: &EchSetup, settings: dtls::Settings) -> UdpServer {
     let mut resolver = ResolvesServerCertUsingSni::new();
     let chain = &setup.secret;
     resolver
@@ -33,7 +38,7 @@ fn split_backend(setup: &EchSetup) -> UdpServer {
     config.ech_backend = true;
     config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
     config.ticketer = prov::Ticketer::new().unwrap();
-    let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
+    let mut server = UdpServer::new_with_settings(Arc::new(config), loopback(), settings).unwrap();
     server.set_read_timeout(Some(Duration::from_secs(20)));
     server
 }

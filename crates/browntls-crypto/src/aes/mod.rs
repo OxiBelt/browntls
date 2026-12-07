@@ -1,4 +1,4 @@
-//! AES-128 and AES-256 block encryption (FIPS 197).
+//! AES-128, AES-192 and AES-256 block encryption (FIPS 197).
 //!
 //! The public block types provide only the forward cipher, which is all that
 //! the counter-based modes (GCM, CCM) and QUIC header protection need. The
@@ -17,6 +17,12 @@
 //! | [`Backend::ArmAes`] | aarch64 with FEAT_AES | eight independent blocks per iteration |
 //! | [`Backend::RvZvkned`] | riscv64 with RVV 1.0 + Zvkned + Zvkb | `LMUL=4`, VLEN-agnostic |
 //! | [`Backend::RvZkne`] | riscv64 with Zkne | scalar `aes64es`/`aes64esm`, four blocks interleaved |
+//!
+//! AES-192 ([`Aes192`]) exists for AES-SIV-CMAC-384 (TLS-PWD username
+//! protection on P-384, RFC 8492 §4.3) and has the block cipher alone:
+//! no CBC, CCM or GCM takes a 192-bit key. It runs on every backend but
+//! [`Backend::RvZvkned`], whose code has ten- and fourteen-round paths
+//! only; there it falls back to the portable code.
 //!
 //! The key schedule is always computed by the portable code (its `SubWord`
 //! uses the bitsliced S-box, so no table is indexed by key material); the
@@ -229,14 +235,16 @@ enum Imp {
     RvZkne(riscv64::ScalarKey),
 }
 
-/// An expanded AES key of either size, shared by the block cipher types and
-/// AES-GCM.
+/// An expanded AES key of any size, shared by the block cipher types and
+/// AES-GCM. [`Key::new`] takes the 128- and 256-bit keys the modes use;
+/// [`Key::new_192`] takes AES-192 keys for [`Aes192`] alone.
 pub(crate) struct Key {
     imp: Imp,
 }
 
 impl Key {
-    /// Expands `key` (16 or 32 bytes) for `backend`.
+    /// Expands `key` (16 or 32 bytes: the modes take no AES-192 key) for
+    /// `backend`.
     ///
     /// Returns [`Error::Unsupported`] when the backend cannot run on this CPU
     /// and [`Error::InvalidKey`] for other key lengths.
@@ -244,6 +252,19 @@ impl Key {
         if key.len() != 16 && key.len() != 32 {
             return Err(Error::InvalidKey);
         }
+        Self::expand(key, backend)
+    }
+
+    /// Expands a 24-byte AES-192 key for `backend`: twelve rounds, which
+    /// the RISC-V vector backend does not run ([`Error::Unsupported`]).
+    fn new_192(key: &[u8; 24], backend: Backend) -> Result<Self, Error> {
+        if backend == Backend::RvZvkned {
+            return Err(Error::Unsupported);
+        }
+        Self::expand(key, backend)
+    }
+
+    fn expand(key: &[u8], backend: Backend) -> Result<Self, Error> {
         if !backend.is_available() {
             return Err(Error::Unsupported);
         }
@@ -380,7 +401,7 @@ pub(crate) fn ctr32_xor_generic(
 }
 
 macro_rules! aes_variant {
-    ($(#[$m:meta])* $name:ident, $len:literal) => {
+    ($(#[$m:meta])* $name:ident, $len:literal, $expand:path) => {
         $(#[$m])*
         pub struct $name {
             key: Key,
@@ -390,11 +411,12 @@ macro_rules! aes_variant {
             /// Expands `key` using the best backend available on this CPU.
             #[must_use]
             pub fn new(key: &[u8; $len]) -> Self {
-                match Key::new(key, Backend::select()) {
+                match $expand(key, Backend::select()) {
                     Ok(key) => Self { key },
                     // `select` only returns available backends and the key
-                    // length is fixed by the type, so this cannot fail; fall
-                    // back to the portable code rather than panic.
+                    // length is fixed by the type, so this fails only for a
+                    // backend without this key size; fall back to the
+                    // portable code rather than panic.
                     Err(_) => Self::soft(key),
                 }
             }
@@ -413,7 +435,7 @@ macro_rules! aes_variant {
             /// Returns [`Error::Unsupported`] if `backend` cannot run here.
             #[doc(hidden)]
             pub fn with_backend(key: &[u8; $len], backend: Backend) -> Result<Self, Error> {
-                Key::new(key, backend).map(|key| Self { key })
+                $expand(key, backend).map(|key| Self { key })
             }
 
             /// The backend in use.
@@ -453,15 +475,29 @@ macro_rules! aes_variant {
     };
 }
 
+/// [`Key::new`] for the 16- and 32-byte types.
+fn new_key<const N: usize>(key: &[u8; N], backend: Backend) -> Result<Key, Error> {
+    Key::new(key, backend)
+}
+
 aes_variant!(
     /// AES-128 (encryption only).
     Aes128,
-    16
+    16,
+    new_key
+);
+aes_variant!(
+    /// AES-192 (encryption only), for AES-SIV-CMAC-384; see the
+    /// [module documentation](self).
+    Aes192,
+    24,
+    Key::new_192
 );
 aes_variant!(
     /// AES-256 (encryption only).
     Aes256,
-    32
+    32,
+    new_key
 );
 
 #[cfg(test)]
@@ -488,6 +524,45 @@ mod tests {
                 "{backend:?}"
             );
         }
+    }
+
+    #[test]
+    fn fips197_c2_aes192() {
+        let key: [u8; 24] = core::array::from_fn(|i| i as u8);
+        let mut ran = 0;
+        for backend in Backend::ALL {
+            let Ok(aes) = Aes192::with_backend(&key, backend) else {
+                assert!(backend == Backend::RvZvkned || !backend.is_available());
+                continue;
+            };
+            let mut block = FIPS197_PT;
+            aes.encrypt_block(&mut block);
+            assert_eq!(
+                hex::encode(block),
+                "dda97ca4864cdfe06eaf70a0ec0d7191",
+                "{backend:?}"
+            );
+            // Many blocks at once, and the CTR keystream, agree with the
+            // portable code.
+            let soft = Aes192::with_backend(&key, Backend::Soft).unwrap();
+            let mut blocks = [[0u8; 16]; 37];
+            for (i, b) in blocks.iter_mut().enumerate() {
+                b[0] = i as u8;
+            }
+            let mut expected = blocks;
+            aes.encrypt_blocks(&mut blocks);
+            soft.encrypt_blocks(&mut expected);
+            assert_eq!(blocks, expected, "{backend:?}");
+            let data = [0x5au8; 300];
+            let (mut a, mut b) = (data, data);
+            aes.ctr32_xor(&FIPS197_PT, &mut a);
+            soft.ctr32_xor(&FIPS197_PT, &mut b);
+            assert_eq!(a, b, "{backend:?}");
+            ran += 1;
+        }
+        assert!(ran >= 1);
+        // Where the vector backend is selected, `new` falls back.
+        assert_ne!(Aes192::new(&key).backend(), Backend::RvZvkned);
     }
 
     #[test]

@@ -278,7 +278,7 @@ where
         S: Read + Write,
     {
         if let Some(blocker) = conn.kernel_handoff_blocker()
-            && !transient(blocker, &conn)
+            && !transient(blocker, conn.is_handshaking())
         {
             return Err(refused(conn, socket, Vec::new(), unsupported(blocker)));
         }
@@ -292,7 +292,7 @@ where
         let mut pending = Vec::new();
         let mut early_data_len = 0;
         while let Some(blocker) = conn.kernel_handoff_blocker() {
-            let step = if transient(blocker, &conn) {
+            let step = if transient(blocker, conn.is_handshaking()) {
                 drain_step(
                     &mut conn,
                     &mut socket,
@@ -742,10 +742,11 @@ pub(crate) fn permanent(blocker: KernelHandoffBlocker, handshaking: bool) -> boo
     }
 }
 
-/// Whether driving the connection on can clear `blocker`.
-pub(crate) fn transient<C: Offload>(blocker: KernelHandoffBlocker, conn: &C) -> bool {
+/// Whether driving the connection on can clear `blocker`, for a connection
+/// that is `handshaking` or not.
+pub(crate) fn transient(blocker: KernelHandoffBlocker, handshaking: bool) -> bool {
     match blocker {
-        KernelHandoffBlocker::HandshakeIncomplete => conn.is_handshaking(),
+        KernelHandoffBlocker::HandshakeIncomplete => handshaking,
         KernelHandoffBlocker::UnreadPlaintext
         | KernelHandoffBlocker::UnprocessedInput
         | KernelHandoffBlocker::UnsentRecords => true,

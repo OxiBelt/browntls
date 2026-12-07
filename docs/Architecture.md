@@ -5015,7 +5015,11 @@ browntls does not implement. Tests:
 (accepted with and without a HelloRetryRequest, GREASE, no offer, a stale
 configuration completed locally and its retry configurations then
 forwarded, byte-by-byte input, a handshake message too long, a message
-that is no ClientHello) and the `tls_quic` fuzz target.
+that is no ClientHello), the `tls_quic` fuzz target, and the Docker E2E
+scenarios `quic-tls-ech-split*`, where the Go crypto/tls client connects
+through `browntls-e2e quic-client-facing` (Initial CRYPTO data through
+`QuicClientFacing`, everything else relayed unchanged, over the matrix's
+test transport rather than QUIC packets) to a browntls back-end server.
 
 Not implemented: migration (RFC 9146, RFC 9853) through a
 client-facing server over DTLS, and a client-facing server that inspects

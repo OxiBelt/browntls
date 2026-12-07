@@ -137,9 +137,26 @@ impl Wire {
     }
 
     pub(super) fn recv(&mut self) -> Result<Frame> {
+        self.recv_or_end()?
+            .ok_or_else(|| "receive: the peer ended the connection".to_owned())
+    }
+
+    /// The next frame, or `None` once the peer has ended the connection
+    /// between frames.
+    pub(super) fn recv_or_end(&mut self) -> Result<Option<Frame>> {
         let mut head = [0u8; 5];
+        let first = loop {
+            match self.sock.read(&mut head[..1]) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(format!("receive: {e}")),
+            }
+        };
+        if first == 0 {
+            return Ok(None);
+        }
         self.sock
-            .read_exact(&mut head)
+            .read_exact(&mut head[1..])
             .map_err(|e| format!("receive: {e}"))?;
         let [kind, len @ ..] = head;
         let len = u32::from_be_bytes(len) as usize;
@@ -151,16 +168,43 @@ impl Wire {
             .read_exact(&mut body)
             .map_err(|e| format!("receive: {e}"))?;
         match kind {
-            INITIAL | HANDSHAKE | ONE_RTT => Ok(Frame::Crypto(kind, body)),
-            ZERO_RTT_PACKET | ONE_RTT_PACKET | HANDSHAKE_PACKET => Ok(Frame::Packet(kind, body)),
+            INITIAL | HANDSHAKE | ONE_RTT => Ok(Some(Frame::Crypto(kind, body))),
+            ZERO_RTT_PACKET | ONE_RTT_PACKET | HANDSHAKE_PACKET => {
+                Ok(Some(Frame::Packet(kind, body)))
+            }
             CLOSE => {
                 let code: [u8; 8] = body
                     .try_into()
                     .map_err(|_| "close frame without a 64-bit code".to_owned())?;
-                Ok(Frame::Close(u64::from_be_bytes(code)))
+                Ok(Some(Frame::Close(u64::from_be_bytes(code))))
             }
             _ => Err(format!("unknown frame type {kind:#04x}")),
         }
+    }
+
+    /// Sends `frame` as it was received: what a relay passes unchanged.
+    pub(super) fn forward(&mut self, frame: &Frame) -> Result<()> {
+        match frame {
+            Frame::Crypto(kind, body) | Frame::Packet(kind, body) => self.send(*kind, body),
+            Frame::Close(code) => self.send(CLOSE, &code.to_be_bytes()),
+        }
+    }
+
+    /// A second handle on the same connection, for a relay's other
+    /// direction.
+    pub(super) fn try_clone(&self) -> Result<Self> {
+        let sock = self.sock.try_clone().map_err(|e| format!("socket: {e}"))?;
+        Ok(Self { sock })
+    }
+
+    /// The TCP connection, for a server that takes it over.
+    pub(super) fn into_socket(self) -> TcpStream {
+        self.sock
+    }
+
+    /// Half-closes the connection: nothing more is sent on it.
+    pub(super) fn end(&self) {
+        let _ = self.sock.shutdown(Shutdown::Write);
     }
 
     /// Ends the connection: half-closes it and drains what the peer still

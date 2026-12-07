@@ -421,8 +421,16 @@ certificates in the run volume and a run-owned Docker network.
   protection matches the Go peer's own RFC 9001 §5 derivation from Go's
   secrets (one packet each way per level, not Go's QUIC stack), not
   that a QUIC stack built on browntls interoperates (no packet number
-  spaces, loss, key updates or Retry). ECH split mode over QUIC is covered
-  in process only.
+  spaces, loss, key updates or Retry). ECH split mode over QUIC runs with
+  `quic-client-facing` (`crates/browntls-e2e/src/quic_client_facing.rs`)
+  in front of a `quic-server --ech-backend`: the Go client's Initial
+  CRYPTO data passes through `ech::split::QuicClientFacing` each way and
+  every other frame unchanged, so the Go client verifies the back-end
+  server's acceptance confirmation, handshake and packets through the
+  relay (accepted, after a HelloRetryRequest, and a stale configuration
+  that the client-facing server rejects itself before forwarding the
+  retry). The transport has no Initial packets, so rebuilding them, which
+  a real QUIC proxy must do, is not tested.
 
 <a id="dtls-13-interoperability"></a>
 

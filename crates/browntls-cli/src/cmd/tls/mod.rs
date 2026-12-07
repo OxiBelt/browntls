@@ -2,6 +2,7 @@
 //! trying out peers and configurations, over Tokio and `browntls::tokio`.
 
 pub(crate) mod connect;
+mod dtls;
 mod ech;
 mod insecure;
 mod psk;
@@ -86,6 +87,14 @@ impl TlsArgs {
     /// Whether TLS 1.2 was asked for.
     fn tls12(&self) -> bool {
         self.versions.contains(&TlsVersion::Tls12)
+    }
+
+    /// The DTLS versions matching the TLS versions chosen.
+    fn dtls_versions(&self) -> browntls::dtls::Versions {
+        dtls::versions(
+            self.tls12(),
+            self.versions.is_empty() || self.versions.contains(&TlsVersion::Tls13),
+        )
     }
 
     /// The native provider with the suites and groups the options ask

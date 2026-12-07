@@ -48,9 +48,11 @@ pub fn pki(dir: &Path) {
 
 /// A `browntls serve --once` child and the address it listens on.
 pub struct Server {
-    pub child: Child,
+    /// The child, until a method that waits for it takes it (and killed
+    /// on drop otherwise, so that a failed test leaves no server behind).
+    child: Option<Child>,
     pub addr: String,
-    log: std::thread::JoinHandle<String>,
+    log: Option<std::thread::JoinHandle<String>>,
 }
 
 impl Server {
@@ -63,7 +65,7 @@ impl Server {
     /// (then closed).
     pub fn start_with_stdin(dir: &Path, extra: &str, stdin: &[u8]) -> Self {
         let mut server = Self::start_holding_stdin(dir, extra);
-        let mut input = server.child.stdin.take().unwrap();
+        let mut input = server.child.as_mut().unwrap().stdin.take().unwrap();
         input.write_all(stdin).unwrap();
         server
     }
@@ -95,8 +97,9 @@ impl Server {
         let addr = loop {
             let mut line = String::new();
             stderr.read_line(&mut line).unwrap();
-            if let Some(addr) = line.trim().strip_prefix("listening on ") {
-                break addr.to_owned();
+            // "listening on ADDRESS", perhaps followed by a note.
+            if let Some(rest) = line.trim().strip_prefix("listening on ") {
+                break rest.split_whitespace().next().unwrap().to_owned();
             }
             assert!(
                 line.starts_with("warning: "),
@@ -109,7 +112,11 @@ impl Server {
             let _ = stderr.read_to_string(&mut rest);
             rest
         });
-        Self { child, addr, log }
+        Self {
+            child: Some(child),
+            addr,
+            log: Some(log),
+        }
     }
 
     /// Waits for the server; returns its exit status and log.
@@ -120,21 +127,46 @@ impl Server {
 
     /// Closes the server's standard input if still open, waits for the
     /// server and returns its exit status, standard output and log.
-    pub fn finish_with_output(self) -> (Option<i32>, Vec<u8>, String) {
-        let out = self.child.wait_with_output().unwrap();
-        (out.status.code(), out.stdout, self.log.join().unwrap())
+    pub fn finish_with_output(mut self) -> (Option<i32>, Vec<u8>, String) {
+        let out = self.child.take().unwrap().wait_with_output().unwrap();
+        let log = self.log.take().unwrap().join().unwrap();
+        (out.status.code(), out.stdout, log)
     }
 
     /// Kills the server and returns its log.
     pub fn stop(mut self) -> String {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-        self.log.join().unwrap()
+        let mut child = self.child.take().unwrap();
+        let _ = child.kill();
+        let _ = child.wait();
+        self.log.take().unwrap().join().unwrap()
+    }
+
+    /// Waits up to `limit` for the server to exit by itself; kills it and
+    /// returns `None` if it does not.
+    pub fn wait_at_most(mut self, limit: std::time::Duration) -> Option<i32> {
+        let child = self.child.as_mut().unwrap();
+        let start = std::time::Instant::now();
+        while start.elapsed() < limit {
+            if let Some(status) = child.try_wait().unwrap() {
+                return status.code();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        None
     }
 
     /// Waits for the server and returns its exit status.
     pub fn wait(self) -> Option<i32> {
         self.finish().0
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

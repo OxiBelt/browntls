@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 
+use super::dtls::DtlsServer;
 use super::ech::{self, EchServerArgs};
 use super::psk::{self, PskArgs};
 use super::revocation::OcspServerArgs;
@@ -104,9 +105,16 @@ pub(crate) struct ServeArgs {
     /// What to do with each connection.
     #[arg(long, value_enum, default_value_t = Reply::Echo)]
     reply: Reply,
-    /// Serve one connection, then exit with its result.
+    /// Serve one connection, then exit with its result (with `--dtls`, the
+    /// first connection whose handshake completes).
     #[arg(long)]
     once: bool,
+    /// Serve DTLS over UDP instead of TLS over TCP: DTLS 1.3 (RFC 9147),
+    /// or DTLS 1.2 (RFC 6347) with `--tls-version 1.2`. Clients first
+    /// prove their address with a HelloRetryRequest cookie. Echo and
+    /// standard I/O work per datagram; `--reply http` is not available.
+    #[arg(long, conflicts_with = "max_early_data")]
+    dtls: bool,
     /// Connections served at the same time.
     #[arg(long, value_name = "N", default_value_t = 64)]
     max_connections: usize,
@@ -135,8 +143,26 @@ pub(crate) fn run(args: &ServeArgs) -> Result<()> {
         return Err(Error::new("--max-connections must be at least 1"));
     }
     let exporter = args.session.exporter()?;
-    let acceptor = TlsAcceptor::from(Arc::new(config(args)?));
+    let config = config(args)?;
     let rt = runtime()?;
+    if args.dtls {
+        let server = DtlsServer {
+            listen: args.listen,
+            versions: args.tls.dtls_versions(),
+            reply: args.reply,
+            once: args.once,
+            max_sessions: args.max_connections,
+            handshake_timeout: Duration::from_secs(args.timeout),
+            idle_timeout: Duration::from_secs(args.idle_timeout),
+            exporter,
+            key_update: args.session.key_update(),
+            ech: args.ech.enabled(),
+        };
+        let result = rt.block_on(server.run(config));
+        rt.shutdown_background();
+        return result;
+    }
+    let acceptor = TlsAcceptor::from(Arc::new(config));
     let result = rt.block_on(async {
         let listener = TcpListener::bind(args.listen)
             .await
@@ -310,12 +336,7 @@ impl Connection {
             None => String::new(),
         };
         if self.ech {
-            // With ECH accepted, the name is the inner ClientHello's.
-            let name = state.server_name().unwrap_or("(none)").escape_debug();
-            early_note.push_str(&format!(
-                " ECH {} SNI {name}",
-                ech::status_name(state.ech_status())
-            ));
+            early_note.push_str(&ech_note(state.ech_status(), state.server_name()));
         }
         eprintln!(
             "{peer}: {}{early_note}{}",
@@ -385,8 +406,18 @@ async fn read_early_data(tls: &mut TlsStream<TcpStream>) -> Result<Option<Vec<u8
     Ok(Some(data))
 }
 
+/// The ECH outcome and server name for the log, starting with a space.
+/// With ECH accepted, the name is the inner ClientHello's.
+pub(super) fn ech_note(status: browntls::ech::EchStatus, name: Option<&str>) -> String {
+    format!(
+        " ECH {} SNI {}",
+        ech::status_name(status),
+        name.unwrap_or("(none)").escape_debug()
+    )
+}
+
 /// A one-line summary of the session for the log.
-fn summary(state: &browntls::CommonState) -> String {
+pub(super) fn summary(state: &browntls::CommonState) -> String {
     let version = state
         .protocol_version()
         .map_or_else(|| "?".to_owned(), |v| format!("{v:?}"));

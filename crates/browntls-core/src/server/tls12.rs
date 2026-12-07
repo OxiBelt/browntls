@@ -3,6 +3,10 @@
 
 mod certificate_url;
 mod client_auth;
+#[cfg(feature = "openpgp")]
+pub(super) mod openpgp;
+#[cfg(not(feature = "openpgp"))]
+#[path = "tls12/openpgp_off.rs"]
 pub(super) mod openpgp;
 mod psk;
 #[cfg(feature = "native")]

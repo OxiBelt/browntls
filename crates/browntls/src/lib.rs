@@ -202,6 +202,7 @@
 //! | `native` | yes | The built-in provider backed by `browntls-crypto` (`crypto::native`) |
 //! | `rustcrypto` | no | A provider backed by the RustCrypto crates (`crypto::rustcrypto`). Together with `native` there is no implicit process default: install or pass a provider |
 //! | `tls12` | yes | TLS 1.2 |
+//! | `openpgp` | no | OpenPGP certificates for TLS 1.2 (RFC 6091, `browntls::openpgp`), a legacy extension; enables `tls12` in `browntls-core` |
 //! | `logging` | yes | Debug logging through the `log` crate |
 //! | `key-log` | no | RFC 9850 callbacks and a Linux diagnostic file sink |
 //! | `prefer-post-quantum` | yes | No effect: X25519MLKEM768 is the only default group; kept so that existing feature lists build |

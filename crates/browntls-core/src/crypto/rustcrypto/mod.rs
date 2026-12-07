@@ -197,6 +197,8 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// SHA-1 and SHA-2 for OpenPGP fingerprints and signatures
 /// ([`crate::openpgp`]).
+#[cfg(feature = "openpgp")]
+#[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
 pub const OPENPGP_HASHES: crate::openpgp::OpenPgpHashes = crate::openpgp::OpenPgpHashes {
     sha1,
     sha256: |data| <::sha2::Sha256 as ::sha2::Digest>::digest(data).into(),

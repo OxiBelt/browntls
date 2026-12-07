@@ -461,6 +461,8 @@ pub struct ServerConfig {
     /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
     /// (the default) ignores the extension, as an X.509-only server may
     /// (§3.2). See [`crate::openpgp`].
+    #[cfg(feature = "openpgp")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
     pub openpgp: Option<Arc<crate::openpgp::OpenPgpServerConfig>>,
 }
 

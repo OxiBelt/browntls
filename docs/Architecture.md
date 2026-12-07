@@ -122,11 +122,11 @@ turns that feature on in each of those crates that has it (the table under
   With both, `browntls-ktls` is built with its own `tokio` feature, so
   `browntls::ktls::AsyncKtlsStream` exists exactly then.
 - A feature that an optional crate shares (`native`, `rustcrypto`, `tls12`,
-  `logging` for both; `prefer-post-quantum`, `zlib`, `brotli`, `zstd` for
-  `browntls-tokio`) reaches that crate only when the crate is enabled and
-  does not enable it (`browntls-tokio?/tls12`). The same holds for `coop`,
-  which does nothing without `tokio`. `ocsp` is the exception: it enables
-  `tokio`, since it is `browntls::tokio::revocation`.
+  `logging` for both; `prefer-post-quantum`, `openpgp`, `zlib`, `brotli`,
+  `zstd` for `browntls-tokio`) reaches that crate only when the crate is
+  enabled and does not enable it (`browntls-tokio?/tls12`). The same holds
+  for `coop`, which does nothing without `tokio`. `ocsp` is the exception:
+  it enables `tokio`, since it is `browntls::tokio::revocation`.
 - `alloc` is present because `browntls-core` has it; it gates nothing.
 
 `browntls-core`'s `fuzzing` feature is not offered. It opens unstable entry
@@ -3159,10 +3159,22 @@ OpenSSL refuses; it no longer reads or writes that form.)
 ### OpenPGP certificates (RFC 6091)
 
 `browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP
-transferable public key (RFC 9580) instead of an X.509 chain. Both sides
-are off by default: with `ClientConfig::openpgp` and
-`ServerConfig::openpgp` both `None` (the default), the wire and the
-behaviour are those of an X.509-only peer.
+transferable public key (RFC 9580) instead of an X.509 chain. It exists
+only with the `openpgp` Cargo feature, which is not a default one: RFC
+6091 is a legacy extension (RFC 8447 marks `cert_type` and the OpenPGP
+certificate type not recommended, RFC 9846 §4.4.2 forbids the type in
+TLS 1.3, and GnuTLS, its last maintained implementation, dropped it in
+3.6.0), so a default build carries no OpenPGP parser. Without the
+feature the module, the configuration fields and
+`CommonState::peer_openpgp` are absent; a client never offers
+`cert_type`, a server ignores it as an X.509-only server may (§3.2), and
+the handshake's OpenPGP state has no value, so its OpenPGP branches are
+never taken (`crates/browntls-core/src/openpgp_off.rs`, checked by
+`crates/browntls-core/tests/openpgp_off.rs`).
+
+With the feature, both sides are still off by default: with
+`ClientConfig::openpgp` and `ServerConfig::openpgp` both `None` (the
+default), the wire and the behaviour are those of an X.509-only peer.
 
 Negotiation (RFC 6091 §3.1, §3.2):
 
@@ -6006,6 +6018,7 @@ split against the RFC layout, not against another library's.
 | `native` | yes | Provider backed by `browntls-crypto` |
 | `rustcrypto` | no | Provider backed by RustCrypto crates (RSA verification only) |
 | `tls12` | yes | TLS 1.2 support |
+| `openpgp` | no | OpenPGP certificates for TLS 1.2 (RFC 6091): the `openpgp` module, `ClientConfig::openpgp`, `ServerConfig::openpgp`, `CommonState::peer_openpgp` and the providers' `OPENPGP_HASHES`; enables `tls12`. Without it no OpenPGP parser is built and the wire is that of an X.509-only peer ([OpenPGP certificates](#openpgp-certificates-rfc-6091)) |
 | `logging` | yes | `log` crate diagnostics |
 | `key-log` | no | RFC 9850 key-log callbacks, including the ECH records, and, on Linux, the explicit-path file sink; enables `browntls-crypto`'s `key-log` |
 | `prefer-post-quantum` | yes | No effect since X25519MLKEM768 became the only default group; kept so that existing feature lists build |

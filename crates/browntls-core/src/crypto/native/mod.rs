@@ -342,6 +342,8 @@ pub fn sha1(data: &[u8]) -> [u8; 20] {
 
 /// SHA-1 and SHA-2 for OpenPGP fingerprints and signatures
 /// ([`crate::openpgp`]).
+#[cfg(feature = "openpgp")]
+#[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
 pub const OPENPGP_HASHES: crate::openpgp::OpenPgpHashes = crate::openpgp::OpenPgpHashes {
     sha1,
     sha256: |data| one_shot::<browntls_crypto::hash::Sha256, 32>(data),
@@ -349,6 +351,7 @@ pub const OPENPGP_HASHES: crate::openpgp::OpenPgpHashes = crate::openpgp::OpenPg
     sha512: |data| one_shot::<browntls_crypto::hash::Sha512, 64>(data),
 };
 
+#[cfg(feature = "openpgp")]
 fn one_shot<H: browntls_crypto::hash::HashFunction, const N: usize>(data: &[u8]) -> [u8; N] {
     let mut out = [0u8; N];
     out.copy_from_slice(H::digest(data).as_ref());

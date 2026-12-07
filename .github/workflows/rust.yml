@@ -62,13 +62,14 @@ jobs:
 
       # The workspace runs above enable every feature. The facade must also
       # build with each optional crate alone, with neither, without the
-      # optional defaults (the tests need `native`), with the other provider
-      # and without `std`.
+      # optional defaults (the tests need `native`), with the other provider,
+      # without `std`, and with `openpgp` (RFC 6091, off by default).
       - name: Clippy (browntls feature sets)
         run: |
           cargo clippy -p browntls --all-targets --locked -- -D warnings
           cargo clippy -p browntls --all-targets --features tokio --locked -- -D warnings
           cargo clippy -p browntls --all-targets --features ktls --locked -- -D warnings
+          cargo clippy -p browntls --all-targets --features tokio,openpgp --locked -- -D warnings
           cargo clippy -p browntls --all-targets --no-default-features --features std,native --locked -- -D warnings
           cargo clippy -p browntls --lib --no-default-features --features std,rustcrypto,tokio,ktls --locked -- -D warnings
           cargo clippy -p browntls --lib --no-default-features --features native --locked -- -D warnings
@@ -119,6 +120,13 @@ jobs:
           # Kernel TLS is loaded above: its tests must not skip.
           BROWNTLS_KTLS_REQUIRED: '1'
         run: cargo test --workspace --all-features --locked
+
+      # OpenPGP certificates (RFC 6091) are off by default, and the target
+      # that checks the wire without them is built only then.
+      - name: Test without the openpgp feature
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: cargo test -p browntls-core --locked --test openpgp_off
 
       # Inline assembly must not use relocations that position-independent
       # shared objects reject (e.g. PC32 against a preemptible symbol).
@@ -349,6 +357,7 @@ jobs:
           cargo test -p browntls --features tokio --locked
           cargo test -p browntls --features ktls --locked
           cargo test -p browntls --features tokio,ktls,ocsp --locked
+          cargo test -p browntls --features openpgp --locked --test openpgp
           cargo test -p browntls --no-default-features --features std,native --locked
 
   # The fuzz targets need a nightly toolchain to be instrumented, which only

@@ -3,7 +3,7 @@
 //! This target runs the cases in `cases/openpgp.rs` with the native
 //! provider; `openpgp.rs` runs them with the RustCrypto provider.
 
-#![cfg(all(feature = "native", feature = "tls12"))]
+#![cfg(all(feature = "native", feature = "openpgp"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 #[path = "providers/native.rs"]

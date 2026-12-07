@@ -16,6 +16,7 @@ use tokio::net::TcpStream;
 
 use super::psk::{self, PskArgs};
 use super::revocation::{self, OcspClientArgs};
+use super::rpk::RpkClientArgs;
 use super::session::{SessionArgs, SessionOutcome};
 use super::transparency::CtClientArgs;
 use super::{
@@ -66,6 +67,8 @@ pub(crate) struct ConnectArgs {
     ocsp: OcspClientArgs,
     #[command(flatten)]
     ct: CtClientArgs,
+    #[command(flatten)]
+    rpk: RpkClientArgs,
     /// First make a full handshake and close, then connect again and
     /// resume that session (a TLS 1.3 ticket, or a TLS 1.2 session ID or
     /// ticket). The report describes the second connection and the kind of
@@ -238,6 +241,10 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
         versions
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(verifier))
+    } else if args.rpk.server_keys() {
+        versions
+            .dangerous()
+            .with_custom_certificate_verifier(args.rpk.verifier(&provider)?)
     } else if args.ocsp.enabled() || args.ct.enabled() {
         let builder = WebPkiServerVerifier::builder_with_provider(
             Arc::new(roots(&args.roots)?),
@@ -259,8 +266,10 @@ fn config(args: &ConnectArgs) -> Result<ClientConfig> {
     } else {
         versions.with_root_certificates(roots(&args.roots)?)
     };
-    let mut config = match (&args.cert, &args.key) {
-        (Some(cert), Some(key)) => {
+    let raw_key = args.rpk.resolver(&provider)?;
+    let mut config = match (&args.cert, &args.key, raw_key) {
+        (_, _, Some(raw_key)) => builder.with_client_cert_resolver(raw_key),
+        (Some(cert), Some(key), None) => {
             let (chain, key) = chain_and_key(cert, key)?;
             builder
                 .with_client_auth_cert(chain, key)

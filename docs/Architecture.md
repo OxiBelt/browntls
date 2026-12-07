@@ -305,6 +305,12 @@ lists the commands, key formats and exit statuses.
   the same WebPKI verifier builder and reports
   `peer_transparency_status`; `serve --transparency-info` and `--sct-list`
   set the lists on the served `CertifiedKey`.
+- Raw public keys (RFC 7250): the library has no ready verifier for them,
+  so `src/cmd/tls/rpk.rs` implements one server and client certificate
+  verifier that accepts only pinned `SubjectPublicKeyInfo`s (compared
+  after re-encoding) and checks signatures with
+  `verify_tls1{2,3}_signature_with_raw_key`, and one resolver that
+  presents a key's `SubjectPublicKeyInfo` with `only_raw_public_keys`.
 
 ### Certificate service identity
 

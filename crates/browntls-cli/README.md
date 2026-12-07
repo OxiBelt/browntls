@@ -354,6 +354,23 @@ to clients that offer `transparency_info`, and `serve --sct-list FILE` an
 RFC 6962 `SignedCertificateTimestampList` to clients that ask for SCTs.
 Both must parse; the SCTs in them are not verified.
 
+### Raw public keys
+
+`serve --raw-key FILE` presents the public key of a private key as an RFC
+7250 raw public key instead of a certificate chain, and
+`connect --server-public-key FILE` accepts only a server presenting that
+key (a public or private key file; repeatable to accept any of several).
+A raw key carries no name: `--server-name` is still sent in SNI but not
+checked. For client authentication, `connect --raw-key FILE` presents the
+client's key and `serve --client-public-key FILE` requires one of the
+given keys. Both work in TLS 1.3 and 1.2; a side that expects raw keys
+refuses certificates and the reverse. The report shows "Peer raw public
+key" with the key type and the SHA-256 of its `SubjectPublicKeyInfo` (as
+`key inspect` prints it), and `--save-certs` writes the key as a `PUBLIC
+KEY` PEM block; a key that is not pinned fails the handshake with status
+1. Pinned keys are refused together with a PSK, whose handshake would
+skip them.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with

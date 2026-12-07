@@ -19,6 +19,7 @@ use tokio::sync::Semaphore;
 
 use super::psk::{self, PskArgs};
 use super::revocation::OcspServerArgs;
+use super::rpk::RpkServerArgs;
 use super::session::{Exporter, SessionArgs, SessionOutcome};
 use super::transparency::CtServerArgs;
 use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime, session_report};
@@ -49,12 +50,12 @@ pub(crate) struct ServeArgs {
     #[arg(long, value_name = "ADDRESS", default_value = "127.0.0.1:4433")]
     listen: SocketAddr,
     /// Server certificate chain (PEM or DER), end-entity first (needed
-    /// unless a PSK is given).
+    /// unless a PSK or a raw key is given).
     #[arg(
         long,
         value_name = "FILE",
         requires = "key",
-        required_unless_present_any = ["psk_identity", "tls12_psk_identity"]
+        required_unless_present_any = ["psk_identity", "tls12_psk_identity", "raw_key"]
     )]
     cert: Option<PathBuf>,
     /// Private key of `--cert`.
@@ -81,6 +82,8 @@ pub(crate) struct ServeArgs {
     ocsp: OcspServerArgs,
     #[command(flatten)]
     ct: CtServerArgs,
+    #[command(flatten)]
+    rpk: RpkServerArgs,
     /// Accept up to this many bytes of 0-RTT ("early") data from clients
     /// that resume a TLS 1.3 session (0, the default, accepts none). Early
     /// data is replayable; this server reads it like other data (echoed,
@@ -189,7 +192,9 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
     let builder = ServerConfig::builder_with_provider(Arc::clone(&provider))
         .with_protocol_versions(&args.tls.versions())
         .map_err(|e| Error::new(format!("unusable protocol versions: {e}")))?;
-    let builder = if args.client_ca.is_empty() {
+    let builder = if let Some(verifier) = args.rpk.client_verifier(&provider)? {
+        builder.with_client_cert_verifier(verifier)
+    } else if args.client_ca.is_empty() {
         builder.with_no_client_auth()
     } else {
         let mut verifier = WebPkiClientVerifier::builder_with_provider(
@@ -218,11 +223,14 @@ fn config(args: &ServeArgs) -> Result<ServerConfig> {
             args.ct.apply(&mut certified)?;
             builder.with_single_certified_key(certified)
         }
-        // No certificate: clients must authenticate the server with a
-        // key.
-        _ => match &tls13_psk {
-            Some(psk) => builder.with_external_psks_only(Arc::new(vec![Arc::clone(psk)])),
-            None => builder.with_tls12_psks_only(Arc::new(Vec::new())),
+        _ => match args.rpk.resolver(&provider)? {
+            Some(raw_key) => builder.with_cert_resolver(raw_key),
+            // No certificate: clients must authenticate the server with a
+            // key.
+            None => match &tls13_psk {
+                Some(psk) => builder.with_external_psks_only(Arc::new(vec![Arc::clone(psk)])),
+                None => builder.with_tls12_psks_only(Arc::new(Vec::new())),
+            },
         },
     };
     if let Some(psk) = tls13_psk {

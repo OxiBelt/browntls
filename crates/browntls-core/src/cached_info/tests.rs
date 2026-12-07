@@ -103,11 +103,11 @@ fn objects_hold_exactly_one_message_of_their_type() {
         assert_eq!(o.typ(), CERT);
         assert_eq!(o.message(), cert.get_encoding());
         assert_eq!(*o.fingerprint(), fingerprint(&p, o.message()).unwrap());
-        assert_eq!(o.certificate_chain().unwrap().0.len(), 2);
+        assert_eq!(o.certificate_chain(false).unwrap().0.len(), 2);
         assert!(o.certificate_request().is_err());
         let o = CachedObject::new(&p, CERT_REQ, req.get_encoding()).unwrap();
         assert!(o.certificate_request().is_ok());
-        assert!(o.certificate_chain().is_err());
+        assert!(o.certificate_chain(false).is_err());
         assert!(format!("{o:?}").contains("CertReq"));
 
         // Wrong type, empty chain, trailing data, truncated, empty.
@@ -213,15 +213,15 @@ fn read_handshake_keeps_acknowledged_messages_opaque() {
 
     // Not expected: parsed as usual, so a hash form is malformed.
     assert!(matches!(
-        read_handshake(&full, tls12, expect).unwrap().0,
+        read_handshake(&full, tls12, expect, false).unwrap().0,
         HandshakePayload::Certificate(_)
     ));
-    assert!(read_handshake(&short, tls12, expect).is_err());
+    assert!(read_handshake(&short, tls12, expect, false).is_err());
 
     // Expected: any body is kept as it is, for the state machine.
     expect.insert(CERT);
     for bytes in [&short, &full] {
-        match read_handshake(bytes, tls12, expect).unwrap().0 {
+        match read_handshake(bytes, tls12, expect, false).unwrap().0 {
             HandshakePayload::Unknown((HandshakeType::Certificate, body)) => {
                 assert_eq!(body.bytes(), &bytes[4..]);
             }
@@ -231,18 +231,18 @@ fn read_handshake_keeps_acknowledged_messages_opaque() {
     // Other messages and other versions are unaffected.
     let req = certificate_request().get_encoding();
     assert!(matches!(
-        read_handshake(&req, tls12, expect).unwrap().0,
+        read_handshake(&req, tls12, expect, false).unwrap().0,
         HandshakePayload::CertificateRequest(_)
     ));
-    assert!(read_handshake(&short, ProtocolVersion::TLSv1_3, expect).is_err());
+    assert!(read_handshake(&short, ProtocolVersion::TLSv1_3, expect, false).is_err());
 
     // The header is still checked.
     let mut long = short.clone();
     long[3] += 1;
-    assert!(read_handshake(&long, tls12, expect).is_err());
+    assert!(read_handshake(&long, tls12, expect, false).is_err());
     let huge = [11, 0xff, 0xff, 0xff];
     assert!(matches!(
-        read_handshake(&huge, tls12, expect),
+        read_handshake(&huge, tls12, expect, false),
         Err(InvalidMessage::HandshakePayloadTooLarge)
     ));
 }

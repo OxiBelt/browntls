@@ -215,13 +215,18 @@ pub(super) fn sign(
         PublicKeyAlgorithm::Ed25519 => (hash::SHA256, SignatureScheme::ED25519),
         PublicKeyAlgorithm::Other(_) => return Err(OpenPgpError::UnsupportedAlgorithm.into()),
     };
+    // Not marked critical, as GnuPG writes them: RFC 9580 §5.2.3.11 only
+    // recommends it for the creation time, and GnuTLS 3.5, the one RFC
+    // 6091 peer, reads a subpacket type with the critical bit as an
+    // unknown type, so it would see no creation time (and refuse every
+    // signature), no expiry and no key flags.
     let mut hashed = Vec::new();
-    subpacket(&mut hashed, 0x80 | 2, &created.to_be_bytes());
+    subpacket(&mut hashed, 2, &created.to_be_bytes());
     if let Some(seconds) = expiration.filter(|_| flags.is_some()) {
-        subpacket(&mut hashed, 0x80 | 9, &seconds.to_be_bytes());
+        subpacket(&mut hashed, 9, &seconds.to_be_bytes());
     }
     if let Some(flags) = flags {
-        subpacket(&mut hashed, 0x80 | 27, &[flags]);
+        subpacket(&mut hashed, 27, &[flags]);
     }
     let mut fpr = alloc::vec![4];
     fpr.extend_from_slice(issuer.fingerprint.as_ref());

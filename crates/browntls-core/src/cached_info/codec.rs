@@ -8,7 +8,9 @@ use crate::enums::{HandshakeType, ProtocolVersion};
 use crate::error::InvalidMessage;
 use crate::msgs::base::{Payload, PayloadU16};
 use crate::msgs::codec::{Codec, LengthPrefixedBuffer, ListLength, Reader, read_list_prefix, u24};
-use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload, MAX_HANDSHAKE_SIZE};
+use crate::msgs::handshake::{
+    HandshakeMessagePayload, HandshakePayload, MAX_HANDSHAKE_SIZE, read_tls12_raw_key_certificate,
+};
 
 /// The ClientHello `cached_info` body (RFC 7924 §3):
 ///
@@ -151,21 +153,30 @@ pub(crate) fn hash_form_message(
 /// (the server acknowledged it, RFC 7924 §4) is kept as an opaque body, to
 /// be read as a hash form by the state machine: such a message is never
 /// parsed as a full one, and a full one sent in its place fails there.
+/// Any other TLS 1.2 Certificate is read in its RFC 7250 raw public key
+/// form when `peer_raw_key`
+/// ([`crate::msgs::handshake::read_tls12_raw_key_certificate`]).
 pub(crate) fn read_handshake(
     bytes: &[u8],
     vers: ProtocolVersion,
     expect: CachedInformationTypes,
+    peer_raw_key: bool,
 ) -> Result<HandshakeMessagePayload<'_>, InvalidMessage> {
-    let mut r = Reader::init(bytes);
+    let full = || {
+        read_tls12_raw_key_certificate(bytes, vers, peer_raw_key).unwrap_or_else(|| {
+            HandshakeMessagePayload::read_version(&mut Reader::init(bytes), vers)
+        })
+    };
     if expect.is_empty() || vers != ProtocolVersion::TLSv1_2 {
-        return HandshakeMessagePayload::read_version(&mut r, vers);
+        return full();
     }
+    let mut r = Reader::init(bytes);
     let typ = HandshakeType::read(&mut r)?;
     let hash_form = CachedInformationType::ALL
         .into_iter()
         .any(|t| expect.contains(t) && t.handshake_type() == typ);
     if !hash_form {
-        return HandshakeMessagePayload::read_version(&mut Reader::init(bytes), vers);
+        return full();
     }
     let len = u24::read(&mut r)?.0;
     if len > MAX_HANDSHAKE_SIZE {

@@ -39,6 +39,7 @@ fn cids(receive_len: u8, allow_sending: bool) -> Cids {
     let mut cids = Cids::default();
     cids.initialize(
         Some(ConnectionIdPolicy::new(receive_len, allow_sending).unwrap()),
+        None,
         random,
     )
     .unwrap();
@@ -170,11 +171,11 @@ fn fixed_local_length_lifetime_bound_and_no_reuse() {
 fn random_failure_and_collision_are_bounded_and_transactional() {
     let policy = Some(ConnectionIdPolicy::new(8, true).unwrap());
     assert_eq!(
-        Cids::default().initialize(policy, &Fails),
+        Cids::default().initialize(policy, None, &Fails),
         Err(Error::FailedToGetRandomBytes)
     );
     let mut local = Cids::default();
-    local.initialize(policy, &Repeats).unwrap();
+    local.initialize(policy, None, &Repeats).unwrap();
     let mut peer = cids(8, true);
     negotiate(&mut local, &mut peer);
     assert_eq!(
@@ -289,6 +290,54 @@ fn cid_management_checks_empty_directions_and_request_flood_bound() {
         dtls.handle_cid_message(3, &request, false).unwrap_err().0,
         AlertDescription::TooManyCidsRequested
     );
+}
+
+#[test]
+fn a_new_path_reserves_one_spare_until_adopted_or_released() {
+    let mut client = cids(8, true);
+    let mut server = cids(0, true);
+    negotiate(&mut client, &mut server);
+    let first = server.outbound().to_vec();
+    let mut dtls = Dtls::new(Side::Server, Settings::default());
+    dtls.cid = server;
+    let spares: [&[u8]; 4] = [&[0x11; 8], &[0x12; 8], &[0x13; 4], &[0x14; 8]];
+    dtls.cid.receive_new(&update(&spares, 1)).unwrap();
+
+    // One spare per path, the same for every record sent there, and out
+    // of reach of rotation.
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x11; 8][..]));
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x11; 8][..]));
+    assert!(!dtls.cid.peer.contains(&alloc::vec![0x11; 8]));
+    // A peer that issues the reserved ID again does not get it reused.
+    dtls.cid.receive_new(&update(&[&[0x11; 8]], 1)).unwrap();
+    assert!(!dtls.cid.peer.contains(&alloc::vec![0x11; 8]));
+    assert!(dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x11; 8]);
+    assert_eq!(dtls.cid.retired, [first]);
+    assert!(!dtls.adopt_path_cid());
+
+    // A path given up burns its spare.
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x12; 8][..]));
+    dtls.release_path_cid();
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x14; 8][..]));
+    // A rotation to another length gives the reservation up for a spare
+    // of the new length, and adopting a stale length changes nothing.
+    let before = dtls.cid.swap_outbound(alloc::vec![9; 4]);
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x13; 4][..]));
+    dtls.cid.swap_outbound(before);
+    assert!(!dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x11; 8]);
+
+    // An immediate update drops the reservation; without a spare there is
+    // none.
+    assert_eq!(dtls.reserve_path_cid(), None);
+    dtls.cid.receive_new(&update(&[&[0x15; 8]], 1)).unwrap();
+    assert_eq!(dtls.reserve_path_cid(), Some(&[0x15; 8][..]));
+    dtls.cid.receive_new(&update(&[&[0x16; 8]], 0)).unwrap();
+    assert_eq!(dtls.cid.reserved, None);
+    assert_eq!(dtls.reserve_path_cid(), None);
+    assert!(!dtls.adopt_path_cid());
+    assert_eq!(dtls.cid.outbound(), &[0x16; 8]);
 }
 
 #[cfg(any(feature = "native", feature = "rustcrypto"))]
@@ -474,4 +523,80 @@ mod protected {
         assert_eq!(a.out.backed_off_mtu, None);
         assert_eq!(a.output_mtu(), 400);
     }
+}
+
+fn routing_key(secret: u8) -> ConnectionIdRoutingKey {
+    ConnectionIdRoutingKey::new(&[secret; 32], &crate::crypto::native::default_provider()).unwrap()
+}
+
+#[test]
+fn routed_ids_name_one_route_only_under_the_key() {
+    let key = routing_key(1);
+    let random = alloc::boxed::Box::leak(alloc::boxed::Box::new(Counter(AtomicU8::new(1))));
+    let route = key.new_route(random).unwrap();
+    let a = key.issue(&route, random).unwrap();
+    let b = key.issue(&route, random).unwrap();
+    assert_eq!(a.len(), usize::from(ConnectionIdRoutingKey::CID_LEN));
+    // Neither the random part nor the masked route repeats.
+    assert_ne!(a[..8], b[..8]);
+    assert_ne!(a[8..], b[8..]);
+    assert_eq!(key.route_of(&a), Some(route));
+    assert_eq!(key.route_of(&b), Some(route));
+    assert_ne!(routing_key(2).route_of(&a), Some(route));
+    assert_eq!(key.route_of(&a[..15]), None);
+    assert_eq!(alloc::format!("{route:?}"), "ConnectionIdRoute(..)");
+    assert_eq!(alloc::format!("{key:?}"), "ConnectionIdRoutingKey { .. }");
+    assert!(
+        ConnectionIdRoutingKey::new(&[1; 15], &crate::crypto::native::default_provider()).is_err()
+    );
+
+    // 001CSLEE: a unified header with the C, S and L bits, then the ID.
+    let mut datagram = alloc::vec![0x3c];
+    datagram.extend_from_slice(&a);
+    datagram.extend_from_slice(&[0, 1, 0, 17]);
+    assert_eq!(key.route_of_datagram(&datagram), Some(route));
+    assert_eq!(key.route_of_datagram(&datagram[..16]), None);
+    datagram[0] = 0x2c;
+    assert_eq!(key.route_of_datagram(&datagram), None);
+    datagram[0] = 22;
+    assert_eq!(key.route_of_datagram(&datagram), None);
+    assert_eq!(key.route_of_datagram(&[]), None);
+}
+
+#[test]
+fn routing_issues_every_local_id_under_one_route() {
+    let key = routing_key(3);
+    let random = alloc::boxed::Box::leak(alloc::boxed::Box::new(Counter(AtomicU8::new(9))));
+    for policy in [None, Some(ConnectionIdPolicy::new(8, true).unwrap())] {
+        let err = Cids::default()
+            .initialize(policy, Some(&key), random)
+            .unwrap_err();
+        assert!(matches!(err, Error::General(_)), "{err:?}");
+    }
+    let mut server = Cids::default();
+    server
+        .initialize(
+            Some(ConnectionIdPolicy::new(16, true).unwrap()),
+            Some(&key),
+            random,
+        )
+        .unwrap();
+    let mut client = cids(0, true);
+    negotiate(&mut client, &mut server);
+    server.new_ids(3, ConnectionIdUsage::Spare).unwrap();
+    let ids: Vec<_> = server.local_ids().map(<[u8]>::to_vec).collect();
+    assert_eq!(ids.len(), 4);
+    let route = key.route_of(&ids[0]).unwrap();
+    assert!(ids.iter().all(|id| key.route_of(id) == Some(route)));
+    // Another association draws another route.
+    let mut other = Cids::default();
+    other
+        .initialize(
+            Some(ConnectionIdPolicy::new(16, true).unwrap()),
+            Some(&key),
+            random,
+        )
+        .unwrap();
+    negotiate(&mut cids(0, true), &mut other);
+    assert_ne!(key.route_of(other.local_ids().next().unwrap()), Some(route));
 }

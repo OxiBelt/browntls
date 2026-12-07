@@ -3,9 +3,9 @@
 //!
 //! TLS-PWD (RFC 8492 §4.3) encrypts user names with AES-SIV, with no
 //! associated data and no nonce. [`AesSiv`] takes a 256-bit key (two
-//! AES-128 keys, `AES-SIV-CMAC-256`) or a 512-bit key (two AES-256 keys,
-//! `AES-SIV-CMAC-512`); the 384-bit variant needs AES-192, which this crate
-//! does not implement, and is refused.
+//! AES-128 keys, `AES-SIV-CMAC-256`), a 384-bit key (two AES-192 keys,
+//! `AES-SIV-CMAC-384`) or a 512-bit key (two AES-256 keys,
+//! `AES-SIV-CMAC-512`).
 //!
 //! The first half of the key keys S2V (CMAC), the second half keys CTR
 //! (RFC 5297 §2.6). The counter is the synthetic IV with bits 31 and 63
@@ -16,7 +16,7 @@
 //! buffer.
 
 use crate::Error;
-use crate::aes::{Aes128, Aes256, BLOCK_LEN};
+use crate::aes::{Aes128, Aes192, Aes256, BLOCK_LEN};
 use crate::zeroize::zeroize_bytes;
 
 /// Length of the synthetic IV, which is also the authentication tag.
@@ -29,9 +29,10 @@ pub const MAX_AD_COMPONENTS: usize = 126;
 /// The longest message, in bytes: 2^32 blocks of the 32-bit counter.
 const MAX_MESSAGE_LEN: u64 = (1u64 << 32) * BLOCK_LEN as u64;
 
-/// An AES key of either supported length.
+/// An AES key of any length.
 enum Cipher {
     A128(Aes128),
+    A192(Aes192),
     A256(Aes256),
 }
 
@@ -39,6 +40,8 @@ impl Cipher {
     fn new(key: &[u8]) -> Result<Self, Error> {
         if let Ok(key) = <&[u8; 16]>::try_from(key) {
             Ok(Self::A128(Aes128::new(key)))
+        } else if let Ok(key) = <&[u8; 24]>::try_from(key) {
+            Ok(Self::A192(Aes192::new(key)))
         } else if let Ok(key) = <&[u8; 32]>::try_from(key) {
             Ok(Self::A256(Aes256::new(key)))
         } else {
@@ -49,6 +52,7 @@ impl Cipher {
     fn encrypt_block(&self, block: &mut [u8; BLOCK_LEN]) {
         match self {
             Self::A128(k) => k.encrypt_block(block),
+            Self::A192(k) => k.encrypt_block(block),
             Self::A256(k) => k.encrypt_block(block),
         }
     }
@@ -56,6 +60,7 @@ impl Cipher {
     fn ctr32_xor(&self, counter: &[u8; BLOCK_LEN], in_out: &mut [u8]) {
         match self {
             Self::A128(k) => k.ctr32_xor(counter, in_out),
+            Self::A192(k) => k.ctr32_xor(counter, in_out),
             Self::A256(k) => k.ctr32_xor(counter, in_out),
         }
     }
@@ -142,11 +147,12 @@ impl Drop for Cmac<'_> {
     }
 }
 
-/// AES-CMAC (RFC 4493 for a 16-byte key; SP 800-38B for a 32-byte key).
+/// AES-CMAC (RFC 4493 for a 16-byte key; SP 800-38B for a 24- or 32-byte
+/// key).
 ///
 /// # Errors
 ///
-/// [`Error::InvalidKey`] for a key that is not 16 or 32 bytes.
+/// [`Error::InvalidKey`] for a key that is not 16, 24 or 32 bytes.
 pub fn aes_cmac(key: &[u8], message: &[u8]) -> Result<[u8; TAG_LEN], Error> {
     let cipher = Cipher::new(key)?;
     let mut mac = Cmac::new(&cipher);
@@ -154,9 +160,9 @@ pub fn aes_cmac(key: &[u8], message: &[u8]) -> Result<[u8; TAG_LEN], Error> {
     Ok(mac.finish())
 }
 
-/// An AES-SIV key (RFC 5297): 32 bytes (`AES-SIV-CMAC-256`) or 64 bytes
-/// (`AES-SIV-CMAC-512`). The expanded keys are wiped on drop by the AES
-/// types.
+/// An AES-SIV key (RFC 5297): 32 bytes (`AES-SIV-CMAC-256`), 48 bytes
+/// (`AES-SIV-CMAC-384`) or 64 bytes (`AES-SIV-CMAC-512`). The expanded
+/// keys are wiped on drop by the AES types.
 pub struct AesSiv {
     mac: Cipher,
     ctr: Cipher,
@@ -167,9 +173,9 @@ impl AesSiv {
     ///
     /// # Errors
     ///
-    /// [`Error::InvalidKey`] for a key that is not 32 or 64 bytes.
+    /// [`Error::InvalidKey`] for a key that is not 32, 48 or 64 bytes.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
-        if key.len() != 32 && key.len() != 64 {
+        if !matches!(key.len(), 32 | 48 | 64) {
             return Err(Error::InvalidKey);
         }
         let (k1, k2) = key.split_at(key.len() / 2);

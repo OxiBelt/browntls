@@ -1,10 +1,11 @@
 # browntls-cli
 
 `browntls`, the command-line tool of the browntls project. It works with
-keys, certification requests, certificates, digests and random bytes, and
-makes and accepts TLS connections, through the project's own libraries:
-`browntls-crypto` for every primitive and the `browntls` facade for PEM
-decoding, certificate parsing and TLS (`browntls::tokio`). It is
+keys, certification requests, certificates, OCSP messages, ECH keys,
+digests and random bytes, and makes and accepts TLS and DTLS connections,
+through the project's own libraries: `browntls-crypto` for every primitive
+and the `browntls` facade for PEM decoding, certificate parsing, TLS and
+DTLS (`browntls::tokio`). It is
 unpublished, like the rest of the workspace.
 
 The commands are grouped by the object they act on and take long options,
@@ -23,6 +24,9 @@ browntls cert issue --csr req.csr --ca-cert ca.pem --ca-key ca.key --days 90 -o 
 browntls cert inspect cert.pem
 browntls cert verify cert.pem --roots ca.pem --hostname example.com
 browntls crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert cert.pem -o ca.crl
+browntls ocsp respond --cert cert.pem --ca-cert ca.pem --ca-key ca.key -o good.der
+browntls ocsp fetch --cert cert.pem --issuer ca.pem --save response.der
+browntls ech generate --public-name public.example -o ech.pem --public-out ech.pub
 browntls digest --algorithm sha3-256 file.iso
 browntls rand 32 --encoding base64
 browntls connect example.com --handshake-only
@@ -46,6 +50,10 @@ output.
 | `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
 | `cert verify` | Path validation to `--roots` with `browntls-pki` (the verifier of TLS connections): signatures, validity at now or `--at`, constraints, purpose, `--hostname`, and revocation with `--crl` |
 | `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
+| `ocsp request`, `ocsp respond` | The OCSP request for a certificate, and a response about it signed by its CA (good, revoked or unknown), both DER |
+| `ocsp check`, `ocsp fetch` | Verify an OCSP response for a certificate (signature, signer, freshness) and show its status, from a file or from the certificate's responder over HTTP |
+| `ech generate` | A server's Encrypted Client Hello key and configuration (X25519, P-256, P-384, P-521 or X448 KEM) as an RFC 9934 PEM file |
+| `ech public`, `ech inspect` | The public `ECHConfigList` of an ECH file as PEM, Base64 (the DNS HTTPS record form) or binary; its configurations |
 | `digest` | SHA-224, SHA-256, SHA-384, SHA-512, SHA3-256, SHA3-384, SHA3-512 in the `sha256sum` output format |
 | `rand` | Random bytes from the operating system as hexadecimal, Base64 or binary |
 | `connect` | A TLS client: reports the session, then carries standard input to the server and its data to standard output |
@@ -162,6 +170,33 @@ octets); the result is parsed back and its signature verified before it
 is written. The `cert verify` report says which revocation policy was
 applied.
 
+## OCSP
+
+`ocsp request --cert C --issuer I` writes the RFC 5019 request for `C`
+(DER, no nonce; the certificate identifier uses SHA-1, as RFC 5019
+responders expect, or SHA-256 with `--id-hash sha256`). `ocsp respond`
+signs a response with the CA's own key, naming it by name, stating
+`--status good` (the default), `revoked` (with `--revoked-at` and
+`--reason`) or `unknown`, valid for `--days` (7) from now; it is verified
+with `browntls-pki` before it is written. It exists for tests and for
+stapling with `serve --ocsp-response`: the tool runs no responder.
+
+`ocsp check RESPONSE --cert C --issuer I` verifies a response with
+`browntls-pki` (`OcspResponse::verify`): signed by the issuer or by a
+responder certificate the issuer delegated to, about `C`, and fresh under
+the policy for a stapled response (at most ten days old), or with
+`--fetched` the policy for a fetched one (`nextUpdate` required); `--at`
+checks at another time. It reports the status and validity times and
+exits with 0 for a good certificate and 1 for a revoked or unknown one or
+a response that does not verify. `ocsp fetch` sends the request to `--url`
+or to the first `http://` responder the certificate names, as an HTTP/1.0
+`POST` with no redirects and a bounded answer, then verifies and reports
+the answer as `check --fetched` does; `--save` keeps it.
+
+`cert self-signed` and `cert issue` take `--ocsp-url URL` (the
+authority information access extension) and `--must-staple` (the TLS
+feature extension of RFC 7633); `cert inspect` shows both.
+
 ## TLS connections
 
 `connect` and `serve` use `browntls::tokio` with the library's defaults:
@@ -219,6 +254,171 @@ relaying has no idle limit.
 A handshake that fails because the peer's certificate was refused exits
 with status 1, like `cert verify`; other failures exit with status 2.
 
+### Session secrets, exporters and KeyUpdate
+
+Both commands take the same session options:
+
+- `--keylog FILE` appends the session secrets to `FILE` in the
+  SSLKEYLOGFILE format (RFC 9850) for tools such as Wireshark, through the
+  library's `KeyLogFile` (the facade's `key-log` feature; Linux only). A
+  new file is readable by its owner only. Anyone who can read it can
+  decrypt the sessions, so a warning is printed to standard error. The
+  `SSLKEYLOGFILE` environment variable is not read: the file is always
+  named on the command line.
+- `--export-label LABEL --export-length N [--export-context HEX]` derives
+  `N` bytes (1 to 1024) of keying material (RFC 5705, RFC 9846 §7.5) once
+  the handshake completes. `connect` reports it as "Exported keying
+  material" and `serve` adds `export HEX` to its log line and to the HTTP
+  report, so the two sides can be compared. Without `--export-context`
+  no context is used, which TLS 1.2 distinguishes from an empty one.
+- `--key-update` sends a TLS 1.3 KeyUpdate that asks the peer to update
+  its keys too, right after the handshake and before any data; with TLS
+  1.2 it is an error.
+
+### Resumption, 0-RTT and pre-shared keys
+
+`connect --resume` makes a full handshake, closes it (reading the
+server's tickets), and connects again with the same configuration, so
+that the second connection resumes the session (a TLS 1.3 ticket, or a
+TLS 1.2 session ID or ticket). The session is kept in memory only: the
+library has no session serialization, so nothing is written to disk. The
+report describes the second connection and adds "First handshake".
+`--early-data FILE` sends the file as TLS 1.3 0-RTT data on the second
+connection, as far as the server's ticket allows, and reports whether the
+server accepted it; data the server declines is sent again after the
+handshake (unless the ALPN protocol changed, which the report shows as
+dropped bytes). Early data can be replayed by an attacker.
+
+`serve` resumes sessions from its in-memory cache and sends `--tickets`
+TLS 1.3 tickets (2 by default, at most 16). `--max-early-data BYTES`
+accepts that much 0-RTT data from resuming clients; it is read before the
+other data of the connection (echoed, relayed, or taken as the start of an
+HTTP request), and its size is logged. Its log line names the handshake
+kind (`Full` or `Resumed`).
+
+Pre-shared keys are given as a file of hexadecimal (at least 16 bytes),
+never on the command line, with separate options for TLS 1.3 and TLS 1.2
+as RFC 9258 §1 asks:
+
+- `--psk-identity ID --psk-key FILE [--psk-hash sha256|sha384]`: a TLS
+  1.3 external PSK (RFC 9846 §4.3.11), always combined with an (EC)DHE
+  exchange.
+- `--tls12-psk-identity ID --tls12-psk-key FILE` (needs `--tls-version`
+  with 1.2): the TLS 1.2 PSK suites (RFC 4279), ECDHE_PSK and PSK with
+  AES-GCM and ChaCha20-Poly1305, or every PSK suite of the provider with
+  `--all-suites`.
+
+A client with a key requires the server to authenticate with it
+(`require_external_psk`), and without `--roots` refuses any server
+certificate. A server with a key and no `--cert` serves only clients with
+the key; with both, it serves either. The identity of the key that
+authenticated the session is reported ("PSK identity") and logged. A PSK
+handshake replaces the certificate checks, so `serve --client-ca` is
+refused together with a PSK rather than silently skipped.
+
+### OCSP in TLS
+
+`serve --ocsp-response FILE` staples a DER OCSP response for its
+certificate to the handshakes of clients that ask for one; the file must
+parse as a response, but its status and freshness are not checked.
+`connect --ocsp require` checks the server's certificate with the
+library's `RevocationPolicy`: it needs fresh, authenticated evidence that
+the certificate is not revoked, or the handshake fails with status 1;
+`--ocsp best-effort` continues without it and reports the status as
+indeterminate. Either way an authenticated "revoked" fails, and a
+certificate with Must-Staple needs a stapled response.
+`--ocsp-full-chain` covers the intermediate CA certificates too. With
+`--ocsp-fetch`, a certificate without usable stapled evidence is checked
+by asking its `http://` responder during the handshake (at most 5
+seconds), through the `browntls::tokio` revocation fetcher and the HTTP
+client of `ocsp fetch`. The responder's address comes from the server's
+certificate, so the server chooses where the tool connects; the option is
+off by default for that reason. The report adds "Revocation" (good or
+indeterminate). `--ocsp` is refused with a PSK, whose handshake has no
+server certificate.
+
+### Certificate Transparency
+
+`connect --ct-log OID=FILE` (repeatable) requires Certificate
+Transparency 2.0 (RFC 9162) evidence for the server's certificate: SCTs
+from the logs given by their log ID (a dotted OID) and public key (P-256
+or Ed25519), found in the `transparency_info` extension, a stapled OCSP
+response or the certificate. `--ct-min-scts` and `--ct-min-logs` (both 1
+by default) set how many verified SCTs, from how many distinct logs, are
+needed; with fewer the handshake fails with status 1. The report adds
+"Transparency" (verified SCTs, distinct logs, and SCTs whose inclusion
+was proven). `--request-transparency` asks for the extension without a
+policy, and `--save-transparency-info FILE` writes the `TransItemList`
+the server sent (to a new file). `connect` does not check RFC 6962
+(version 1) SCTs, and refuses `--ct-log` with a PSK, whose handshake has
+no server certificate.
+
+`serve --transparency-info FILE` sends a binary RFC 9162 `TransItemList`
+to clients that offer `transparency_info`, and `serve --sct-list FILE` an
+RFC 6962 `SignedCertificateTimestampList` to clients that ask for SCTs.
+Both must parse; the SCTs in them are not verified.
+
+### DTLS
+
+`connect --dtls` and `serve --dtls` use DTLS over UDP instead of TLS
+over TCP: DTLS 1.3 (RFC 9147), or DTLS 1.2 (RFC 6347) with
+`--tls-version 1.2` (both with `--tls-version 1.3,1.2`). They take the
+same certificate, raw key, PSK, ECH, key log, exporter and KeyUpdate
+options as TLS, through `browntls::tokio::dtls`. Each read of standard
+input is sent as one datagram and each datagram received is written out
+whole; the echo server returns every datagram. After the end of its
+standard input the client waits for the server's last datagrams until
+one second (`--dtls-linger`) passes without one, then closes. The server
+checks each client's address with a HelloRetryRequest cookie first. The
+DTLS event server reports nothing for a handshake that does not complete
+(a refused certificate, a client that gives up): such failures are not
+logged, and `serve --dtls --once` serves the first client whose
+handshake completes. Not available over DTLS: `--resume`,
+`--early-data`, `--max-early-data`, `--ocsp-fetch`, `--ech-retry`,
+`--save-ech-retry`, the Certificate Transparency options of `connect`
+and `--reply http`.
+
+### Encrypted Client Hello
+
+`browntls ech generate --public-name NAME` makes a server's ECH key
+(RFC 9849) and its configuration, written as an RFC 9934 PEM file with
+the private key; `--public-out` (or `ech public`) writes the public
+`ECHConfigList` for clients, and `ech public --encoding base64` gives the
+value of the `ech` parameter of a DNS HTTPS record (RFC 9848).
+
+`serve --ech-key FILE` (repeatable) accepts ECH with these keys (shared
+mode); the certificate must also cover each key's public name, which a
+client authenticates when the server rejects ECH. A rejected client is
+sent the keys' configurations, or those of `--ech-retry-config`. The log
+line adds the ECH outcome and the server name, which is the hidden inner
+name when ECH was accepted.
+
+`connect --ech-config FILE` offers ECH (TLS 1.3 only) with the first
+usable configuration in a PEM, Base64 or binary list: `--server-name`
+travels in the encrypted inner ClientHello and the configuration's public
+name in clear. The report adds "ECH" (accepted, or GREASE). If the server
+rejects ECH the handshake fails with status 1; `--save-ech-retry FILE`
+writes the retry configurations the server sent to a new file, and `--ech-retry`
+connects once more with them (RFC 9849 §6.1.6; not with `--resume`).
+`--ech-grease` sends a GREASE ECH extension instead.
+
+### Raw public keys
+
+`serve --raw-key FILE` presents the public key of a private key as an RFC
+7250 raw public key instead of a certificate chain, and
+`connect --server-public-key FILE` accepts only a server presenting that
+key (a public or private key file; repeatable to accept any of several).
+A raw key carries no name: `--server-name` is still sent in SNI but not
+checked. For client authentication, `connect --raw-key FILE` presents the
+client's key and `serve --client-public-key FILE` requires one of the
+given keys. Both work in TLS 1.3 and 1.2; a side that expects raw keys
+refuses certificates and the reverse. The report shows "Peer raw public
+key" with the key type and the SHA-256 of its `SubjectPublicKeyInfo` (as
+`key inspect` prints it), and `--save-certs` writes the key as a `PUBLIC
+KEY` PEM block; a key that is not pinned fails the handshake with status
+1. Pinned keys are refused together with a PSK, whose handshake would
+skip them.
+
 ## Output and exit status
 
 Reports print `name: value` lines, or one JSON object with
@@ -229,7 +429,7 @@ bidirectional formatting characters escaped, in both formats.
 | Status | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a refused peer certificate in `connect` and `serve`) |
+| 1 | A check ran and came out negative (`key verify`, `cert verify`, `crl inspect --ca-cert`, a request signature in `csr inspect`, a revoked or unknown certificate or an unusable response in `ocsp check` and `ocsp fetch`, a refused peer certificate or raw key, or a rejected ECH offer, in `connect`, and a refused client certificate in `serve` over TLS) |
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
@@ -259,6 +459,24 @@ from either side, the TLS 1.2 suite selection (against `openssl s_client`
 where installed), the idle timeout of an echo connection and of an HTTP
 request head sent a byte at a time (which also has `connect` see a server
 close without `close_notify`, reported as an error) and option errors.
+`tests/tls_session.rs` checks that both sides export the same keying
+material in TLS 1.3 and 1.2 (with and without a context, and an empty
+context against none), that data passes after a KeyUpdate from each side,
+that `--key-update` fails with TLS 1.2, and, on Linux, that both sides
+log the same secrets to private key log files. `tests/tls_resume.rs`
+resumes TLS 1.3 and TLS 1.2 sessions, sends 0-RTT data that the server
+accepts and echoes and early data that a session allows none of, connects
+with a TLS 1.3 PSK to a server without a certificate (and fails with a
+wrong key or identity), with a SHA-384 PSK to a server that also has a
+certificate, and with a TLS 1.2 PSK suite, and checks the option errors.
+`tests/ocsp.rs` checks good, revoked and unknown responses, one about
+another certificate, an expired one and a tampered one; `ocsp fetch`
+against a responder on loopback (the request it receives is the one `ocsp
+request` writes); stapling in TLS 1.3 and 1.2, a stapled "revoked" in both
+modes, a missing staple in both modes, Must-Staple, and `connect
+--ocsp-fetch` with good and revoked answers. Where `openssl` is installed
+it checks that `openssl ocsp` writes the same request and verifies the good
+and revoked responses.
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

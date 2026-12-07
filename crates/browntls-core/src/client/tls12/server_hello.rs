@@ -111,6 +111,11 @@ impl CompleteServerHelloHandling {
             server_hello.extensions.client_certificate_type,
             server_hello.extensions.server_certificate_type,
         )?;
+        // RFC 7250 §3: a raw key changes the encoding of its Certificate,
+        // ours and the server's.
+        let raw_key = Some(crate::enums::CertificateType::RawPublicKey);
+        cx.common.tls12_peer_raw_key = server_hello.extensions.server_certificate_type == raw_key;
+        self.hello.own_raw_key = server_hello.extensions.client_certificate_type == raw_key;
         // RFC 8449 §4: in TLS 1.2 the server's limit comes in the ServerHello.
         hs::process_record_size_limit(
             cx.common,

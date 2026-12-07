@@ -5,20 +5,20 @@
 //! | Curve | HKDF hash | AES-SIV key | Protected name |
 //! |---|---|---|---|
 //! | P-256 | SHA-256 | 256 bits (two AES-128 keys) | `x(C)` (32 bytes), `V`, `C` |
+//! | P-384 | SHA-384 | 384 bits (two AES-192 keys) | `x(C)` (48 bytes), `V`, `C` |
 //! | P-521 | SHA-512 | 512 bits (two AES-256 keys) | `x(C)` (66 bytes), `V`, `C` |
 //!
-//! P-384 would need AES-SIV with AES-192 (§4.3: SIV-192 for
-//! `256 < len(p) <= 384`), which this crate does not implement: it is
-//! refused with [`Error::Unsupported`]. RFC 8492 makes P-256 mandatory for
-//! username protection.
+//! §4.3 picks SIV-128, SIV-192 or SIV-256 by the length of `p` and the
+//! hash of the curve's group. RFC 8492 makes P-256 mandatory for username
+//! protection.
 //!
 //! The server's point reconstruction validates the client's x-coordinate
 //! (below `p`, on the curve), which with the curves' prime order rules out
 //! invalid-curve and small-subgroup attacks on the static key (§7).
 
-use super::{A256, A521, Curve, MAX_ELEMENT_LEN, MAX_FIELD_LEN, Secret};
+use super::{A256, A384, A521, Curve, MAX_ELEMENT_LEN, MAX_FIELD_LEN, Secret};
 use crate::Error;
-use crate::hash::{HashFunction, Sha256, Sha512};
+use crate::hash::{HashFunction, Sha256, Sha384, Sha512};
 use crate::hkdf::Hkdf;
 use crate::nist::arith::{Arith, point, public, scalar};
 use crate::nist::curve::Curve as NistCurve;
@@ -35,13 +35,6 @@ pub const fn protected_len(curve: Curve, plaintext_len: usize) -> usize {
     curve.field_len() + TAG_LEN + plaintext_len
 }
 
-fn check_curve(curve: Curve) -> Result<(), Error> {
-    match curve {
-        Curve::P256 | Curve::P521 => Ok(()),
-        Curve::P384 => Err(Error::Unsupported),
-    }
-}
-
 /// `k = HKDF-Expand(HKDF-Extract(NULL, x), "", l)` and the AES-SIV key it
 /// gives.
 fn kdf<H: HashFunction>(x: &[u8], key_len: usize) -> Result<AesSiv, Error> {
@@ -56,8 +49,8 @@ fn kdf<H: HashFunction>(x: &[u8], key_len: usize) -> Result<AesSiv, Error> {
 fn siv_for(curve: Curve, x: &[u8]) -> Result<AesSiv, Error> {
     match curve {
         Curve::P256 => kdf::<Sha256>(x, 32),
+        Curve::P384 => kdf::<Sha384>(x, 48),
         Curve::P521 => kdf::<Sha512>(x, 64),
-        Curve::P384 => Err(Error::Unsupported),
     }
 }
 
@@ -149,10 +142,10 @@ fn protect(
     rng: &dyn SecureRandom,
     out: &mut [u8],
 ) -> Result<usize, Error> {
-    check_curve(curve)?;
     match curve {
         Curve::P256 => protect_on::<A256, 4>(curve, server_public, fixed, plaintext, rng, out),
-        _ => protect_on::<A521, 9>(curve, server_public, fixed, plaintext, rng, out),
+        Curve::P384 => protect_on::<A384, 6>(curve, server_public, fixed, plaintext, rng, out),
+        Curve::P521 => protect_on::<A521, 9>(curve, server_public, fixed, plaintext, rng, out),
     }
 }
 
@@ -165,10 +158,9 @@ fn protect(
 ///
 /// # Errors
 ///
-/// [`Error::Unsupported`] for P-384, [`Error::InvalidEncoding`] or
-/// [`Error::InvalidKey`] for a public key that is not an uncompressed
-/// point of the curve, [`Error::InvalidLength`] when `out` is too short,
-/// [`Error::RandomFailure`] if `rng` fails.
+/// [`Error::InvalidEncoding`] or [`Error::InvalidKey`] for a public key
+/// that is not an uncompressed point of the curve, [`Error::InvalidLength`]
+/// when `out` is too short, [`Error::RandomFailure`] if `rng` fails.
 pub fn protect_username(
     curve: Curve,
     server_public: &[u8],
@@ -205,7 +197,7 @@ pub fn protect_username_with_secret(
 }
 
 /// A server's username-protection key pair (RFC 8492 §4.3): a static
-/// secret, wiped on drop, on P-256 or P-521. The public key is
+/// secret, wiped on drop, on P-256, P-384 or P-521. The public key is
 /// provisioned to clients with their credentials.
 pub struct ProtectionKey {
     secret: Secret,
@@ -223,7 +215,7 @@ impl ProtectionKey {
         let mut public = [0u8; MAX_ELEMENT_LEN];
         match &secret {
             Secret::P256(s) => public_of::<A256, 4>(s, &mut public),
-            Secret::P384(s) => public_of::<super::A384, 6>(s, &mut public),
+            Secret::P384(s) => public_of::<A384, 6>(s, &mut public),
             Secret::P521(s) => public_of::<A521, 9>(s, &mut public),
         }
         Self { secret, public }
@@ -233,13 +225,12 @@ impl ProtectionKey {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] for P-384, [`Error::RandomFailure`] if `rng`
-    /// fails.
+    /// [`Error::RandomFailure`] if `rng` fails.
     pub fn generate(curve: Curve, rng: &dyn SecureRandom) -> Result<Self, Error> {
-        check_curve(curve)?;
         let secret = match curve {
             Curve::P256 => Secret::P256(scalar::generate::<A256, 4>(rng)?),
-            _ => Secret::P521(scalar::generate::<A521, 9>(rng)?),
+            Curve::P384 => Secret::P384(scalar::generate::<A384, 6>(rng)?),
+            Curve::P521 => Secret::P521(scalar::generate::<A521, 9>(rng)?),
         };
         Ok(Self::from_secret(secret))
     }
@@ -249,17 +240,17 @@ impl ProtectionKey {
     ///
     /// # Errors
     ///
-    /// [`Error::Unsupported`] for P-384, [`Error::InvalidLength`],
-    /// [`Error::InvalidEncoding`] or [`Error::InvalidKey`] for another
-    /// length, a value not below `q`, or zero.
+    /// [`Error::InvalidLength`], [`Error::InvalidEncoding`] or
+    /// [`Error::InvalidKey`] for another length, a value not below `q`, or
+    /// zero.
     pub fn from_secret_bytes(curve: Curve, secret: &[u8]) -> Result<Self, Error> {
-        check_curve(curve)?;
         if secret.len() != curve.field_len() {
             return Err(Error::InvalidLength);
         }
         let secret = match curve {
             Curve::P256 => Secret::P256(scalar::from_bytes::<A256, 4>(secret)?),
-            _ => Secret::P521(scalar::from_bytes::<A521, 9>(secret)?),
+            Curve::P384 => Secret::P384(scalar::from_bytes::<A384, 6>(secret)?),
+            Curve::P521 => Secret::P521(scalar::from_bytes::<A521, 9>(secret)?),
         };
         let zero = match &secret {
             Secret::P256(s) => mont::is_zero(s),
@@ -314,8 +305,8 @@ impl ProtectionKey {
         let mut z = [0u8; MAX_FIELD_LEN];
         let r = match &self.secret {
             Secret::P256(s) => server_dh::<A256, 4>(x, s, &mut z[..len]),
+            Secret::P384(s) => server_dh::<A384, 6>(x, s, &mut z[..len]),
             Secret::P521(s) => server_dh::<A521, 9>(x, s, &mut z[..len]),
-            Secret::P384(_) => Err(Error::Unsupported),
         };
         let siv = r.and_then(|()| siv_for(curve, &z[..len]));
         zeroize_bytes(&mut z);

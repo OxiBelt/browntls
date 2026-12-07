@@ -48,8 +48,11 @@ pub(crate) struct PathRequest<'a> {
     pub(crate) allow_live: bool,
     /// An authenticated "revoked" staple for any certificate of the path
     /// fails it, also for certificates the policy does not cover (RFC 6961
-    /// §2.2, after a TLS 1.2 server acknowledged `status_request_v2`).
-    /// Other staples of uncovered certificates are ignored, as without it.
+    /// §2.2, after a TLS 1.2 server acknowledged `status_request_v2`), and
+    /// a failure due to one is reported as
+    /// [`CertificateError::RevokedByStapledResponse`], whose alert is the
+    /// `bad_certificate_status_response` §2.2 names. Other staples of
+    /// uncovered certificates are ignored, as without it.
     pub(crate) revoked_staples_fatal: bool,
 }
 
@@ -58,6 +61,8 @@ pub(crate) struct PathRequest<'a> {
 enum LocalStatus {
     Good,
     Revoked,
+    /// Revoked by an authenticated stapled OCSP response.
+    StapledRevoked,
     Unknown,
     /// The stapled response is invalid, or a required one is missing.
     InvalidStaple,
@@ -74,6 +79,9 @@ struct CachedStatus {
 #[derive(Default)]
 struct State {
     end_entity_revoked: bool,
+    /// An authenticated staple revoked a certificate of a rejected path,
+    /// under `revoked_staples_fatal`.
+    stapled_revocation: bool,
     invalid_staple: bool,
     cache: Vec<CachedStatus>,
     deferred: Vec<DeferredPath>,
@@ -150,9 +158,15 @@ impl RevocationPolicy {
 fn deferred_paths(error: browntls_pki::Error, state: State) -> Result<Vec<DeferredPath>, Error> {
     use browntls_pki::Error as PkiError;
 
+    // RFC 6961 §2.2: a client that receives a "revoked" response aborts
+    // with bad_certificate_status_response.
+    let revoked = match state.stapled_revocation {
+        true => CertificateError::RevokedByStapledResponse,
+        false => CertificateError::Revoked,
+    };
     // The end entity is part of every path, so no alternative can clear it.
     if state.end_entity_revoked {
-        return Err(CertificateError::Revoked.into());
+        return Err(revoked.into());
     }
     let budget_exhausted = matches!(
         error,
@@ -167,6 +181,7 @@ fn deferred_paths(error: browntls_pki::Error, state: State) -> Result<Vec<Deferr
         PkiError::UnknownRevocationStatus if state.invalid_staple => {
             CertificateError::InvalidOcspResponse.into()
         }
+        PkiError::CertRevoked => revoked.into(),
         other => pki_error(other),
     })
 }
@@ -196,6 +211,7 @@ impl Evaluation<'_, '_> {
         };
 
         let mut revoked = false;
+        let mut stapled_revocation = false;
         let mut invalid_staple = false;
         let mut pending = Vec::new();
         for index in 0..checked {
@@ -209,14 +225,15 @@ impl Evaluation<'_, '_> {
             };
             let is_end_entity = index == 0;
             let status = self.local_status(is_end_entity, position, subject, &issuer)?;
+            stapled_revocation |= status == LocalStatus::StapledRevoked;
             if index >= covered {
                 // Outside the policy's coverage only a revoked staple counts.
-                revoked |= status == LocalStatus::Revoked;
+                revoked |= status == LocalStatus::StapledRevoked;
                 continue;
             }
             match status {
                 LocalStatus::Good => {}
-                LocalStatus::Revoked => {
+                LocalStatus::Revoked | LocalStatus::StapledRevoked => {
                     revoked = true;
                     if is_end_entity {
                         self.state.borrow_mut().end_entity_revoked = true;
@@ -238,6 +255,7 @@ impl Evaluation<'_, '_> {
 
         let mut state = self.state.borrow_mut();
         if revoked {
+            state.stapled_revocation |= stapled_revocation && self.request.revoked_staples_fatal;
             return Err(browntls_pki::Error::CertRevoked);
         }
         if invalid_staple {
@@ -299,6 +317,7 @@ impl Evaluation<'_, '_> {
             .unwrap_or_default();
         let mut good = self.cleared_by_crl(is_end_entity, subject);
         let mut revoked = false;
+        let mut stapled_revoked = false;
 
         // RFC 7633 defines the TLS feature extension of an end entity. In a
         // CA certificate it constrains the certificates issued below it,
@@ -320,7 +339,7 @@ impl Evaluation<'_, '_> {
                     ocsp_scts = sct_list;
                 }
                 OcspVerdict::Revoked => {
-                    revoked = true;
+                    stapled_revoked = true;
                     staple_decides = true;
                 }
                 OcspVerdict::Unknown { sct_list } => ocsp_scts = sct_list,
@@ -350,7 +369,9 @@ impl Evaluation<'_, '_> {
             }
         }
 
-        Ok(if revoked {
+        Ok(if stapled_revoked {
+            LocalStatus::StapledRevoked
+        } else if revoked {
             LocalStatus::Revoked
         } else if must_staple && !staple_decides {
             LocalStatus::InvalidStaple

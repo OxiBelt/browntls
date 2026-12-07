@@ -73,13 +73,15 @@
 //! # Text preparation
 //!
 //! RFC 8492 prepares user names and passwords with the OpaqueString
-//! profile (RFC 8265). Without Unicode tables browntls applies the parts
-//! that need none, to client credentials and to [`PwdRecord::new`] alike:
-//! non-ASCII space characters are mapped to U+0020, control characters
-//! and default-ignorable code points are refused, and so is an empty
-//! string. It does not apply NFC normalisation or the unassigned and Old
-//! Hangul Jamo checks: give NFC-normalised strings. Printable ASCII is
-//! unchanged.
+//! profile (RFC 8265 §4.2), which browntls enforces on client credentials
+//! and on [`PwdRecord::new`] alike: every code point must belong to the
+//! PRECIS FreeformClass (RFC 8264; so no control, default-ignorable,
+//! private-use, unassigned or Old Hangul Jamo code point), non-ASCII space
+//! characters are mapped to U+0020, the result is normalised to NFC and
+//! checked again, with the context rules of ZERO WIDTH JOINER and
+//! NON-JOINER and the other CONTEXTO code points (RFC 5892 Appendix A),
+//! and must not be empty. The tables are those of Unicode 18.0. Printable
+//! ASCII is unchanged.
 //!
 //! # User names
 //!
@@ -88,9 +90,8 @@
 //! ([`PwdCredentials::with_username_protection`]), encrypted with
 //! `pwd_protect` (RFC 8492 §4.3: static-ephemeral Diffie-Hellman, HKDF and
 //! AES-SIV, the name padded with zero bytes to 128 bytes). The server
-//! holds the key pair ([`PwdServerConfig::with_protection_key`]); P-256
-//! (mandatory in the RFC) and P-521 are supported, P-384 is not (it would
-//! need AES-192).
+//! holds the key pair ([`PwdServerConfig::with_protection_key`]) on
+//! P-256 (mandatory in the RFC), P-384 or P-521.
 //!
 //! Protection keeps the name from a passive observer's reading only. It
 //! does not hide the user from an active attacker, nor stop linking: the
@@ -181,8 +182,9 @@ impl PwdCredentials {
     ///
     /// # Errors
     ///
-    /// Fails if either is empty or holds a disallowed character, or if the
-    /// user name is longer than [`MAX_USERNAME_LEN`] bytes.
+    /// Fails if OpaqueString refuses either (empty, or a disallowed or
+    /// unassigned character, or a context rule unmet), or if the user name
+    /// is longer than [`MAX_USERNAME_LEN`] bytes.
     pub fn new(username: &str, password: &str) -> Result<Self, Error> {
         let username = prepare_username(username)?;
         let password = prep::prepare(password)?.into_bytes();
@@ -199,8 +201,8 @@ impl PwdCredentials {
     ///
     /// # Errors
     ///
-    /// Fails for P-384, for a key that is not a point of the curve, or for
-    /// a user name longer than [`max_protected_username_len`].
+    /// Fails for a key that is not a point of the curve, or for a user
+    /// name longer than [`max_protected_username_len`].
     pub fn with_username_protection(
         mut self,
         curve: Curve,

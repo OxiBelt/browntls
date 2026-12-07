@@ -17,6 +17,13 @@ The `mldsa_*` files are unmodified copies of the files of the same name in
 
 They are used by `src/mldsa/kat_tests.rs`.
 
+## AES-CMAC and AES-SIV-CMAC
+
+`aes_cmac_test.json` and `aes_siv_cmac_test.json` are unmodified copies of the
+files of the same name in `testvectors_v1/` at the same upstream commit
+(`65ca494727a52944c204441c860b039e6786b99b`), under the same licence. They
+are used by `tests/siv_wycheproof.rs`.
+
 ## Other files
 
 The other files in this directory were added before this note was written,

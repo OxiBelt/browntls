@@ -408,6 +408,7 @@ impl<Data: SideData> ConnectionCore<Data> {
                         bytes,
                         parse_version,
                         self.common_state.cached_info.expect_hash_form,
+                        self.common_state.tls12_peer_raw_key,
                     )
                 }) {
                     Ok(parsed) => {

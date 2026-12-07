@@ -294,8 +294,11 @@ server's next spare connection ID, if it has one (ask for spares with
 socket with `path_drop` for three seconds (RFC 9853 §5.2), under the ID the
 old path used, so that no ID used since appears on the old path (nothing is
 sent once that ID is no longer valid). This keeps the client's records on
-the two paths unlinked by their ID; the server's ID for the client does not
-change, so the server's records still link them. The client and a
+the two paths unlinked by their ID. The server does the same in the other
+direction once the client issued it spare IDs
+(`issue_connection_ids(.., ConnectionIdUsage::Spare)`): it probes a new
+address under a spare and sends with it once that address is adopted;
+without one, its records still link the paths. The client and a
 `UdpSession` (through its command queue) can also `issue_connection_ids`,
 `request_connection_ids`, `rotate_outbound_connection_id` and `set_mtu`; a
 session's `parameters` and `export_keying_material` report what its

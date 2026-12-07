@@ -140,7 +140,7 @@ fn store4(q: &mut [u64; 8], blocks: &mut [[u8; 16]; 4]) {
 /// little-endian words; `SubWord` uses the bitsliced S-box so no table is
 /// indexed by key material.
 ///
-/// `key` must be 16 or 32 bytes long.
+/// `key` must be 16, 24 or 32 bytes long.
 pub(crate) fn key_schedule(key: &[u8]) -> ([u32; 60], usize) {
     let nk = key.len() / 4;
     let rounds = nk + 6;

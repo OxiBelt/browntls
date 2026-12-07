@@ -108,6 +108,27 @@ pub(crate) struct Options {
     pub(crate) srp_group: Option<Group>,
     /// RFC 6520 heartbeats on a blocking TLS connection (`--heartbeat`).
     pub(crate) heartbeat: bool,
+    /// RFC 6066 §6 identifiers a client lists (`--trusted-ca-key`).
+    pub(crate) trusted_ca_keys: Vec<String>,
+    /// Chains a server registers under their root (`--trusted-ca-chain`):
+    /// (CA, chain, key).
+    pub(crate) trusted_ca_chains: Vec<(String, String, String)>,
+    /// RFC 4681: a client's `UPN,DOMAIN` hint (`--user-mapping-hint`) and
+    /// a server's switch (`--accept-user-mapping`).
+    pub(crate) user_mapping_hint: Option<String>,
+    pub(crate) accept_user_mapping: bool,
+    /// RFC 5878 entries to send (`--authz-provide FORMAT:VALUE`) and
+    /// formats to take (`--authz-accept FORMAT`); see `supplemental.rs`.
+    pub(crate) authz_provide: Vec<String>,
+    pub(crate) authz_accept: Vec<String>,
+    /// RFC 6091: own certificate and key (`--openpgp-cert`,
+    /// `--openpgp-key`), the trusted peer certificate (`--openpgp-peer`)
+    /// and `openpgp-cert --user-id`; see `openpgp.rs`.
+    pub(crate) openpgp_cert: Option<String>,
+    pub(crate) openpgp_key: Option<String>,
+    pub(crate) openpgp_peer: Option<String>,
+    pub(crate) openpgp_user_id: Option<String>,
+    pub(crate) openpgp_send_fingerprint: bool,
 }
 
 impl Options {
@@ -159,6 +180,10 @@ impl Options {
                 "--key-log" => Some(&mut o.key_log),
                 "--status-request-v2" => Some(&mut o.status_request_v2),
                 "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
+                "--accept-user-mapping" if command == "server" => Some(&mut o.accept_user_mapping),
+                "--openpgp-send-fingerprint" if matches!(command, "client" | "server") => {
+                    Some(&mut o.openpgp_send_fingerprint)
+                }
                 _ => None,
             };
             if let Some(switch) = switch {
@@ -244,6 +269,34 @@ impl Options {
                         _ => return Err(format!("{flag} needs NAME,CERT,KEY")),
                     }
                 }
+                "--trusted-ca-key" if command == "client" => o.trusted_ca_keys.push(value),
+                "--trusted-ca-chain" if command == "server" => {
+                    let mut parts = value.splitn(3, ',');
+                    match (parts.next(), parts.next(), parts.next()) {
+                        (Some(ca), Some(cert), Some(key)) => {
+                            o.trusted_ca_chains
+                                .push((ca.into(), cert.into(), key.into()));
+                        }
+                        _ => return Err(format!("{flag} needs CA,CERT,KEY")),
+                    }
+                }
+                "--user-mapping-hint" if command == "client" => o.user_mapping_hint = Some(value),
+                "--authz-provide" if matches!(command, "client" | "server") => {
+                    o.authz_provide.push(value);
+                }
+                "--authz-accept" if matches!(command, "client" | "server") => {
+                    o.authz_accept.push(value);
+                }
+                "--openpgp-cert" if matches!(command, "client" | "server") => {
+                    o.openpgp_cert = Some(value);
+                }
+                "--openpgp-key" if matches!(command, "client" | "server") => {
+                    o.openpgp_key = Some(value);
+                }
+                "--openpgp-peer" if matches!(command, "client" | "server") => {
+                    o.openpgp_peer = Some(value);
+                }
+                "--user-id" if command == "openpgp-cert" => o.openpgp_user_id = Some(value),
                 "--srp-user" => o.srp_user = Some(value),
                 "--srp-password" => o.srp_password = Some(value),
                 "--srp-group" => {

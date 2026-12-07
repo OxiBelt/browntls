@@ -49,6 +49,11 @@ fn alert_mapping() {
         AlertDescription::from(CertificateError::Revoked),
         AlertDescription::CertificateRevoked
     );
+    // RFC 6961 §2.2.
+    assert_eq!(
+        AlertDescription::from(CertificateError::RevokedByStapledResponse),
+        AlertDescription::BadCertificateStatusResponse
+    );
     // RFC 9846 §5: a change_cipher_spec value other than 0x01.
     assert_eq!(
         AlertDescription::from(InvalidMessage::InvalidCcs),

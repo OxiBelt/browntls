@@ -190,6 +190,46 @@ impl<Data: SideData> ConnectionCommon<Data> {
         result.map(|()| true)
     }
 
+    /// Like [`Self::send_rrc`], to the path being validated: under a spare
+    /// peer ID taken for that path, which no other path carries (RFC 9147
+    /// §9, RFC 9853 §9), and the same one for every record sent there,
+    /// until [`Self::adopt_new_path_cid`] or [`Self::release_new_path_cid`].
+    /// Without a spare of the length in use, which sized the reservation,
+    /// under the ID in use, as before: the peer gave no ID for a new path.
+    pub(crate) fn send_rrc_on_new_path(
+        &mut self,
+        message: &rrc::Message,
+        out: &mut Vec<u8>,
+    ) -> Result<(), Error> {
+        self.check_rrc_ready()?;
+        let len = self.dtls().cid.outbound().len();
+        let Some(id) = self
+            .dtls_mut()
+            .reserve_path_cid()
+            .filter(|id| id.len() == len)
+            .map(<[u8]>::to_vec)
+        else {
+            return self.send_rrc(message, out);
+        };
+        let current = self.dtls_mut().cid.swap_outbound(id);
+        let result = self.send_rrc(message, out);
+        self.dtls_mut().cid.swap_outbound(current);
+        result
+    }
+
+    /// Sends with the ID that [`Self::send_rrc_on_new_path`] took, once its
+    /// path is adopted; the ID used so far stays valid for the path left
+    /// behind. Returns whether the ID changed.
+    pub(crate) fn adopt_new_path_cid(&mut self) -> bool {
+        self.dtls_mut().adopt_path_cid()
+    }
+
+    /// Forgets the ID that [`Self::send_rrc_on_new_path`] took for a path
+    /// that was given up.
+    pub(crate) fn release_new_path_cid(&mut self) {
+        self.dtls_mut().release_path_cid();
+    }
+
     /// Feed one record from this connection's latest decrypted datagram to
     /// caller-owned validation, exactly once. The caller supplies the actual
     /// source path and its preference; only application epochs grant credit.

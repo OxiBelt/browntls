@@ -44,7 +44,7 @@ pub(crate) fn random_serial() -> Result<Vec<u8>> {
 
 /// Signs `tbs` with `signer` and wraps it as `SEQUENCE { tbs, algorithm,
 /// signature }`.
-fn sign_structure(
+pub(crate) fn sign_structure(
     tbs: &[u8],
     algorithm: &[u8],
     signer: &PrivateKey,

@@ -35,7 +35,7 @@ use crate::conn::State;
 use crate::crypto::cipher::Tls12MacOrder;
 use crate::crypto::{ActiveKeyExchange, SupportedKxGroup};
 use crate::enums::{
-    AlertDescription, CipherSuite, HandshakeType, ProtocolVersion, SignatureScheme,
+    AlertDescription, CertificateType, CipherSuite, HandshakeType, ProtocolVersion, SignatureScheme,
 };
 use crate::error::{Error, PeerIncompatible, PeerMisbehaved};
 use crate::hash_hs::HandshakeHash;
@@ -47,7 +47,7 @@ use crate::msgs::handshake::{
     CertificateChain, CertificateRequestPayload, ClientEcdhParams, ClientHelloPayload,
     ClientSessionTicket, DOWNGRADE_SENTINEL_TLS12, HandshakeMessagePayload, HandshakePayload,
     ServerEcdhParams, ServerExtensions, ServerHelloPayload, ServerKeyExchange,
-    ServerKeyExchangeParams, ServerKeyExchangePayload, SessionId,
+    ServerKeyExchangeParams, ServerKeyExchangePayload, SessionId, encode_tls12_raw_key,
 };
 use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::ServerSessionValue;
@@ -306,21 +306,28 @@ impl CompleteClientHelloHandling {
             }),
         );
 
+        // RFC 7250 §3: a raw key changes the encoding of a Certificate, the
+        // client's included.
+        let raw_key = self.cert_types.server == Some(CertificateType::RawPublicKey);
+        cx.common.tls12_peer_raw_key =
+            self.cert_types.client == Some(CertificateType::RawPublicKey);
+
         // RFC 7924 §4.1, §4.2: the Certificate and CertificateRequest, each
         // in full or replaced by the fingerprint the client cached.
         let cached = ServerCachedInfo::new(
             &self.config.cached_info,
             &self.config.provider,
-            // Plain SRP has no Certificate to replace, and RFC 7924 only
-            // replaces X.509 messages.
+            // Plain SRP has no Certificate to replace, and RFC 7924 does not
+            // replace OpenPGP ones (X.509 and raw public key ones it does).
             if cx.common.is_dtls() || server_key.is_none() || cx.common.openpgp.is_some() {
                 None
             } else {
                 client_hello.extensions.cached_info.as_ref()
             },
-            match cx.common.openpgp {
-                Some(_) => openpgp::certificate_message(&self.config),
-                None => certificate_message(server_certs),
+            match (&cx.common.openpgp, raw_key) {
+                (Some(_), _) => openpgp::certificate_message(&self.config),
+                (None, true) => raw_key_certificate_message(server_certs),
+                (None, false) => certificate_message(server_certs),
             },
             // RFC 5246 §7.4.4: a server without a certificate (plain SRP,
             // RFC 5054 §2.7) requests none from the client.
@@ -631,6 +638,17 @@ fn certificate_message(
             .collect(),
     );
     HandshakeMessagePayload(HandshakePayload::Certificate(chain))
+}
+
+/// The Certificate message for the raw public key `certs` holds (RFC 7250
+/// §3: the key alone, without the X.509 list around it).
+fn raw_key_certificate_message(
+    certs: &[browntls_pki::CertificateDer<'static>],
+) -> HandshakeMessagePayload<'static> {
+    HandshakeMessagePayload(HandshakePayload::Unknown((
+        HandshakeType::Certificate,
+        Payload::new(encode_tls12_raw_key(certs.first().map(|key| key.as_ref()))),
+    )))
 }
 
 /// Sends `payload` unprotected and adds it, as sent, to the transcript.

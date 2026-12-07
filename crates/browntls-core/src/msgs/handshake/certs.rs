@@ -44,6 +44,46 @@ impl<'a> Codec<'a> for CertificateChain<'a> {
     }
 }
 
+/// A TLS 1.2 Certificate body once an RFC 7250 raw public key was
+/// negotiated for its sender. RFC 7250 §3 replaces `certificate_list` there
+/// with one `opaque ASN.1_subjectPublicKeyInfo<1..2^24-1>`: a 24-bit length
+/// and the DER SubjectPublicKeyInfo, with no list around it. (TLS 1.3 keeps
+/// its entry list, the key being the one entry.)
+///
+/// A zero length, which that vector excludes, stands for no key: what a
+/// client without one sends when asked for a certificate, the same bytes as
+/// an empty X.509 list (OpenSSL reads and writes it so). The key is carried
+/// as a one-entry [`CertificateChain`], as for TLS 1.3, and no key as an
+/// empty one.
+pub(crate) fn read_tls12_raw_key<'a>(
+    r: &mut Reader<'a>,
+) -> Result<CertificateChain<'a>, InvalidMessage> {
+    let len = usize::from(u24::read(r)?);
+    if len > MAX_CERTIFICATE_SIZE_LIMIT {
+        return Err(InvalidMessage::CertificatePayloadTooLarge);
+    }
+    let key = r
+        .take(len)
+        .ok_or(InvalidMessage::MissingData("ASN.1_subjectPublicKeyInfo"))?;
+    r.expect_empty("ASN.1_subjectPublicKeyInfo")?;
+    Ok(CertificateChain(match key.is_empty() {
+        true => Vec::new(),
+        false => alloc::vec![CertificateDer::from_slice(key)],
+    }))
+}
+
+/// Encodes `key`, a SubjectPublicKeyInfo, or no key, as
+/// [`read_tls12_raw_key`] reads them.
+#[cfg(feature = "tls12")]
+pub(crate) fn encode_tls12_raw_key(key: Option<&[u8]>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    match key {
+        Some(key) => CertificateDer::from_slice(key).encode(&mut bytes),
+        None => u24(0).encode(&mut bytes),
+    }
+    bytes
+}
+
 /// The client's `status_request` extension (RFC 6066 §8).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CertificateStatusRequest {

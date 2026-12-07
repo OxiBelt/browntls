@@ -64,6 +64,9 @@ fn p256() -> KeyPair {
     KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap()
 }
 
+/// The end entity's serial number.
+const LEAF_SERIAL: &[u8] = &[0x7a, 0x01, 0x02, 0x03];
+
 /// A root CA, an intermediate CA it issued, and a server certificate for
 /// `localhost` that the intermediate issued; ECDSA P-256 throughout. The
 /// server sends the end entity and the intermediate.
@@ -90,6 +93,7 @@ impl Pki {
         params
             .distinguished_name
             .push(DnType::CommonName, "localhost");
+        params.serial_number = Some(rcgen::SerialNumber::from(LEAF_SERIAL.to_vec()));
         let key = p256();
         let leaf = params.signed_by(&key, &*intermediate).unwrap();
         Self {

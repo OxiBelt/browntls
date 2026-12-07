@@ -18,8 +18,8 @@ that the RFC's own example does not cover:
    seed's low bit).
 2. It writes vectors.json: password elements, commits and premaster
    secrets for secp256r1, secp384r1 and secp521r1 with SHA-256 and SHA-384,
-   and AES-SIV username protection (section 4.3) on secp256r1 and
-   secp521r1, which the Rust tests check browntls against.
+   and AES-SIV username protection (section 4.3) on secp256r1,
+   secp384r1 and secp521r1, which the Rust tests check browntls against.
 
 Only the Python standard library is used. Run from anywhere:
 
@@ -356,7 +356,11 @@ def hkdf(hashname, ikm, length):
 
 def protect_username(curve, server_public, c, username, pad_to=128):
     """RFC 8492 section 4.3.1 with the client's secret c given."""
-    hashname, keylen = {256: ("sha256", 32), 521: ("sha512", 64)}[curve.bits]
+    hashname, keylen = {
+        256: ("sha256", 32),
+        384: ("sha384", 48),
+        521: ("sha512", 64),
+    }[curve.bits]
     cpub = curve.mul(c, curve.g)
     z = curve.mul(c, server_public)
     k = hkdf(hashname, z[0].to_bytes(curve.len, "big"), keylen)
@@ -433,7 +437,7 @@ def make_vectors():
                 "z": z.hex(),
             }
         )
-    for curve in (P256, P521):
+    for curve in (P256, P384, P521):
         s = det_int("protect-s", curve, 0)
         c = det_int("protect-c", curve, 0)
         spub = curve.mul(s, curve.g)

@@ -259,6 +259,14 @@ pub fn seeds() -> Vec<Vec<u8>> {
     let bytes: Vec<u8> = (0..200u8).map(|i| i.wrapping_mul(29) ^ 0x17).collect();
     let key = &bytes[..32];
     let mut seeds = Vec::new();
+    // AES-192 blocks and CTR (key size 2 of `op_aes`).
+    let mut s = vec![OP_AES, 2];
+    s.extend_from_slice(key);
+    put_field(&mut s, &bytes[..48]);
+    s.extend_from_slice(&bytes[40..56]);
+    s.push(0x81);
+    put_field(&mut s, &bytes[..37]);
+    seeds.push(s);
     for wide in 0..2u8 {
         // AES blocks and CTR across the counter wrap.
         let mut s = vec![OP_AES, wide];

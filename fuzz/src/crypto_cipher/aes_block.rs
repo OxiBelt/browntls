@@ -6,7 +6,7 @@ use ::aes::cipher::{BlockCipherEncrypt as _, BlockModeDecrypt as _, BlockModeEnc
 use ::aes::cipher::{KeyInit as _, KeyIvInit as _};
 use browntls_crypto::Error;
 use browntls_crypto::accel::Algorithm;
-use browntls_crypto::aes::{self, Aes128, Aes256, BLOCK_LEN};
+use browntls_crypto::aes::{self, Aes128, Aes192, Aes256, BLOCK_LEN};
 use browntls_crypto::cbc::AesCbcKey;
 
 use super::bad_len;
@@ -19,7 +19,7 @@ use crate::input::Input;
 fn aes_ref(key: &[u8], blocks: &mut [[u8; BLOCK_LEN]]) {
     macro_rules! go {
         ($c:ty) => {{
-            let c = <$c>::new_from_slice(key).expect("16- or 32-byte key");
+            let c = <$c>::new_from_slice(key).expect("16-, 24- or 32-byte key");
             for block in blocks.iter_mut() {
                 c.encrypt_block(block.into());
             }
@@ -27,6 +27,7 @@ fn aes_ref(key: &[u8], blocks: &mut [[u8; BLOCK_LEN]]) {
     }
     match key.len() {
         16 => go!(::aes::Aes128),
+        24 => go!(::aes::Aes192),
         _ => go!(::aes::Aes256),
     }
 }
@@ -75,7 +76,14 @@ macro_rules! aes_op {
             assert_eq!(data, want_ctr, "{what}: ctr32_xor");
         };
         let default = <$ty>::new(key);
-        assert_eq!(default.backend(), aes::Backend::select());
+        // AES-192 has no RISC-V vector code: `new` falls back to the
+        // portable backend there.
+        let selected = aes::Backend::select();
+        if $len == 24 && selected == aes::Backend::RvZvkned {
+            assert_eq!(default.backend(), aes::Backend::Soft);
+        } else {
+            assert_eq!(default.backend(), selected);
+        }
         check(&default, "default backend");
         // The portable backend under a portable-only policy.
         let soft = across_policies(Algorithm::Aes, || {
@@ -93,7 +101,8 @@ macro_rules! aes_op {
                     check(&aes, &format!("{backend:?}"));
                 }
                 Err(e) => {
-                    assert!(!backend.is_available(), "{backend:?}");
+                    let no_192 = $len == 24 && backend == aes::Backend::RvZvkned;
+                    assert!(!backend.is_available() || no_192, "{backend:?}");
                     assert_eq!(e, Error::Unsupported);
                 }
             }
@@ -102,7 +111,8 @@ macro_rules! aes_op {
 }
 
 pub(super) fn op_aes(input: &mut Input<'_>) {
-    let wide = input.bool();
+    // 0: AES-128, 1: AES-256 (as the former `wide` flag), 2: AES-192.
+    let size = input.byte() % 3;
     let key: [u8; 32] = input.array();
     let block_bytes = input.field();
     let blocks: Vec<[u8; BLOCK_LEN]> = block_bytes.as_chunks::<BLOCK_LEN>().0.to_vec();
@@ -115,10 +125,10 @@ pub(super) fn op_aes(input: &mut Input<'_>) {
     }
     let data = message(input);
     check_aes_select();
-    if wide {
-        aes_op!(Aes256, 32, key, blocks, &ctr, data);
-    } else {
-        aes_op!(Aes128, 16, key, blocks, &ctr, data);
+    match size {
+        1 => aes_op!(Aes256, 32, key, blocks, &ctr, data),
+        2 => aes_op!(Aes192, 24, key, blocks, &ctr, data),
+        _ => aes_op!(Aes128, 16, key, blocks, &ctr, data),
     }
 }
 

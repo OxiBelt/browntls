@@ -94,6 +94,7 @@ fn name_extensions() {
             .is_err()
     );
     assert_eq!(max_protected_username_len(Curve::P256), 207);
+    assert_eq!(max_protected_username_len(Curve::P384), 191);
     assert_eq!(max_protected_username_len(Curve::P521), 173);
     let creds = PwdCredentials::new("fred", "barney").unwrap();
     assert!(

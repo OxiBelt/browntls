@@ -90,9 +90,8 @@
 //! ([`PwdCredentials::with_username_protection`]), encrypted with
 //! `pwd_protect` (RFC 8492 §4.3: static-ephemeral Diffie-Hellman, HKDF and
 //! AES-SIV, the name padded with zero bytes to 128 bytes). The server
-//! holds the key pair ([`PwdServerConfig::with_protection_key`]); P-256
-//! (mandatory in the RFC) and P-521 are supported, P-384 is not (it would
-//! need AES-192).
+//! holds the key pair ([`PwdServerConfig::with_protection_key`]) on
+//! P-256 (mandatory in the RFC), P-384 or P-521.
 //!
 //! Protection keeps the name from a passive observer's reading only. It
 //! does not hide the user from an active attacker, nor stop linking: the
@@ -202,8 +201,8 @@ impl PwdCredentials {
     ///
     /// # Errors
     ///
-    /// Fails for P-384, for a key that is not a point of the curve, or for
-    /// a user name longer than [`max_protected_username_len`].
+    /// Fails for a key that is not a point of the curve, or for a user
+    /// name longer than [`max_protected_username_len`].
     pub fn with_username_protection(
         mut self,
         curve: Curve,

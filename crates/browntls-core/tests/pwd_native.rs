@@ -222,20 +222,22 @@ fn every_suite_on_every_curve() {
 }
 
 #[test]
-fn username_protection_on_p521() {
-    let mut secret = [0x22; 66];
-    secret[0] = 1;
-    let key = ProtectionKey::from_secret_bytes(Curve::P521, &secret).unwrap();
-    let creds = credentials(USER, PASSWORD)
-        .with_username_protection(Curve::P521, key.public_key())
-        .unwrap();
-    let config = pwd_config().with_protection_key(key);
-    let (mut c, mut s) = connect(
-        client(&pwd_suites(), &[Curve::P256], Some(creds)),
-        server(&pwd_suites(), Some(config), None),
-    );
-    do_handshake(&mut c, &mut s).unwrap();
-    assert_eq!(s.pwd_username(), Some(USER));
+fn username_protection_on_p384_and_p521() {
+    for curve in [Curve::P384, Curve::P521] {
+        let mut secret = vec![0x22; curve.field_len()];
+        secret[0] = 1;
+        let key = ProtectionKey::from_secret_bytes(curve, &secret).unwrap();
+        let creds = credentials(USER, PASSWORD)
+            .with_username_protection(curve, key.public_key())
+            .unwrap();
+        let config = pwd_config().with_protection_key(key);
+        let (mut c, mut s) = connect(
+            client(&pwd_suites(), &[Curve::P256], Some(creds)),
+            server(&pwd_suites(), Some(config), None),
+        );
+        do_handshake(&mut c, &mut s).unwrap();
+        assert_eq!(s.pwd_username(), Some(USER), "{curve:?}");
+    }
 }
 
 #[test]

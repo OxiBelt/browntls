@@ -2083,14 +2083,18 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   `PwdCredentials::with_username_protection` the client sends
   `pwd_protect` instead (§4.3): an ephemeral `c` with `1 < c < q - 1`,
   `k = HKDF(NULL, x(c * S), "")` (SHA-256 and a 32-byte AES-SIV key on
-  P-256, SHA-512 and 64 bytes on P-521) and `x(cG) | AES-SIV(k, name
-  padded with zero bytes to 128 bytes)`. A second ClientHello repeats
-  the first one's protection. The server lifts `x(cG)` to a point,
-  checks it, and treats a name it cannot recover (no key, a wrong key,
-  a failed tag) as an unknown user. P-384 protection keys are refused:
-  §4.3.1 pairs P-384 with AES-SIV-CMAC-384, which needs AES-192.
+  P-256, SHA-384 and 48 bytes on P-384, SHA-512 and 64 bytes on P-521)
+  and `x(cG) | AES-SIV(k, name padded with zero bytes to 128 bytes)`. A
+  second ClientHello repeats the first one's protection. The server
+  lifts `x(cG)` to a point, checks it, and treats a name it cannot
+  recover (no key, a wrong key, a failed tag) as an unknown user.
   AES-SIV and CMAC (RFC 5297, RFC 4493, SP 800-38B) are in
-  `browntls_crypto::siv`, checked against the RFC vectors. Both
+  `browntls_crypto::siv`, with AES-128, AES-192 (for P-384's
+  AES-SIV-CMAC-384) and AES-256, checked against the RFC and SP 800-38B
+  vectors and every Wycheproof AES-CMAC and AES-SIV-CMAC vector. AES-192
+  is the block cipher alone (`browntls_crypto::aes::Aes192`) and runs on
+  every AES backend but the riscv64 vector one, whose code has only ten-
+  and fourteen-round paths; there it uses the portable code. Both
   extensions in one ClientHello are `illegal_parameter`. Protection
   stops a passive observer from reading the name, nothing more: the
   ServerKeyExchange carries the user's salt in the clear and the salt is

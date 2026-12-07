@@ -259,6 +259,11 @@ pub struct CommonState {
     /// RFC 6091 state, once OpenPGP certificates are negotiated
     /// ([`crate::openpgp`]).
     pub(crate) openpgp: Option<alloc::boxed::Box<crate::openpgp::state::OpenPgpState>>,
+
+    /// Whether the peer's TLS 1.2 Certificate carries an RFC 7250 raw
+    /// public key, which changes its encoding
+    /// ([`crate::msgs::handshake::read_tls12_raw_key_certificate`]).
+    pub(crate) tls12_peer_raw_key: bool,
 }
 
 impl CommonState {
@@ -314,6 +319,7 @@ impl CommonState {
             cached_info: Default::default(),
             heartbeat: None,
             openpgp: None,
+            tls12_peer_raw_key: false,
         }
     }
 

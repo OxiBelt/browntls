@@ -3098,6 +3098,24 @@ browntls's requests, and browntls answers the request `gnutls-serv` sends
 for its `**HEARTBEAT**` command. OpenSSL removed heartbeat support in
 1.1.0, so no OpenSSL peer applies.
 
+### Raw public keys (RFC 7250)
+
+A side whose certificate resolver says `only_raw_public_keys` presents
+the `SubjectPublicKeyInfo` of its key, and a verifier that says
+`requires_raw_public_keys` expects one from the peer; the types are
+negotiated with the `client_certificate_type` and `server_certificate_type`
+extensions. The key is carried as a one-entry chain inside the library
+(`peer_certificates` returns it). On the wire, TLS 1.3 sends it as the one
+`CertificateEntry`; TLS 1.2 and DTLS 1.2 send the key alone behind its
+24-bit length, without the `certificate_list` around it (RFC 7250 §3,
+`opaque ASN.1_subjectPublicKeyInfo<1..2^24-1>`). A zero length stands for
+no key, as for an empty X.509 list: a client asked for a certificate it
+does not have sends it, as OpenSSL does. A peer's TLS 1.2 Certificate is
+read in that form once a raw key was negotiated for it; RFC 7924 cached
+objects may hold either form, decided when one is restored. (Before this
+encoding was fixed, browntls wrapped the key in a one-entry list, which
+OpenSSL refuses; it no longer reads or writes that form.)
+
 ### OpenPGP certificates (RFC 6091)
 
 `browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP

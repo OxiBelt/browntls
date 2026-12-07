@@ -62,6 +62,7 @@ use crate::error::Error;
 use crate::msgs::codec::Reader;
 use crate::msgs::handshake::{
     CertificateChain, CertificateRequestPayload, HandshakeMessagePayload, HandshakePayload,
+    read_tls12_raw_key_certificate,
 };
 use crate::sync::Arc;
 
@@ -242,9 +243,14 @@ impl CachedObject {
         &self.fingerprint
     }
 
-    /// The certificate chain of a [`CachedInformationType::Cert`] object.
-    pub(crate) fn certificate_chain(&self) -> Result<CertificateChain<'static>, Error> {
-        match parse(&self.message)? {
+    /// The certificate chain of a [`CachedInformationType::Cert`] object, or
+    /// its RFC 7250 raw public key when `raw_key` (the server's certificate
+    /// type in the handshake restoring it).
+    pub(crate) fn certificate_chain(
+        &self,
+        raw_key: bool,
+    ) -> Result<CertificateChain<'static>, Error> {
+        match parse(&self.message, raw_key)? {
             HandshakePayload::Certificate(chain) => Ok(chain.into_owned()),
             _ => Err(Error::general("cached object is not a Certificate")),
         }
@@ -252,7 +258,7 @@ impl CachedObject {
 
     /// The payload of a [`CachedInformationType::CertReq`] object.
     pub(crate) fn certificate_request(&self) -> Result<CertificateRequestPayload, Error> {
-        match parse(&self.message)? {
+        match parse(&self.message, false)? {
             HandshakePayload::CertificateRequest(request) => Ok(request),
             _ => Err(Error::general("cached object is not a CertificateRequest")),
         }
@@ -275,22 +281,34 @@ impl fmt::Debug for CachedObject {
     }
 }
 
-/// Parses exactly one TLS 1.2 handshake message.
-fn parse(message: &[u8]) -> Result<HandshakePayload<'_>, Error> {
+/// Parses exactly one TLS 1.2 handshake message, a Certificate in its RFC
+/// 7250 raw public key form when `raw_key`.
+fn parse(message: &[u8], raw_key: bool) -> Result<HandshakePayload<'_>, Error> {
+    if let Some(parsed) = read_tls12_raw_key_certificate(message, ProtocolVersion::TLSv1_2, raw_key)
+    {
+        return Ok(parsed?.0);
+    }
     let mut r = Reader::init(message);
     let parsed = HandshakeMessagePayload::read_version(&mut r, ProtocolVersion::TLSv1_2)?;
     r.expect_empty("CachedObject")?;
     Ok(parsed.0)
 }
 
+/// Checks that `message` is one of `typ`. A Certificate may hold X.509
+/// certificates or an RFC 7250 raw public key, as stored from a handshake
+/// with either: which one is decided when it is restored, by the handshake's
+/// certificate type, and its verifier judges the content.
 fn check_message(typ: CachedInformationType, message: &[u8]) -> Result<(), Error> {
-    match (typ, parse(message)?) {
-        (CachedInformationType::Cert, HandshakePayload::Certificate(chain))
-            if !chain.0.is_empty() =>
-        {
-            Ok(())
-        }
-        (CachedInformationType::CertReq, HandshakePayload::CertificateRequest(_)) => Ok(()),
+    let certificate = |raw_key| {
+        matches!(
+            parse(message, raw_key),
+            Ok(HandshakePayload::Certificate(chain)) if !chain.0.is_empty()
+        )
+    };
+    match (typ, parse(message, false)) {
+        (CachedInformationType::Cert, _) if certificate(false) || certificate(true) => Ok(()),
+        (CachedInformationType::CertReq, Ok(HandshakePayload::CertificateRequest(_))) => Ok(()),
+        (_, Err(err)) => Err(err),
         _ => Err(Error::general(
             "cached object is not a message of its cached information type",
         )),

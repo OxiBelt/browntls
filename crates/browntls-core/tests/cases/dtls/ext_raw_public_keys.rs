@@ -81,12 +81,15 @@ fn server_raw_public_key_every_key_type() {
             if version == ProtocolVersion::DTLSv1_2 {
                 assert_eq!(answer, Some(vec![RAW_PUBLIC_KEY]));
                 // The Certificate travels in the clear: the bare
-                // SubjectPublicKeyInfo, in a one-entry list.
+                // SubjectPublicKeyInfo behind its 24-bit length, with no
+                // list around it (RFC 7250 §3).
                 let messages = wire.server_messages();
                 let certificate = bodies_of(&messages, 11)[0];
                 let key = &chain.end_entity_spki;
-                assert_eq!(certificate.len(), 6 + key.len());
-                assert_eq!(&certificate[6..], &key[..]);
+                assert_eq!(certificate.len(), 3 + key.len());
+                let len = u32::try_from(key.len()).unwrap().to_be_bytes();
+                assert_eq!(&certificate[..3], &len[1..]);
+                assert_eq!(&certificate[3..], &key[..]);
             } else {
                 // DTLS 1.3: in EncryptedExtensions.
                 assert_eq!(answer, None);

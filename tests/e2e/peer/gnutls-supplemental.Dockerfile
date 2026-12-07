@@ -5,7 +5,7 @@
 # gnutls-supplemental.c writes and parses the RFC 4681 and RFC 5878
 # structures. Ubuntu 26.04's GnuTLS 3.8, so the runtime stage also has the
 # OpenSSL command-line tool for gen-pki.sh.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc libc6-dev libgnutls28-dev pkgconf \
  && rm -rf /var/lib/apt/lists/*
@@ -15,7 +15,7 @@ RUN cc -std=c11 -Wall -Wextra -Werror gnutls-supplemental.c \
     $(pkg-config --cflags --libs gnutls) -o gnutls-supplemental \
  && pkg-config --modversion gnutls | grep -E '^3\.8\.'
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgnutls30t64 openssl \
  && rm -rf /var/lib/apt/lists/*

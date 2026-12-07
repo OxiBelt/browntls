@@ -6,7 +6,7 @@
 # handshake unless the server acknowledged it), the renegotiation_info
 # extension browntls requires in TLS 1.2, and PSK suites. The runtime stage is Ubuntu 26.04 for
 # gen-pki.sh, which needs the OpenSSL command-line tool.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates cmake curl gcc libc6-dev make \
  && rm -rf /var/lib/apt/lists/*
@@ -25,7 +25,7 @@ COPY wolfssl-tls12.c .
 RUN cc -std=c11 -Wall -Wextra -Werror -Iout -Isource wolfssl-tls12.c \
     out/libwolfssl.a -pthread -lm -o wolfssl-tls12
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://github.com/wolfSSL/wolfssl"
 LABEL org.opencontainers.image.revision="3c5eead44904df64e6a5a1f4ebdce377d35a849a"
 RUN apt-get update \

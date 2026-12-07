@@ -2,6 +2,7 @@
 //! trying out peers and configurations, over Tokio and `browntls::tokio`.
 
 pub(crate) mod connect;
+mod ech;
 mod insecure;
 mod psk;
 mod resume;
@@ -297,7 +298,7 @@ fn handshake_error(e: &std::io::Error) -> Error {
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<browntls::Error>());
     match tls {
-        Some(err @ browntls::Error::InvalidCertificate(_)) => {
+        Some(err @ (browntls::Error::InvalidCertificate(_) | browntls::Error::RejectedEch(_))) => {
             Error::negative(format!("handshake failed: {err}"))
         }
         _ => Error::new(format!("handshake failed: {e}")),

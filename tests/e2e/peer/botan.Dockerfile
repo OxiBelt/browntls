@@ -5,7 +5,7 @@
 # build with the TLS 1.2 and TLS 1.3 modules; the program is botan-tls.cpp.
 # The runtime stage is Ubuntu 26.04 for gen-pki.sh, which needs the OpenSSL
 # command-line tool.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates g++ git make python3 \
  && rm -rf /var/lib/apt/lists/*
@@ -26,7 +26,7 @@ COPY botan-tls.cpp .
 RUN g++ -std=c++20 -O2 -Wall -Wextra -Werror -I/build/install/include/botan-3 botan-tls.cpp \
     /build/install/lib/libbotan-3.a -pthread -o botan-tls
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://github.com/randombit/botan"
 LABEL org.opencontainers.image.revision="01af88c039fcfaedc418b1af4d6d3a139674e591"
 RUN apt-get update \

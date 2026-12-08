@@ -2702,7 +2702,12 @@ suites and fall under the same RFC 10015 exclusion.
   share. With a key shorter than 192 bits it offers no AES-256 suite (RFC
   8442 §5, applied to the AES-256 suites of RFC 5487 and RFC 6655 too). The
   ChaCha20-Poly1305 suites take any accepted key: RFC 7905 sets no such
-  bound, and its 256-bit cipher key is not held to the AES-256 rule.
+  bound, and its 256-bit cipher key is not held to the AES-256 rule. A
+  ServerHello that acknowledges an extension about certificates is refused
+  with a PSK suite, as no certificate follows, except `status_request`:
+  RFC 6066 §8 lets a server acknowledge it and send no CertificateStatus
+  (Botan does so whenever the client offers it), and the PSK states accept
+  no CertificateStatus.
 - Server: it selects a PSK suite only when TLS 1.2 is negotiated, it has a
   resolver and the client offered one of its PSK suites; a TLS 1.2 client that
   offers PSK suites may leave out `signature_algorithms` (and, for the `PSK`

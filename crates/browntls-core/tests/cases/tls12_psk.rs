@@ -10,8 +10,8 @@ use browntls_core::pki_types::DnsName;
 use browntls_core::psk::{ResolvesServerTls12Psk, Tls12Psk};
 use browntls_core::{
     AlertDescription, CipherSuite, ClientConfig, ClientConnection, Error, HandshakeKind,
-    PeerIncompatible, ProtocolVersion, ServerConfig, ServerConnection, SupportedCipherSuite,
-    version,
+    PeerIncompatible, PeerMisbehaved, ProtocolVersion, ServerConfig, ServerConnection,
+    SupportedCipherSuite, version,
 };
 use common::*;
 
@@ -746,4 +746,80 @@ fn chacha20_suites_take_a_128_bit_key() {
         assert_psk_handshake(&client, &server, suite.suite());
         exchange_data(&mut client, &mut server);
     }
+}
+
+/// Adds an empty extension of type `typ` to the ServerHello that opens
+/// `flight` (one handshake record whose first message is the ServerHello).
+fn add_server_hello_extension(flight: &mut Vec<u8>, typ: u16) {
+    let u16_at = |buf: &[u8], at: usize| usize::from(u16::from_be_bytes([buf[at], buf[at + 1]]));
+    assert_eq!(
+        (flight[0], flight[5]),
+        (22, 2),
+        "a ServerHello record first"
+    );
+    let body_len = usize::from(flight[7]) << 8 | usize::from(flight[8]);
+    let session_id_at = 9 + 2 + 32;
+    let exts_len_at = session_id_at + 1 + usize::from(flight[session_id_at]) + 2 + 1;
+    let end = 9 + body_len;
+    assert_eq!(exts_len_at + 2 + u16_at(flight, exts_len_at), end);
+    flight.splice(end..end, typ.to_be_bytes().into_iter().chain([0, 0]));
+    let bump = |buf: &mut Vec<u8>, at: usize| {
+        let len = u16_at(buf, at) + 4;
+        buf[at..at + 2].copy_from_slice(&u16::try_from(len).unwrap().to_be_bytes());
+    };
+    bump(flight, exts_len_at);
+    bump(flight, 7); // the handshake length's low 16 bits
+    bump(flight, 3); // the record length
+}
+
+/// RFC 6066 §8: a server may acknowledge status_request and send no
+/// CertificateStatus, and with a PSK suite it never has one to send.
+/// Botan acknowledges whenever the client offers it; the client carries on
+/// (the patched transcript then fails the Finished, not the ServerHello).
+#[test]
+fn a_status_request_acknowledgement_is_tolerated() {
+    init_logging();
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (mut client, mut server) = connect(
+        psk_client(&chain, vec![key(IDENTITY, &KEY)], None),
+        psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)])),
+    );
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    server.read_tls(&mut &hello[..]).unwrap();
+    server.process_new_packets().unwrap();
+    let mut flight = Vec::new();
+    server.write_tls(&mut flight).unwrap();
+    add_server_hello_extension(&mut flight, 5); // status_request
+    client.read_tls(&mut &flight[..]).unwrap();
+    client.process_new_packets().unwrap();
+    let mut answer = Vec::new();
+    client.write_tls(&mut answer).unwrap();
+    // ClientKeyExchange, not an alert.
+    assert_eq!(answer.first(), Some(&22));
+}
+
+/// The other certificate acknowledgements stay refused with a PSK suite:
+/// one for trusted CA indication (RFC 6066 §6), which this client offers,
+/// fails the ServerHello, as no Certificate goes either way.
+#[test]
+fn a_trusted_ca_keys_acknowledgement_is_refused() {
+    init_logging();
+    let chain = server_chain(KeyType::EcdsaP256);
+    let mut config = psk_client(&chain, vec![key(IDENTITY, &KEY)], None);
+    config.trusted_ca_keys = Some(vec![browntls_core::TrustedAuthority::PreAgreed]);
+    let (mut client, mut server) =
+        connect(config, psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)])));
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    server.read_tls(&mut &hello[..]).unwrap();
+    server.process_new_packets().unwrap();
+    let mut flight = Vec::new();
+    server.write_tls(&mut flight).unwrap();
+    add_server_hello_extension(&mut flight, 3); // trusted_ca_keys
+    client.read_tls(&mut &flight[..]).unwrap();
+    assert_eq!(
+        client.process_new_packets().unwrap_err(),
+        Error::PeerMisbehaved(PeerMisbehaved::UnsolicitedServerHelloExtension)
+    );
 }

@@ -41,10 +41,12 @@ impl CompleteServerHelloHandling {
         must_issue_new_ticket: bool,
     ) -> NextStateOrError {
         // No certificate goes either way with a PSK suite (RFC 4279 §2):
-        // a server acknowledging an extension about one is refused.
+        // a server acknowledging an extension about one is refused. An
+        // acknowledged status_request is the exception: it does not commit
+        // the server to a CertificateStatus (RFC 6066 §8), which the PSK
+        // states never accept, and Botan sends it whenever offered.
         let ext = &server_hello.extensions;
-        if ext.status_request_ack.is_some()
-            || ext.sct_list.is_some()
+        if ext.sct_list.is_some()
             || ext.transparency_info.is_some()
             || ext.client_certificate_url.is_some()
             || ext.trusted_ca_keys_ack.is_some()

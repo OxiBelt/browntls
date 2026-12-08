@@ -129,8 +129,14 @@ impl<T: AsyncOffload> AsyncRoutedStream<T> {
         }
         // What the kernel cannot take is found out before anything is
         // consumed, and is no error here: the next place takes it.
+        // Certificate authentication that awaits revocation evidence (a
+        // server waiting for its client's answer to a post-handshake
+        // CertificateRequest, or a status query) is not waited for, as by
+        // `RoutedStream::new` and `RoutedUnbuffered::new`: the answer may
+        // be long in coming.
         let ready = match stream.handoff_blocker() {
             Some(blocker) if permanent(blocker, conn.is_handshaking()) => Err(unsupported(blocker)),
+            Some(blocker @ KernelHandoffBlocker::RevocationPending) => Err(unsupported(blocker)),
             // A client in its 0-RTT phase has no suite yet: the kernel
             // must take every cipher it could end up with.
             _ => super::probe::ready(suite, socket.as_fd()),
@@ -198,11 +204,14 @@ macro_rules! routed {
             /// `enable_secret_extraction` set. A stream that the kernel
             /// cannot take (no `tls` module, a cipher suite or a
             /// configuration without a kernel form, a cipher the running
-            /// kernel does not have, a peer's
+            /// kernel does not have, certificate authentication awaiting
+            /// revocation evidence, such as a server's wait for a client's
+            /// answer to a post-handshake CertificateRequest, a peer's
             /// `record_size_limit` that needs a newer kernel) stays in
             /// userspace, and [`AsyncUserspaceStream::kernel_refusal`]
-            /// tells why. If the handover had taken application data out
-            /// of the stream by then, the first reads return it.
+            /// tells why: the routing does not wait for that evidence. If
+            /// the handover had taken application data out of the stream
+            /// by then, the first reads return it.
             ///
             /// The connection is placed by its cipher suite. A stream
             /// whose handshake has not chosen one yet (a client in its
@@ -365,8 +374,10 @@ impl<T> AsyncUserspaceStream<T> {
     /// placed its connection there: the kernel did not attach the `tls`
     /// upper layer protocol (without the `tls` module:
     /// [`io::ErrorKind::NotFound`]), or the connection has no kernel form, a
-    /// cipher the running kernel does not take, or smaller records than
-    /// the kernel can be told to make ([`io::ErrorKind::Unsupported`]).
+    /// cipher the running kernel does not take, smaller records than the
+    /// kernel can be told to make, or certificate authentication awaiting
+    /// revocation evidence: a client's answer to a post-handshake
+    /// CertificateRequest, or a status query ([`io::ErrorKind::Unsupported`]).
     /// `None` for a stream the routing kept in userspace.
     pub fn kernel_refusal(&self) -> Option<&io::Error> {
         self.refusal.as_ref()

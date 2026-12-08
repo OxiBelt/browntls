@@ -21,7 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use browntls_core::crypto::native::accel::load::{self, Config, Phase, kernel};
-use browntls_core::server::ServerSessionMemoryCache;
+use browntls_core::kernel::KernelHandoffBlocker;
+use browntls_core::server::{PostHandshakeAuthStatus, ServerSessionMemoryCache};
 use browntls_core::{ProtocolVersion, SupportedCipherSuite};
 use browntls_ktls::StreamHandoffError;
 use browntls_ktls::routing::{self, AsyncOffload, AsyncRoutedStream, Place, Records};
@@ -373,6 +374,187 @@ async fn early_server<S: Routable>(server: S) -> End {
     end
 }
 
+/// What the peer of [`peer_limit_connection`] sends first.
+const GREETING: &[u8] = b"greeting from a peer that takes small records";
+
+/// What became of the routed client of [`peer_limit_connection`]: its
+/// end, the kernel's refusal, and what the handover had taken out of the
+/// stream.
+type PeerLimit = (End, Option<String>, Vec<u8>);
+
+/// Runs one connection with `suite` whose server is a buffered Tokio peer
+/// that asked for records of at most 1000 bytes and sends its greeting
+/// first, and whose client, of `kind`, is placed by the routing after
+/// reading the greeting's first byte: the rest is in the stream for the
+/// handover to take before it asks whether the kernel can make such
+/// records. The peer refuses larger records.
+async fn peer_limit_connection(pki: &Pki, suite: SupportedCipherSuite, kind: Kind) -> PeerLimit {
+    let client_config = Arc::new(pki.client_config(suite));
+    let mut server_config = pki.server_config(suite);
+    server_config.record_size_limit = Some(1000);
+    let server_config = Arc::new(server_config);
+    let (client_tcp, server_tcp) = tokio_pair();
+    let up = Arc::new(pattern(3 * WRITE, 1));
+    let down = Arc::new(pattern(3 * WRITE, 2));
+    let (expected, sent) = (up.clone(), down.clone());
+    let peer = tokio::spawn(async move {
+        let mut tls = timeout(LIMIT, TlsAcceptor::from(server_config).accept(server_tcp))
+            .await
+            .expect("handshake timed out")
+            .unwrap();
+        write_records(&mut tls, GREETING).await;
+        assert_eq!(read_n_async(&mut tls, expected.len()).await, *expected);
+        write_records(&mut tls, &sent).await;
+        // The client's close_notify.
+        assert!(read_to_end_async(&mut tls).await.is_empty());
+        shutdown_async(&mut tls).await;
+    });
+    let routed = match kind {
+        Kind::Buffered => {
+            let connect = TlsConnector::from(client_config).connect(localhost(), client_tcp);
+            limited_client(connect.await.unwrap(), &up, &down).await
+        }
+        Kind::Unbuffered => {
+            let connector = unbuffered::TlsConnector::from(client_config);
+            let connect = connector.connect(localhost(), client_tcp);
+            limited_client(connect.await.unwrap(), &up, &down).await
+        }
+    };
+    peer.await.unwrap();
+    routed
+}
+
+/// The client's end of [`peer_limit_connection`].
+async fn limited_client<C: Routable>(mut client: C, up: &[u8], down: &[u8]) -> PeerLimit {
+    assert_eq!(read_n_async(&mut client, 1).await, GREETING[..1]);
+    let mut tls = timeout(LIMIT, client.route())
+        .await
+        .expect("placement timed out")
+        .unwrap();
+    let end = End::of(&tls);
+    let (refusal, taken) = match &tls {
+        AsyncRoutedStream::Kernel(_) => (None, Vec::new()),
+        AsyncRoutedStream::Userspace(stream) => (
+            stream.kernel_refusal().map(ToString::to_string),
+            stream.received().to_vec(),
+        ),
+    };
+    // Wherever the rest of the greeting is, it comes first.
+    assert_eq!(
+        read_n_async(&mut tls, GREETING.len() - 1).await,
+        GREETING[1..]
+    );
+    write_records(&mut tls, up).await;
+    assert_eq!(read_n_async(&mut tls, down.len()).await, down);
+    shutdown_async(&mut tls).await;
+    assert!(read_to_end_async(&mut tls).await.is_empty());
+    (end, refusal, taken)
+}
+
+/// A server stream that asks its client for a certificate after the
+/// handshake.
+trait AuthServer: Routable {
+    fn request_client_auth(&mut self);
+    fn blocker(&self) -> Option<KernelHandoffBlocker>;
+    fn authenticated(&self) -> bool;
+}
+
+macro_rules! auth_server {
+    ($stream:ty) => {
+        impl AuthServer for $stream {
+            fn request_client_auth(&mut self) {
+                self.get_mut().1.request_client_auth().unwrap();
+            }
+
+            fn blocker(&self) -> Option<KernelHandoffBlocker> {
+                self.get_ref().1.kernel_handoff_blocker()
+            }
+
+            fn authenticated(&self) -> bool {
+                self.get_ref().1.post_handshake_auth_status()
+                    == Some(PostHandshakeAuthStatus::Authenticated)
+            }
+        }
+    };
+}
+
+auth_server!(server::TlsStream<TcpStream>);
+auth_server!(unbuffered::ServerTlsStream<TcpStream>);
+
+/// What the server of [`awaiting_answer`] sends once it is placed.
+const ASKED: &[u8] = b"asked for a certificate";
+
+/// What the client of [`awaiting_answer`] sends once it answered.
+const ANSWERED: &[u8] = b"answered";
+
+/// Places a server stream of `kind`, with the TLS 1.3 `suite`, that asked
+/// its client for a certificate after the handshake and checks it for
+/// revocation, before the client answered. The routing does not wait for
+/// the answer, which the kernel cannot check, and leaves the stream in
+/// userspace untouched, with the reason; the stream then takes the answer.
+/// (A routing that waited would read the answer, which the client sends as
+/// soon as it reads the request, and hand the stream to the kernel.)
+async fn awaiting_answer(pki: &Pki, suite: SupportedCipherSuite, kind: Kind) {
+    let client_config = Arc::new(pki.post_handshake_auth_client_config(suite));
+    let server_config = Arc::new(pki.post_handshake_auth_server_config(suite));
+    let (client_tcp, server_tcp) = tokio_pair();
+    let client = tokio::spawn(async move {
+        let connect = TlsConnector::from(client_config).connect(localhost(), client_tcp);
+        let mut tls = timeout(LIMIT, connect)
+            .await
+            .expect("handshake timed out")
+            .unwrap();
+        // Reading answers the CertificateRequest in front of the data.
+        assert_eq!(read_n_async(&mut tls, ASKED.len()).await, ASKED);
+        write_records(&mut tls, ANSWERED).await;
+        // The server's close_notify.
+        assert!(read_to_end_async(&mut tls).await.is_empty());
+        shutdown_async(&mut tls).await;
+    });
+    match kind {
+        Kind::Buffered => {
+            let accept = TlsAcceptor::from(server_config).accept(server_tcp);
+            awaiting_server(accept.await.unwrap()).await;
+        }
+        Kind::Unbuffered => {
+            let accept = unbuffered::TlsAcceptor::from(server_config).accept(server_tcp);
+            awaiting_server(accept.await.unwrap()).await;
+        }
+    }
+    client.await.unwrap();
+}
+
+/// The server's end of [`awaiting_answer`].
+async fn awaiting_server<S: AuthServer>(mut server: S) {
+    server.request_client_auth();
+    // The CertificateRequest goes out.
+    timeout(LIMIT, server.flush()).await.unwrap().unwrap();
+    assert_eq!(
+        server.blocker(),
+        Some(KernelHandoffBlocker::RevocationPending)
+    );
+    let tls = timeout(Duration::from_secs(5), server.route())
+        .await
+        .expect("placement timed out")
+        .unwrap();
+    let AsyncRoutedStream::Userspace(mut stream) = tls else {
+        panic!("handed over with the client's answer outstanding");
+    };
+    let refusal = stream.kernel_refusal().unwrap();
+    assert_eq!(refusal.kind(), io::ErrorKind::Unsupported, "{refusal}");
+    assert_eq!(
+        refusal.to_string(),
+        KernelHandoffBlocker::RevocationPending.to_string()
+    );
+    assert!(stream.received().is_empty());
+    write_records(&mut stream, ASKED).await;
+    assert_eq!(read_n_async(&mut stream, ANSWERED.len()).await, ANSWERED);
+    assert!(stream.get_ref().authenticated());
+    assert_eq!(stream.get_ref().blocker(), None);
+    shutdown_async(&mut stream).await;
+    assert!(read_to_end_async(&mut stream).await.is_empty());
+}
+
 /// The stream that places connections with `suite`, by the suite's name.
 fn records_of(suite: SupportedCipherSuite) -> Option<Records> {
     let name = format!("{:?}", suite.suite());
@@ -456,6 +638,40 @@ async fn streams_go_where_the_routing_places_them() {
             (Place::Userspace, Some(io::ErrorKind::Unsupported)),
             "{kind:?}"
         );
+    }
+
+    // A peer that asked for smaller records than the protocol's largest
+    // needs a kernel that can be told to make them (Linux 6.19). An older
+    // one refuses the stream only after the handover took the data
+    // received first, which the stream in userspace returns first. (The
+    // peer refuses larger records.)
+    let newer_kernel = tx_max_payload_len_kernel();
+    for kind in KINDS {
+        for suite in &suites {
+            let (end, refusal, taken) = peer_limit_connection(&pki, *suite, kind).await;
+            let (place, kind_of) = (end.place, end.refusal);
+            if has_kernel_tls && place == Place::Kernel {
+                assert_eq!(kind_of, None, "{suite:?} {kind:?}");
+            } else if has_kernel_tls {
+                assert!(!newer_kernel, "a newer kernel refused: {refusal:?}");
+                assert_eq!(
+                    (place, kind_of),
+                    (Place::Userspace, Some(io::ErrorKind::Unsupported)),
+                    "{suite:?} {kind:?}"
+                );
+                let refusal = refusal.unwrap();
+                assert!(refusal.contains("TLS_TX_MAX_PAYLOAD_LEN"), "{refusal}");
+                assert_eq!(taken, GREETING[1..], "{suite:?} {kind:?}");
+            } else {
+                // Without the module nothing is taken.
+                assert_eq!(place, Place::Userspace, "{suite:?} {kind:?}");
+                assert!(kind_of.is_some(), "{suite:?} {kind:?}");
+                assert!(taken.is_empty(), "{suite:?} {kind:?}");
+            }
+        }
+        // A server that waits for its client's answer to a post-handshake
+        // CertificateRequest is not waited for.
+        awaiting_answer(&pki, tls13, kind).await;
     }
 
     // In the order: every stream goes to the kernel, or stays in userspace

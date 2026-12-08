@@ -6623,10 +6623,12 @@ the handshake when the routing kept the connection there and as the drain
 left them after a kernel refusal. What the drain does not clear (a server
 waiting for a client's answer to a post-handshake CertificateRequest)
 keeps the connection in userspace without a wait, as for a buffered
-connection. The routing cannot time the
-driver's writes on its own; the driver does, with a `WriteMeter` made from
-the connection once its handshake is complete (`WriteMeter::start` before
-the encryption, `WriteTiming::done` once the socket took the records).
+connection. `AsyncRoutedStream` does not wait for revocation evidence
+either (that answer, or a status query), although the Tokio handover it
+would call waits for it. The routing cannot time the driver's writes on
+its own; the driver does, with a `WriteMeter` made from the connection
+once its handshake is complete (`WriteMeter::start` before the
+encryption, `WriteTiming::done` once the socket took the records).
 
 Limits, beyond those of the routing as a whole:
 

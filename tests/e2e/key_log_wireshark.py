@@ -62,6 +62,16 @@ class Case:
         """Wireshark's dissector, which prefixes its field names."""
         return "dtls" if self.dtls else "tls"
 
+    @property
+    def decode_as(self) -> str:
+        """Wireshark's `-d` for the server's port. Wireshark picks a UDP or
+        TCP dissector by port, the lower first, and only then tries its
+        heuristics; a client's ephemeral port that Wireshark registers for
+        another protocol (44818 is EtherNet/IP) would otherwise claim every
+        frame, and none would be read as (D)TLS."""
+        transport = "udp" if self.dtls else "tcp"
+        return f"{transport}.port=={e2e.PORT},{self.protocol}"
+
 
 CASES = (
     Case("tls13", "1.3"),
@@ -104,7 +114,8 @@ def tshark_command(case: Case, key_log: str) -> list[str]:
         f"{p}.ech.client_hello_type",
         "data.data",
     ]
-    cmd = ["tshark", "-n", "-r", PCAP, "-o", f"tls.keylog_file:{key_log}", "-Y", p]
+    cmd = ["tshark", "-n", "-r", PCAP, "-d", case.decode_as]
+    cmd += ["-o", f"tls.keylog_file:{key_log}", "-Y", p]
     cmd += ["-T", "fields", "-E", "separator=/t", "-E", "occurrence=a", "-E", "aggregator=,"]
     for f in fields:
         cmd += ["-e", f]
@@ -296,7 +307,8 @@ def connection(run: CaptureRun, case: Case) -> None:
 def capture_summary(run: CaptureRun, case: Case) -> str:
     """What the capture holds, without any payload: for a failure."""
     out = run.peer_shell(
-        f"tshark -n -r {PCAP} -T fields -e frame.protocols -e tcp.flags.syn 2>/dev/null"
+        f"tshark -n -r {PCAP} -d {case.decode_as} -T fields -e frame.protocols"
+        " -e tcp.flags.syn 2>/dev/null"
     )
     frames = [line.split("\t") for line in out.splitlines() if line]
     decoded = sum(case.protocol in f[0].split(":") for f in frames)

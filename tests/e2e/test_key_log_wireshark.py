@@ -33,6 +33,14 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("-Y") + 1], "dtls")
         self.assertIn("tls.ech.client_hello_type", kw.tshark_command(case("tls13-ech"), "/k"))
 
+    def test_tshark_decodes_the_server_port_as_the_case(self):
+        # Not by the client's ephemeral port, which Wireshark may register
+        # for another protocol.
+        cmd = kw.tshark_command(case("dtls13"), "/k")
+        self.assertEqual(cmd[cmd.index("-d") + 1], f"udp.port=={e2e.PORT},dtls")
+        cmd = kw.tshark_command(case("tls12"), "/k")
+        self.assertEqual(cmd[cmd.index("-d") + 1], f"tcp.port=={e2e.PORT},tls")
+
 
 class CheckTests(unittest.TestCase):
     ECH = "\n".join(

@@ -82,6 +82,8 @@ fn seeds_reach_every_operation() {
         "split junk",
         "split limits",
         "split replaced",
+        "split copies unanswered",
+        "split moved",
         "early accepted",
         "early without the setting",
         "early from another address",

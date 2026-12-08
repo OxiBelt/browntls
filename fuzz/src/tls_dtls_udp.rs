@@ -25,7 +25,8 @@
 //! (without 6) an Encrypted Client Hello program (`ech.rs`) with unverified
 //! ECH retries next to ordinary handshakes, or with bit 1 too its split
 //! mode (`ech_split.rs`: `set_ech_split`, forwards to a back-end server and
-//! their events and limits); bits 7 and 4 (without 6 and 5)
+//! their events and limits; bit 2: connection ID routing, copies of a
+//! client's ID and its move); bits 7 and 4 (without 6 and 5)
 //! a 0-RTT program (`early.rs`) with early data through both adapters.
 //!
 //! Checked properties: nothing panics; the server reports events only for

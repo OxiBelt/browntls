@@ -9,7 +9,8 @@
 //! post-handshake client authentication program in `pha.rs`; bits 7 and 5
 //! together select the Encrypted Client Hello program in `ech.rs`
 //! (unverified ECH retries next to pending handshakes), or with bit 1 too
-//! its split mode in `ech_split.rs` (`ech_split::dtls`), and bits 7 and 6
+//! its split mode in `ech_split.rs` (`ech_split::dtls`; bit 2: connection
+//! ID routing), and bits 7 and 6
 //! without 5 the 0-RTT program in `early.rs` (early data through the event
 //! server and the sessions).
 //!

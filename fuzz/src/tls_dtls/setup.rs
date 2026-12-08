@@ -498,3 +498,44 @@ impl ServerCertVerifier for Defer {
         self.0.supported_verify_schemes()
     }
 }
+
+/// The connection ID routing key that the split-mode harnesses share
+/// between the client-facing server and the back-end server, on one
+/// provider.
+pub(crate) fn routing_key(rustcrypto: bool) -> browntls_core::dtls::ConnectionIdRoutingKey {
+    browntls_core::dtls::ConnectionIdRoutingKey::new(&[0x5a; 32], provider(rustcrypto))
+        .expect("routing key")
+}
+
+/// A back-end server's settings with routed connection IDs under `key` and
+/// return routability checks (RFC 9853), so that its clients can move
+/// through the client-facing server.
+pub(crate) fn routed_backend_settings(
+    key: browntls_core::dtls::ConnectionIdRoutingKey,
+) -> browntls_core::dtls::Settings {
+    let len = browntls_core::dtls::ConnectionIdRoutingKey::CID_LEN;
+    browntls_core::dtls::Settings::default()
+        .with_return_routability_checks(
+            browntls_core::dtls::ConnectionIdPolicy::new(len, true).expect("policy"),
+        )
+        .with_connection_id_routing(key)
+}
+
+/// A split-mode client's settings for a routed back-end server: its own
+/// connection IDs and return routability checks.
+pub(crate) fn routed_client_settings() -> browntls_core::dtls::Settings {
+    browntls_core::dtls::Settings::default().with_return_routability_checks(
+        browntls_core::dtls::ConnectionIdPolicy::new(8, true).expect("policy"),
+    )
+}
+
+/// A datagram that names connection ID `id` in a DTLS 1.3 unified header,
+/// with a record no one can authenticate: what anyone who saw the ID can
+/// send from any address.
+pub(crate) fn forged_with_id(id: &[u8]) -> Vec<u8> {
+    let mut datagram = vec![0x3c];
+    datagram.extend_from_slice(id);
+    datagram.extend_from_slice(&[0, 7, 0, 24]);
+    datagram.extend_from_slice(&[0xa5; 24]);
+    datagram
+}

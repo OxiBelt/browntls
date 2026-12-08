@@ -167,6 +167,8 @@ fn ech_split_seeds_reach_the_split_mode() {
         "split relay cancelled",
         "split local pipe",
         "split driver ended",
+        "split copies unanswered",
+        "split moved",
     ] {
         assert!(
             reached.contains(expected),

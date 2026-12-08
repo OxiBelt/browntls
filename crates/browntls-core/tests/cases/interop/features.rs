@@ -357,7 +357,7 @@ fn raw_public_keys_both_directions() {
             .dangerous()
             .with_custom_certificate_verifier(Arc::new(RustlsRawKeyVerifier {
                 spki: chain.end_entity_spki.clone(),
-                algs: ring_provider::default_provider().signature_verification_algorithms,
+                algs: r_provider(None, None).signature_verification_algorithms,
             }))
             .with_no_client_auth();
         let server_config =

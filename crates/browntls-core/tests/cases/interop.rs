@@ -253,6 +253,9 @@ fn b_versions(version: u16) -> &'static [&'static browntls_core::SupportedProtoc
 
 /// The ring provider restricted to `suite` and `group` (code points), or
 /// everything when `None`.
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn r_provider(suite: Option<u16>, group: Option<u16>) -> Arc<rustls::crypto::CryptoProvider> {
     let mut provider = ring_provider::default_provider();
     if let Some(suite) = suite {

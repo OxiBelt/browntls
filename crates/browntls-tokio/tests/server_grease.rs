@@ -99,6 +99,9 @@ async fn a_browntls_client_authenticates_and_resumes() {
     }
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn rustls_client_with_cert(pki: &Pki) -> tokio_rustls::TlsConnector {
     let mut roots = rustls::RootCertStore::empty();
     roots

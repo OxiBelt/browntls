@@ -732,6 +732,9 @@ mod acceptor {
         failed: bool,
     }
 
+    // rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+    // groups; these tests use it as the classical rustls oracle.
+    #[allow(deprecated)]
     fn rustls_client(chain: &Chain, v: ProtocolVersion, alpn: &[u8]) -> RustlsClient {
         use rustls_pki_types as rpki;
         static R_TLS12: [&rustls::SupportedProtocolVersion; 1] = [&rustls::version::TLS12];

@@ -55,6 +55,9 @@ fn unsent(stream: &impl Debug) -> usize {
 /// transport of its client, to write records by hand. The client is rustls,
 /// whose every `refresh_traffic_keys` asks for the peer's KeyUpdate
 /// (browntls asks again only once the peer answered).
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 async fn gated_server() -> (
     ServerTlsStream<Gate>,
     Arc<GateState>,

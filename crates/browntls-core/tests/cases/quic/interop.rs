@@ -11,6 +11,9 @@ fn r_certs(chain: &Chain) -> Vec<rustls_pki_types::CertificateDer<'static>> {
         .collect()
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn r_client_config(chain: &Chain) -> Arc<rustls::ClientConfig> {
     let mut roots = rustls::RootCertStore::empty();
     roots
@@ -30,6 +33,9 @@ fn r_client_config(chain: &Chain) -> Arc<rustls::ClientConfig> {
     Arc::new(config)
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn r_server_config(chain: &Chain) -> Arc<rustls::ServerConfig> {
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
         chain.end_entity_key.clone(),

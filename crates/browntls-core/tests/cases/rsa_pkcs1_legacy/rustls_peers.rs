@@ -109,6 +109,9 @@ fn r_chain(chain: &Chain) -> Vec<rustls_pki_types::CertificateDer<'static>> {
     chain.cert_chain().iter().map(r_cert).collect()
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn r_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }

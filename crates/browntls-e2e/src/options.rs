@@ -88,6 +88,13 @@ pub(crate) struct Options {
     pub(crate) key_update: bool,
     pub(crate) external_psk_file: Option<String>,
     pub(crate) external_psk_identity: Option<String>,
+    /// The key is used only through the RFC 9258 importer with this
+    /// context (`--external-psk-import-context`).
+    pub(crate) external_psk_import_context: Option<String>,
+    /// The external PSK authenticates alone (RFC 9846 §2.2), without the
+    /// RFC 9973 certificate this peer otherwise requires with one
+    /// (`--external-psk-plain`).
+    pub(crate) external_psk_plain: bool,
     pub(crate) tls12_psk_file: Option<String>,
     pub(crate) tls12_psk_identity: Option<String>,
     pub(crate) zstd_cert_compression: bool,
@@ -181,6 +188,9 @@ impl Options {
                 "--status-request-v2" => Some(&mut o.status_request_v2),
                 "--revocation-full-chain" => Some(&mut o.revocation_full_chain),
                 "--accept-user-mapping" if command == "server" => Some(&mut o.accept_user_mapping),
+                "--external-psk-plain" if matches!(command, "client" | "server") => {
+                    Some(&mut o.external_psk_plain)
+                }
                 "--openpgp-send-fingerprint" if matches!(command, "client" | "server") => {
                     Some(&mut o.openpgp_send_fingerprint)
                 }
@@ -206,6 +216,7 @@ impl Options {
                 "--key" => o.key = Some(value),
                 "--external-psk-file" => o.external_psk_file = Some(value),
                 "--external-psk-identity" => o.external_psk_identity = Some(value),
+                "--external-psk-import-context" => o.external_psk_import_context = Some(value),
                 "--ocsp-staple" => o.ocsp_staples.push(value),
                 "--tls12-psk-file" => o.tls12_psk_file = Some(value),
                 "--tls12-psk-identity" => o.tls12_psk_identity = Some(value),
@@ -435,18 +446,33 @@ impl Options {
     /// Loads the per-run PSK from a file. Its bytes are never accepted on the
     /// command line or included in peer output.
     pub(crate) fn external_psk(&self) -> Result<Option<Arc<ExternalPsk>>> {
-        match (&self.external_psk_file, &self.external_psk_identity) {
+        let psk = match (&self.external_psk_file, &self.external_psk_identity) {
             (Some(path), Some(identity)) => ExternalPsk::new(
                 identity.as_bytes().to_vec(),
                 read_file(path)?,
                 HashAlgorithm::SHA256,
             )
-            .map(Arc::new)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-            (None, None) => Ok(None),
-            _ => Err("--external-psk-file and --external-psk-identity go together".into()),
-        }
+            .map_err(|error| error.to_string())?,
+            (None, None)
+                if self.external_psk_import_context.is_none() && !self.external_psk_plain =>
+            {
+                return Ok(None);
+            }
+            _ => {
+                return Err(
+                    "--external-psk-file and --external-psk-identity go together, \
+                            and --external-psk-import-context and --external-psk-plain need both"
+                        .into(),
+                );
+            }
+        };
+        let psk = match &self.external_psk_import_context {
+            Some(context) => psk
+                .imported(context.as_bytes().to_vec())
+                .map_err(|error| error.to_string())?,
+            None => psk,
+        };
+        Ok(Some(Arc::new(psk)))
     }
 }
 

@@ -2536,11 +2536,14 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   HKDF-Extract(0, epsk), "derived psk", Hash(ImportedIdentity), L)` under the
   EPSK's hash; the server parses the identity, resolves its external identity
   and requires the same context. The EPSK's hash must be that of one of the
-  provider's TLS 1.3 suites. Stream TLS and QUIC use the TLS 1.3 target and
-  importer label. DTLS uses the DTLS 1.3 target and `dtls13` label. The
-  derivation is checked against independent HMAC computations and across
-  providers. Deployments that used browntls's earlier TLS-labelled DTLS
-  importer must upgrade both DTLS endpoints together.
+  provider's TLS 1.3 suites, even when the key is imported for another
+  hash: a SHA-256 key imported for `HKDF_SHA384` needs a SHA-256 suite in
+  the provider beside the SHA-384 one. Stream TLS and QUIC use the TLS 1.3
+  target and importer label. DTLS uses the DTLS 1.3 target and `dtls13`
+  label. The derivation is checked against independent HMAC computations
+  and across providers, and against Botan in the Docker tests. Deployments
+  that used browntls's earlier TLS-labelled DTLS importer must upgrade both
+  DTLS endpoints together.
 - Certificate authentication with an external PSK ([RFC 9973],
   `tls_cert_with_extern_psk`, 0x0021) is opt-in on both sides
   (`cert_with_extern_psk`). The client prefers a fresh handshake when it has

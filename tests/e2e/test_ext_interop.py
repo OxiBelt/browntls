@@ -66,7 +66,8 @@ class ExtInteropTest(unittest.TestCase):
         self.assertTrue(refusals)
         for sc in refusals:
             with self.subTest(sc=sc.name):
-                failed = {"brown_out": "", "peer_out": "", "peer_exit": 1,
+                error = json.dumps({"event": "error", "message": sc.browntls_error or "x"})
+                failed = {"brown_out": error + "\n", "peer_out": "", "peer_exit": 1,
                           "peer_err": f"TLS handshake: {sc.peer_error} x"}
                 self.assertTrue(self.run_scenario(sc, brown_exit=1, **failed)[0])
                 self.assertFalse(self.run_scenario(
@@ -74,6 +75,8 @@ class ExtInteropTest(unittest.TestCase):
                 self.assertFalse(self.run_scenario(sc, **{**failed, "peer_exit": 0})[0])
                 self.assertFalse(self.run_scenario(
                     sc, **{**failed, "brown_out": record(sc)})[0])
+                if sc.browntls_error is not None:
+                    self.assertFalse(self.run_scenario(sc, **{**failed, "brown_out": ""})[0])
 
     def test_trusted_ca_keys_cover_every_type_in_both_roles(self):
         names = {sc.name for sc in ext_interop.SCENARIOS}
@@ -94,11 +97,40 @@ class ExtInteropTest(unittest.TestCase):
 
     def test_rfc8442_suite_runs_in_both_roles_without_certificates(self):
         cases = [sc for sc in ext_interop.SCENARIOS if sc.name.startswith("tls12-psk-rfc8442")]
-        self.assertEqual(sorted(sc.role for sc in cases), ["client", "server"])
-        for sc in cases:
+        wolfssl = [sc for sc in cases if sc.peer == "wolfssl-tls12"]
+        self.assertEqual(sorted(sc.role for sc in wolfssl), ["client", "server"])
+        for sc in wolfssl:
             self.assertIn(("suite", ext_interop.RFC8442_SUITE), sc.record)
+        # Botan: every RFC 8442 suite in both roles.
+        botan = {(sc.role, dict(sc.record)["suite"]) for sc in cases if sc.peer == "botan"}
+        self.assertEqual(botan, {(role, suite) for _, suite, _ in ext_interop.RFC8442_BOTAN
+                                 for role in ("client", "server")})
+        self.assertEqual(len(ext_interop.RFC8442_BOTAN), 4)
+        for sc in cases:
             self.assertIn(("peer_certificates", 0), sc.record)
             self.assertNotIn("--cert", ext_interop.browntls_command(sc))
+            self.assertEqual(sc.version, "TLSv1_2")
+
+    def test_psk_importer_runs_both_ways_with_both_target_kdfs(self):
+        cases = [sc for sc in ext_interop.SCENARIOS if sc.name.startswith("tls13-psk-importer")]
+        accepted = [sc for sc in cases if sc.peer_error is None]
+        self.assertEqual(
+            sorted((sc.role, dict(sc.record)["suite"]) for sc in accepted),
+            sorted((role, suite) for role in ("client", "server")
+                   for suite in ("TLS13_AES_128_GCM_SHA256", "TLS13_AES_256_GCM_SHA384")))
+        for sc in accepted:
+            # The key is never used directly, and no RFC 9973 certificate.
+            self.assertIn("--external-psk-import-context", sc.browntls)
+            self.assertIn("--external-psk-plain", sc.browntls)
+            self.assertIn(("external_psk_identity", ext_interop.IMPORT_IDENTITY), sc.record)
+            self.assertIn(("peer_certificates", 0), sc.record)
+            self.assertEqual(sc.version, "TLSv1_3")
+            kdf = "HKDF_SHA384" if "SHA384" in dict(sc.record)["suite"] else "HKDF_SHA256"
+            self.assertTrue(sc.marker.endswith(f"target_kdf {kdf}"))
+        refused = [sc for sc in cases if sc.peer_error is not None]
+        self.assertEqual(len(refused), 1)
+        context = refused[0].browntls[refused[0].browntls.index("--external-psk-import-context") + 1]
+        self.assertNotEqual(context, ext_interop.IMPORT_CONTEXT)
 
     def test_supplemental_data_runs_both_ways(self):
         cases = {sc.name: sc for sc in ext_interop.SCENARIOS

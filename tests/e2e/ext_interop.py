@@ -61,6 +61,9 @@ class Scenario:
     # A refusal: the peer must fail with this text in its error output and
     # browntls must complete no connection (`record` and `marker` unused).
     peer_error: str | None = None
+    # With `peer_error`: text browntls's own error event must hold, so that
+    # an unrelated browntls failure does not pass for the refusal.
+    browntls_error: str | None = None
     version: str = "TLSv1_2"  # the version browntls must report
 
 
@@ -74,6 +77,7 @@ PEERS = {
                             "gnutls-openpgp", frozenset()),
     "tlslite-dc": Suite("tlslite-dc", "tlslite-ng 0.9.0b2 delegated credentials",
                         "tlslite-ng", "tlslite-dc", frozenset()),
+    "botan": Suite("botan", "Botan 3.14.1", "botan", "botan", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -85,6 +89,41 @@ RSA_SUITE = "TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256"
 
 def wolfssl(role: str, *args: str) -> tuple[str, ...]:
     return ("wolfssl-tls12", role, SERVER_NAME, str(PORT), *args)
+
+
+def botan(role: str, *args: str) -> tuple[str, ...]:
+    return ("botan-tls", role, SERVER_NAME, str(PORT), *args)
+
+
+def other(role: str) -> str:
+    return "client" if role == "server" else "server"
+
+
+# RFC 8442 suites: browntls's name, Botan's cipher and IANA name.
+RFC8442_BOTAN = (
+    ("aes128gcm", "TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256", "AES-128/GCM"),
+    ("aes256gcm", "TLS_ECDHE_PSK_WITH_AES_256_GCM_SHA384", "AES-256/GCM"),
+    ("aes128ccm", "TLS_ECDHE_PSK_WITH_AES_128_CCM_SHA256", "AES-128/CCM"),
+    ("aes128ccm8", "TLS_ECDHE_PSK_WITH_AES_128_CCM_8_SHA256", "AES-128/CCM(8)"),
+)
+# RFC 9258: the external PSK (the run's TLS 1.2 test key, SHA-256) that
+# both sides use only through the importer, and the importer context.
+IMPORT_IDENTITY = "browntls-e2e-rfc9258"
+IMPORT_CONTEXT = "browntls-e2e importer context"
+# Botan's cipher (its only suite) and the suite and target KDF it gives;
+# browntls offers both suites, as its importer computes the SHA-256 key's
+# HKDF with a configured suite of that hash.
+IMPORT_SUITES = (
+    ("sha256", "AES-128/GCM", "TLS13_AES_128_GCM_SHA256", "HKDF_SHA256"),
+    ("sha384", "AES-256/GCM", "TLS13_AES_256_GCM_SHA384", "HKDF_SHA384"),
+)
+
+
+def imported_psk(context: str = IMPORT_CONTEXT) -> tuple[str, ...]:
+    return ("--tls", "1.3", "--group", "X25519", "--suite", "TLS13_AES_128_GCM_SHA256",
+            "--suite", "TLS13_AES_256_GCM_SHA384", "--external-psk-file", TLS12_PSK_FILE,
+            "--external-psk-identity", IMPORT_IDENTITY,
+            "--external-psk-import-context", context, "--external-psk-plain")
 
 
 def gnutls(role: str, mode: str) -> tuple[str, ...]:
@@ -213,6 +252,51 @@ SCENARIOS: tuple[Scenario, ...] = (
             pki=None,
         )
         for role in ("client", "server")
+    ),
+    # RFC 8442: Botan implements all four suites, wolfSSL's included.
+    *(
+        Scenario(
+            f"tls12-psk-rfc8442-{short}-botan-{role}", "botan", role,
+            ("--tls", "1.2", "--suite", suite, "--group", "secp256r1",
+             "--tls12-psk-file", TLS12_PSK_FILE, "--tls12-psk-identity", TLS12_PSK_IDENTITY),
+            botan(other(role), "tls12-psk", cipher),
+            (("suite", suite), ("group", "secp256r1"),
+             ("external_psk_identity", TLS12_PSK_IDENTITY), ("peer_certificates", 0)),
+            f"verified TLSv1.2 {suite.removeprefix('TLS_')}, PSK identity {TLS12_PSK_IDENTITY}",
+            pki=None,
+        )
+        for short, suite, cipher in RFC8442_BOTAN
+        for role in ("client", "server")
+    ),
+    # RFC 9258: both sides hold the key only as an importer input, and
+    # Botan decodes the imported identity used. Botan's suite fixes the
+    # target KDF: with AES-256-GCM the SHA-256 key is imported for
+    # HKDF_SHA384.
+    *(
+        Scenario(
+            f"tls13-psk-importer-{short}-{role}", "botan", role,
+            imported_psk(),
+            botan(other(role), "psk-import", cipher, IMPORT_CONTEXT),
+            (("suite", suite), ("group", "X25519"),
+             ("external_psk_identity", IMPORT_IDENTITY), ("peer_certificates", 0)),
+            f"verified TLSv1.3 {suite.removeprefix('TLS13_')}, imported identity {IMPORT_IDENTITY} "
+            f"context {IMPORT_CONTEXT} target_protocol 0x0304 target_kdf {kdf}",
+            # A browntls server loads a certificate it does not send.
+            pki=ECDSA if role == "server" else None, version="TLSv1_3",
+        )
+        for short, cipher, suite, kdf in IMPORT_SUITES
+        for role in ("client", "server")
+    ),
+    # The control: another importer context gives other identities and
+    # keys, so the browntls server, which requires an external PSK, finds
+    # none it holds in the Botan client's offer and refuses it with
+    # decrypt_error, as a wrong key would be (unknown identities hidden).
+    Scenario(
+        "tls13-psk-importer-context-mismatch-refused", "botan", "server",
+        imported_psk("another context"),
+        botan("client", "psk-import", "AES-128/GCM", IMPORT_CONTEXT), (), "",
+        peer_error="received alert decrypt_error",
+        browntls_error="ExternalPskRequired",
     ),
     # RFC 4681: the GnuTLS client's hint reaches the browntls server, which
     # requires its certificate; a browntls client's hint reaches the GnuTLS
@@ -346,6 +430,10 @@ def problems(sc: Scenario, brown_out: str, peer_out: str, peer_err: str = "",
             found.append(f"peer did not fail with {sc.peer_error!r} (exit {peer_exit})")
         if records:
             found.append("browntls completed a connection the peer must refuse")
+        if sc.browntls_error is not None and not any(
+                sc.browntls_error in str(e.get("message", ""))
+                for e in events(brown_out) if e.get("event") == "error"):
+            found.append(f"browntls did not fail with {sc.browntls_error!r}")
         return found
     if len(records) != 1:
         return [f"browntls reported {len(records)} connections"]

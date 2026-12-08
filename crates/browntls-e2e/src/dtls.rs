@@ -55,8 +55,8 @@ pub(super) fn client(options: &Options) -> Result<()> {
     }
     if let Some(psk) = options.external_psk()? {
         config.external_psks.push(psk);
-        config.cert_with_extern_psk = true;
-        config.require_cert_with_extern_psk = true;
+        config.cert_with_extern_psk = !options.external_psk_plain;
+        config.require_cert_with_extern_psk = !options.external_psk_plain;
         config.require_external_psk = true;
     }
     super::tls12_psk::client(options, &mut config)?;

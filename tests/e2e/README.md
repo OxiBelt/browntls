@@ -114,7 +114,7 @@ allows it, with browntls as server against the peer's client:
   (`external_psk_identity`) and no peer certificate. The `ECDHE_PSK`
   AES-GCM and AES-CCM suites of RFC 8442 (`tls12-psk-rfc8442-*`) run
   between two browntls peers here: OpenSSL and GnuTLS do not implement
-  them (wolfSSL implements AES-128-GCM, see
+  them (Botan implements all four and wolfSSL AES-128-GCM, see
   [extension interoperability](#extension-interoperability));
 - the asynchronous streams of `browntls-tokio`, reached as `browntls::tokio`
   (`browntls-e2e --async`, a single-threaded Tokio runtime, confirmed by
@@ -465,22 +465,22 @@ server. The CI job `Key-log interoperability` runs both harnesses on amd64.
 These features are tested between browntls peers only (in process, and
 some in the Docker harnesses as browntls against browntls), because no
 implementation the project could run has them. The implementations looked
-at in December 2026 were OpenSSL 3.x, GnuTLS 3.5 to 3.8, wolfSSL 5.9,
-Mbed TLS 3.6, Go crypto/tls, BoringSSL, NSS, tlslite-ng and rustls; each
-entry names what was found instead.
+at in December 2026 were OpenSSL 3.x and its main branch, GnuTLS 3.5 to
+3.8, wolfSSL 5.9 and its main branch, Mbed TLS 3.6, Go crypto/tls,
+BoringSSL, NSS, tlslite-ng, rustls, Botan 3.14, Bouncy Castle's TLS API,
+s2n-tls, picotls and Erlang/OTP's `ssl`; each entry names what was found
+instead.
 
 - Cached information (RFC 7924): none implements `cached_info`.
 - Client certificate URLs (RFC 6066 §5): none implements
-  `client_certificate_url`; trusted CA indication (§6) runs against
-  wolfSSL ([above](#extension-interoperability)).
+  `client_certificate_url` (Botan and Bouncy Castle name the
+  CertificateURL message only to refuse it); trusted CA indication (§6)
+  runs against wolfSSL ([above](#extension-interoperability)).
 - External session and identity binding (RFC 8844): none implements
   `external_id_hash` or `external_session_id`.
 - Exported authenticators (RFC 9261): none implements them.
 - TLS-PWD (RFC 8492): none implements the TLS suites (EAP-pwd in
   hostapd is a different protocol).
-- RFC 8442 ECDHE_PSK suites other than AES-128-GCM: wolfSSL, the only
-  peer with RFC 8442, builds `TLS_ECDHE_PSK_WITH_AES_128_GCM_SHA256`
-  alone.
 - Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
   and NSS send or accept server credentials only.
 - Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
@@ -543,6 +543,35 @@ The wolfSSL peer ([image](peer/wolfssl-tls12.Dockerfile), program in
   implements, in both roles without certificates, with the fixed TLS 1.2
   PSK and identity of the main matrix. browntls must report the suite and
   the key's identity, and the wolfSSL server checks the identity too.
+
+The Botan peer ([image](peer/botan.Dockerfile), program in
+[`peer/botan-tls.cpp`](peer/botan-tls.cpp)) is Botan 3.14.1, built from
+its release tag with the TLS 1.2 and TLS 1.3 modules alone, on Ubuntu
+26.04. Botan's own policy names the one suite and group of each scenario,
+and the program checks the version, key exchange and key it negotiated:
+
+- RFC 8442 (`tls12-psk-rfc8442-*-botan-*`): all four suites (AES-128-GCM,
+  AES-256-GCM, AES-128-CCM and AES-128-CCM_8) in both roles, on secp256r1,
+  without certificates, with the fixed TLS 1.2 PSK and identity of the main
+  matrix. A Botan server acknowledges the `status_request` every browntls
+  client offers even with a PSK suite, which RFC 6066 §8 allows, and which
+  browntls clients refused until this peer showed it.
+- The external PSK importer (RFC 9258, `tls13-psk-importer-*`): both sides
+  hold the run's key (SHA-256) only as an importer input, with identity
+  `browntls-e2e-rfc9258` and the same context, and use psk_dhe_ke on
+  X25519 without certificates (browntls with `--external-psk-plain`, as
+  no peer implements RFC 9973). Botan's one suite fixes the target KDF:
+  `HKDF_SHA256` with AES-128-GCM, `HKDF_SHA384` with AES-256-GCM, where the
+  SHA-256 key is imported for a SHA-384 suite (browntls offers both suites,
+  as its importer derives with a configured suite of the key's hash). The
+  Botan side decodes the `ImportedIdentity` that was used (external
+  identity, context, `target_protocol` 0x0304, `target_kdf`) and uses the
+  importer binder label; browntls must report the external identity, which
+  it uses only imported. The control
+  `tls13-psk-importer-context-mismatch-refused` gives the browntls server
+  another context: it must find no key in the Botan client's offer and
+  refuse it with `decrypt_error`, the alert of a wrong key, since unknown
+  identities are hidden (browntls reports `ExternalPskRequired`).
 
 The GnuTLS peer ([image](peer/gnutls-supplemental.Dockerfile), program in
 [`peer/gnutls-supplemental.c`](peer/gnutls-supplemental.c)) is Ubuntu

@@ -6608,6 +6608,10 @@ same for `browntls-tokio` streams (`from_unbuffered_client` and
 hand over), whose handshake is done before they are placed, except for a
 stream returned early for 0-RTT data: a server has its suite by then and is
 placed by it, and a client, which has none yet, follows the order alone.
+Such a client may end with any suite it offered, so the kernel is asked
+about its cipher only once the handover has completed the handshake,
+before the keys are given; a refusal then leaves the stream in userspace
+with what the handover took, as a refused handover does.
 An `AsyncUserspaceStream` times a write one poll
 at a time, and not before the handshake is complete. A suite whose records
 have no stream (TLS 1.3 AES-128-CCM) follows the order alone.

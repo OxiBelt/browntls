@@ -3194,7 +3194,7 @@ and TLS 1.3 (EncryptedExtensions) but only when configured with
 `--enable-heartbeat-support`, which is off by default and not used by the
 Alpine or Ubuntu packages: against the stock GnuTLS peer (suite `gnutls`)
 the scenarios show that the extension stays unnegotiated and the exchange
-works. The suite `gnutls-heartbeat` builds GnuTLS 3.8.12 from the upstream
+works. The suite `gnutls-heartbeat` builds GnuTLS 3.8.14 from the upstream
 release with heartbeat support and runs the same scenarios over TLS 1.2
 and 1.3 in both roles: the extension must be negotiated, GnuTLS must answer
 browntls's requests, and browntls answers the request `gnutls-serv` sends

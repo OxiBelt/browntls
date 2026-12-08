@@ -254,6 +254,7 @@ pub(super) fn ready(suite: Option<SupportedCipherSuite>, socket: BorrowedFd<'_>)
 /// refusal ([`io::ErrorKind::Unsupported`]) and the connection stays in
 /// userspace, and so is a connection without a suite, whose cipher cannot
 /// be asked about.
+#[cfg(any(feature = "tokio", test))]
 pub(super) fn ready_chosen(
     suite: Option<SupportedCipherSuite>,
     socket: BorrowedFd<'_>,

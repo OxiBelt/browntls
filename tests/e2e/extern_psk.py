@@ -174,9 +174,9 @@ def main():
             raise RuntimeError(f"wolfSSL image {args.peer_image} is missing; pass --build-peer")
         run("docker", "network", "create", "--label", f"{e2e.LABEL}={run_id}", network)
         run("docker", "volume", "create", "--label", f"{e2e.LABEL}={run_id}", volume)
-        run("docker", "run", "--rm", "-v", f"{volume}:/pki", "alpine:3.24",
+        run("docker", "run", "--rm", "-v", f"{volume}:/pki", "alpine:3.25",
             "sh", "-c", "mkdir -p /pki/ecdsa-p256 && chmod 700 /pki /pki/ecdsa-p256")
-        run("docker", "run", "--rm", "-i", "-v", f"{volume}:/pki", "alpine:3.24",
+        run("docker", "run", "--rm", "-i", "-v", f"{volume}:/pki", "alpine:3.25",
             "sh", "-c", "umask 077; cat > /pki/psk.bin; chmod 0444 /pki/psk.bin",
             input_data=key)
         run("docker", "run", "--rm", "-v", f"{volume}:/pki", "--entrypoint", "sh",

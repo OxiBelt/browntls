@@ -199,7 +199,7 @@ SUITES: dict[str, Suite] = {
     for s in (
         Suite(
             "openssl",
-            "OpenSSL 3.5+ (Alpine 3.24)",
+            "OpenSSL 3.5+ (Alpine 3.25)",
             "openssl",
             "alpine",
             frozenset(
@@ -227,7 +227,7 @@ SUITES: dict[str, Suite] = {
         ),
         Suite(
             "gnutls",
-            "GnuTLS 3.8 (Alpine 3.24)",
+            "GnuTLS 3.8 (Alpine 3.25)",
             "gnutls",
             "alpine",
             frozenset({"etm-toggle", "rsl-gnutls", "heartbeat-option"}),

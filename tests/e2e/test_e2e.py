@@ -639,7 +639,7 @@ class CheckTest(unittest.TestCase):
 
     def test_the_heartbeat_gnutls_image_is_a_pinned_checked_source_build(self):
         dockerfile = (e2e.E2E_DIR / "peer" / "gnutls-heartbeat.Dockerfile").read_text()
-        self.assertIn("FROM alpine:3.24@sha256:", dockerfile)
+        self.assertIn("FROM alpine:3.25@sha256:", dockerfile)
         self.assertRegex(
             dockerfile,
             r"https://www\.gnupg\.org/ftp/gcrypt/gnutls/v3\.8/gnutls-3\.8\.\d+\.tar\.xz",

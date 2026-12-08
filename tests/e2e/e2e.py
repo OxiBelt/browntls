@@ -238,7 +238,7 @@ SUITES: dict[str, Suite] = {
         # architecture-specific code in either implementation.
         Suite(
             "gnutls-heartbeat",
-            "GnuTLS 3.8.12 with RFC 6520 heartbeats (source build)",
+            "GnuTLS 3.8.14 with RFC 6520 heartbeats (source build)",
             "gnutls",
             "gnutls-heartbeat",
             frozenset({"heartbeat-option", "heartbeat", "heartbeat-only"}),

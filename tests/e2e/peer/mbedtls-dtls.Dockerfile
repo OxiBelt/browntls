@@ -3,7 +3,7 @@
 # peer of the matrix combines. Built from the checksum-pinned upstream
 # release; the runtime stage is Ubuntu 26.04 for gen-pki.sh, which needs the
 # OpenSSL command-line tool.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bzip2 ca-certificates cmake curl gcc libc6-dev make \
  && rm -rf /var/lib/apt/lists/*
@@ -20,7 +20,7 @@ RUN cc -std=c11 -O2 -Wall -Wextra -Werror -Isource/include mbedtls-dtls.c \
     out/library/libmbedtls.a out/library/libmbedx509.a out/library/libmbedcrypto.a \
     -o mbedtls-dtls
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://github.com/Mbed-TLS/mbedtls"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl \

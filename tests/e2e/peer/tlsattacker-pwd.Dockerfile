@@ -25,7 +25,7 @@
 # A fifth is left as it is: on a secp521r1 protection key 7.14.0a expands
 # len(p) / 8 = 65 octets where RFC 8492 §4.3 gives l = 512 bits; the
 # scenarios protect names on P-256 only.
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db AS build
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates maven openjdk-21-jdk-headless patch \
  && rm -rf /var/lib/apt/lists/*
@@ -55,7 +55,7 @@ RUN mkdir src && cd src \
         src/de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java \
         src/de/rub/nds/tlsattacker/core/protocol/preparator/extension/PWDProtectExtensionPreparator.java
 
-FROM ubuntu:26.04@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
+FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://github.com/tls-attacker/TLS-Attacker"
 LABEL org.opencontainers.image.version="7.14.0a"
 RUN apt-get update \

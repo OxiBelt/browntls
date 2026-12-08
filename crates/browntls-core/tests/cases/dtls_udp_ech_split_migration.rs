@@ -315,6 +315,8 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
     let limits = SplitLimits {
         unvalidated_timeout: Duration::from_millis(500),
         idle_timeout: Duration::from_secs(3),
+        // Copies come back to back: no per-forward interval in between.
+        path_interval: Duration::ZERO,
         ..SplitLimits::default()
     };
     let mut front = routed_front(&setup, backend_addr, &[&key], limits);
@@ -427,4 +429,109 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         })
         .collect();
     assert_eq!(forwarded, [client_addr, spoof_addr], "{events:?}");
+}
+
+/// A forward opens at most one path per `SplitLimits::path_interval`: after
+/// a copy of the client's connection ID from another address opened one,
+/// the client's own move gets no path within the interval, while its first
+/// address still works.
+#[test]
+fn ech_split_opens_one_path_per_interval() {
+    let setup = EchSetup::new(71);
+    let key = routing_key();
+    let backend_settings = dtls::Settings::default()
+        .with_return_routability_checks(
+            dtls::ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
+        )
+        .with_connection_id_routing(key.clone());
+    let mut backend = split_backend_with(&setup, backend_settings);
+    let backend_addr = backend.socket().local_addr().unwrap();
+    let limits = SplitLimits {
+        idle_timeout: Duration::from_secs(5),
+        path_interval: Duration::from_secs(86_400),
+        ..SplitLimits::default()
+    };
+    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
+    let front_addr = front.socket().local_addr().unwrap();
+    let back = thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(25) {
+            backend.set_read_timeout(Some(Duration::from_millis(200)));
+            match backend.next_event() {
+                Ok(ServerEvent::Received(peer, data)) => backend.send_to(&data, peer).unwrap(),
+                Ok(ServerEvent::Closed(_)) => break,
+                Ok(_) => {}
+                Err(err) if err.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(err) => panic!("{err}"),
+            }
+        }
+    });
+    let serving = thread::spawn(move || {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(25) {
+            if let Some(ServerEvent::ForwardEnded(..)) =
+                split_event(&mut front, Duration::from_millis(200))
+            {
+                break;
+            }
+        }
+    });
+
+    let socket = client_socket(front_addr);
+    let settings = dtls::Settings::default()
+        .with_return_routability_checks(dtls::ConnectionIdPolicy::new(8, true).unwrap());
+    let mut client = UdpClient::connect_with_settings(
+        setup.enabled(&setup.keys),
+        ServerName::try_from(ECH_INNER).unwrap(),
+        socket,
+        settings,
+    )
+    .unwrap();
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    client.connection_mut().request_connection_ids(2).unwrap();
+    client
+        .connection_mut()
+        .issue_connection_ids(2, dtls::ConnectionIdUsage::Spare)
+        .unwrap();
+    let mut buf = [0; 64];
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        client.send(b"before").unwrap();
+        let len = client.recv(&mut buf).unwrap();
+        assert_eq!(&buf[..len], b"before");
+        if client.connection().spare_outbound_connection_ids() != 0 {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no spare IDs came");
+    }
+    // A copy from another address takes the forward's path for the day.
+    let id = client
+        .connection()
+        .outbound_connection_id()
+        .unwrap()
+        .to_vec();
+    let spoof = client_socket(front_addr);
+    forged_with_id(&spoof, &id);
+    thread::sleep(Duration::from_millis(100));
+
+    let first = client.replace_socket(client_socket(front_addr)).unwrap();
+    client.set_read_timeout(Some(Duration::from_millis(250)));
+    for _ in 0..6 {
+        client.send(b"after").unwrap();
+        let err = client.recv(&mut buf).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+    }
+    // The first address still reaches the back-end server.
+    drop(client.replace_socket(first).unwrap());
+    client.set_read_timeout(Some(Duration::from_secs(10)));
+    loop {
+        client.send(b"back").unwrap();
+        let len = client.recv(&mut buf).unwrap();
+        if &buf[..len] == b"back" {
+            break;
+        }
+    }
+    client.close().unwrap();
+    back.join().unwrap();
+    serving.join().unwrap();
 }

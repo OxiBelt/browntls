@@ -16,6 +16,10 @@ const MAX_FORWARDS: usize = 4096;
 /// The most paths [`SplitLimits::validate`] allows per forward.
 const MAX_PATHS: usize = 16;
 
+/// The highest rate of new paths [`SplitLimits::validate`] allows, per
+/// second.
+const MAX_NEW_PATHS_PER_SECOND: usize = 4096;
+
 /// The longest timeout [`SplitLimits::validate`] allows: a day.
 const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -38,6 +42,8 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// | [`handshake_timeout`](Self::handshake_timeout) | 30 s |
 /// | [`idle_timeout`](Self::idle_timeout) | 120 s |
 /// | [`max_paths`](Self::max_paths) | 3 |
+/// | [`path_interval`](Self::path_interval) | 1 s |
+/// | [`max_new_paths_per_second`](Self::max_new_paths_per_second) | 64 |
 ///
 /// Eviction is oldest first, and nothing limits the rate of ClientHellos:
 /// an attacker that sends about `max_unvalidated` spoofed first
@@ -103,10 +109,36 @@ pub struct SplitLimits {
     /// [`idle_timeout`](Self::idle_timeout). There are at most
     /// [`max_forwards`](Self::max_forwards) further paths in all; a new
     /// address of a forward that has room is dropped beyond that. 1 turns
-    /// migration off.
+    /// migration off. New paths are rate limited too
+    /// ([`path_interval`](Self::path_interval),
+    /// [`max_new_paths_per_second`](Self::max_new_paths_per_second)).
     ///
     /// [`DtlsClientFacingAcceptor::with_connection_id_routing`]: super::DtlsClientFacingAcceptor::with_connection_id_routing
     pub max_paths: usize,
+    /// The shortest time between two new paths of one forward (see
+    /// [`max_paths`](Self::max_paths)): a datagram from a further address
+    /// of a forward that opened a path less than this long ago is dropped,
+    /// and the client's next datagram from there tries again. Each path
+    /// costs a socket toward the back-end server (and, in the blocking
+    /// adapter, a thread), and anyone who saw one of a forward's
+    /// connection IDs can send from new addresses: this bounds how fast
+    /// one forward's paths are opened and replaced. The cost: when a copy
+    /// of the connection ID from another address came first, the client's
+    /// own new path waits this long, and someone who sees the client's
+    /// connection IDs and keeps sending copies from new addresses can keep
+    /// the client from moving at all (even with no interval, copies keep
+    /// replacing the client's new path before the back-end server answers
+    /// it): migration through the client-facing server is not robust
+    /// against an on-path copier. Zero turns it off.
+    pub path_interval: Duration,
+    /// The most new paths opened per second across all forwards, in a
+    /// burst of as many after a quiet second (a token bucket): a datagram
+    /// that would open one more is dropped. It bounds the churn of sockets
+    /// (and threads) that copies of many forwards' connection IDs can
+    /// cause. The budget is shared: one sender (a client of its own
+    /// connection moving fast, or an observer copying IDs) can spend it,
+    /// and the other clients' moves are then dropped until it refills.
+    pub max_new_paths_per_second: usize,
 }
 
 impl Default for SplitLimits {
@@ -119,6 +151,8 @@ impl Default for SplitLimits {
             handshake_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(120),
             max_paths: 3,
+            path_interval: Duration::from_secs(1),
+            max_new_paths_per_second: 64,
         }
     }
 }
@@ -130,19 +164,22 @@ impl SplitLimits {
     ///
     /// [`Error::General`] unless `1 <= max_unvalidated_per_source <=
     /// max_unvalidated <= max_forwards <= 4096`, `1 <= max_paths <= 16`,
-    /// every timeout is nonzero and at most a day, and
+    /// `1 <= max_new_paths_per_second <= 4096`, every timeout is nonzero
+    /// and at most a day, `path_interval` is at most a day, and
     /// `unvalidated_timeout <= handshake_timeout`.
     pub fn validate(self) -> Result<Self, Error> {
         let counts = 1 <= self.max_unvalidated_per_source
             && self.max_unvalidated_per_source <= self.max_unvalidated
             && self.max_unvalidated <= self.max_forwards
             && self.max_forwards <= MAX_FORWARDS
-            && (1..=MAX_PATHS).contains(&self.max_paths);
+            && (1..=MAX_PATHS).contains(&self.max_paths)
+            && (1..=MAX_NEW_PATHS_PER_SECOND).contains(&self.max_new_paths_per_second);
         let times = !self.unvalidated_timeout.is_zero()
             && !self.idle_timeout.is_zero()
             && self.unvalidated_timeout <= self.handshake_timeout
             && self.handshake_timeout <= MAX_TIMEOUT
-            && self.idle_timeout <= MAX_TIMEOUT;
+            && self.idle_timeout <= MAX_TIMEOUT
+            && self.path_interval <= MAX_TIMEOUT;
         match counts && times {
             true => Ok(self),
             false => Err(Error::General(String::from(
@@ -226,6 +263,18 @@ mod tests {
                 max_paths: 17,
                 ..limits
             },
+            SplitLimits {
+                max_new_paths_per_second: 0,
+                ..limits
+            },
+            SplitLimits {
+                max_new_paths_per_second: 4097,
+                ..limits
+            },
+            SplitLimits {
+                path_interval: Duration::from_secs(86_401),
+                ..limits
+            },
         ];
         for limits in bad {
             assert!(limits.validate().is_err(), "{limits:?}");
@@ -237,6 +286,12 @@ mod tests {
             ..limits
         };
         assert_eq!(tight.validate(), Ok(tight));
+        let unlimited = SplitLimits {
+            path_interval: Duration::ZERO,
+            max_new_paths_per_second: 4096,
+            ..limits
+        };
+        assert_eq!(unlimited.validate(), Ok(unlimited));
     }
 
     #[test]

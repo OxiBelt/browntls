@@ -182,16 +182,18 @@ client-facing server of each adapter (`src/tls_dtls_udp/ech_split.rs`:
 `ech_split::dtls::ClientFacingListener` and its driver), with a back-end server
 that echoes. Bit 2 turns connection ID routing on: the back-end server issues
 its IDs under a `ConnectionIdRoutingKey` that the client-facing server holds
-too, with return routability checks (basic path selection) and fuzzed
-`SplitLimits::max_paths`; after a handshake through a forward, copies of the
-client's ID are sent from an address no client has, and the client moves to a
-new socket under a spare ID. With bit 3 too, the back-end server changes routing
-keys before serving (`set_connection_id_routing`) and the client-facing server
-holds both keys (in Tokio through `ClientFacingListener::set_acceptor`). Nothing
-may reach the copying address, and the address a client moved to must never
-become a forward (in Tokio, nor a local client) of its own; whether the move
-succeeds depends on the limits. The split seeds of `seeds_reach_every_operation`
-and `ech_split_seeds_reach_the_split_mode` reach copies and a completed move.
+too, with return routability checks (basic path selection) and fuzzed path
+bounds (`max_paths`, `path_interval`, `max_new_paths_per_second`); after a
+handshake through a forward, copies of the client's ID are sent from an address
+no client has, and the client moves to a new socket under a spare ID. With bit 3
+too, the back-end server changes routing keys before serving
+(`set_connection_id_routing`) and the client-facing server holds both keys (in
+Tokio through `ClientFacingListener::set_acceptor`). Nothing may reach the
+copying address, and the address a client moved to must never become a forward
+(in Tokio, nor a local client) of its own; whether the move succeeds depends on
+the limits (and in Tokio, copies and moves start only in the first second). The
+split seeds of `seeds_reach_every_operation` and
+`ech_split_seeds_reach_the_split_mode` reach copies and a completed move.
 
 `tls_dtls_udp` header bits 7 and 4 (bits 6 and 5 clear) select a 0-RTT
 program (`src/tls_dtls_udp/early.rs`), and `tls_dtls_tokio` flag bits 7 and 6

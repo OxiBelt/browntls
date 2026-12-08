@@ -148,9 +148,9 @@ pub(super) fn ech_seeds() -> Vec<Vec<u8>> {
 /// once, as one queued transmission burst keeps every flight whole. With
 /// connection ID routing, copies of a client's ID from another address and
 /// moves to a new socket, with room for paths and without, also after the
-/// back-end server changed keys.
+/// back-end server changed keys, and under the new-path rate limits.
 pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
-    let seeds: [(u8, &[u8]); 5] = [
+    let seeds: [(u8, &[u8]); 7] = [
         (
             0xa2,
             &[
@@ -175,6 +175,10 @@ pub(super) fn ech_split_seeds() -> Vec<Vec<u8>> {
         (0xa7, &[3, 3, 3, 7, 7, 0, 3, 3, 3, 1, 0, 1, 2, 3]),
         // Routed after a key change (flag bit 3): a move.
         (0xae, &[3, 3, 3, 7, 7, 2, 3, 3, 3, 1, 1, 0, 2, 2]),
+        // Routed, copies then a move under rate limits: one path a day
+        // per forward, then one new path a second in all.
+        (0xa6, &[3, 3, 3, 7, 7, 14, 3, 3, 3, 1, 0, 0, 3, 0, 1]),
+        (0xa7, &[3, 3, 3, 7, 7, 18, 3, 3, 3, 1, 1, 1, 3, 1, 2]),
     ];
     let smallest = |flags: u8, op: u8| {
         let mut seed = vec![0, flags, 0, 0, 0, 0, 0, 0, 0, 0, 0];

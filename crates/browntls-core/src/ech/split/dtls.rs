@@ -103,8 +103,10 @@
 //! connection IDs: without the key, the route is hidden. Anyone who saw
 //! one can still copy it: the route only steers a datagram, which the
 //! back-end server's record protection, replay window and path validation
-//! judge. Paths per forward are bounded ([`SplitLimits::max_paths`]), and
-//! one that the back-end server does not answer ends.
+//! judge. Paths per forward are bounded ([`SplitLimits::max_paths`]), one
+//! that the back-end server does not answer ends, and new paths are rate
+//! limited, per forward ([`SplitLimits::path_interval`]) and in all
+//! ([`SplitLimits::max_new_paths_per_second`]).
 //!
 //! The client and the back-end server must both negotiate return
 //! routability checks (RFC 9853): without them, the back-end server ignores
@@ -122,6 +124,8 @@
 //! [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
 //! [`dtls::Settings::with_connection_id_routing`]: crate::dtls::Settings::with_connection_id_routing
 //! [`SplitLimits::max_paths`]: super::SplitLimits::max_paths
+//! [`SplitLimits::path_interval`]: super::SplitLimits::path_interval
+//! [`SplitLimits::max_new_paths_per_second`]: super::SplitLimits::max_new_paths_per_second
 //! [`dtls::Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
 
 use alloc::boxed::Box;

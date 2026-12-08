@@ -4996,29 +4996,42 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   do not keep the forward alive. An address that is a local client's or a
   forward's is never taken as a path, and a ClientHello from an unanswered
   path's address ends that path and goes to the acceptor, so that a copied ID
-  does not keep a victim address from a handshake of its own. Nothing limits the
-  rate of new paths beyond these bounds. Both the client and the back-end server
-  must negotiate RFC 9853 checks, or the back-end server ignores the new
-  address. Every back-end server holding the key reads the routes of the others'
-  IDs, so they must trust each other not to link each other's clients across
-  moves. Keys rotate through the key ID, carried in the clear like the
-  configuration rotation bits of QUIC load balancers: the client-facing server
-  holds up to eight keys, one per key ID, and reads each ID under the key its
-  key ID names (`with_connection_id_routing` once per key,
-  `without_connection_id_routing` to drop one); the back-end servers switch the
-  key that new connections issue under while serving
+  does not keep a victim address from a handshake of its own. New paths are rate
+  limited too: a forward opens at most one per `SplitLimits::path_interval` (1 s
+  by default), and all forwards together at most `max_new_paths_per_second` (64
+  by default, a token bucket with a burst of as many); a datagram over either is
+  dropped and the client tries again with its next one. The per-forward interval
+  bounds how fast copies of one forward's IDs churn its paths, at the cost of
+  delaying the client's own new path by up to the interval when a copy from
+  another address came first; the global rate bounds the churn of sockets and
+  threads that copies of many forwards' IDs can cause. Neither makes migration
+  robust against an on-path copier: one that keeps sending copies of a client's
+  IDs from new addresses can keep that client from moving, and one sender can
+  spend the shared budget and hold back every other client's move until it
+  refills. Both the client and the back-end server must negotiate RFC 9853
+  checks, or the back-end server ignores the new address. Every back-end server
+  holding the key reads the routes of the others' IDs, so they must trust each
+  other not to link each other's clients across moves. Keys rotate through the
+  key ID, carried in the clear like the configuration rotation bits of QUIC load
+  balancers: the client-facing server holds up to eight keys, one per key ID,
+  and reads each ID under the key its key ID names (`with_connection_id_routing`
+  once per key, `without_connection_id_routing` to drop one); the back-end
+  servers switch the key that new connections issue under while serving
   (`dtls::Acceptor::set_connection_id_routing` and the blocking and Tokio
   `UdpServer::set_connection_id_routing`), and a connection keeps issuing under
   the key it began with. The client-facing adapters take a new acceptor while
   serving (`UdpServer::set_ech_split` again,
-  `ClientFacingListener::set_acceptor` in Tokio); learned routes stay. During a
-  rotation an observer can tell the connections of the old key from those of the
-  new one. The route is learnt from the first complete back-end message numbered
-  1 that is a ServerHello with a routed ID; anything else under that number is
-  dropped and the next one awaited. Routed IDs are browntls's own format, so the
-  back-end servers must be browntls (or follow it); the client needs nothing
-  beyond RFC 9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
-  client-facing server cannot know without state) are not routed.
+  `ClientFacingListener::set_acceptor` in Tokio); learned routes stay. A forward
+  learns its route under the keys of the acceptor that made it, so the new key
+  must reach the client-facing server at least `handshake_timeout` before the
+  back-end servers issue under it. During a rotation an observer can tell the
+  connections of the old key from those of the new one. The route is learnt from
+  the first complete back-end message numbered 1 that is a ServerHello with a
+  routed ID; anything else under that number is dropped and the next one
+  awaited. Routed IDs are browntls's own format, so the back-end servers must be
+  browntls (or follow it); the client needs nothing beyond RFC 9146 and
+  RFC 9853. DTLS 1.2 records (whose connection ID length the client-facing
+  server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
   `ForwardValidated` and `ForwardEnded`) turns the server into a

@@ -171,9 +171,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // With connection ID routing (header bit 2): limits with `max_paths`,
     // then handshakes whose client's ID is copied from another address and
     // that move to a new socket (three paths; one path, so no move), on
-    // both providers; and a move after the back-end server changed keys
-    // (header bit 3).
-    let split: [(u8, &[u8]); 6] = [
+    // both providers; a move after the back-end server changed keys
+    // (header bit 3); and moves under the new-path rate limits.
+    let split: [(u8, &[u8]); 8] = [
         // Every offer, a handshake, an expiry and junk.
         (
             0xa2,
@@ -202,6 +202,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
         (0xa7, &[3, 3, 3, 7, 7, 0, 1, 2, 2, 3, 5, 1, 1]),
         // Routed after a key change (bit 3): a move.
         (0xae, &[3, 3, 3, 7, 7, 2, 1, 0, 2, 1, 3, 7]),
+        // Routed, copies then a move under rate limits: one path a day
+        // per forward, then one new path a second in all.
+        (0xa6, &[3, 3, 3, 7, 7, 14, 1, 0, 3, 0, 1]),
+        (0xa7, &[3, 3, 3, 7, 7, 18, 1, 1, 3, 1, 2]),
     ];
     for (header, ops) in split {
         let mut seed = vec![header];

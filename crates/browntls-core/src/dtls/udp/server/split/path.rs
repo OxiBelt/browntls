@@ -15,7 +15,7 @@ use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient};
 use super::relay::{POLL, STACK};
@@ -172,6 +172,29 @@ pub(super) fn stalest(paths: &[Path]) -> Option<usize> {
         .map(|(at, _)| at)
 }
 
+/// The token bucket of [`SplitLimits::max_new_paths_per_second`], as a
+/// generic cell rate algorithm: the time the bucket would be empty again.
+#[derive(Default)]
+pub(super) struct PathRate {
+    full_at: Option<Instant>,
+}
+
+impl PathRate {
+    /// Whether a new path may open at `now`, at most `per_second` a
+    /// second in a burst of as many; takes a token if so.
+    pub(super) fn admit(&mut self, now: Instant, per_second: usize) -> bool {
+        let per_second = u32::try_from(per_second.max(1)).unwrap_or(u32::MAX);
+        let each = Duration::from_secs(1) / per_second;
+        let burst = Duration::from_secs(1) - each;
+        let at = self.full_at.map_or(now, |at| at.max(now));
+        if at > now + burst {
+            return false;
+        }
+        self.full_at = Some(at + each);
+        true
+    }
+}
+
 /// One path's thread. Dropping it, also when its thread panics, reports
 /// the end of the path.
 struct PathRelay {
@@ -254,5 +277,30 @@ impl PathRelay {
                 debug!("ECH split: could not send to a client: {err}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_paths_come_in_bursts_then_at_the_rate() {
+        let start = Instant::now();
+        let mut rate = PathRate::default();
+        // A burst of four, then one every quarter of a second.
+        assert!((0..4).all(|_| rate.admit(start, 4)));
+        assert!(!rate.admit(start, 4));
+        assert!(!rate.admit(start + Duration::from_millis(200), 4));
+        assert!(rate.admit(start + Duration::from_millis(250), 4));
+        assert!(!rate.admit(start + Duration::from_millis(250), 4));
+        // A quiet second refills the bucket, and no more.
+        let later = start + Duration::from_secs(5);
+        assert!((0..4).all(|_| rate.admit(later, 4)));
+        assert!(!rate.admit(later, 4));
+        let mut one = PathRate::default();
+        assert!(one.admit(start, 1));
+        assert!(!one.admit(start + Duration::from_millis(999), 1));
+        assert!(one.admit(start + Duration::from_secs(1), 1));
     }
 }

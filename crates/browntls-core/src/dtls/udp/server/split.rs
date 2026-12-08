@@ -49,6 +49,8 @@ pub(super) struct Split {
     paths: HashMap<SocketAddr, SocketAddr>,
     /// The routes of the back-end servers' connection IDs, to forwards.
     routes: HashMap<ConnectionIdRoute, SocketAddr>,
+    /// The rate of new paths ([`SplitLimits::max_new_paths_per_second`]).
+    path_rate: path::PathRate,
     reports: mpsc::Receiver<Report>,
     reports_tx: mpsc::Sender<Report>,
     /// The public socket, for the relay threads' sends to clients.
@@ -67,6 +69,8 @@ struct Forward {
     stopping: bool,
     /// The paths of the client's further addresses.
     paths: Vec<Path>,
+    /// When it last opened a path ([`SplitLimits::path_interval`]).
+    last_path: Option<Instant>,
     /// Its back-end server's route, once reported.
     route: Option<ConnectionIdRoute>,
 }
@@ -186,7 +190,10 @@ impl UdpServer {
     /// [`SplitLimits::max_paths`]); a path the back-end server has not
     /// answered within [`SplitLimits::unvalidated_timeout`], or that is idle
     /// for [`SplitLimits::idle_timeout`], ends, and there are at most
-    /// [`SplitLimits::max_forwards`] paths in all. An address that is a
+    /// [`SplitLimits::max_forwards`] paths in all. A forward opens at most
+    /// one path per [`SplitLimits::path_interval`], and all forwards
+    /// together at most [`SplitLimits::max_new_paths_per_second`]; a
+    /// datagram over either is dropped. An address that is a
     /// forward's or a connected client's is never taken as a path, and a
     /// ClientHello from the address of an unanswered path ends that path and
     /// goes to `acceptor`, so that a copied connection ID does not keep an
@@ -241,6 +248,7 @@ impl UdpServer {
             forwards: HashMap::new(),
             paths: HashMap::new(),
             routes: HashMap::new(),
+            path_rate: path::PathRate::default(),
             reports,
             reports_tx,
             public: Arc::new(self.socket.try_clone()?),
@@ -424,6 +432,16 @@ impl UdpServer {
             // As many paths as forwards in all, so as many threads.
             return true;
         }
+        let now = Instant::now();
+        if forward
+            .last_path
+            .is_some_and(|last| now < last + split.limits.path_interval)
+            || !split
+                .path_rate
+                .admit(now, split.limits.max_new_paths_per_second)
+        {
+            return true;
+        }
         let target = match forward.backend.peer_addr() {
             Ok(target) => target,
             Err(err) => {
@@ -454,6 +472,7 @@ impl UdpServer {
         }
         path.send_to_backend(&self.buf[..len]);
         forward.paths.push(path);
+        forward.last_path = Some(now);
         split.paths.insert(source, first);
         true
     }
@@ -603,6 +622,7 @@ impl Split {
                 created: now,
                 stopping: false,
                 paths: Vec::new(),
+                last_path: None,
                 route: None,
             },
         );

@@ -8,8 +8,8 @@
 //! serving, `set_connection_id_routing`, and the client-facing server holds
 //! both): the limits (`max_forwards` 1 + byte modulo 4, `max_unvalidated` and
 //! `max_unvalidated_per_source` up to it, the unvalidated and idle timeouts in
-//! steps of 50 ms, and with routing `max_paths` 1 + byte modulo 4), then up to
-//! [`MAX_OPS`] operations (first byte modulo 6):
+//! steps of 50 ms, and with routing the path bounds of `setup::path_limits`),
+//! then up to [`MAX_OPS`] operations (first byte modulo 6):
 //!
 //! 0. first ClientHello: source (127.0.0.1 to 127.0.0.4), offer (none,
 //!    the server's keys, stale keys, GREASE), from a low-level client on a
@@ -67,17 +67,24 @@ fn read_limits(input: &mut Input<'_>, routed: bool) -> SplitLimits {
     let max_unvalidated = 1 + input.choose(max_forwards);
     let step = |n: usize| Duration::from_millis(50 * (1 + n as u64));
     let unvalidated = step(input.choose(8));
-    SplitLimits {
+    let limits = SplitLimits {
         max_forwards,
         max_unvalidated,
         max_unvalidated_per_source: 1 + input.choose(max_unvalidated),
         unvalidated_timeout: unvalidated,
         handshake_timeout: unvalidated.max(Duration::from_secs(2)),
         idle_timeout: step(input.choose(8)),
-        max_paths: match routed {
-            true => 1 + input.choose(4),
-            false => SplitLimits::default().max_paths,
-        },
+        ..SplitLimits::default()
+    };
+    if !routed {
+        return limits;
+    }
+    let (max_paths, path_interval, max_new_paths_per_second) = setup::path_limits(input.byte());
+    SplitLimits {
+        max_paths,
+        path_interval,
+        max_new_paths_per_second,
+        ..limits
     }
 }
 

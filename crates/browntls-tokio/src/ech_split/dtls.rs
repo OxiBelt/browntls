@@ -108,7 +108,8 @@
 //! own for its client's further addresses, which anyone who saw one of
 //! its connection IDs can make it open, and at most `max_forwards` in all
 //! (a new address beyond that is dropped); the same caveat holds for
-//! their ports.
+//! their ports. A forward opens at most one per `path_interval`, and all
+//! forwards together at most `max_new_paths_per_second`.
 //!
 //! Bound each local client's handshake in time
 //! ([`DtlsDriver::set_timeout`](crate::dtls::low_level::DtlsDriver::set_timeout)):

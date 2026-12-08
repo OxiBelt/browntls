@@ -507,6 +507,19 @@ pub(crate) fn routing_key(rustcrypto: bool) -> browntls_core::dtls::ConnectionId
         .expect("routing key")
 }
 
+/// The path bounds of ECH split mode with connection ID routing, from one
+/// input byte: `max_paths` 1 + byte modulo 4, `path_interval` (none,
+/// 100 ms, a second, a day) from bits 2 and 3, and
+/// `max_new_paths_per_second` (64, 1, 2, 4096) from bits 4 and 5.
+pub(crate) fn path_limits(byte: u8) -> (usize, std::time::Duration, usize) {
+    let interval = [0, 100, 1_000, 86_400_000][usize::from(byte >> 2 & 3)];
+    (
+        1 + usize::from(byte % 4),
+        std::time::Duration::from_millis(interval),
+        [64, 1, 2, 4096][usize::from(byte >> 4 & 3)],
+    )
+}
+
 /// The routing key a back-end server changes to while serving: another
 /// secret under key ID 5.
 pub(crate) fn second_routing_key(rustcrypto: bool) -> browntls_core::dtls::ConnectionIdRoutingKey {

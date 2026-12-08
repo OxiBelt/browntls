@@ -16,7 +16,7 @@ cargo-fuzz = true
 [workspace]
 
 [dependencies]
-browntls-core = { path = "../crates/browntls-core", features = ["fuzzing", "zlib", "brotli", "zstd", "rustcrypto"] }
+browntls-core = { path = "../crates/browntls-core", features = ["fuzzing", "openpgp", "zlib", "brotli", "zstd", "rustcrypto"] }
 # `key-log` exposes the HPKE KEM shared secret to `crypto_hpke`, which checks
 # it against the oracle. It does not turn on key logging in `browntls-core`.
 browntls-crypto = { path = "../crates/browntls-crypto", features = ["key-log"] }

@@ -127,10 +127,12 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             cert_with_extern_psk: false,
             require_cert_with_extern_psk: false,
             require_external_psk: false,
+            reveal_unknown_psk_identities: false,
             client_certificate_url: None,
             enable_status_request_v2: false,
             accept_user_mapping: false,
             authz: crate::supplemental::AuthzConfig::default(),
+            #[cfg(feature = "openpgp")]
             openpgp: None,
             enable_delegated_credentials: false,
             record_size_limit: Some(crate::common_state::max_record_size_limit(true)),
@@ -149,7 +151,11 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
 
     /// Serves only TLS 1.3 clients that offer one of the external PSKs
     /// `psks` finds (RFC 9846 §4.3.11); without a certificate, a client
-    /// that offers none is refused with `handshake_failure`.
+    /// that offers no PSK is refused as by any server without one
+    /// (`unrecognised_name`, or `access_denied` without a server name), and
+    /// one whose offer names none of them (or only tickets it does not
+    /// resume) with `decrypt_error` (see
+    /// [`ServerConfig::reveal_unknown_psk_identities`]).
     pub fn with_external_psks_only(self, psks: Arc<dyn ResolvesExternalPsk>) -> ServerConfig {
         let mut config = self.with_cert_resolver(Arc::new(handy::NoServerCert));
         config.external_psks = Some(psks);

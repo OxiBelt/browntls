@@ -11,9 +11,10 @@ not fuzzed, and the facade `browntls` has no function of its own.
 The project is not a member of the workspace. It has its own `Cargo.toml` and
 `Cargo.lock`, depends on `browntls-core` with the `fuzzing` feature (unstable
 entry points into otherwise private codecs, `browntls_core::fuzzing`; not a
-supported API) and on `rcgen` for certificates generated at start-up. It names
-the library crates directly, not through the facade `browntls`, which does not
-offer `fuzzing`. It enables both the
+supported API) and the `openpgp` feature (for `tls_openpgp`), and on
+`rcgen` for certificates generated at start-up. It names the library
+crates directly, not through the facade `browntls`, which does not offer
+`fuzzing`. It enables both the
 `native` and the `rustcrypto` providers, so the library has no implicit default
 provider; harnesses call `browntls_fuzz::init()` to install the native one.
 The crypto targets also depend on the RustCrypto crates that `browntls-crypto`

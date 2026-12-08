@@ -232,20 +232,56 @@ fn a_client_without_a_key_does_not_offer_the_psk_suites() {
     assert!(client.peer_certificates().is_some());
 }
 
-#[test]
-fn an_unknown_identity_is_refused() {
-    let chain = server_chain(KeyType::EcdsaP256);
-    let (mut client, mut server) = connect(
-        psk_client(&chain, vec![key(b"someone-else", &KEY)], None),
-        psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)])),
-    );
+/// The errors on both sides of a failed handshake.
+fn failure(client: ClientConfig, server: ServerConfig) -> (Error, Error) {
+    let (mut client, mut server) = connect(client, server);
     let (client_res, server_res) = do_handshake_until_error(&mut client, &mut server);
+    assert!(client.external_psk_identity().is_none());
+    assert!(server.external_psk_identity().is_none());
+    (client_res.unwrap_err(), server_res.unwrap_err())
+}
+
+/// By default an unknown identity is handled as a known one with a wrong
+/// key (RFC 4279 §2): both sides fail exactly alike, at the client's
+/// Finished, whatever the suite.
+#[test]
+fn an_unknown_identity_is_hidden() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    for suite in prov::TLS12_PSK_CIPHER_SUITES {
+        let server = || psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)]));
+        let unknown = failure(
+            psk_client(&chain, vec![key(b"someone-else", &KEY)], Some(&[*suite])),
+            server(),
+        );
+        let wrong_key = failure(
+            psk_client(&chain, vec![key(IDENTITY, &[0x11; 32])], Some(&[*suite])),
+            server(),
+        );
+        assert_eq!(unknown, wrong_key, "{suite:?}");
+        assert_eq!(
+            unknown.0,
+            Error::AlertReceived(AlertDescription::BadRecordMac),
+            "{suite:?}"
+        );
+    }
+}
+
+/// `reveal_unknown_psk_identities` refuses an unknown identity at once.
+#[test]
+fn an_unknown_identity_can_be_revealed() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let mut server = psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)]));
+    server.reveal_unknown_psk_identities = true;
+    let (client_err, server_err) = failure(
+        psk_client(&chain, vec![key(b"someone-else", &KEY)], None),
+        server,
+    );
     assert_eq!(
-        server_res.unwrap_err(),
+        server_err,
         Error::PeerIncompatible(PeerIncompatible::UnknownPskIdentity)
     );
     assert_eq!(
-        client_res.unwrap_err(),
+        client_err,
         Error::AlertReceived(AlertDescription::UnknownPSKIdentity)
     );
 }
@@ -255,15 +291,19 @@ fn an_unknown_identity_is_refused() {
 fn a_wrong_key_fails_the_handshake() {
     let chain = server_chain(KeyType::EcdsaP256);
     for suite in prov::TLS12_PSK_CIPHER_SUITES {
-        let (mut client, mut server) = connect(
-            psk_client(&chain, vec![key(IDENTITY, &[0x11; 32])], Some(&[*suite])),
-            psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)])),
-        );
-        let (client_res, server_res) = do_handshake_until_error(&mut client, &mut server);
-        assert!(server_res.is_err(), "{suite:?}");
-        assert!(client_res.is_err(), "{suite:?}");
-        assert!(client.external_psk_identity().is_none());
-        assert!(server.external_psk_identity().is_none());
+        for reveal in [false, true] {
+            let mut server = psk_only_server(Arc::new(vec![key(IDENTITY, &KEY)]));
+            server.reveal_unknown_psk_identities = reveal;
+            let (client_err, _) = failure(
+                psk_client(&chain, vec![key(IDENTITY, &[0x11; 32])], Some(&[*suite])),
+                server,
+            );
+            assert_eq!(
+                client_err,
+                Error::AlertReceived(AlertDescription::BadRecordMac),
+                "{suite:?}"
+            );
+        }
     }
 }
 
@@ -307,19 +347,26 @@ fn server_name_restrictions() {
     do_handshake(&mut client, &mut server).unwrap();
     assert_eq!(server.external_psk_identity(), Some(IDENTITY));
 
-    // A server key for another name is refused like an unknown identity.
+    // A server key for another name is refused like an unknown identity:
+    // hidden by default, revealed on request.
     let server_key = Arc::new(
         Tls12Psk::new(IDENTITY.to_vec(), KEY.to_vec())
             .unwrap()
             .with_server_name(elsewhere),
     );
-    let (mut client, mut server) = connect(
+    let mut server = psk_only_server(Arc::new(vec![server_key]));
+    let (client_err, _) = failure(
         psk_client(&chain, vec![key(IDENTITY, &KEY)], None),
-        psk_only_server(Arc::new(vec![server_key])),
+        server.clone(),
     );
-    let (_, server_res) = do_handshake_until_error(&mut client, &mut server);
     assert_eq!(
-        server_res.unwrap_err(),
+        client_err,
+        Error::AlertReceived(AlertDescription::BadRecordMac)
+    );
+    server.reveal_unknown_psk_identities = true;
+    let (_, server_err) = failure(psk_client(&chain, vec![key(IDENTITY, &KEY)], None), server);
+    assert_eq!(
+        server_err,
         Error::PeerIncompatible(PeerIncompatible::UnknownPskIdentity)
     );
 }
@@ -358,18 +405,29 @@ fn aes_256_needs_a_longer_key() {
             .is_err()
     );
 
-    // A server whose key under the identity is too short refuses it.
-    let (mut client, mut server) = connect(
+    // A server whose key under the identity is too short refuses it, as
+    // for an unknown identity, so as not to tell that the identity exists;
+    // with `reveal_unknown_psk_identities`, with insufficient_security.
+    let mut server = psk_only_server(Arc::new(vec![key(IDENTITY, &short)]));
+    let (client_err, _) = failure(
         psk_client(&chain, vec![key(IDENTITY, &long)], Some(&aes_256)),
-        psk_only_server(Arc::new(vec![key(IDENTITY, &short)])),
+        server.clone(),
     );
-    let (client_res, server_res) = do_handshake_until_error(&mut client, &mut server);
     assert_eq!(
-        server_res.unwrap_err(),
+        client_err,
+        Error::AlertReceived(AlertDescription::BadRecordMac)
+    );
+    server.reveal_unknown_psk_identities = true;
+    let (client_err, server_err) = failure(
+        psk_client(&chain, vec![key(IDENTITY, &long)], Some(&aes_256)),
+        server,
+    );
+    assert_eq!(
+        server_err,
         Error::PeerIncompatible(PeerIncompatible::PskTooShortForCipherSuite)
     );
     assert_eq!(
-        client_res.unwrap_err(),
+        client_err,
         Error::AlertReceived(AlertDescription::InsufficientSecurity)
     );
 

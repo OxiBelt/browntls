@@ -816,7 +816,8 @@ transport through `get_ref` and `get_mut`.
 
 ## Features
 
-`native` (default), `rustcrypto`, `tls12` (default), `logging` (default),
+`native` (default), `rustcrypto`, `tls12` (default), `openpgp` (RFC 6091
+OpenPGP certificates, off by default), `logging` (default),
 `prefer-post-quantum` (default; no effect since X25519MLKEM768 is the only
 default group), `zlib`, `brotli` and `zstd` are passed through to
 `browntls-core`.

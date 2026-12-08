@@ -404,6 +404,45 @@ pub struct ServerConfig {
     /// once the handshake completes.
     pub require_external_psk: bool,
 
+    /// Whether to tell a client that the server does not know the PSK
+    /// identity it offered. Off by default: the server hides it, so that a
+    /// client cannot probe which identities exist.
+    ///
+    /// - TLS 1.2 PSK suites ([`Self::tls12_psks`]): hidden, an identity
+    ///   the resolver does not know (or refuses for the server name, or
+    ///   whose key is too short for the suite) is handled "as if the PSK
+    ///   identity existed but the key was incorrect" (RFC 4279 §2): the
+    ///   server carries on with a random key and the client's Finished
+    ///   fails exactly as under a wrong key (`bad_record_mac`; over DTLS
+    ///   the record is dropped). Revealed, the server aborts at once with
+    ///   `unknown_psk_identity` (or `insufficient_security` for a short
+    ///   key).
+    /// - TLS 1.3 external PSKs ([`Self::external_psks`]): a server that
+    ///   needs a PSK (without a certificate, or under
+    ///   [`Self::require_external_psk`] or
+    ///   [`Self::require_cert_with_extern_psk`]) and selects none of those
+    ///   the client offered (unknown identities, unusable keys, tickets it
+    ///   will not resume) aborts, when hidden, with the alert of a wrong
+    ///   key's binder, `decrypt_error` (`illegal_parameter` with an RFC
+    ///   9973 offer), and when revealed with `unknown_psk_identity` (RFC
+    ///   9846 §6.2 allows either). On a first ClientHello it would answer
+    ///   with a HelloRetryRequest, whose suite was chosen to suit the first
+    ///   offered PSK it knows, such a server runs PSK selection first (DTLS
+    ///   1.3: before the cookie exchange), so that the retry does not tell
+    ///   them apart either; a client that holds a key is unaffected. This
+    ///   hides identities from clients that hold no key or ticket: one that
+    ///   holds one can list a guess before it, which is passed over if
+    ///   unknown but fails its binder if known.
+    ///   A server that can fall back to its certificate ignores unknown
+    ///   identities either way (RFC 9846 §4.3.11), while a known identity
+    ///   with a wrong binder aborts the handshake: such a server cannot
+    ///   hide which identities exist.
+    ///
+    /// Hiding covers what the server sends, not how long it takes: make
+    /// [`Self::tls12_psks`] and [`Self::external_psks`] take the same time
+    /// whether or not an identity exists.
+    pub reveal_unknown_psk_identities: bool,
+
     /// Whether, and under which rules, a TLS 1.2 client may send URLs of its
     /// certificate chain instead of the chain (RFC 6066 §5,
     /// `client_certificate_url`). `None` (the default) never acknowledges
@@ -461,6 +500,8 @@ pub struct ServerConfig {
     /// OpenPGP certificates for TLS 1.2 (RFC 6091, `cert_type`). `None`
     /// (the default) ignores the extension, as an X.509-only server may
     /// (§3.2). See [`crate::openpgp`].
+    #[cfg(feature = "openpgp")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
     pub openpgp: Option<Arc<crate::openpgp::OpenPgpServerConfig>>,
 }
 

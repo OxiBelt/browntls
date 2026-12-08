@@ -99,7 +99,12 @@ mod key_log;
 mod key_log_file;
 #[cfg(feature = "std")]
 mod limited_cache;
+#[cfg(feature = "openpgp")]
+#[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
 pub mod openpgp;
+#[cfg(not(feature = "openpgp"))]
+#[path = "openpgp_off.rs"]
+mod openpgp;
 pub mod psk;
 #[cfg(all(feature = "tls12", feature = "native"))]
 pub mod pwd;

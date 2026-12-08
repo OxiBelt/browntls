@@ -49,10 +49,13 @@ pub(in crate::client) fn start_handshake(
     cx: &mut ClientContext<'_>,
 ) -> NextStateOrError {
     let mut transcript_buffer = HandshakeHashBuffer::new();
+    #[cfg(feature = "openpgp")]
     let openpgp_credential = config
         .openpgp
         .as_ref()
         .is_some_and(|o| o.credential.is_some());
+    #[cfg(not(feature = "openpgp"))]
+    let openpgp_credential = false;
     if config.client_auth_cert_resolver.has_certs() || openpgp_credential {
         transcript_buffer.set_client_auth_enabled();
     }

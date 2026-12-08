@@ -9,7 +9,9 @@
 //! server name and is long enough for the suite (RFC 8442 §5 for AES-256,
 //! no bound for ChaCha20-Poly1305), and it then
 //! reports the identity on both sides and no certificate; otherwise both
-//! sides fail with an error, not a panic.
+//! sides fail with an error, not a panic, and the client is told
+//! `unknown_psk_identity` only when the server reveals unknown identities
+//! (otherwise every refused key fails as a wrong one, `bad_record_mac`).
 
 use std::sync::Arc;
 
@@ -17,8 +19,8 @@ use browntls_core::crypto::native;
 use browntls_core::pki_types::{DnsName, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 use browntls_core::psk::{ResolvesServerTls12Psk, Tls12Psk};
 use browntls_core::{
-    ClientConfig, ClientConnection, ProtocolVersion, ServerConfig, ServerConnection,
-    SupportedCipherSuite, version,
+    AlertDescription, ClientConfig, ClientConnection, Error, ProtocolVersion, ServerConfig,
+    ServerConnection, SupportedCipherSuite, version,
 };
 
 use super::{dns_name, pki, pump, stretch};
@@ -99,6 +101,7 @@ pub(super) fn handshake(input: &mut Input) {
     };
     let with_cert = input.bool();
     let hint = input.bool().then(|| input.short_field().to_vec());
+    let reveal = input.bool();
 
     let server_key = Tls12Psk::new(identity.clone(), key.clone()).expect("a valid key");
     let server_key = match deviation {
@@ -151,6 +154,8 @@ pub(super) fn handshake(input: &mut Input) {
     } else {
         builder.with_tls12_psks_only(resolver)
     };
+    let mut server_config = server_config;
+    server_config.reveal_unknown_psk_identities = reveal;
 
     let name = ServerName::try_from("localhost").expect("a name");
     let Ok(mut client) = ClientConnection::new(Arc::new(client_config), name) else {
@@ -174,6 +179,33 @@ pub(super) fn handshake(input: &mut Input) {
         assert!(client_res.is_err() || server_res.is_err(), "{deviation:?}");
         assert!(client.external_psk_identity().is_none());
         assert!(server.external_psk_identity().is_none());
+        // RFC 4279 §2: hidden, every refused key fails as a wrong one does;
+        // revealed, an unknown identity is named as such.
+        let client_alert = match &client_res {
+            Err(Error::AlertReceived(alert)) => Some(*alert),
+            _ => None,
+        };
+        if strong && deviation != Deviation::Same {
+            let expected = match (reveal, deviation) {
+                (true, Deviation::Identity | Deviation::ServerName) => {
+                    AlertDescription::UnknownPSKIdentity
+                }
+                _ => AlertDescription::BadRecordMac,
+            };
+            assert_eq!(client_alert, Some(expected), "{deviation:?} {reveal}");
+        }
+        if !reveal {
+            assert!(
+                !matches!(
+                    client_alert,
+                    Some(
+                        AlertDescription::UnknownPSKIdentity
+                            | AlertDescription::InsufficientSecurity
+                    )
+                ),
+                "{client_alert:?}"
+            );
+        }
     }
 }
 
@@ -198,15 +230,18 @@ pub(super) fn seeds(op: u8) -> Vec<Vec<u8>> {
     // handshakes
     for deviation in 0..4u8 {
         for with_cert in 0..2u8 {
-            let mut seed = vec![op, 1];
-            put_short_field(&mut seed, b"client-1");
-            seed.push(16);
-            put_short_field(&mut seed, b"tls 1.2 psk bytes");
-            seed.extend_from_slice(&[0, deviation, with_cert, deviation & 1]);
-            if deviation & 1 == 1 {
-                put_short_field(&mut seed, b"hint");
+            for reveal in 0..2u8 {
+                let mut seed = vec![op, 1];
+                put_short_field(&mut seed, b"client-1");
+                seed.push(16);
+                put_short_field(&mut seed, b"tls 1.2 psk bytes");
+                seed.extend_from_slice(&[0, deviation, with_cert, deviation & 1]);
+                if deviation & 1 == 1 {
+                    put_short_field(&mut seed, b"hint");
+                }
+                seed.push(reveal);
+                seeds.push(seed);
             }
-            seeds.push(seed);
         }
     }
     let suites = u8::try_from(native::TLS12_PSK_CIPHER_SUITES.len()).expect("few suites");

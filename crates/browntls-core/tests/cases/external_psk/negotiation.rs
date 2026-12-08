@@ -82,9 +82,10 @@ fn hash_mismatch_is_not_selected() {
         server_res.unwrap_err(),
         Error::PeerIncompatible(PeerIncompatible::NoUsablePskForServerWithoutCertificate)
     );
+    // The alert of a wrong binder: whether the identity exists is hidden.
     assert_eq!(
         client_res.unwrap_err(),
-        Error::AlertReceived(AlertDescription::HandshakeFailure)
+        Error::AlertReceived(AlertDescription::DecryptError)
     );
 }
 
@@ -108,6 +109,9 @@ fn wrong_key_fails_the_binder_with_decrypt_error() {
     );
 }
 
+/// By default an unknown identity gets the alert of a known identity with a
+/// wrong key's binder, so that a client cannot tell which identities exist
+/// (RFC 9846 §6.2).
 #[test]
 fn unknown_identity_fails_on_a_psk_only_server() {
     init_logging();
@@ -123,7 +127,40 @@ fn unknown_identity_fails_on_a_psk_only_server() {
     );
     assert_eq!(
         client_res.unwrap_err(),
-        Error::AlertReceived(AlertDescription::HandshakeFailure)
+        Error::AlertReceived(AlertDescription::DecryptError)
+    );
+    assert!(client.external_psk_identity().is_none());
+    assert!(server.external_psk_identity().is_none());
+}
+
+/// `reveal_unknown_psk_identities` answers `unknown_psk_identity` instead.
+#[test]
+fn unknown_identity_can_be_revealed() {
+    init_logging();
+    let chain = server_chain(KeyType::EcdsaP256);
+    let mut server_config = psk_only_server(vec![psk(b"client-1", HashAlgorithm::SHA256)]);
+    server_config.reveal_unknown_psk_identities = true;
+    let (mut client, mut server) = connect(
+        client_with(&chain, vec![psk(b"stranger", HashAlgorithm::SHA256)]),
+        server_config.clone(),
+    );
+    let (client_res, server_res) = do_handshake_until_error(&mut client, &mut server);
+    assert_eq!(
+        server_res.unwrap_err(),
+        Error::PeerIncompatible(PeerIncompatible::NoUsablePskForServerWithoutCertificate)
+    );
+    assert_eq!(
+        client_res.unwrap_err(),
+        Error::AlertReceived(AlertDescription::UnknownPSKIdentity)
+    );
+
+    // A known identity with a wrong key still fails its binder.
+    let wrong = ExternalPsk::new(b"client-1".to_vec(), vec![7; 32], HashAlgorithm::SHA256).unwrap();
+    let (mut client, mut server) = connect(client_with(&chain, vec![wrong]), server_config);
+    let (client_res, _) = do_handshake_until_error(&mut client, &mut server);
+    assert_eq!(
+        client_res.unwrap_err(),
+        Error::AlertReceived(AlertDescription::DecryptError)
     );
 }
 

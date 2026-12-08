@@ -221,9 +221,9 @@
 //! # Features
 //!
 //! The crypto provider, protocol and compression features (`native`,
-//! `rustcrypto`, `tls12`, `logging`, `prefer-post-quantum`, `zlib`,
-//! `brotli`, `zstd`) are passed through to `browntls-core`. The default set
-//! matches `browntls-core`'s, plus `coop`.
+//! `rustcrypto`, `tls12`, `openpgp`, `logging`, `prefer-post-quantum`,
+//! `zlib`, `brotli`, `zstd`) are passed through to `browntls-core`. The
+//! default set matches `browntls-core`'s, plus `coop`.
 //!
 //! `coop` (default) enables the cooperative scheduling described above. It
 //! turns on Tokio's `rt` feature, where Tokio keeps the task budget; that

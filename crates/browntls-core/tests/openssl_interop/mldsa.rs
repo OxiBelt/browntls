@@ -43,14 +43,6 @@ fn report(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
-/// `(major, minor)` from an `openssl version` line.
-fn major_minor(version: &str) -> Option<(u32, u32)> {
-    let mut parts = version.strip_prefix("OpenSSL ")?.split(['.', ' ']);
-    let major = parts.next()?.parse().ok()?;
-    let minor = parts.next()?.parse().ok()?;
-    Some((major, minor))
-}
-
 /// The OpenSSL binary when it implements the ML-DSA TLS 1.3 signature
 /// schemes, or `None` after reporting the skip (see the module
 /// documentation for when that is a failure instead).

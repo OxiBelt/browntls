@@ -231,3 +231,37 @@ fn an_identity_imported_for_tls13_is_not_taken_over_dtls() {
             .all(|id| forms.iter().any(|(_, tls_form)| id == tls_form))
     );
 }
+
+/// A DTLS 1.3 server answers every first ClientHello with a cookie
+/// HelloRetryRequest, whose suite suits the first PSK it knows; so it
+/// checks that PSK's binder first, and refuses an unknown identity then
+/// too (with the same alert, `decrypt_error`: `external_psk.rs`): both end
+/// before the cookie exchange, while a client with the key gets it.
+#[test]
+fn unknown_identities_look_like_wrong_keys() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let sc = psk_only_server(keys(vec![psk(b"epsk", HashAlgorithm::SHA256)]));
+    let outcome = |offered: ExternalPsk| {
+        let mut pair = Pair::new(&client(&chain, vec![offered]), &sc);
+        let result = pair.handshake(&mut Sim::perfect());
+        (
+            result.map_err(|e| format!("{e:?}")),
+            pair.client.handshake_kind(),
+        )
+    };
+    let wrong_key = ExternalPsk::new(b"epsk".to_vec(), vec![7; 32], HashAlgorithm::SHA256).unwrap();
+    assert_eq!(
+        outcome(psk(b"stranger", HashAlgorithm::SHA256)),
+        (
+            Err("Server(PeerIncompatible(NoUsablePskForServerWithoutCertificate))".into()),
+            None
+        )
+    );
+    assert_eq!(
+        outcome(wrong_key),
+        (Err("Server(PeerMisbehaved(IncorrectBinder))".into()), None)
+    );
+    let (result, kind) = outcome(psk(b"epsk", HashAlgorithm::SHA256));
+    assert!(result.is_ok());
+    assert_eq!(kind, Some(HandshakeKind::FullWithHelloRetryRequest));
+}

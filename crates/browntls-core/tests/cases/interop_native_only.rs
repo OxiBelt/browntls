@@ -476,7 +476,9 @@ fn rustls_client_to_native_server_preferring_mlkem1024() {
         .with_no_client_auth()
         .with_single_cert(chain.cert_chain(), chain.private_key())
         .unwrap();
-    let mut client = r_connect_client(r_client(&chain, 0x0304, None, None));
+    // rustls 0.23.48 puts secp384r1 first in its ring defaults, and its
+    // only key share would cost a HelloRetryRequest here: offer X25519.
+    let mut client = r_connect_client(r_client(&chain, 0x0304, None, Some(0x001d)));
     let mut server = browntls_core::ServerConnection::new(Arc::new(server_config)).unwrap();
     handshake_ok(&mut client, &mut server);
     assert_eq!(

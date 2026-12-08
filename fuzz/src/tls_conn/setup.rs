@@ -41,7 +41,8 @@ impl Pki {
     pub(crate) fn get() -> &'static Self {
         static PKI: OnceLock<Pki> = OnceLock::new();
         PKI.get_or_init(|| {
-            let ca_key = rcgen::KeyPair::generate().expect("CA key");
+            let ca_key =
+                rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("CA key");
             let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
             ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
             ca_params.key_usages = vec![
@@ -55,7 +56,8 @@ impl Pki {
             let issuer = rcgen::Issuer::new(ca_params, ca_key);
 
             let leaf = |name: &str, purpose| {
-                let key = rcgen::KeyPair::generate().expect("end-entity key");
+                let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
+                    .expect("end-entity key");
                 let mut params =
                     rcgen::CertificateParams::new(vec![name.to_string()]).expect("params");
                 params.is_ca = rcgen::IsCa::NoCa;

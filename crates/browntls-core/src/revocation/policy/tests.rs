@@ -55,7 +55,7 @@ fn a_verified_sct_enables_crlite_and_rotation_applies_to_the_next_check() {
     let now = UnixTime::now();
     let digests = RevocationDigests::native();
     let provider = Arc::new(native::default_provider());
-    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let mut params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
     params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
@@ -63,7 +63,10 @@ fn a_verified_sct_enables_crlite_and_rotation_applies_to_the_next_check() {
     let issuer = rcgen::Issuer::new(params, ca_key);
     let leaf = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()
-        .signed_by(&rcgen::KeyPair::generate().unwrap(), &issuer)
+        .signed_by(
+            &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+            &issuer,
+        )
         .unwrap();
     let ca = CertificateDer::from(ca.der().to_vec());
     let leaf = CertificateDer::from(leaf.der().to_vec());
@@ -72,7 +75,7 @@ fn a_verified_sct_enables_crlite_and_rotation_applies_to_the_next_check() {
     let mut roots = RootCertStore::empty();
     roots.add(ca).unwrap();
 
-    let log = rcgen::KeyPair::generate().unwrap();
+    let log = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let log_key = rcgen::PublicKeyData::subject_public_key_info(&log);
     let log_id = (digests.sha256)(&log_key);
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(log.serialize_der()));
@@ -176,7 +179,7 @@ fn test_issuer(
     CertificateDer<'static>,
     rcgen::Issuer<'static, rcgen::KeyPair>,
 ) {
-    let key = rcgen::KeyPair::generate().unwrap();
+    let key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = ca_parameters(name);
     let der = params.self_signed(&key).unwrap().der().to_vec();
     (der.into(), rcgen::Issuer::new(params, key))
@@ -198,7 +201,7 @@ fn crl(issuer: &rcgen::Issuer<'_, rcgen::KeyPair>) -> CertificateRevocationListD
 fn full_chain_revocation_tries_another_valid_cross_signed_path() {
     let (root_a, issuer_a) = test_issuer("Root A");
     let (root_b, issuer_b) = test_issuer("Root B");
-    let intermediate_key = rcgen::KeyPair::generate().unwrap();
+    let intermediate_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
     let params = ca_parameters("Cross signed issuer");
     let first = CertificateDer::from(
         params
@@ -217,7 +220,10 @@ fn full_chain_revocation_tries_another_valid_cross_signed_path() {
     let intermediate = rcgen::Issuer::new(params, intermediate_key);
     let leaf = rcgen::CertificateParams::new(vec!["localhost".into()])
         .unwrap()
-        .signed_by(&rcgen::KeyPair::generate().unwrap(), &intermediate)
+        .signed_by(
+            &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap(),
+            &intermediate,
+        )
         .unwrap();
     let leaf = CertificateDer::from(leaf.der().to_vec());
     let mut roots = RootCertStore::empty();

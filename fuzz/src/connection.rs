@@ -137,7 +137,7 @@ pub(crate) struct Identity {
 
 impl Identity {
     pub(crate) fn generate(name: &str, purpose: rcgen::ExtendedKeyUsagePurpose) -> Self {
-        let ca_key = rcgen::KeyPair::generate().expect("CA key");
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("CA key");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![
@@ -150,7 +150,8 @@ impl Identity {
         let ca_cert = ca_params.self_signed(&ca_key).expect("CA certificate");
         let issuer = rcgen::Issuer::new(ca_params, ca_key);
 
-        let key = rcgen::KeyPair::generate().expect("end-entity key");
+        let key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("end-entity key");
         let mut params = rcgen::CertificateParams::new(vec![name.to_string()]).expect("params");
         params.is_ca = rcgen::IsCa::NoCa;
         params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature];

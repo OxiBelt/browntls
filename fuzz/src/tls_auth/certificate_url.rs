@@ -74,7 +74,7 @@ pub(super) fn fixture() -> &'static Fixture {
     static FIXTURE: OnceLock<Fixture> = OnceLock::new();
     FIXTURE.get_or_init(|| {
         let provider = Arc::new(crate::native_provider());
-        let ca_key = rcgen::KeyPair::generate().expect("CA key");
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("CA key");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
@@ -86,7 +86,7 @@ pub(super) fn fixture() -> &'static Fixture {
         let mut roots = RootCertStore::empty();
         roots.add(issuer.ca.clone()).expect("root");
 
-        let server_key = rcgen::KeyPair::generate().expect("key");
+        let server_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
         let server = leaf(
             &issuer,
             &server_key,
@@ -94,7 +94,7 @@ pub(super) fn fixture() -> &'static Fixture {
             rcgen::ExtendedKeyUsagePurpose::ServerAuth,
             |_| {},
         );
-        let client_key = rcgen::KeyPair::generate().expect("key");
+        let client_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
         let client = leaf(
             &issuer,
             &client_key,

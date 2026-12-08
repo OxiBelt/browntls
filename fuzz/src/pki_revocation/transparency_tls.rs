@@ -59,7 +59,7 @@ impl Fixture {
     }
 
     fn new() -> Self {
-        let ca_key = KeyPair::generate().unwrap();
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -70,13 +70,13 @@ impl Fixture {
         let issuer_key_hash = sha256(&ca_key.subject_public_key_info());
         let issuer = Issuer::new(ca_params, ca_key);
 
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(vec!["localhost".into()]).unwrap();
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let leaf = params.signed_by(&key, &issuer).unwrap().der().to_vec();
 
-        let log_key = KeyPair::generate().unwrap();
+        let log_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let entry = entry_item(false, &issuer_key_hash, &tbs(&leaf));
         let sct = sct_item(false, LOG_ID, &log_key.sign(&entry).unwrap());
         let root = merkle::merkle_tree_hash(sha256, &[entry]);

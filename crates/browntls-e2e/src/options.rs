@@ -110,6 +110,11 @@ pub(crate) struct Options {
     /// SRP (RFC 5054) user name and password (`--srp-user`,
     /// `--srp-password`): a client's credentials, or a server's one user.
     pub(crate) srp_user: Option<String>,
+    pub(crate) pwd_user: Option<String>,
+    pub(crate) pwd_password: Option<String>,
+    pub(crate) pwd_salt: Option<String>,
+    pub(crate) pwd_protect_key: Option<String>,
+    pub(crate) pwd_protect_peer: Option<String>,
     pub(crate) srp_password: Option<String>,
     /// The group of a server's SRP verifier (`--srp-group`, default 2048).
     pub(crate) srp_group: Option<Group>,
@@ -242,6 +247,7 @@ impl Options {
                     *native::ALL_CIPHER_SUITES
                         .iter()
                         .chain(native::cipher_suite::ALL_SRP_CIPHER_SUITES)
+                        .chain(native::cipher_suite::ALL_PWD_CIPHER_SUITES)
                         .chain(native::TLS12_PSK_CIPHER_SUITES)
                         .find(|s| format!("{:?}", s.suite()) == value)
                         .ok_or_else(|| format!("unknown cipher suite {value:?}"))?,
@@ -309,6 +315,11 @@ impl Options {
                 }
                 "--user-id" if command == "openpgp-cert" => o.openpgp_user_id = Some(value),
                 "--srp-user" => o.srp_user = Some(value),
+                "--pwd-user" => o.pwd_user = Some(value),
+                "--pwd-password" => o.pwd_password = Some(value),
+                "--pwd-salt" if command == "server" => o.pwd_salt = Some(value),
+                "--pwd-protect-key" if command == "server" => o.pwd_protect_key = Some(value),
+                "--pwd-protect-peer" if command == "client" => o.pwd_protect_peer = Some(value),
                 "--srp-password" => o.srp_password = Some(value),
                 "--srp-group" => {
                     o.srp_group = Some(

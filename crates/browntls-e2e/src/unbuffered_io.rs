@@ -141,6 +141,14 @@ pub(super) async fn answer(
             .to_owned()
             .into(),
     ));
+    fields.push((
+        "pwd_username",
+        connection
+            .pwd_username()
+            .unwrap_or("none")
+            .to_owned()
+            .into(),
+    ));
     if let Some(field) = super::zstd_compression_diagnostic(options) {
         fields.push(field);
     }

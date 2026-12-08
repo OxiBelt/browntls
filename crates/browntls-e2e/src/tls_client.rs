@@ -81,6 +81,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
     }
     config.enable_status_request_v2 = o.status_request_v2;
     super::tls12_psk::client(o, &mut config)?;
+    super::pwd::client(o, &mut config)?;
     super::trusted_ca::client(o, &mut config)?;
     super::supplemental::client(o, &mut config)?;
     super::openpgp::client(o, &mut config)?;

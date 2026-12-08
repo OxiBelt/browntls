@@ -2101,8 +2101,8 @@ the arithmetic in `browntls_crypto::pwd` and `browntls_crypto::siv`.
   which gives the same element (only the first candidate counts). For
   P-521 the PRF yields 7 bits more than `len(p) + 64`; browntls keeps the
   top 585 bits, the literal reading of "the first n bits" (as FIPS 186-4
-  B.5.1 and hostap's EAP-pwd take bits), which no other TLS-PWD
-  implementation can confirm.
+  B.5.1 and hostap's EAP-pwd take bits); TLS-Attacker 7.14.0a, the one
+  other TLS-PWD implementation found, takes 584 (see Evidence).
 - **Commit and secret.** `scalar = (private + mask) mod q` with
   `private` and `mask` uniform in `[1, q - 1]` (redrawn while the scalar
   is 0 or 1) and `Element = -(mask * PE)`. A peer scalar must be 1 to
@@ -2178,12 +2178,24 @@ Evidence. A standard-library Python model written from the RFC
 `openssl enc`) reproduces RFC 8492 Appendix A as corrected by verified
 erratum 5727 (the published element came from an earlier draft) and
 RFC 5297 Appendix A.1, and generates the P-256, P-384 and P-521 vectors
-and username-protection vectors that the crypto tests check. Handshakes
-are tested between browntls peers only: none of the Docker E2E peers
-implements RFC 8492 (GitHub code search finds no `ECCPWD` in the
-OpenSSL, wolfSSL or Go repositories, and the GnuTLS cipher suite table
-has no TLS-PWD suite), so there is no external interoperability
-evidence and no Docker scenario. Nothing slows down online guessing; an
+and username-protection vectors that the crypto tests check. None of the
+TLS libraries of the Docker E2E matrix implements RFC 8492; TLS-Attacker
+7.14.0a, a protocol analysis framework, does, and the
+[extension interoperability](../tests/e2e/README.md#extension-interoperability)
+tests run all four suites against it in both roles, on all three curves,
+and its `pwd_protect` client against a browntls server. It departs from
+the RFC in the choice of the element's y-coordinate (negated on equality,
+from the seed's first octet), in rounding n down to whole octets on
+P-521, in the order of the two AES-SIV keys and in dropping Z.x's leading
+zeros before HKDF; the test image patches those four places, so this is
+evidence for everything else (the PRF use, salt, commits, premaster
+secret, key schedule, messages and extensions), not for the four readings
+themselves. The y-coordinate rests on Figure 3 and Appendix A, the key
+order on RFC 5297; the 585 bits and the full-length Z.x are browntls's
+own readings of the text, which the patched peer matches by construction
+(its secp521r1 scenarios cannot confirm n). A browntls client's
+`pwd_protect` is not tested against it: TLS-Attacker's server keeps the
+padding as part of the name. Nothing slows down online guessing; an
 application should count failed authentications.
 
 ### TLS 1.3 protocol rules (RFC 9846)

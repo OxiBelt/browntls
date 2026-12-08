@@ -180,6 +180,10 @@ pub(super) async fn answer(mut tls: TlsStream<TcpStream>, index: usize, o: &Opti
         "srp_username",
         conn.srp_username().unwrap_or("none").to_owned().into(),
     ));
+    fields.push((
+        "pwd_username",
+        conn.pwd_username().unwrap_or("none").to_owned().into(),
+    ));
     if let Some(field) = super::zstd_compression_diagnostic(o) {
         fields.push(field);
     }

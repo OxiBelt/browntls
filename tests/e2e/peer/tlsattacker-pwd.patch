@@ -1,7 +1,7 @@
 --- a/de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java
 +++ b/de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java
 @@ -77,7 +77,9 @@
- 
+
          boolean found = false;
          int counter = 0;
 -        int n = (curve.getModulus().bitLength() + 64) / Bits.IN_A_BYTE;
@@ -20,7 +20,7 @@
                              .add(BigInteger.ONE);
              Point tempPoint = curve.createAPointOnCurve(tmpX, false);
 @@ -118,9 +121,11 @@
- 
+
          // use the lsb of the saved seed and Y to determine which of the two
          // possible roots should be used
 -        int lsbSeed = savedSeed[0] & 1;
@@ -47,7 +47,7 @@
                          new byte[0],
                          curve.getModulus().bitLength() / Bits.IN_A_BYTE);
          LOGGER.debug("Username encryption key: {}", key);
- 
+
 -        byte[] ctrKey = Arrays.copyOfRange(key, 0, key.length / 2);
 -        byte[] macKey = Arrays.copyOfRange(key, key.length / 2, key.length);
 +        // RFC 5297: the first half is the S2V (MAC) key, the second the CTR key.

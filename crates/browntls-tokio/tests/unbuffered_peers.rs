@@ -84,6 +84,9 @@ fn rustls_versions(
     }
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn rustls_server(
     pki: &Pki,
     version: &'static browntls_core::SupportedProtocolVersion,
@@ -104,6 +107,9 @@ fn rustls_server(
     tokio_rustls::TlsAcceptor::from(Arc::new(config))
 }
 
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 fn rustls_client(
     pki: &Pki,
     version: &'static browntls_core::SupportedProtocolVersion,

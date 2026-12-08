@@ -282,6 +282,9 @@ async fn a_handshake_reads_while_its_flight_waits_for_the_transport() {
     roots
         .add(rpki::CertificateDer::from(pki.ca.as_ref().to_vec()))
         .unwrap();
+    // rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+    // groups; this test uses it as the classical rustls oracle.
+    #[allow(deprecated)]
     let config = rustls::ClientConfig::builder_with_provider(Arc::new(
         rustls::crypto::ring::default_provider(),
     ))

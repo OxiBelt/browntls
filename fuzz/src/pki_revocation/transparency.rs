@@ -59,7 +59,7 @@ impl Fixture {
     }
 
     fn new() -> Self {
-        let ca_key = KeyPair::generate().unwrap();
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -68,8 +68,8 @@ impl Fixture {
             .push(DnType::CommonName, "transparency fixture CA");
         let issuer_spki = ca_key.subject_public_key_info();
         let issuer = Issuer::new(ca_params, ca_key);
-        let key = KeyPair::generate().unwrap();
-        let log_key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let log_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let ed_key = KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
         let issuer_key_hash = sha256(&issuer_spki);
 

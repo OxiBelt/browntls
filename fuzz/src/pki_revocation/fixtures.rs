@@ -64,7 +64,7 @@ impl Fixture {
     }
 
     fn new() -> Self {
-        let ca_key = KeyPair::generate().unwrap();
+        let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
@@ -79,7 +79,7 @@ impl Fixture {
             .into();
         let issuer = Issuer::new(ca_params, ca_key);
 
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut leaf_params = CertificateParams::new(vec!["localhost".into()]).unwrap();
         leaf_params.serial_number = Some(42u64.into());
         leaf_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
@@ -104,7 +104,7 @@ impl Fixture {
             .der()
             .to_vec()
             .into();
-        let log_key = KeyPair::generate().unwrap();
+        let log_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let log_spki = log_key.subject_public_key_info();
         let scts = signed_sct_list(&log_key, &log_spki, leaf.as_ref());
 

@@ -205,7 +205,7 @@ fn fixture() -> &'static Fixture {
                 .expect("key loads")
         };
 
-        let ca_key = rcgen::KeyPair::generate().expect("CA key");
+        let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("CA key");
         let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("CA");
         ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
         ca_params.key_usages = vec![rcgen::KeyUsagePurpose::KeyCertSign];
@@ -227,13 +227,15 @@ fn fixture() -> &'static Fixture {
                 vec![0x05, 0x00],
             )
         };
-        let delegation_key = rcgen::KeyPair::generate().expect("key");
+        let delegation_key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
         let delegation = leaf(&issuer, &delegation_key, "localhost", server.clone(), |p| {
             p.not_before = start;
             p.not_after = end;
             p.custom_extensions.push(delegation_usage());
         });
-        let client_delegation_key = rcgen::KeyPair::generate().expect("key");
+        let client_delegation_key =
+            rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
         let client_delegation = leaf(
             &issuer,
             &client_delegation_key,
@@ -245,7 +247,7 @@ fn fixture() -> &'static Fixture {
                 p.custom_extensions.push(delegation_usage());
             },
         );
-        let plain_key = rcgen::KeyPair::generate().expect("key");
+        let plain_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key");
         let plain = leaf(&issuer, &plain_key, "localhost", server.clone(), |p| {
             p.not_before = start;
             p.not_after = end;
@@ -274,12 +276,12 @@ fn fixture() -> &'static Fixture {
             CertifiedKey::new(vec![cert], load(&key.serialize_der()))
         };
         let ea_server = certified(
-            &rcgen::KeyPair::generate().expect("key"),
+            &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key"),
             "localhost",
             server.clone(),
         );
         let ea_other = certified(
-            &rcgen::KeyPair::generate().expect("key"),
+            &rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("key"),
             "other.example",
             server,
         );

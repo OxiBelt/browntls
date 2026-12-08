@@ -66,17 +66,17 @@ impl Chain {
     }
 
     fn new() -> Self {
-        let root_key = KeyPair::generate().unwrap();
+        let root_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let root_params = ca("RFC 6961 fuzz root");
         let root = root_params.self_signed(&root_key).unwrap();
         let root_issuer = Issuer::new(root_params, root_key);
 
-        let inter_key = KeyPair::generate().unwrap();
+        let inter_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let inter_params = ca("RFC 6961 fuzz intermediate");
         let inter = inter_params.signed_by(&inter_key, &root_issuer).unwrap();
         let inter_issuer = Issuer::new(inter_params, inter_key);
 
-        let key = KeyPair::generate().unwrap();
+        let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
         let mut params = CertificateParams::new(vec!["localhost".into()]).unwrap();
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];

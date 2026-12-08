@@ -144,6 +144,9 @@ impl ServerCertVerifier for ListingLegacy {
 
 /// A rustls TLS 1.3 client for `localhost` that pins `chain` and lists
 /// rustls's schemes and then the legacy code points in its hello.
+// rustls 0.23.48 deprecates the ring provider for lacking post-quantum
+// groups; these tests use it as the classical rustls oracle.
+#[allow(deprecated)]
 pub fn rustls_client(chain: &Chain) -> rustls::ClientConnection {
     let provider = rustls::crypto::ring::default_provider();
     let mut offer = provider

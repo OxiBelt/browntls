@@ -249,6 +249,10 @@ impl Endpoint for rq::Connection {
             rq::KeyChange::OneRtt { keys, next } => Change::OneRtt(keys.into(), Box::new(next)),
         })
     }
+    // rustls 0.23.47 deprecates `read_hs` for `read_hs_in_space`. This
+    // trait has no packet number space to pass, and the old call keeps its
+    // earlier behaviour.
+    #[allow(deprecated)]
     fn read_hs(&mut self, data: &[u8]) -> Result<(), String> {
         rq::Connection::read_hs(self, data).map_err(|e| format!("{e:?}"))
     }

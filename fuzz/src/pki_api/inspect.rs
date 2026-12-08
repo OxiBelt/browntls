@@ -101,7 +101,7 @@ fn generate() -> Rich {
         )];
         p
     };
-    let ca_key = rcgen::KeyPair::generate().expect("rich CA key");
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("rich CA key");
     let ca = ca_params().self_signed(&ca_key).expect("rich CA");
     let issuer = rcgen::Issuer::new(ca_params(), ca_key);
 
@@ -144,7 +144,7 @@ fn generate() -> Rich {
         ExtendedKeyUsagePurpose::Other(PRIVATE_ARCS.to_vec()),
     ];
     ee.use_authority_key_identifier_extension = true;
-    let ee_key = rcgen::KeyPair::generate().expect("rich EE key");
+    let ee_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("rich EE key");
     let ee1 = ee.signed_by(&ee_key, &issuer).expect("rich EE");
 
     // Hand-written: a directoryName with a multi-valued RDN, x400Address,

@@ -183,13 +183,14 @@ fn der(cert: &rcgen::Certificate) -> CertificateDer<'static> {
 }
 
 fn generate() -> Fixtures {
-    let ca_key = rcgen::KeyPair::generate().expect("CA key");
+    let ca_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("CA key");
     let ca_cert = ca_params("browntls fuzz root")
         .self_signed(&ca_key)
         .expect("CA");
     let issuer = rcgen::Issuer::new(ca_params("browntls fuzz root"), ca_key);
 
-    let other_key = rcgen::KeyPair::generate().expect("other CA key");
+    let other_key =
+        rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("other CA key");
     let other_ca = ca_params("browntls unrelated root")
         .self_signed(&other_key)
         .expect("other CA");

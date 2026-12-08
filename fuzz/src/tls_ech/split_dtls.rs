@@ -17,7 +17,9 @@
 //! the client-facing server then only relays, application data passing
 //! unmodified, while a back-end server without the cookie exchange ends the
 //! forward; with routed connection IDs, the forward knows the route that the
-//! client's records name, and the acceptor reads the same route from them.
+//! client's records name, and the acceptor reads the same route from them,
+//! also after the back-end server changed keys (a key ID from the input,
+//! the client-facing server holding the old key, the new one, or both).
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -180,9 +182,13 @@ impl Backend {
 /// GREASE, no ECH), back-end (acceptor, connection, connection without the
 /// cookie exchange), back-end MTU byte (255: the default), second hello
 /// bound byte (0: the default), then the 8-bit-prefixed network script and
-/// junk (damage offset, then forged bytes), then whether the back-end server
-/// issues routed connection IDs (RFC 9146) that the client-facing server
-/// reads its route from.
+/// junk (damage offset, then forged bytes), then the routing byte: bit 0,
+/// whether the back-end server issues routed connection IDs (RFC 9146)
+/// that the client-facing server reads its route from; bits 1 to 3, the key
+/// ID of a second key; bit 4, whether the back-end server issues under the
+/// second key (set on its acceptor while serving, or in its connection's
+/// settings), which the client-facing server holds next to the first; bit
+/// 5, whether the client-facing server then drops the first key.
 pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     let variant = input.choose(4);
     let backend_kind = input.choose(3);
@@ -190,7 +196,10 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     let max_second = input.byte();
     let script = input.short_field();
     let junk = input.short_field();
-    let routed = input.bool();
+    let routing = input.byte();
+    let routed = routing & 1 != 0;
+    let key_id = (routing >> 1) & 7;
+    let rotated = routing & 0x10 != 0;
 
     let mut acceptor =
         DtlsClientFacingAcceptor::new(current.clone()).with_key_log(Arc::new(NoKeyLogCalls));
@@ -209,19 +218,43 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         acceptor = acceptor.with_max_second_hello(usize::from(max_second) * 64);
     }
     let _ = format!("{acceptor:?}");
-    let key = dtls::ConnectionIdRoutingKey::new(&[0x5a; 32], &crate::native_provider())
+    let first = dtls::ConnectionIdRoutingKey::new(&[0x5a; 32], &crate::native_provider())
         .expect("routing key");
-    let _ = format!("{key:?}");
+    let _ = format!("{first:?}");
     assert!(dtls::ConnectionIdRoutingKey::new(&[0x5a; 15], &crate::native_provider()).is_err());
+    assert!(first.clone().with_key_id(8 + key_id).is_err());
+    let second = dtls::ConnectionIdRoutingKey::new(&[0xa5; 32], &crate::native_provider())
+        .expect("routing key")
+        .with_key_id(key_id)
+        .expect("key ID");
+    assert_eq!((first.key_id(), second.key_id()), (0, key_id));
+    // The key the back-end server issues under.
+    let key = if rotated { &second } else { &first };
     let mut client_settings = dtls::Settings::default();
     let mut backend_settings = dtls::Settings::default();
     if routed {
-        acceptor = acceptor.with_connection_id_routing(key.clone());
+        acceptor = acceptor.with_connection_id_routing(first.clone());
+        if rotated {
+            acceptor = acceptor.with_connection_id_routing(second.clone());
+            if routing & 0x20 != 0 && key_id != 0 {
+                acceptor = acceptor.without_connection_id_routing(0);
+            }
+        }
+        let ids: Vec<u8> = acceptor.connection_id_routing_key_ids().collect();
+        assert!(ids.windows(2).all(|w| w[0] < w[1]), "{ids:?}");
+        assert!(ids.contains(&key.key_id()));
         client_settings = client_settings
             .with_connection_ids(dtls::ConnectionIdPolicy::new(0, true).expect("policy"));
         backend_settings = backend_settings
             .with_connection_ids(dtls::ConnectionIdPolicy::new(16, true).expect("policy"))
-            .with_connection_id_routing(key.clone());
+            .with_connection_id_routing(first.clone());
+        if rotated && backend_kind != 0 {
+            backend_settings = backend_settings.with_connection_id_routing(second.clone());
+        }
+    } else if rotated {
+        // A key change needs routed connection IDs in the settings.
+        let mut refused = shared_acceptor(current.clone());
+        assert!(refused.set_connection_id_routing(second.clone()).is_err());
     }
 
     let mode = match variant {
@@ -256,10 +289,15 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     };
     match backend_kind {
         0 => {
-            backend.acceptor = Some(
-                dtls::Acceptor::new_with_settings(backend_config, backend_settings)
-                    .expect("acceptor"),
-            )
+            let mut acceptor = dtls::Acceptor::new_with_settings(backend_config, backend_settings)
+                .expect("acceptor");
+            if routed && rotated {
+                // The key change while serving.
+                acceptor
+                    .set_connection_id_routing(second.clone())
+                    .expect("routed settings");
+            }
+            backend.acceptor = Some(acceptor);
         }
         1 => {
             backend.conn = Some(
@@ -353,6 +391,7 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
             assert_eq!(id.len(), usize::from(dtls::ConnectionIdRoutingKey::CID_LEN));
             assert!(route.is_some());
             assert_eq!(key.route_of(id), route);
+            assert_eq!(key.route_of_datagram(&out), route);
             assert_eq!(run.acceptor.connection_id_route(&out), route);
         } else {
             assert_eq!(route, None);
@@ -581,7 +620,7 @@ mod tests {
             .into_iter()
             .filter(|seed| seed.starts_with(&[7, 7]))
             .collect();
-        assert_eq!(seeds.len(), 11);
+        assert_eq!(seeds.len(), 14);
         for seed in seeds {
             for len in (2..=seed.len()).rev() {
                 crate::tls_ech::run(&seed[..len]);

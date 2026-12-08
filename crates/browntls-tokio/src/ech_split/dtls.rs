@@ -256,7 +256,15 @@ pub struct ClientFacingListener {
     decided: mpsc::Receiver<Decided>,
     wake: Arc<Notify>,
     failure: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
+    /// The ECH configuration list the local clients are served with.
+    ech_config_list: Vec<u8>,
+    /// An acceptor for the driver to take up ([`Self::set_acceptor`]).
+    next_acceptor: NextAcceptor,
 }
+
+/// The acceptor [`ClientFacingListener::set_acceptor`] hands to the
+/// driver.
+type NextAcceptor = Arc<Mutex<Option<DtlsClientFacingAcceptor>>>;
 
 impl ClientFacingListener {
     /// Wraps `socket`, unconnected, for the client-facing server with
@@ -295,11 +303,13 @@ impl ClientFacingListener {
                 "ECH split mode needs ServerConfig::ech with the same keys",
             ));
         }
+        let ech_config_list = acceptor.config().ech_config_list().to_vec();
         let local =
             browntls_core::dtls::Acceptor::new_with_settings(local, settings).map_err(invalid)?;
         let (decided_tx, decided) = mpsc::channel(queues.accept_queue);
         let wake = Arc::new(Notify::new());
         let failure = Arc::new(Mutex::new(None));
+        let next_acceptor = NextAcceptor::default();
         let driver = ClientFacingDriver::new(driver::Parts {
             socket: Arc::new(socket),
             split: acceptor,
@@ -309,13 +319,52 @@ impl ClientFacingListener {
             decided: decided_tx,
             wake: wake.clone(),
             failure: failure.clone(),
+            next_acceptor: next_acceptor.clone(),
         });
         let listener = Self {
             decided,
             wake,
             failure,
+            ech_config_list,
+            next_acceptor,
         };
         Ok((listener, driver))
+    }
+
+    /// Replaces the acceptor for the first datagrams of new addresses and
+    /// for finding forwards by connection ID, as the blocking server's
+    /// `set_ech_split` does: for changing connection ID routing keys while
+    /// serving ([rotation]). Forwards made before keep their own acceptor's
+    /// keys for learning their route; the routes learned stay. The driver
+    /// takes the acceptor up the next time it wakes: at most one datagram
+    /// already read may still go through the old one.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` when `acceptor` has other ECH keys (another
+    /// configuration list) than the one the listener was made with;
+    /// `BrokenPipe` once the driver has ended.
+    ///
+    /// [rotation]: browntls_core::dtls::ConnectionIdRoutingKey#rotation
+    pub fn set_acceptor(&self, acceptor: DtlsClientFacingAcceptor) -> io::Result<()> {
+        if acceptor.config().ech_config_list() != self.ech_config_list.as_slice() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "ECH split mode needs an acceptor with the same ECH keys",
+            ));
+        }
+        if self.decided.is_closed() {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "the ECH split driver is gone",
+            ));
+        }
+        *self
+            .next_acceptor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(acceptor);
+        self.wake.notify_one();
+        Ok(())
     }
 
     /// Waits for the next client. Cancellation leaves it queued. Fails

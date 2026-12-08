@@ -87,6 +87,7 @@ pub(crate) use v12::{canonical as canonical12, retry_client_hello};
 pub use versions::Versions;
 
 pub use acceptor::{Accepted, Acceptor};
+pub(crate) use cid::RoutingKeys;
 pub use cid::{
     AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdRoute, ConnectionIdRoutingKey,
     ConnectionIdUsage, MAX_CONNECTION_IDS,

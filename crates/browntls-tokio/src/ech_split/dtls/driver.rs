@@ -47,6 +47,7 @@ pub(super) struct Parts {
     pub(super) decided: mpsc::Sender<Decided>,
     pub(super) wake: Arc<Notify>,
     pub(super) failure: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
+    pub(super) next_acceptor: super::NextAcceptor,
 }
 
 /// One client address the driver routes datagrams to.
@@ -173,6 +174,7 @@ impl ClientFacingDriver {
             // Not for each datagram: that would cost a pass over every
             // client.
             if std::mem::take(&mut self.tidy) {
+                self.take_acceptor();
                 self.prune(Instant::now());
                 if self.parts.decided.is_closed() && self.peers.is_empty() {
                     return Ok(());
@@ -213,6 +215,19 @@ impl ClientFacingDriver {
                     ) => {}
                 Some(Err(error)) => return Err(error),
             }
+        }
+    }
+
+    /// Takes up the acceptor of [`super::ClientFacingListener::set_acceptor`].
+    fn take_acceptor(&mut self) {
+        let next = self
+            .parts
+            .next_acceptor
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(acceptor) = next {
+            self.parts.split = acceptor;
         }
     }
 

@@ -3,18 +3,20 @@
 //! relayed to a back-end event server with `ech_backend`, and local clients
 //! on the low-level driver over their datagram pipe.
 //!
-//! Flag bit 0 picks RustCrypto for both sides, bit 2 connection ID
-//! routing: the back-end server issues its connection IDs under a routing
-//! key that the client-facing server holds too, and runs return
-//! routability checks (RFC 9853) with clients that do. The input after the
-//! MTU byte holds the split limits (`max_forwards` 1 + byte modulo 4,
-//! `max_unvalidated` and `max_unvalidated_per_source` up to it, the
-//! unvalidated and idle timeouts in steps of 50 ms, and with routing
-//! `max_paths` 1 + byte modulo 4), the queue limits
-//! (`max_local` and `accept_queue` 1 + byte modulo 4, `peer_queue` the
-//! smallest the listener accepts, one transmission burst of 10, + byte
-//! modulo 4), then up to [`MAX_OPS`] operations (first byte modulo 5),
-//! none started after [`OPS_BUDGET`]:
+//! Flag bit 0 picks RustCrypto for both sides, bit 2 connection ID routing: the
+//! back-end server issues its connection IDs under a routing key that the
+//! client-facing server holds too, and runs return routability checks (RFC
+//! 9853) with clients that do. With bit 3 too, the back-end server changes keys
+//! before serving (`set_connection_id_routing`), and the listener takes an
+//! acceptor that holds both (`set_acceptor`, after refusing one with other ECH
+//! keys). The input after the MTU byte holds the split limits (`max_forwards`
+//! 1 + byte modulo 4, `max_unvalidated` and `max_unvalidated_per_source` up to
+//! it, the unvalidated and idle timeouts in steps of 50 ms, and with routing
+//! `max_paths` 1 + byte modulo 4), the queue limits (`max_local` and
+//! `accept_queue` 1 + byte modulo 4, `peer_queue` the smallest the listener
+//! accepts, one transmission burst of 10, + byte modulo 4), then up to
+//! [`MAX_OPS`] operations (first byte modulo 5), none started after
+//! [`OPS_BUDGET`]:
 //!
 //! 0. first ClientHello: source (127.0.0.1 to 127.0.0.4), offer (none,
 //!    the server's keys, stale keys, GREASE), from a low-level client; an
@@ -132,7 +134,8 @@ fn check(forward: &Forward, from: SocketAddr) {
 pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     let rustcrypto = flags & 1 != 0;
     let routed = flags & 4 != 0;
-    let (current, _) = setup::ech_server_keys();
+    let rotated = routed && flags & 8 != 0;
+    let (current, stale) = setup::ech_server_keys();
     let (_, local) = setup::ech_configs(rustcrypto, EchOffer::None);
     let limits = read_limits(&mut input, routed);
     let queues = QueueLimits {
@@ -151,6 +154,12 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
         false => UdpServer::new(setup::ech_backend_config(rustcrypto), socket().await),
     }
     .expect("back end");
+    let second = setup::second_routing_key(rustcrypto);
+    if rotated {
+        backend
+            .set_connection_id_routing(second.clone())
+            .expect("routed settings");
+    }
     // Basic selection validates a new path at once: enhanced selection
     // probes the old one first, for about a second.
     backend.set_path_selection(browntls_core::dtls::rrc::Selection::Basic);
@@ -159,12 +168,22 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     let public = socket().await;
     let server = public.local_addr().unwrap();
     let acceptor = match routed {
-        true => DtlsClientFacingAcceptor::new(current).with_connection_id_routing(key),
-        false => DtlsClientFacingAcceptor::new(current),
+        true => {
+            DtlsClientFacingAcceptor::new(current.clone()).with_connection_id_routing(key.clone())
+        }
+        false => DtlsClientFacingAcceptor::new(current.clone()),
     };
     let (mut listener, driver) =
         ClientFacingListener::new(acceptor, local, public, Settings::default(), limits, queues)
             .expect("listener");
+    if rotated {
+        let refused = DtlsClientFacingAcceptor::new(stale).with_connection_id_routing(key.clone());
+        assert!(listener.set_acceptor(refused).is_err());
+        let both = DtlsClientFacingAcceptor::new(current)
+            .with_connection_id_routing(key)
+            .with_connection_id_routing(second);
+        listener.set_acceptor(both).expect("same ECH keys");
+    }
     let mut run: Run = Box::pin(driver.run());
     let mut kept = Vec::new();
     // The addresses clients moved to: never decided as clients.
@@ -231,7 +250,7 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
                 }
             }
             1 => {
-                let moved = forward(
+                let (moved, went) = forward(
                     &mut input,
                     &mut run,
                     &mut listener,
@@ -242,6 +261,9 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
                 )
                 .await;
                 moves_to.extend(moved);
+                if went && rotated {
+                    reached("split moved after a key change");
+                }
             }
             2 => serve_local(&mut input, &mut run, &mut listener, server, rustcrypto).await,
             3 => {
@@ -284,7 +306,8 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
 
 /// A complete handshake through a forward, relayed to the back-end server,
 /// then, with routing, copies of the client's connection ID and its move.
-/// Returns the address the client moved to, if it tried.
+/// Returns the address the client moved to, if it tried, and whether the
+/// move worked.
 async fn forward(
     input: &mut Input<'_>,
     run: &mut Run,
@@ -293,7 +316,7 @@ async fn forward(
     (server, backend_addr): (SocketAddr, SocketAddr),
     routed: bool,
     in_time: bool,
-) -> Option<SocketAddr> {
+) -> (Option<SocketAddr>, bool) {
     let socket = socket_from(input, server).await;
     let from = socket.local_addr().unwrap();
     let (config, _) = setup::ech_configs(input.bool(), EchOffer::Current);
@@ -358,7 +381,7 @@ async fn forward(
         Ok::<_, io::Error>(())
     };
     if stage(pin!(talk)).await.is_err() {
-        return None;
+        return (None, false);
     }
     reached("split forward relayed");
     if let Some(copier) = copier {
@@ -369,14 +392,20 @@ async fn forward(
         stage(pin!(copy_id(id, copier))).await.expect("copies");
     }
     let moved_to = moved.as_ref().map(|moved| moved.local_addr().unwrap());
+    let mut went = false;
     if let Some(moved) = moved {
-        let _ = stage(pin!(move_client(&mut client, moved))).await;
+        let went = &mut went;
+        let moving = async {
+            *went = move_client(&mut client, moved).await?;
+            Ok(())
+        };
+        let _ = stage(pin!(moving)).await;
     }
     if !front_done {
         // Dropping the relay cancels it.
         reached("split relay cancelled");
     }
-    moved_to
+    (moved_to, went)
 }
 
 /// Sends copies of connection ID `id` from `copier`: the back-end server
@@ -399,8 +428,8 @@ async fn copy_id(id: Option<Vec<u8>>, copier: UdpSocket) -> io::Result<()> {
 /// Moves `client` to `moved` under a spare connection ID of the back-end
 /// server (RFC 9853), then echoes a datagram there if the forward has room
 /// for a path. Whether the move succeeds depends on the limits and the
-/// timeouts.
-async fn move_client(client: &mut UdpClient, moved: UdpSocket) -> io::Result<()> {
+/// timeouts: returns whether it did.
+async fn move_client(client: &mut UdpClient, moved: UdpSocket) -> io::Result<bool> {
     use browntls_core::dtls::ConnectionIdUsage;
     use browntls_tokio::dtls::Recv;
 
@@ -418,7 +447,7 @@ async fn move_client(client: &mut UdpClient, moved: UdpSocket) -> io::Result<()>
         let _ = timeout(wait, client.recv(&mut buf)).await;
     }
     if client.connection().spare_outbound_connection_ids() == 0 {
-        return Ok(());
+        return Ok(false);
     }
     drop(client.replace_socket(moved)?);
     for _ in 0..6 {
@@ -427,10 +456,10 @@ async fn move_client(client: &mut UdpClient, moved: UdpSocket) -> io::Result<()>
             && &buf[..5] == b"after"
         {
             reached("split moved");
-            return Ok(());
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// A GREASE client of the client-facing server's own, on its pipe.

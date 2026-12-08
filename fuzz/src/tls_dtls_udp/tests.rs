@@ -84,6 +84,7 @@ fn seeds_reach_every_operation() {
         "split replaced",
         "split copies unanswered",
         "split moved",
+        "split moved after a key change",
         "early accepted",
         "early without the setting",
         "early from another address",

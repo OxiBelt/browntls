@@ -360,7 +360,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // back-end server (acceptor, connection, without cookies), MTU byte
     // (255: the default), second hello bound (0: the default), then the
     // network script (deliver, drop, duplicate, hold, damage, forge),
-    // junk and routed connection IDs
+    // junk and the routing byte (routed connection IDs, a key change)
     for (variant, backend, mtu, bound, script, routed) in [
         (0u8, 0u8, 255u8, 0u8, &[][..], 0u8),
         (0, 1, 0, 0, &[0, 0, 1, 0, 2, 3, 0, 0, 3], 0),
@@ -373,6 +373,12 @@ pub fn seeds() -> Vec<Vec<u8>> {
         (3, 0, 255, 0, &[], 0),
         (0, 0, 255, 0, &[], 1),
         (0, 1, 255, 0, &[0, 0, 2, 0, 1], 1),
+        // A key change: on the back-end acceptor while serving (key ID 5,
+        // both keys held), in the connection's settings (key ID 3, the
+        // first key dropped), and refused without routed IDs.
+        (0, 0, 255, 0, &[], 0x1b),
+        (0, 1, 255, 0, &[], 0x37),
+        (0, 0, 255, 0, &[], 0x10),
     ] {
         let mut seed = handshake_seed(7, false, 7, false, false);
         seed.extend_from_slice(&[variant, backend, mtu, bound]);

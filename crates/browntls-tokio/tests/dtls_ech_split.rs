@@ -465,8 +465,12 @@ async fn the_listener_checks_its_configuration() {
     )
     .unwrap();
     assert!(format!("{listener:?} {driver:?}").contains("ClientFacing"));
-    // The driver is gone: accepting fails.
+    // The driver is gone: accepting and taking another acceptor fail.
     drop(driver);
+    let gone = listener
+        .set_acceptor(DtlsClientFacingAcceptor::new(other.clone()))
+        .unwrap_err();
+    assert_eq!(gone.kind(), io::ErrorKind::BrokenPipe);
     let gone = listener.accept().await.unwrap_err();
     assert_eq!(gone.kind(), io::ErrorKind::BrokenPipe);
 }
@@ -477,12 +481,47 @@ async fn the_listener_checks_its_configuration() {
 /// through the forward's new socket (RFC 9853).
 #[tokio::test]
 async fn a_forward_follows_its_client_to_a_new_address() {
+    follow_a_client_to_a_new_address(52, KeyChange::None).await;
+}
+
+/// The same when the back-end server changes routing keys before the
+/// client connects, and the listener takes an acceptor holding both
+/// first: the client's IDs carry the new key's ID, which only that
+/// acceptor reads.
+#[tokio::test]
+async fn a_forward_follows_its_client_under_a_new_key() {
+    follow_a_client_to_a_new_address(60, KeyChange::BeforeConnecting).await;
+}
+
+/// The same when the back-end server changes routing keys once the client
+/// is connected (its connection keeps issuing under the old key), and the
+/// listener takes an acceptor holding both while the forward relays.
+#[tokio::test]
+async fn a_forward_follows_its_client_after_a_key_change() {
+    follow_a_client_to_a_new_address(58, KeyChange::WhileConnected).await;
+}
+
+/// When the routing keys change around a move.
+#[derive(Clone, Copy, PartialEq)]
+enum KeyChange {
+    None,
+    /// Before the client connects: its IDs carry the new key's ID.
+    BeforeConnecting,
+    /// Once the client is connected: its IDs keep the old key's ID.
+    WhileConnected,
+}
+
+async fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
     use browntls_core::dtls::{ConnectionIdPolicy, ConnectionIdRoutingKey, ConnectionIdUsage};
 
     let pki = Pki::new();
-    let keys = ech_keys(52);
+    let keys = ech_keys(seed);
     let provider = browntls_core::crypto::native::default_provider();
     let key = ConnectionIdRoutingKey::new(&[0x33; 32], &provider).unwrap();
+    let new = ConnectionIdRoutingKey::new(&[0x35; 32], &provider)
+        .unwrap()
+        .with_key_id(1)
+        .unwrap();
     let backend_settings = Settings::default()
         .with_return_routability_checks(
             ConnectionIdPolicy::new(ConnectionIdRoutingKey::CID_LEN, true).unwrap(),
@@ -503,7 +542,7 @@ async fn a_forward_follows_its_client_to_a_new_address() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let front_addr = socket.local_addr().unwrap();
     let (mut listener, driver) = ClientFacingListener::new(
-        DtlsClientFacingAcceptor::new(keys.clone()).with_connection_id_routing(key),
+        DtlsClientFacingAcceptor::new(keys.clone()).with_connection_id_routing(key.clone()),
         local_config(&pki, &keys),
         socket,
         Settings::default(),
@@ -511,6 +550,20 @@ async fn a_forward_follows_its_client_to_a_new_address() {
         QueueLimits::default(),
     )
     .unwrap();
+    if change != KeyChange::None {
+        // Another ECH configuration list is refused.
+        let other = DtlsClientFacingAcceptor::new(ech_keys(seed + 1));
+        let err = listener.set_acceptor(other).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+    }
+    let both = DtlsClientFacingAcceptor::new(keys.clone())
+        .with_connection_id_routing(key.clone())
+        .with_connection_id_routing(new.clone());
+    let mut both = Some(both);
+    if change == KeyChange::BeforeConnecting {
+        listener.set_acceptor(both.take().unwrap()).unwrap();
+        backend.set_connection_id_routing(new.clone()).unwrap();
+    }
     let socket = connected_socket("127.0.0.1", front_addr).await;
     let client_addr = socket.local_addr().unwrap();
     let settings = Settings::default()
@@ -530,6 +583,9 @@ async fn a_forward_follows_its_client_to_a_new_address() {
             other => panic!("{other:?}"),
         };
         assert_eq!(forward.peer_addr(), client_addr);
+        if let Some(both) = both {
+            listener.set_acceptor(both).unwrap();
+        }
         let socket = connected_socket("127.0.0.1", backend_addr).await;
         forward.relay(socket).await.unwrap();
         drop(listener);
@@ -538,6 +594,9 @@ async fn a_forward_follows_its_client_to_a_new_address() {
         let ServerEvent::Connected(peer) = backend.next_event().await.unwrap() else {
             panic!("expected a handshake");
         };
+        if change == KeyChange::WhileConnected {
+            backend.set_connection_id_routing(new.clone()).unwrap();
+        }
         let first = backend.peer_addr(peer).unwrap();
         assert!(
             backend
@@ -585,11 +644,16 @@ async fn a_forward_follows_its_client_to_a_new_address() {
             .to_vec();
         let replacement = connected_socket("127.0.0.1", front_addr).await;
         drop(client.replace_socket(replacement).unwrap());
-        // A spare ID the client-facing server never saw.
-        assert_ne!(
-            client.connection().outbound_connection_id().unwrap(),
-            old_id
-        );
+        // A spare ID the client-facing server never saw, under the key
+        // the connection began with.
+        let id = client.connection().outbound_connection_id().unwrap();
+        assert_ne!(id, old_id);
+        let (under, not_under) = match change {
+            KeyChange::BeforeConnecting => (&new, &key),
+            _ => (&key, &new),
+        };
+        assert!(under.route_of(id).is_some());
+        assert!(not_under.route_of(id).is_none());
         loop {
             client.send(b"after").await.unwrap();
             match timeout(Duration::from_millis(250), client.recv(&mut buf)).await {

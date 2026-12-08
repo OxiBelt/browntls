@@ -169,6 +169,7 @@ fn ech_split_seeds_reach_the_split_mode() {
         "split driver ended",
         "split copies unanswered",
         "split moved",
+        "split moved after a key change",
     ] {
         assert!(
             reached.contains(expected),

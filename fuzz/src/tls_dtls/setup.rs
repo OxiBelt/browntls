@@ -507,6 +507,14 @@ pub(crate) fn routing_key(rustcrypto: bool) -> browntls_core::dtls::ConnectionId
         .expect("routing key")
 }
 
+/// The routing key a back-end server changes to while serving: another
+/// secret under key ID 5.
+pub(crate) fn second_routing_key(rustcrypto: bool) -> browntls_core::dtls::ConnectionIdRoutingKey {
+    browntls_core::dtls::ConnectionIdRoutingKey::new(&[0xa5; 32], provider(rustcrypto))
+        .and_then(|key| key.with_key_id(5))
+        .expect("routing key")
+}
+
 /// A back-end server's settings with routed connection IDs under `key` and
 /// return routability checks (RFC 9853), so that its clients can move
 /// through the client-facing server.

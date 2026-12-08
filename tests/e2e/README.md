@@ -273,6 +273,8 @@ inner name, and the request and reply. The browntls side uses Tokio. The
 OpenSSL peer emits status and verification results through its ECH and TLS
 APIs. The private bundles remain in a run-owned server volume. Client
 containers mount a separate volume with the public configurations and CA.
+The CI job `Single-peer interoperability` runs it with the amd64 matrix
+image.
 
 ## TLS 1.3 delegated credentials with BoringSSL
 
@@ -376,7 +378,9 @@ received `CompressedCertificate`; the run fails unless it sees Zstandard in
 both directions for each role. The peer emits only counts and status fields.
 The test tool wraps its Zstandard decompressor with a test-only counter and
 reports `zstd_certificate_messages_received` per connection. Each browntls
-endpoint must successfully decode at least one compressed certificate.
+endpoint must successfully decode at least one compressed certificate. The
+CI job `DNS records and Zstandard interoperability` builds that image and
+runs the harness.
 
 ## TLS key-log interoperability
 
@@ -1038,7 +1042,8 @@ bytes are not command-line arguments or log output. The generated CA and
 certificates and the PSK are discarded with that volume. The peer image is
 kept for reuse; select an unused `--peer-image` tag if you need to avoid
 replacing an existing local image. These opt-in cases are not added to the
-architecture matrix or its CI job.
+architecture matrix; the CI job `Single-peer interoperability` runs them with
+the amd64 matrix image (the `--tag` above only keeps a local image apart).
 
 ## Multiple certificate status requests (RFC 6961)
 
@@ -1068,7 +1073,8 @@ runner requires:
   evidence for the intermediate.
 
 The Docker resources are named and removed as for the RFC 9973 cases. These
-opt-in cases are not added to the architecture matrix or its CI job.
+opt-in cases are not added to the architecture matrix; the CI job
+`Single-peer interoperability` runs them with the amd64 matrix image.
 
 ## RFC 9525 service identity references
 
@@ -1085,24 +1091,25 @@ The browntls client uses buffered Tokio over TCP. Each positive case checks the
 reported service identity match and request/reply data. The negative case
 trusts the generated certificate and requires an unrelated DNS reference to
 fail authentication. Run-owned containers, network, and volume are cleaned
-up; the shared OpenSSL image is retained.
+up; the shared OpenSSL image is retained. The CI job `Single-peer
+interoperability` runs it with the amd64 matrix image.
 
 ## HTTPS/SVCB wire records and DNS-provided ECH
 
-Set `BIND_IMAGE` to the official ISC BIND 9 image reference for the run.
-The oracle uses an authoritative-only zone in a disposable Docker container
-and emits the RDATA returned by `dig +unknownformat`. No host DNS settings
-are used to obtain the service bindings.
+Both harnesses use the official ISC BIND 9 image, pinned by digest in
+`svcb_dns.py` (`--bind-image` names another). The oracle uses an
+authoritative-only zone in a disposable Docker container and emits the
+RDATA returned by `dig +unknownformat`, as JSON or, with `--tsv`, as the
+lines the Rust test reads. No host DNS settings are used to obtain the
+service bindings.
 
 ```sh
-python3 -B tests/e2e/svcb_dns.py --bind-image "$BIND_IMAGE" > "$DNS_JSON"
-jq -r '.[] | [.queried_name,.owner,.type,.hex_rdata] | @tsv' "$DNS_JSON" > "$DNS_TSV"
+python3 -B tests/e2e/svcb_dns.py --tsv > "$DNS_TSV"
 BROWNTLS_SVCB_DNS_TSV="$DNS_TSV" cargo test -p browntls-core --lib --locked \
   external_bind_rrsets -- --ignored
 python3 -B tests/e2e/e2e.py build-peer --suite go
 cargo build --locked -p browntls-e2e
-python3 -B tests/e2e/svcb_ech.py --client target/debug/browntls-e2e \
-  --bind-image "$BIND_IMAGE"
+python3 -B tests/e2e/svcb_ech.py --client target/debug/browntls-e2e
 ```
 
 The Rust check consumes the AliasMode and ServiceMode HTTPS answers and the
@@ -1110,3 +1117,5 @@ generic SVCB answer for DTLS. The Go scenario uses separately generated keys
 and certificates, fetches the ECHConfigList through the BIND RR, and requires
 ECH acceptance and a reply. A trusted certificate for a different origin
 must fail the second attempt.
+The CI job `DNS records and Zstandard interoperability` runs all three
+steps.

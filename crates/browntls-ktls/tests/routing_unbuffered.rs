@@ -18,12 +18,14 @@ mod common;
 use std::io::{self, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::ops::DerefMut;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::thread;
+use std::time::Duration;
 
 use browntls_core::client::UnbufferedClientConnection;
 use browntls_core::crypto::native::accel::load::{self, Config, Phase, kernel};
-use browntls_core::server::UnbufferedServerConnection;
+use browntls_core::kernel::KernelHandoffBlocker;
+use browntls_core::server::{PostHandshakeAuthStatus, UnbufferedServerConnection};
 use browntls_core::unbuffered::{
     ConnectionState, EncodeError, EncryptError, InsufficientSizeError, UnbufferedConnectionCommon,
     UnbufferedStatus,
@@ -78,12 +80,27 @@ struct Driver<C> {
     conn: C,
     tcp: TcpStream,
     parts: UnbufferedParts,
+    /// How many bytes were read from the socket.
+    read: usize,
 }
 
 impl<C> Driver<C>
 where
     C: Handover + DerefMut<Target = UnbufferedConnectionCommon<<C as Handover>::Data>>,
 {
+    fn new(conn: C, tcp: TcpStream) -> Self {
+        Self::with_parts(conn, tcp, UnbufferedParts::default())
+    }
+
+    fn with_parts(conn: C, tcp: TcpStream, parts: UnbufferedParts) -> Self {
+        Self {
+            conn,
+            tcp,
+            parts,
+            read: 0,
+        }
+    }
+
     /// Writes the encoded records the driver holds.
     fn write_out(&mut self) {
         self.tcp.write_all(&self.parts.outgoing_tls).unwrap();
@@ -95,6 +112,7 @@ where
         let mut chunk = [0; 8192];
         let n = self.tcp.read(&mut chunk).unwrap();
         assert_ne!(n, 0, "the peer closed");
+        self.read += n;
         self.parts.incoming_tls.extend_from_slice(&chunk[..n]);
     }
 
@@ -224,15 +242,13 @@ fn routed_end<C>(
 where
     C: Handover + DerefMut<Target = UnbufferedConnectionCommon<<C as Handover>::Data>>,
 {
-    let mut driver = Driver {
-        conn,
-        tcp,
-        parts: UnbufferedParts::default(),
-    };
+    let mut driver = Driver::new(conn, tcp);
     if handshake == Handshake::Done {
         driver.handshake();
     }
-    let Driver { conn, tcp, parts } = driver;
+    let Driver {
+        conn, tcp, parts, ..
+    } = driver;
     let had = (parts.incoming_tls.len(), parts.outgoing_tls.len());
     match RoutedUnbuffered::new(conn, tcp, parts).unwrap() {
         RoutedUnbuffered::Kernel(mut tls) => {
@@ -265,7 +281,7 @@ where
             assert!(format!("{stream:?}").contains("UnbufferedUserspace"));
             let write_meter = stream.write_meter();
             let (conn, tcp, parts) = stream.into_parts();
-            let mut driver = Driver { conn, tcp, parts };
+            let mut driver = Driver::with_parts(conn, tcp, parts);
             driver.send(up, write_meter);
             let down = driver.receive(down_len);
             driver.tcp.shutdown(Shutdown::Write).unwrap();
@@ -333,6 +349,219 @@ fn connection(
         peer.join().unwrap();
         end
     })
+}
+
+/// A socket that counts the bytes written to it.
+struct Counting {
+    tcp: TcpStream,
+    written: usize,
+}
+
+impl Read for Counting {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for Counting {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.tcp.write(buf)?;
+        self.written += n;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.tcp.flush()
+    }
+}
+
+/// What the peer of [`peer_limit_connection`] sends first.
+const GREETING: &[u8] = b"greeting from a peer that takes small records";
+
+/// What became of the routed client of [`peer_limit_connection`].
+struct PeerLimit {
+    end: End,
+    /// The kernel's refusal.
+    refusal: Option<String>,
+    /// The parts the driver got back, for an end left in userspace:
+    /// whether `incoming_tls` and `outgoing_tls` were empty, and the
+    /// plaintext.
+    parts: Option<(bool, bool, Vec<u8>)>,
+}
+
+/// Runs one connection with `suite` whose server is a buffered userspace
+/// peer that asked for records of at most 1000 bytes, and whose client is
+/// unbuffered and placed by the routing after its driver completed the
+/// handshake and read, without processing all of it, everything the peer
+/// sent before it waits for the client: its greeting included. The
+/// handover processes that before it asks whether the kernel can make
+/// such records. The peer refuses larger records.
+fn peer_limit_connection(pki: &Pki, suite: SupportedCipherSuite) -> PeerLimit {
+    let (client_tcp, server_tcp) = tcp_pair();
+    let up = pattern(3 * WRITE, 1);
+    let down = pattern(3 * WRITE, 2);
+    let (sent_tx, sent_rx) = mpsc::channel();
+    thread::scope(|scope| {
+        let peer = scope.spawn(|| {
+            let mut config = pki.server_config(suite);
+            config.record_size_limit = Some(1000);
+            let conn = ServerConnection::new(Arc::new(config)).unwrap();
+            let socket = Counting {
+                tcp: server_tcp,
+                written: 0,
+            };
+            let mut tls = StreamOwned::new(conn, socket);
+            tls.write_all(GREETING).unwrap();
+            tls.flush().unwrap();
+            sent_tx.send(tls.sock.written).unwrap();
+            assert_eq!(read_n(&mut tls, up.len()).unwrap(), up, "{suite:?}");
+            tls.write_all(&down).unwrap();
+            tls.flush().unwrap();
+            // Until the routed end shuts its write side, without
+            // close_notify.
+            let mut rest = Vec::new();
+            let _ = tls.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "{suite:?}");
+        });
+        let config = Arc::new(pki.client_config(suite));
+        let conn = UnbufferedClientConnection::new(config, localhost()).unwrap();
+        let mut driver = Driver::new(conn, client_tcp);
+        driver.handshake();
+        let sent = sent_rx.recv().unwrap();
+        while driver.read < sent {
+            driver.read_in();
+        }
+        let Driver {
+            conn, tcp, parts, ..
+        } = driver;
+        let routed = match RoutedUnbuffered::new(conn, tcp, parts).unwrap() {
+            RoutedUnbuffered::Kernel(mut tls) => {
+                // Wherever the greeting is, it comes first.
+                assert_eq!(read_n(&mut tls, GREETING.len()).unwrap(), GREETING);
+                for chunk in up.chunks(WRITE) {
+                    tls.write_all(chunk).unwrap();
+                }
+                assert_eq!(read_n(&mut tls, down.len()).unwrap(), down, "{suite:?}");
+                tls.get_ref().shutdown(Shutdown::Write).unwrap();
+                PeerLimit {
+                    end: End {
+                        place: Place::Kernel,
+                        refusal: None,
+                    },
+                    refusal: None,
+                    parts: None,
+                }
+            }
+            RoutedUnbuffered::Userspace(stream) => {
+                let refusal = stream.kernel_refusal();
+                let end = End {
+                    place: Place::Userspace,
+                    refusal: refusal.map(io::Error::kind),
+                };
+                let refusal = refusal.map(ToString::to_string);
+                let parts = stream.parts();
+                assert!(parts.early_data.is_empty());
+                let left = Some((
+                    parts.incoming_tls.is_empty(),
+                    parts.outgoing_tls.is_empty(),
+                    parts.plaintext.clone(),
+                ));
+                let write_meter = stream.write_meter();
+                let (conn, tcp, parts) = stream.into_parts();
+                let mut driver = Driver::with_parts(conn, tcp, parts);
+                assert_eq!(driver.receive(GREETING.len()), GREETING);
+                driver.send(&up, write_meter);
+                assert_eq!(driver.receive(down.len()), down, "{suite:?}");
+                driver.tcp.shutdown(Shutdown::Write).unwrap();
+                PeerLimit {
+                    end,
+                    refusal,
+                    parts: left,
+                }
+            }
+        };
+        peer.join().unwrap();
+        routed
+    })
+}
+
+/// What the server of [`awaiting_answer`] sends once it is placed.
+const ASKED: &[u8] = b"asked for a certificate";
+
+/// What the client of [`awaiting_answer`] sends once it answered.
+const ANSWERED: &[u8] = b"answered";
+
+/// Places an unbuffered server, with TLS 1.3 `suite`, that asked its
+/// client for a certificate after the handshake and checks it for
+/// revocation, while the client has not answered yet. The kernel cannot
+/// check the answer, so the routing leaves the connection in userspace
+/// with the reason, before anything is read or written; the driver then
+/// takes the answer. (A routing that waited would read the answer, which
+/// the client sends as soon as it reads the request, and hand the
+/// connection to the kernel.)
+fn awaiting_answer(pki: &Pki, suite: SupportedCipherSuite) {
+    let (client_tcp, server_tcp) = tcp_pair();
+    thread::scope(|scope| {
+        let client = scope.spawn(|| {
+            let config = pki.post_handshake_auth_client_config(suite);
+            let conn = ClientConnection::new(Arc::new(config), localhost()).unwrap();
+            let mut tls = StreamOwned::new(conn, client_tcp);
+            // Reading answers the CertificateRequest in front of the data.
+            assert_eq!(read_n(&mut tls, ASKED.len()).unwrap(), ASKED);
+            tls.write_all(ANSWERED).unwrap();
+            tls.flush().unwrap();
+            let mut rest = Vec::new();
+            let _ = tls.read_to_end(&mut rest);
+            assert!(rest.is_empty(), "{suite:?}");
+        });
+        let config = Arc::new(pki.post_handshake_auth_server_config(suite));
+        let conn = UnbufferedServerConnection::new(config).unwrap();
+        let mut driver = Driver::new(conn, server_tcp);
+        driver.handshake();
+        driver.conn.request_client_auth().unwrap();
+        // The CertificateRequest goes out.
+        while driver.step() != Next::Writable {}
+        driver.write_out();
+        assert_eq!(
+            driver.conn.kernel_handoff_blocker(),
+            Some(KernelHandoffBlocker::RevocationPending),
+        );
+        // A routing that waited for an answer that never comes fails
+        // instead of hanging.
+        driver
+            .tcp
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let Driver {
+            conn, tcp, parts, ..
+        } = driver;
+        let had = format!("{parts:?}");
+        let RoutedUnbuffered::Userspace(stream) = RoutedUnbuffered::new(conn, tcp, parts).unwrap()
+        else {
+            panic!("handed over with the client's answer outstanding");
+        };
+        let refusal = stream.kernel_refusal().unwrap();
+        assert_eq!(refusal.kind(), io::ErrorKind::Unsupported, "{refusal}");
+        assert_eq!(
+            refusal.to_string(),
+            KernelHandoffBlocker::RevocationPending.to_string()
+        );
+        // Nothing was read or written.
+        assert_eq!(format!("{:?}", stream.parts()), had);
+        let write_meter = stream.write_meter();
+        let (conn, tcp, parts) = stream.into_parts();
+        tcp.set_read_timeout(None).unwrap();
+        let mut driver = Driver::with_parts(conn, tcp, parts);
+        driver.send(ASKED, write_meter);
+        assert_eq!(driver.receive(ANSWERED.len()), ANSWERED);
+        assert_eq!(
+            driver.conn.post_handshake_auth_status(),
+            Some(PostHandshakeAuthStatus::Authenticated),
+        );
+        assert_eq!(driver.conn.kernel_handoff_blocker(), None);
+        driver.tcp.shutdown(Shutdown::Write).unwrap();
+        client.join().unwrap();
+    });
 }
 
 trait ReadWrite: Read + Write {}
@@ -407,11 +636,7 @@ fn with_handshaken_client(
         });
         let config = Arc::new(pki.client_config(suite));
         let conn = UnbufferedClientConnection::new(config, localhost()).unwrap();
-        let mut driver = Driver {
-            conn,
-            tcp: client_tcp,
-            parts: UnbufferedParts::default(),
-        };
+        let mut driver = Driver::new(conn, client_tcp);
         driver.handshake();
         f(driver);
     });
@@ -481,6 +706,43 @@ fn unbuffered_connections_go_where_the_routing_places_them() {
                 "{suite:?} {side:?}"
             );
         }
+    }
+
+    // A peer that asked for smaller records than the protocol's largest
+    // needs a kernel that can be told to make them (Linux 6.19). An older
+    // one refuses the connection only after the handover processed what
+    // was received, and the driver gets its plaintext back in the parts.
+    // (The peer refuses larger records.)
+    let newer_kernel = tx_max_payload_len_kernel();
+    for suite in &suites {
+        let PeerLimit {
+            end,
+            refusal,
+            parts,
+        } = peer_limit_connection(&pki, *suite);
+        if has_kernel_tls && end.place == Place::Kernel {
+            assert_eq!(end, kernel, "{suite:?}");
+        } else if has_kernel_tls {
+            assert!(!newer_kernel, "a newer kernel refused: {refusal:?}");
+            assert_eq!(
+                (end.place, end.refusal),
+                (Place::Userspace, Some(io::ErrorKind::Unsupported)),
+                "{suite:?}"
+            );
+            let refusal = refusal.unwrap();
+            assert!(refusal.contains("TLS_TX_MAX_PAYLOAD_LEN"), "{refusal}");
+            assert_eq!(parts, Some((true, true, GREETING.to_vec())), "{suite:?}");
+        } else {
+            assert_eq!(end.place, Place::Userspace, "{suite:?}");
+            assert!(end.refusal.is_some(), "{suite:?}");
+        }
+    }
+
+    // A server that waits for its client's answer to a post-handshake
+    // CertificateRequest is not waited for: it stays in userspace, also
+    // with the kernel's `tls` module loaded.
+    for suite in suites.iter().filter(|suite| suite.tls13().is_some()) {
+        awaiting_answer(&pki, *suite);
     }
 
     // With load-aware routing the writes are timed where they happen: the

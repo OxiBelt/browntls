@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::thread;
 
 use browntls_core::crypto::native::accel::load::{self, Config, Phase, kernel};
-use browntls_core::{ClientConnection, ServerConnection, SupportedCipherSuite};
+use browntls_core::{ClientConnection, ServerConnection, StreamOwned, SupportedCipherSuite};
 use browntls_ktls::routing::{self, Place, Records, RoutedStream};
 use common::*;
 
@@ -103,6 +103,75 @@ fn connection_with_client_limit(
     })
 }
 
+/// What the peer of [`peer_limit_connection`] sends first.
+const GREETING: &[u8] = b"greeting from a peer that takes small records";
+
+/// Runs one connection with `suite` whose server is a userspace peer that
+/// asked for records of at most 1000 bytes, and whose client is placed by
+/// the routing with the peer's first data received and unread, which the
+/// handover takes before it asks whether the kernel can make such records.
+/// The peer refuses larger records. Returns what became of the client, the
+/// kernel's refusal and what the handover had taken from the connection.
+fn peer_limit_connection(pki: &Pki, suite: SupportedCipherSuite) -> (End, Option<String>, Vec<u8>) {
+    let (client_tcp, server_tcp) = tcp_pair();
+    let up = pattern(3 * WRITE, 1);
+    let down = pattern(3 * WRITE, 2);
+    thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut config = pki.server_config(suite);
+            config.record_size_limit = Some(1000);
+            let conn = ServerConnection::new(Arc::new(config)).unwrap();
+            let mut tls = StreamOwned::new(conn, server_tcp);
+            tls.write_all(GREETING).unwrap();
+            tls.flush().unwrap();
+            assert_eq!(read_n(&mut tls, up.len()).unwrap(), up, "{suite:?}");
+            tls.write_all(&down).unwrap();
+            tls.conn.send_close_notify();
+            tls.flush().unwrap();
+            let mut rest = Vec::new();
+            tls.read_to_end(&mut rest).unwrap();
+            assert!(rest.is_empty(), "{suite:?}");
+        });
+        let config = Arc::new(pki.client_config(suite));
+        let mut conn = ClientConnection::new(config, localhost()).unwrap();
+        let mut tcp = client_tcp;
+        // The handshake, then the greeting received and left unread.
+        while conn.is_handshaking() || conn.wants_write() {
+            conn.complete_io(&mut tcp).unwrap();
+        }
+        while conn
+            .process_new_packets()
+            .unwrap()
+            .plaintext_bytes_to_read()
+            < GREETING.len()
+        {
+            assert_ne!(conn.read_tls(&mut tcp).unwrap(), 0);
+        }
+        let mut tls = RoutedStream::new(conn, tcp).unwrap();
+        let end = End::of(&tls);
+        let (refusal, taken) = match &tls {
+            RoutedStream::Kernel(_) => (None, Vec::new()),
+            RoutedStream::Userspace(stream) => (
+                stream.kernel_refusal().map(io::Error::to_string),
+                stream.received().to_vec(),
+            ),
+        };
+        // Wherever the greeting is, it comes first.
+        assert_eq!(read_n(&mut tls, GREETING.len()).unwrap(), GREETING);
+        for chunk in up.chunks(WRITE) {
+            tls.write_all(chunk).unwrap();
+        }
+        tls.flush().unwrap();
+        assert_eq!(read_n(&mut tls, down.len()).unwrap(), down, "{suite:?}");
+        tls.send_close_notify().unwrap();
+        let mut rest = Vec::new();
+        tls.read_to_end(&mut rest).unwrap();
+        assert!(rest.is_empty(), "{suite:?}");
+        server.join().unwrap();
+        (end, refusal, taken)
+    })
+}
+
 /// The stream that places connections with `suite`, by the suite's name.
 fn records_of(suite: SupportedCipherSuite) -> Option<Records> {
     let name = format!("{:?}", suite.suite());
@@ -169,6 +238,36 @@ fn connections_go_where_the_routing_places_them() {
         (client.place, client.refusal),
         (Place::Userspace, Some(io::ErrorKind::Unsupported)),
     );
+
+    // A peer that asked for smaller records than the protocol's largest
+    // needs a kernel that can be told to make them (Linux 6.19). An older
+    // one refuses the connection only after the handover took the data
+    // received first, which the stream in userspace returns first. (The
+    // peer refuses larger records: a connection handed over to a kernel
+    // that cannot make them fails.)
+    let newer_kernel = tx_max_payload_len_kernel();
+    for suite in &suites {
+        let (end, refusal, taken) = peer_limit_connection(&pki, *suite);
+        if has_kernel_tls && end.place == Place::Kernel {
+            assert_eq!((end.place, end.refusal), (Place::Kernel, None), "{suite:?}");
+        } else if has_kernel_tls {
+            assert!(!newer_kernel, "a newer kernel refused: {refusal:?}");
+            assert_eq!(
+                (end.place, end.refusal),
+                (Place::Userspace, Some(io::ErrorKind::Unsupported)),
+                "{suite:?}"
+            );
+            let refusal = refusal.unwrap();
+            assert!(refusal.contains("TLS_TX_MAX_PAYLOAD_LEN"), "{refusal}");
+            assert_eq!(taken, GREETING, "{suite:?}");
+        } else {
+            // Without the module the kernel is asked nothing, and nothing
+            // is taken.
+            assert_eq!(end.place, Place::Userspace, "{suite:?}");
+            assert!(end.refusal.is_some(), "{suite:?}");
+            assert!(taken.is_empty(), "{suite:?}");
+        }
+    }
 
     // In the order: every connection goes to the kernel, or stays in
     // userspace with the kernel's refusal when it cannot go.

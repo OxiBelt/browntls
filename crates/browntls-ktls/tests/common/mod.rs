@@ -21,6 +21,10 @@ use browntls_core::crypto::cipher::{
     OutboundPlainMessage, Tls13AeadAlgorithm, UnsupportedOperationError,
 };
 use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+#[cfg(feature = "native")]
+use browntls_core::revocation::{RevocationDigests, RevocationPolicy};
+#[cfg(feature = "native")]
+use browntls_core::server::WebPkiClientVerifier;
 use browntls_core::{
     ClientConfig, ConnectionTrafficSecrets, ContentType, Error, RootCertStore, ServerConfig,
     SupportedCipherSuite, Tls13CipherSuite,
@@ -137,6 +141,31 @@ pub fn no_pad_kernel() -> bool {
         eprintln!("Linux {release}: unpadded records cannot be promised");
     }
     fixed
+}
+
+/// Whether the running kernel is one that can be told to make records
+/// smaller than the protocol's largest (`TLS_TX_MAX_PAYLOAD_LEN`, Linux
+/// 6.19), by its release. False for an older or unknown release, which
+/// may still have the option (a backport): a connection whose peer asked
+/// for smaller records is then refused, after its handover was readied,
+/// or handed over.
+pub fn tx_max_payload_len_kernel() -> bool {
+    let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
+    let mut numbers = release
+        .trim()
+        .split(|c: char| !c.is_ascii_digit())
+        .map(str::parse::<u32>);
+    let newer = match (numbers.next(), numbers.next()) {
+        (Some(Ok(major)), Some(Ok(minor))) => (major, minor) >= (6, 19),
+        _ => false,
+    };
+    if !newer {
+        eprintln!(
+            "Linux {}: records below the protocol maximum may stay in userspace",
+            release.trim()
+        );
+    }
+    newer
 }
 
 /// The kernel's count `name` in `/proc/net/tls_stat` (all connections of
@@ -271,11 +300,14 @@ impl MessageEncrypter for Padder {
     }
 }
 
-/// A CA and a `localhost` server certificate it issued (ECDSA P-256).
+/// A CA, a `localhost` server certificate and a client certificate it
+/// issued (ECDSA P-256).
 pub struct Pki {
     ca: CertificateDer<'static>,
     server_chain: Vec<CertificateDer<'static>>,
     server_key: Vec<u8>,
+    client_chain: Vec<CertificateDer<'static>>,
+    client_key: Vec<u8>,
 }
 
 impl Pki {
@@ -297,12 +329,74 @@ impl Pki {
         ee_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         let ee_cert = ee_params.signed_by(&ee_key, &issuer).unwrap();
 
+        let client_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+        let mut client_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        client_params.is_ca = IsCa::NoCa;
+        client_params
+            .distinguished_name
+            .push(DnType::CommonName, "browntls-ktls test client");
+        client_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        let client_cert = client_params.signed_by(&client_key, &issuer).unwrap();
+
         let ca = CertificateDer::from(ca_cert.der().to_vec());
         Self {
             server_chain: vec![CertificateDer::from(ee_cert.der().to_vec()), ca.clone()],
+            client_chain: vec![CertificateDer::from(client_cert.der().to_vec()), ca.clone()],
             ca,
             server_key: ee_key.serialize_der(),
+            client_key: client_key.serialize_der(),
         }
+    }
+
+    fn roots(&self) -> RootCertStore {
+        let mut roots = RootCertStore::empty();
+        roots.add(self.ca.clone()).unwrap();
+        roots
+    }
+
+    /// A server configuration for the TLS 1.3 `suite` only, secret
+    /// extraction on, that asks for a client certificate only after the
+    /// handshake ([`ServerConnection::request_client_auth`]) and checks it
+    /// for revocation (best effort: no evidence is given), so that the
+    /// connection waits for the client's answer.
+    ///
+    /// [`ServerConnection::request_client_auth`]: browntls_core::ServerConnection::request_client_auth
+    #[cfg(feature = "native")]
+    pub fn post_handshake_auth_server_config(&self, suite: SupportedCipherSuite) -> ServerConfig {
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(self.roots()),
+            Arc::new(provider()),
+        )
+        .with_revocation_policy(RevocationPolicy::new(RevocationDigests::native()).best_effort())
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key.clone()));
+        let mut config = ServerConfig::builder_with_provider(Self::single(suite))
+            .with_protocol_versions(&[suite.version()])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(self.server_chain.clone(), key)
+            .unwrap();
+        config.request_client_auth_after_handshake = true;
+        config.enable_secret_extraction = true;
+        config
+    }
+
+    /// A client configuration for `suite` only, secret extraction on, with
+    /// a certificate it sends when asked after the handshake.
+    pub fn post_handshake_auth_client_config(&self, suite: SupportedCipherSuite) -> ClientConfig {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.client_key.clone()));
+        let mut config = ClientConfig::builder_with_provider(Self::single(suite))
+            .with_protocol_versions(&[suite.version()])
+            .unwrap()
+            .with_root_certificates(self.roots())
+            .with_client_auth_cert(self.client_chain.clone(), key)
+            .unwrap();
+        config.enable_post_handshake_auth = true;
+        config.enable_secret_extraction = true;
+        config
     }
 
     fn single(suite: SupportedCipherSuite) -> Arc<CryptoProvider> {
@@ -351,13 +445,11 @@ impl Pki {
         suite: SupportedCipherSuite,
         provider: CryptoProvider,
     ) -> ClientConfig {
-        let mut roots = RootCertStore::empty();
-        roots.add(self.ca.clone()).unwrap();
         let mut config =
             ClientConfig::builder_with_provider(Self::single_with_provider(suite, provider))
                 .with_protocol_versions(&[suite.version()])
                 .unwrap()
-                .with_root_certificates(roots)
+                .with_root_certificates(self.roots())
                 .with_no_client_auth();
         config.enable_secret_extraction = true;
         config

@@ -118,10 +118,13 @@ pub(super) struct RetryChoice {
 impl ExpectClientHello {
     pub(super) fn new(config: Arc<ServerConfig>) -> Self {
         let mut transcript_buffer = HandshakeHashBuffer::new();
+        #[cfg(feature = "openpgp")]
         let openpgp_client_auth = config
             .openpgp
             .as_ref()
             .is_some_and(|o| o.client_verifier.is_some());
+        #[cfg(not(feature = "openpgp"))]
+        let openpgp_client_auth = false;
         if config.verifier.offer_client_auth() || openpgp_client_auth {
             transcript_buffer.set_client_auth_enabled();
         }

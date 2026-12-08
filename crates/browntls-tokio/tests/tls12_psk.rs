@@ -243,7 +243,9 @@ async fn lazy_acceptors() {
     assert_psk(server.unwrap().get_ref().1);
 }
 
-/// An identity the server does not know fails both ends.
+/// An identity the server does not know fails both ends: by default at the
+/// client's Finished, as for a wrong key (RFC 4279 §2); at once with
+/// `reveal_unknown_psk_identities`.
 #[tokio::test]
 async fn unknown_identity() {
     let pki = Pki::new();
@@ -251,29 +253,39 @@ async fn unknown_identity() {
     config.tls12_psks = vec![Arc::new(
         Tls12Psk::new(b"stranger".to_vec(), vec![0x2e; 32]).unwrap(),
     )];
-    let (client_io, server_io) = duplex(64 * 1024);
-    let (client, server) = timeout(LIMIT, async {
-        tokio::join!(
-            TlsConnector::from(Arc::new(config)).connect(localhost(), client_io),
-            TlsAcceptor::from(server_config()).accept(server_io),
-        )
-    })
-    .await
-    .unwrap();
-    let server = server.unwrap_err();
-    assert_eq!(
-        common::tls_error(&server),
-        Some(&browntls_core::Error::PeerIncompatible(
-            browntls_core::PeerIncompatible::UnknownPskIdentity
-        ))
-    );
-    let client = client.unwrap_err();
-    assert_eq!(
-        common::tls_error(&client),
-        Some(&browntls_core::Error::AlertReceived(
-            browntls_core::AlertDescription::UnknownPSKIdentity
-        ))
-    );
+    let config = Arc::new(config);
+    for reveal in [false, true] {
+        let mut server_config = (*server_config()).clone();
+        server_config.reveal_unknown_psk_identities = reveal;
+        let (client_io, server_io) = duplex(64 * 1024);
+        let (client, server) = timeout(LIMIT, async {
+            tokio::join!(
+                TlsConnector::from(config.clone()).connect(localhost(), client_io),
+                TlsAcceptor::from(Arc::new(server_config)).accept(server_io),
+            )
+        })
+        .await
+        .unwrap();
+        let server = server.unwrap_err();
+        let client = client.unwrap_err();
+        let (server_error, client_alert) = match reveal {
+            false => (
+                browntls_core::Error::DecryptError,
+                browntls_core::AlertDescription::BadRecordMac,
+            ),
+            true => (
+                browntls_core::Error::PeerIncompatible(
+                    browntls_core::PeerIncompatible::UnknownPskIdentity,
+                ),
+                browntls_core::AlertDescription::UnknownPSKIdentity,
+            ),
+        };
+        assert_eq!(common::tls_error(&server), Some(&server_error));
+        assert_eq!(
+            common::tls_error(&client),
+            Some(&browntls_core::Error::AlertReceived(client_alert))
+        );
+    }
 }
 
 /// DTLS 1.2 with a PSK suite through the Tokio UDP client and server.

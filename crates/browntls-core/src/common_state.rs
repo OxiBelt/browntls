@@ -257,7 +257,7 @@ pub struct CommonState {
     pub(crate) heartbeat: Option<alloc::boxed::Box<crate::heartbeat::Heartbeat>>,
 
     /// RFC 6091 state, once OpenPGP certificates are negotiated
-    /// ([`crate::openpgp`]).
+    /// (`crate::openpgp`; always `None` without the `openpgp` feature).
     pub(crate) openpgp: Option<alloc::boxed::Box<crate::openpgp::state::OpenPgpState>>,
 
     /// Whether the peer's TLS 1.2 Certificate carries an RFC 7250 raw
@@ -355,6 +355,8 @@ impl CommonState {
     /// [`OpenPgpVerifier`](crate::openpgp::OpenPgpVerifier) accepted it and
     /// its handshake signature verified. `peer_certificates` is then
     /// `None`.
+    #[cfg(feature = "openpgp")]
+    #[cfg_attr(docsrs, doc(cfg(feature = "openpgp")))]
     pub fn peer_openpgp(&self) -> Option<&crate::openpgp::OpenPgpPeer> {
         self.openpgp.as_ref()?.peer.as_ref()
     }

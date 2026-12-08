@@ -122,11 +122,11 @@ turns that feature on in each of those crates that has it (the table under
   With both, `browntls-ktls` is built with its own `tokio` feature, so
   `browntls::ktls::AsyncKtlsStream` exists exactly then.
 - A feature that an optional crate shares (`native`, `rustcrypto`, `tls12`,
-  `logging` for both; `prefer-post-quantum`, `zlib`, `brotli`, `zstd` for
-  `browntls-tokio`) reaches that crate only when the crate is enabled and
-  does not enable it (`browntls-tokio?/tls12`). The same holds for `coop`,
-  which does nothing without `tokio`. `ocsp` is the exception: it enables
-  `tokio`, since it is `browntls::tokio::revocation`.
+  `logging` for both; `prefer-post-quantum`, `openpgp`, `zlib`, `brotli`,
+  `zstd` for `browntls-tokio`) reaches that crate only when the crate is
+  enabled and does not enable it (`browntls-tokio?/tls12`). The same holds
+  for `coop`, which does nothing without `tokio`. `ocsp` is the exception:
+  it enables `tokio`, since it is `browntls::tokio::revocation`.
 - `alloc` is present because `browntls-core` has it; it gates nothing.
 
 `browntls-core`'s `fuzzing` feature is not offered. It opens unstable entry
@@ -211,16 +211,17 @@ CI lints that configuration on the x86-64 host target with each provider
 - CI (`.github/workflows/rust.yml`): the workspace jobs build and test the
   crate with every feature at once, where another crate's features can hide
   one the facade fails to pass on; Clippy also runs with the default set,
-  with `tokio` alone, with `ktls` alone, with `std` and `native` only, with
-  `rustcrypto` in place of `native`, and without `std`; the
-  `Facade feature sets` job runs the tests with the default set, `tokio`,
-  `ktls`, `tokio,ktls,ocsp`, and `std` and `native` only (no TLS 1.2,
-  X25519 first), with the kernel's `tls` module loaded.
+  with `tokio` alone, with `ktls` alone, with `tokio` and `openpgp`, with
+  `std` and `native` only, with `rustcrypto` in place of `native`, and
+  without `std`; the `Facade feature sets` job runs the tests with the
+  default set, `tokio`, `ktls`, `tokio,ktls,ocsp`, and `std` and `native`
+  only (no TLS 1.2, X25519 first), and the OpenPGP test with `openpgp`,
+  with the kernel's `tls` module loaded.
 - The [Docker end-to-end](../tests/e2e/README.md) peer `browntls-e2e` depends
   on `browntls` alone (default features off; `std`, `native`, `tls12`,
-  `prefer-post-quantum`, `tokio`, `coop`), so that matrix exercises the
-  blocking connections and the Tokio streams through the paths an
-  application uses. It does not enable `ktls`.
+  `openpgp`, `prefer-post-quantum`, `tokio`, `dtls`, `coop`), so that
+  matrix exercises the blocking connections and the Tokio streams through
+  the paths an application uses. It does not enable `ktls`.
 
 These tests show that the paths and features of the facade reach the crates
 behind it. They are not a second test suite of the protocol, the streams or
@@ -2510,7 +2511,9 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   that of the key's hash is passed over. Ordinary external PSK authentication
   uses the key alone. When a TLS 1.3 client offered a `psk_dhe_ke` PSK
   and none was selected, a server without a certificate fails with
-  `handshake_failure`; otherwise (no PSK offered, `psk_ke` only, or TLS 1.2)
+  `decrypt_error`, the alert of a wrong binder, or with
+  `unknown_psk_identity` under `reveal_unknown_psk_identities` (see below);
+  otherwise (no PSK offered, `psk_ke` only, or TLS 1.2)
   it fails as any server without a certificate does, with `unrecognised_name`
   when the client sent a server name and `access_denied` otherwise. A client
   that offers TLS 1.3
@@ -2582,7 +2585,8 @@ through a `ResolvesExternalPsk` in `ServerConfig::external_psks`
   key); such a handshake is `HandshakeKind::Full`. A peer that offers or
   accepts external PSKs may still complete a handshake without one;
   `require_external_psk` (client and server) refuses that with
-  `handshake_failure`, otherwise the application must check
+  `handshake_failure` (`decrypt_error` from a server whose client offered
+  PSKs it did not select, see below), otherwise the application must check
   `external_psk_identity` after the handshake. With it, a client offers only
   tickets from external-PSK sessions and a server passes over other tickets;
   TLS 1.2 is refused.
@@ -2614,11 +2618,41 @@ RFC 9257 guidance and what browntls enforces:
 - Identities are sent in clear and can link connections of one client;
   choose identities that reveal nothing and, where linkability matters, are
   not stable. The resolver receives unauthenticated identities and should
-  not leak through timing or errors which identities exist. The handshake
-  itself tells them apart: a known identity with a wrong binder fails with
-  `decrypt_error`, while an unknown one is passed over (a certificate
-  handshake, or `handshake_failure` without one). This is inherent in
-  checking binders only for identities the server knows.
+  not leak through timing or errors which identities exist. A server that
+  needs a PSK (no certificate, `require_external_psk` or
+  `require_cert_with_extern_psk`) hides them by default:
+  - When it selects none of the offered PSKs (unknown identities, unusable
+    keys, tickets it will not resume) it answers as for a known identity
+    with a wrong binder, `decrypt_error` (`illegal_parameter` with an RFC
+    9973 offer); RFC 9846 §6.2 lets it send that instead of
+    `unknown_psk_identity`. It first computes the first offer's binder with
+    a decoy key, so that the work done is similar (not the same: a real key
+    may need an import step). A client that offered no PSK still gets
+    `handshake_failure`.
+  - The first offered PSK it knows narrows the suite choice before any
+    binder is checked (RFC 9846 §4.3.11), so the suite of a
+    HelloRetryRequest (forced by a key share the server does not take, or
+    by a DTLS cookie) would tell a known identity from an unknown one. On a
+    first ClientHello that needs a retry, such a server therefore runs PSK
+    selection first, taking no ticket from its session cache: a wrong
+    binder fails then, and an offer from which nothing would be selected is
+    refused then, with the alert above. A client that holds a key sees no
+    difference. Before a DTLS 1.3 cookie exchange this costs, per
+    ClientHello (whose address is not yet verified), up to 16 ticket
+    lookups or decryptions, each followed for a ticket bound to an external
+    PSK by a resolver call and a key-tag derivation, possibly a key import,
+    and a binder (a hash of the ClientHello and an HMAC).
+  - Hiding is against clients that hold no key or ticket for the server. A
+    client that holds one can list a guessed identity before it: a known
+    guess fails its binder, an unknown one is passed over for the client's
+    own key (RFC 9846 §4.3.11 requires both).
+  - `ServerConfig::reveal_unknown_psk_identities` answers
+    `unknown_psk_identity` instead, and selects only after the retry.
+
+  A server that can fall back to its certificate cannot hide them: an
+  unknown identity is passed over for a certificate handshake (RFC 9846
+  §4.3.11 says to ignore it), while a known identity with a wrong binder
+  must abort the handshake.
 - A server that holds an external PSK and a certificate authenticates with
   the PSK when one is offered; the PSK proves only possession of the key,
   not any certificate identity.
@@ -2678,12 +2712,21 @@ suites and fall under the same RFC 10015 exclusion.
   `ECDHE_PSK` (the hint, possibly empty, and the ECDH parameters, unsigned) or
   when the resolver gives an identity hint (`PSK`); RFC 4279 §5.2 says not to
   send one unless an application profile asks for it. The identity of the
-  ClientKeyExchange is resolved with `ResolvesServerTls12Psk`; an identity it
-  does not know, or a key restricted to another server name, is answered with
-  `unknown_psk_identity` (RFC 4279 §2 lets a server hide that instead by
-  failing as for a wrong key; browntls does not, so identities can be probed).
-  A key shorter than 192 bits with an AES-256 suite is answered with
-  `insufficient_security`. A wrong key fails at the Finished message.
+  ClientKeyExchange is resolved with `ResolvesServerTls12Psk`. A wrong key
+  fails at the client's Finished, which does not decrypt (`bad_record_mac`;
+  over DTLS the record is dropped and the client's retransmissions go
+  unanswered). By default an identity the resolver does not know, a key
+  restricted to another server name and a key shorter than 192 bits with an
+  AES-256 suite fail the same way: RFC 4279 §2 lets a server "continue the
+  protocol as if the PSK identity existed but the key was incorrect", and the
+  server does so with a random 256-bit decoy key, so that a client cannot
+  probe which identities exist. (RFC 4279 names `decrypt_error` for that
+  failure, assuming a Finished that decrypts but does not verify; with an
+  AEAD suite a wrong key fails at the record layer, and the point is that
+  both cases look alike.) `ServerConfig::reveal_unknown_psk_identities`
+  answers the first two with `unknown_psk_identity` and the third with
+  `insufficient_security` instead, at once. Either way the resolver should
+  take the same time whether or not an identity exists.
 - Suite order: a server ranks the `PSK` suites, which have no forward
   secrecy, after every other suite it could select (RFC 9325 §4.1), then
   applies its usual order within each tier, so an `ECDHE_PSK` suite competes
@@ -3159,10 +3202,23 @@ OpenSSL refuses; it no longer reads or writes that form.)
 ### OpenPGP certificates (RFC 6091)
 
 `browntls_core::openpgp` lets a TLS 1.2 peer authenticate with an OpenPGP
-transferable public key (RFC 9580) instead of an X.509 chain. Both sides
-are off by default: with `ClientConfig::openpgp` and
-`ServerConfig::openpgp` both `None` (the default), the wire and the
-behaviour are those of an X.509-only peer.
+transferable public key (RFC 9580) instead of an X.509 chain. It exists
+only with the `openpgp` Cargo feature, which is not a default one: RFC
+6091 is a legacy extension (RFC 8447 marks `cert_type` and the OpenPGP
+certificate type not recommended, RFC 9846 §4.4.2 forbids the type in
+TLS 1.3, and GnuTLS, its last maintained implementation, dropped it in
+3.6.0), so a default build carries no OpenPGP parser. Without the
+feature the module, the configuration fields and
+`CommonState::peer_openpgp` are absent; a client never offers
+`cert_type`, a server ignores it as an X.509-only server may (§3.2), and
+the handshake's OpenPGP state has no value, so its OpenPGP branches are
+never taken (`crates/browntls-core/src/openpgp_off.rs` and the
+`openpgp_off.rs` stubs of the client and server `tls12` modules, checked
+by `crates/browntls-core/tests/openpgp_off.rs`).
+
+With the feature, both sides are still off by default: with
+`ClientConfig::openpgp` and `ServerConfig::openpgp` both `None` (the
+default), the wire and the behaviour are those of an X.509-only peer.
 
 Negotiation (RFC 6091 §3.1, §3.2):
 
@@ -3343,10 +3399,10 @@ confirm from what they received (GnuTLS from the key descriptor in a
 handshake hook, browntls from its fingerprint resolver). The first run
 found the two GnuTLS 3.5 defects above (the Certificate length and the
 critical subpackets), which browntls now tolerates and avoids. Beside it:
-self-interoperation on both providers (`crates/browntls-core/tests/openpgp*.rs`,
-cases in `tests/cases/openpgp.rs`, buffered and unbuffered, beside the
-PSK suites and, native only, the SRP suites), the Tokio streams
-(`crates/browntls-tokio/tests/openpgp.rs`), the facade
+self-interoperation on both providers (`crates/browntls-core/tests/openpgp.rs`
+and `openpgp_native.rs`, cases in `tests/cases/openpgp.rs`, buffered and
+unbuffered, beside the PSK suites and, native only, the SRP suites), the
+Tokio streams (`crates/browntls-tokio/tests/openpgp.rs`), the facade
 (`crates/browntls/tests/openpgp.rs`), the RFC 9580 Appendix A vectors
 (version 4 and version 6 keys and signatures) in the unit tests, and the
 `tls_openpgp` fuzz target. Version 6 keys, ECDSA and Ed25519 keys and
@@ -6006,6 +6062,7 @@ split against the RFC layout, not against another library's.
 | `native` | yes | Provider backed by `browntls-crypto` |
 | `rustcrypto` | no | Provider backed by RustCrypto crates (RSA verification only) |
 | `tls12` | yes | TLS 1.2 support |
+| `openpgp` | no | OpenPGP certificates for TLS 1.2 (RFC 6091): the `openpgp` module, `ClientConfig::openpgp`, `ServerConfig::openpgp`, `CommonState::peer_openpgp` and the providers' `OPENPGP_HASHES`; enables `tls12`. Without it no OpenPGP parser is built and the wire is that of an X.509-only peer ([OpenPGP certificates](#openpgp-certificates-rfc-6091)) |
 | `logging` | yes | `log` crate diagnostics |
 | `key-log` | no | RFC 9850 key-log callbacks, including the ECH records, and, on Linux, the explicit-path file sink; enables `browntls-crypto`'s `key-log` |
 | `prefer-post-quantum` | yes | No effect since X25519MLKEM768 became the only default group; kept so that existing feature lists build |

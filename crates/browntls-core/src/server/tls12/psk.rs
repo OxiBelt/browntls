@@ -17,6 +17,7 @@ use crate::crypto::{ActiveKeyExchange, SupportedKxGroup};
 use crate::enums::{AlertDescription, HandshakeType};
 use crate::error::{Error, PeerIncompatible};
 use crate::hash_hs::HandshakeHash;
+use crate::log::debug;
 use crate::msgs::base::{Payload, PayloadU16};
 use crate::msgs::handshake::{
     ClientHelloPayload, HandshakeMessagePayload, HandshakePayload, PskClientKeyExchange,
@@ -102,6 +103,10 @@ impl CompleteClientHelloHandling {
     }
 }
 
+/// The length of the decoy key that stands in for an unknown identity's:
+/// long enough for every suite (RFC 8442 §5).
+const DECOY_KEY_LEN: usize = 32;
+
 /// Waits for the ClientKeyExchange that names the key.
 struct ExpectPskClientKx {
     config: Arc<ServerConfig>,
@@ -131,25 +136,51 @@ impl State<ServerConnectionData> for ExpectPskClientKx {
             })?;
 
         // RFC 4279 §2: an identity we do not know may be answered with
-        // unknown_psk_identity. The identity is unauthenticated until the
-        // client's Finished verifies.
-        let psk = st
+        // unknown_psk_identity or, to hide that it is unknown, by carrying
+        // on "as if the PSK identity existed but the key was incorrect".
+        // The identity is unauthenticated until the client's Finished
+        // verifies.
+        let reveal = st.config.reveal_unknown_psk_identities;
+        let psk = match st
             .resolver
             .resolve(&ckx.identity.0)
             .filter(|psk| psk.usable_by_server(cx.data.sni.as_ref()))
-            .ok_or_else(|| {
-                cx.common.send_fatal_alert(
+        {
+            // RFC 8442 §5: at least 192-bit keys for the AES-256 suites.
+            Some(psk) if psk.strong_enough_for(st.suite) => Some(psk),
+            Some(_) if reveal => {
+                return Err(cx.common.send_fatal_alert(
+                    AlertDescription::InsufficientSecurity,
+                    PeerIncompatible::PskTooShortForCipherSuite,
+                ));
+            }
+            None if reveal => {
+                return Err(cx.common.send_fatal_alert(
                     AlertDescription::UnknownPSKIdentity,
                     PeerIncompatible::UnknownPskIdentity,
-                )
-            })?;
-        // RFC 8442 §5: at least 192-bit keys for the AES-256 suites.
-        if !psk.strong_enough_for(st.suite) {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::InsufficientSecurity,
-                PeerIncompatible::PskTooShortForCipherSuite,
-            ));
+                ));
+            }
+            // Hidden: a random decoy key, which the client cannot hold, so
+            // its Finished fails to decrypt exactly as under a wrong key.
+            // A key too short for the suite is hidden too, as refusing it
+            // would tell that the identity exists.
+            _ => {
+                debug!("TLS 1.2 PSK identity unknown or unusable; carrying on with a decoy key");
+                None
+            }
+        };
+        let mut decoy = [0u8; DECOY_KEY_LEN];
+        if psk.is_none() {
+            st.config
+                .provider
+                .secure_random
+                .fill(&mut decoy)
+                .map_err(|err| {
+                    cx.common
+                        .send_fatal_alert(AlertDescription::InternalError, err)
+                })?;
         }
+        let key = psk.as_ref().map_or(&decoy[..], |psk| psk.key());
 
         // RFC 7627 §4: the session hash covers the transcript through
         // ClientKeyExchange.
@@ -160,7 +191,7 @@ impl State<ServerConnectionData> for ExpectPskClientKx {
             _ => None,
         };
         let secrets =
-            ConnectionSecrets::from_psk_key_exchange(kx, psk.key(), ems_seed, st.randoms, st.suite)
+            ConnectionSecrets::from_psk_key_exchange(kx, key, ems_seed, st.randoms, st.suite)
                 .map_err(|err| match err {
                     Error::PeerMisbehaved(_) => cx
                         .common
@@ -180,8 +211,9 @@ impl State<ServerConnectionData> for ExpectPskClientKx {
         );
         cx.common
             .start_encryption_tls12(&secrets, Side::Server, mac_order(st.using_etm));
-        // Reported once the client's Finished verifies.
-        cx.common.tls12_psk = Some(psk);
+        // Reported once the client's Finished verifies (never, with the
+        // decoy).
+        cx.common.tls12_psk = psk;
 
         Ok(Box::new(ExpectCcs {
             config: st.config,

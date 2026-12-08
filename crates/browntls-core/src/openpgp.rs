@@ -8,8 +8,13 @@
 //! TLS 1.3 removed the type (RFC 9846 §4.4.2): it is never offered or
 //! accepted there, and DTLS does not use it either.
 //!
-//! Everything is off by default. A client offers OpenPGP only with an
-//! [`OpenPgpClientConfig`] in
+//! This module exists only with the `openpgp` Cargo feature, which is not
+//! a default one: RFC 6091 is a legacy extension (RFC 8447 marks it not
+//! recommended), so a default build carries no OpenPGP parser, and its
+//! client never offers `cert_type` while its server ignores it.
+//!
+//! With the feature, everything is still off by default. A client offers
+//! OpenPGP only with an [`OpenPgpClientConfig`] in
 //! [`ClientConfig::openpgp`](crate::ClientConfig::openpgp), whose
 //! [`OpenPgpVerifier`] decides whether to trust a server key; a server
 //! selects it only with an [`OpenPgpServerConfig`] in

@@ -1,4 +1,4 @@
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS build
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
 RUN apk add --no-cache build-base cmake curl
 WORKDIR /build
 # wolfSSL v5.9.4-stable, built for use in the isolated test network only.
@@ -30,7 +30,7 @@ RUN cc -std=c11 -Wall -Wextra -Werror -DWOLFSSL_DTLS13_NO_HRR_ON_RESUME \
 RUN cc -std=c11 -Wall -Wextra -Werror -Iout -Isource wolfssl-ocsp-multi.c \
     out/libwolfssl.a -pthread -lm -o wolfssl-ocsp-multi
 
-FROM alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
 LABEL org.opencontainers.image.source="https://github.com/wolfSSL/wolfssl"
 LABEL org.opencontainers.image.revision="3c5eead44904df64e6a5a1f4ebdce377d35a849a"
 RUN apk add --no-cache openssl

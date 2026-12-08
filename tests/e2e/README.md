@@ -28,10 +28,10 @@ Each CI job pairs one architecture with one peer suite.
 
 | Suite | Peer |
 |---|---|
-| `openssl` | OpenSSL 3.5 or later from Alpine 3.24 ([`peer/alpine.Dockerfile`](peer/alpine.Dockerfile)), with the three RFC 10024 hybrids |
+| `openssl` | OpenSSL 3.5 or later from Alpine 3.25 ([`peer/alpine.Dockerfile`](peer/alpine.Dockerfile)), with the three RFC 10024 hybrids |
 | `openssl-3.0` | OpenSSL 3.0 from Ubuntu 24.04 LTS ([`peer/ubuntu.Dockerfile`](peer/ubuntu.Dockerfile)), without post-quantum groups |
 | `openssl-ubuntu-26.04` | OpenSSL 3.5 from Ubuntu 26.04 LTS ([`peer/ubuntu-26.04.Dockerfile`](peer/ubuntu-26.04.Dockerfile)), with the three RFC 10024 hybrids; not on `riscv64`, whose runner lacks the RVA23 profile Ubuntu 26.04's riscv64 image requires |
-| `gnutls` | GnuTLS 3.8 from Alpine 3.24 |
+| `gnutls` | GnuTLS 3.8 from Alpine 3.25 |
 | `gnutls-heartbeat` | GnuTLS 3.8.12 built from the upstream release with `--enable-heartbeat-support` ([`peer/gnutls-heartbeat.Dockerfile`](peer/gnutls-heartbeat.Dockerfile), tarball checked against its SHA-256): the heartbeat scenarios only, on `amd64` and `arm64` |
 | `browntls` | browntls client and server in separate containers |
 | `go` | Go 1.27 `crypto/tls` ([`peer/go.Dockerfile`](peer/go.Dockerfile), the program in [`peer/go/`](peer/go/main.go)): Encrypted Client Hello and QUIC-TLS scenarios only |
@@ -940,7 +940,7 @@ DTLS 1.2 with OpenSSL.
 [`peer/openssl-dtls.c`](peer/openssl-dtls.c) is a small independent OpenSSL
 C peer because the OpenSSL CLI does not support `s_server -rev` with DTLS.
 [`peer/openssl-dtls.Dockerfile`](peer/openssl-dtls.Dockerfile) uses the same
-pinned Alpine 3.24 base as the existing OpenSSL suite. It installs the
+pinned Alpine 3.25 base as the existing OpenSSL suite. It installs the
 distribution's OpenSSL 3.5 packages and builds with warnings treated as
 errors; it downloads no separate sources. Build and runtime reject a
 different OpenSSL minor version. Distribution package patch versions still
@@ -970,7 +970,7 @@ workflow do not invoke it automatically.
 ## SRP (RFC 5054)
 
 Build the browntls peer image, then run the SRP exchanges; `--build-peer`
-builds the two SRP peer images, the OpenSSL one (Alpine 3.24, OpenSSL 3.5)
+builds the two SRP peer images, the OpenSSL one (Alpine 3.25, OpenSSL 3.5)
 and the GnuTLS one (Ubuntu 22.04, GnuTLS 3.7.3). The Docker E2E workflow
 runs the same on amd64 in its `srp` job.
 

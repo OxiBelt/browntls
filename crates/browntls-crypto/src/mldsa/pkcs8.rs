@@ -132,7 +132,7 @@ const SET: u8 = 0x31;
 /// least one value, each consumed in full. The values themselves (any
 /// TLV with a single-byte tag) and the DER ordering of both SET OFs (the
 /// attributes, and the values of each) are not checked.
-fn check_attributes(contents: &[u8]) -> Result<(), Error> {
+pub(crate) fn check_attributes(contents: &[u8]) -> Result<(), Error> {
     let mut r = Reader::new(contents);
     while !r.is_empty() {
         let mut attr = r.read_sequence()?;

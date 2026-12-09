@@ -65,12 +65,15 @@ class PlanTests(unittest.TestCase):
             self.assertIn("pki_revocation", {e["targets"] for e in include}, path)
 
     def test_ml_dsa_changes_select_the_ml_dsa_harnesses(self):
-        for path in (
-            "crates/browntls-crypto/src/mldsa/pkcs8.rs",
-            "crates/browntls-crypto/tests/data/rfc9881/ml-dsa-44-seed.der",
+        for path, extra in (
+            # The SLH-DSA PKCS #8 parser shares its attribute check.
+            ("crates/browntls-crypto/src/mldsa/pkcs8.rs", {"crypto_slhdsa"}),
+            ("crates/browntls-crypto/tests/data/rfc9881/ml-dsa-44-seed.der", set()),
         ):
             include = PLAN.matrix("target", [path], None)["include"]
-            self.assertEqual({e["targets"] for e in include}, {"crypto_mldsa", "pki_api"}, path)
+            self.assertEqual(
+                {e["targets"] for e in include}, {"crypto_mldsa", "pki_api"} | extra, path
+            )
         include = PLAN.matrix("target", ["fuzz/src/crypto_mldsa/encodings.rs"], None)["include"]
         self.assertEqual({e["targets"] for e in include}, {"crypto_mldsa"})
 

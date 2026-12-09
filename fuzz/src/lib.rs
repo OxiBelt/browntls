@@ -35,6 +35,7 @@ pub mod crypto_kem;
 pub mod crypto_mldsa;
 pub mod crypto_pwd;
 pub mod crypto_rsa;
+pub mod crypto_slhdsa;
 pub mod crypto_srp;
 pub mod crypto_util;
 pub mod pki_api;

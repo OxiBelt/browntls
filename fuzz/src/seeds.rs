@@ -71,6 +71,11 @@ pub const TARGETS: &[Target] = &[
         crate::crypto_mldsa::seeds,
     ),
     (
+        "crypto_slhdsa",
+        crate::crypto_slhdsa::run,
+        crate::crypto_slhdsa::seeds,
+    ),
+    (
         "crypto_hpke",
         crate::crypto_hpke::run,
         crate::crypto_hpke::seeds,

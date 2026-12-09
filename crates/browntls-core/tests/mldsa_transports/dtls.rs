@@ -551,6 +551,8 @@ fn dtls13_post_handshake_auth_without_the_opt_in_is_declined() {
 
 // ------------------------------------------------------------- DTLS 1.2
 
+#[path = "dtls_ech.rs"]
+mod ech;
 #[path = "dtls_request_room.rs"]
 mod request_room;
 

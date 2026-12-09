@@ -185,6 +185,9 @@ pub(crate) fn report(der: &[u8]) -> Result<Report> {
     if ocsp::must_staple(&cert).unwrap_or(false) {
         report = report.bool("Must-Staple", true);
     }
+    if cert.is_unsigned() {
+        report = report.bool("Unsigned", true);
+    }
     Ok(report
         .bool("Self-signed", self_signed(&cert, key.as_ref()))
         .str("SHA-256 fingerprint", fingerprint(der)))

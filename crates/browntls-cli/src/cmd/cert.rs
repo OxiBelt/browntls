@@ -3,11 +3,11 @@
 use std::path::PathBuf;
 
 use browntls::pki_types::extensions::KeyUsageBit;
-use browntls::pki_types::{CertificateDer, UnixTime, subject_public_keys_match};
+use browntls::pki_types::{CertificateDer, UnixTime, subject_public_keys_match, unsigned};
 use clap::{Args, Subcommand};
 
 use super::csr::{SubjectArgs, write_object};
-use super::key::{HashPaddingArgs, load_private_key};
+use super::key::{HashPaddingArgs, load_private_key, load_public_key};
 use super::{OutputArgs, certinfo};
 use crate::error::{Context, Error, Result};
 use crate::io;
@@ -24,6 +24,8 @@ pub(crate) enum CertCommand {
     SelfSigned(SelfSignedArgs),
     /// Issue a certificate for a request, signed by a CA certificate's key.
     Issue(IssueArgs),
+    /// Create an unsigned certificate (RFC 9925), such as a trust anchor.
+    Unsigned(UnsignedArgs),
     /// Show the contents of certificates.
     Inspect(InspectArgs),
     /// Validate a certificate path to trusted roots, as TLS clients do.
@@ -110,6 +112,29 @@ pub(crate) struct IssueArgs {
     output: OutputArgs,
 }
 
+/// Arguments of `browntls cert unsigned`.
+#[derive(Args, Debug)]
+pub(crate) struct UnsignedArgs {
+    /// The subject's key: a public key, or the public half of a private
+    /// key. Nothing is signed with it.
+    #[arg(short, long, value_name = "KEY")]
+    key: PathBuf,
+    #[command(flatten)]
+    subject: SubjectArgs,
+    #[command(flatten)]
+    profile: ProfileArgs,
+    /// Name the placeholder issuer of RFC 9925 section 3.2
+    /// (`1.3.6.1.5.5.7.25.1=#0C00`) instead of repeating the subject
+    /// (always done for an empty subject).
+    #[arg(long)]
+    placeholder_issuer: bool,
+    /// Write DER instead of PEM.
+    #[arg(long)]
+    der: bool,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
 /// Arguments of `browntls cert inspect`.
 #[derive(Args, Debug)]
 pub(crate) struct InspectArgs {
@@ -129,6 +154,7 @@ pub(crate) fn run(command: &CertCommand) -> Result<()> {
     match command {
         CertCommand::SelfSigned(args) => self_signed(args),
         CertCommand::Issue(args) => issue(args),
+        CertCommand::Unsigned(args) => unsigned(args),
         CertCommand::Inspect(args) => inspect(args),
         CertCommand::Verify(args) => super::verify::run(args),
     }
@@ -161,13 +187,14 @@ fn effective_sans(sans: Vec<San>, common_name: Option<&str>, ca: bool) -> Vec<Sa
 }
 
 /// The extensions of a certificate with `profile` for the key `spki`,
-/// issued by the key `authority_id` names.
+/// issued by the key `authority_id` names (none for an unsigned
+/// certificate, RFC 9925 section 3.3).
 fn extensions(
     profile: &ProfileArgs,
     sans: &[San],
     empty_subject: bool,
     spki: &[u8],
-    authority_id: &[u8],
+    authority_id: Option<&[u8]>,
 ) -> Result<Vec<Vec<u8>>> {
     let mut out = Vec::new();
     if profile.ca {
@@ -190,7 +217,9 @@ fn extensions(
         ));
     }
     out.push(ext::subject_key_identifier(&ext::key_identifier(spki)?));
-    out.push(ext::authority_key_identifier(authority_id));
+    if let Some(id) = authority_id {
+        out.push(ext::authority_key_identifier(id));
+    }
     if !profile.ocsp_url.is_empty() {
         for url in &profile.ocsp_url {
             ext::check_ocsp_url(url)?;
@@ -219,7 +248,13 @@ fn self_signed(args: &SelfSignedArgs) -> Result<()> {
     let id = ext::key_identifier(&spki)?;
     let (not_before, not_after) = validity(args.profile.days, args.profile.ca)?;
     let fields = CertFields {
-        extensions: extensions(&args.profile, &sans, subject.der.len() <= 2, &spki, &id)?,
+        extensions: extensions(
+            &args.profile,
+            &sans,
+            subject.der.len() <= 2,
+            &spki,
+            Some(&id),
+        )?,
         issuer: subject.der.clone(),
         subject: subject.der,
         serial: build::random_serial()?,
@@ -324,7 +359,7 @@ fn issue(args: &IssueArgs) -> Result<()> {
             &sans,
             subject_der.len() <= 2,
             &request.spki,
-            &authority_id,
+            Some(&authority_id),
         )?,
         issuer: crate::der::tlv(crate::der::tag::SEQUENCE, ca.subject()),
         subject: subject_der,
@@ -334,6 +369,32 @@ fn issue(args: &IssueArgs) -> Result<()> {
         spki: request.spki.clone(),
     };
     let der = build::certificate(&fields, &ca_key, &args.scheme.options())?;
+    finish(&der, &args.output, args.der)
+}
+
+fn unsigned(args: &UnsignedArgs) -> Result<()> {
+    let key = load_public_key(&args.key)?;
+    let (subject, sans) = args.subject.parse()?;
+    let spki = key.to_spki_der()?;
+    let sans = effective_sans(sans, subject.common_name.as_deref(), args.profile.ca);
+    let (not_before, not_after) = validity(args.profile.days, args.profile.ca)?;
+    // RFC 9925 section 3.2: the issuer repeats a non-empty subject or is
+    // the placeholder name (an empty issuer is never allowed).
+    let issuer = if args.placeholder_issuer || subject.der.len() <= 2 {
+        unsigned::PLACEHOLDER_ISSUER.to_vec()
+    } else {
+        subject.der.clone()
+    };
+    let fields = CertFields {
+        extensions: extensions(&args.profile, &sans, subject.der.len() <= 2, &spki, None)?,
+        issuer,
+        subject: subject.der,
+        serial: build::random_serial()?,
+        not_before,
+        not_after,
+        spki,
+    };
+    let der = build::unsigned_certificate(&fields)?;
     finish(&der, &args.output, args.der)
 }
 

@@ -256,3 +256,79 @@ fn every_signature_algorithm_verifies() {
         }
     }
 }
+
+#[test]
+fn unsigned_trust_anchor() {
+    let tmp = TempDir::new("unsigned");
+    let dir = tmp.dir();
+    ok(dir, "key generate -a p384 -o root.key");
+    ok(dir, "key public root.key -o root.pub");
+    ok(dir, "key generate -o leaf.key");
+    ok_to(dir, "root.pem", "cert unsigned -k root.pub -s CN=Root --ca");
+    ok_to(
+        dir,
+        "placeholder.pem",
+        "cert unsigned -k root.key -s CN=Root --ca --placeholder-issuer",
+    );
+    for (file, issuer) in [
+        ("root.pem", "Issuer: CN=Root\n"),
+        ("placeholder.pem", "Issuer: 1.3.6.1.5.5.7.25.1=\n"),
+    ] {
+        let report = text(ok(dir, &format!("cert inspect {file}")));
+        for line in [
+            issuer,
+            "Signature algorithm: unsigned (RFC 9925)\n",
+            "Unsigned: yes\n",
+            "Self-signed: no\n",
+        ] {
+            assert!(report.contains(line), "{line}\n{report}");
+        }
+        assert!(!report.contains("Authority key ID"), "{report}");
+    }
+
+    // The anchor's key issues; the path ends at the unsigned anchor,
+    // whose own (empty) signature is never checked.
+    ok(
+        dir,
+        "csr create -k leaf.key -s CN=example.com --san example.com -o leaf.csr",
+    );
+    ok_to(
+        dir,
+        "leaf.pem",
+        "cert issue --csr leaf.csr --ca-cert root.pem --ca-key root.key",
+    );
+    for roots in ["root.pem", "placeholder.pem"] {
+        let report = text(ok(
+            dir,
+            &format!("cert verify leaf.pem --roots {roots} --hostname example.com"),
+        ));
+        assert!(report.contains("CN=Root"), "{report}");
+    }
+
+    // An unsigned certificate is never accepted as part of a path: as an
+    // end entity whose issuer is the anchor, it fails on its signature.
+    ok_to(
+        dir,
+        "self.pem",
+        "cert unsigned -k leaf.key -s CN=Root --san example.com",
+    );
+    let err = fails(
+        dir,
+        "cert verify self.pem --roots root.pem --hostname example.com",
+        1,
+    );
+    assert!(err.contains("UnsupportedSignatureAlgorithm"), "{err}");
+
+    // An empty subject is not repeated as the issuer (RFC 9925 §3.2).
+    ok_to(
+        dir,
+        "nameless.pem",
+        "cert unsigned -k leaf.key --san example.com",
+    );
+    let report = text(ok(dir, "cert inspect nameless.pem"));
+    assert!(report.contains("Issuer: 1.3.6.1.5.5.7.25.1=\n"), "{report}");
+
+    // A wrong key file is refused before anything is written.
+    std::fs::write(dir.join("junk.key"), b"not a key").unwrap();
+    fails(dir, "cert unsigned -k junk.key -s CN=x", 2);
+}

@@ -18,6 +18,8 @@
 //!   distinguished names; [`SignedData`]: signatures of certificates, CRLs,
 //!   certification requests and other signed messages, verified like path
 //!   validation verifies them.
+//! * [`unsigned`]: unsigned certificates (RFC 9925), accepted as trust
+//!   anchors and refused wherever a signature is checked.
 //! * [`SignatureVerificationAlgorithm`]: the seam through which a
 //!   cryptography provider verifies signatures. This crate contains no
 //!   cryptographic primitives.
@@ -58,6 +60,7 @@ mod signed_data;
 pub mod time;
 pub mod transparency;
 pub mod types;
+pub mod unsigned;
 mod verify;
 
 pub use alg_id::AlgorithmIdentifier;

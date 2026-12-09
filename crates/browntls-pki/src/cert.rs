@@ -433,6 +433,17 @@ impl<'a> Cert<'a> {
         self.signed
     }
 
+    /// Whether this is an unsigned certificate (RFC 9925): its signature
+    /// algorithm is `id-alg-unsigned`
+    /// ([`unsigned::ALGORITHM`](crate::unsigned::ALGORITHM)). Such a
+    /// certificate is neither self-signed nor self-issued; its signature
+    /// never verifies, so it can only serve as a trust anchor or where no
+    /// signature is checked (see the [`unsigned`](crate::unsigned) module).
+    #[must_use]
+    pub fn is_unsigned(&self) -> bool {
+        crate::unsigned::is_unsigned_algorithm(self.signed.algorithm)
+    }
+
     /// Every extension, decoded or not, in encoding order. Iteration cannot
     /// fail.
     #[must_use]

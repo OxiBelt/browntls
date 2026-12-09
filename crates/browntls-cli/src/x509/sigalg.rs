@@ -2,7 +2,7 @@
 //! and the scheme an identifier names.
 
 use browntls::pki_types::AlgorithmIdentifier;
-use browntls::pki_types::alg_id;
+use browntls::pki_types::{alg_id, unsigned};
 
 use crate::error::{Error, Result};
 use crate::hash::HashArg;
@@ -171,6 +171,9 @@ pub(crate) fn options_for(alg: &[u8], key: &PublicKey) -> Result<SignOptions> {
 pub(crate) fn describe(alg: &[u8]) -> String {
     if let Some((_, _, _, name)) = lookup(alg) {
         return (*name).to_owned();
+    }
+    if alg == unsigned::ALGORITHM.as_bytes() {
+        return "unsigned (RFC 9925)".to_owned();
     }
     let mut reader = browntls_crypto::der::Reader::new(alg);
     match reader.read_oid() {

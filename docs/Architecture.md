@@ -81,6 +81,18 @@ certificates, which are all v3 here. A trust anchor carries no key usage
 (RFC 5280 §6.1.1 (d)), so it still signs CRLs, as does an issuer given to
 `OcspIssuer::new` without a certificate.
 
+Unsigned certificates (RFC 9925) carry `id-alg-unsigned` as their signature
+algorithm and an empty signature. Every signature check in the crate refuses
+that algorithm with `Error::UnsupportedSignatureAlgorithm`, before and
+whatever the supplied verification algorithms claim, so an unsigned
+certificate is never an end entity or intermediate of a path, nor a CRL,
+OCSP response or delegated responder. Trust anchors are accepted from
+unsigned certificates as from self-signed ones, since
+`anchor_from_trusted_cert` checks no signature. `Cert::is_unsigned` tells
+them apart, and the `unsigned` module holds the algorithm and the
+placeholder issuer name. `browntls cert unsigned` builds them (without an
+authority key identifier, RFC 9925 §3.3).
+
 ### Facade crate (`browntls`)
 
 `browntls` is the one dependency of an application. It exists as a separate

@@ -1,6 +1,7 @@
 //! Building and signing certificates (RFC 5280) and certification requests
 //! (PKCS #10, RFC 2986).
 
+use browntls::pki_types::unsigned;
 use browntls_crypto::rand::{OsRng, SecureRandom};
 
 use super::sigalg;
@@ -66,6 +67,26 @@ pub(crate) fn certificate(
     options: &SignOptions,
 ) -> Result<Vec<u8>> {
     let (algorithm, options) = sigalg::for_key(&signer.public_key(), options)?;
+    let tbs = tbs_certificate(fields, algorithm)?;
+    sign_structure(&tbs, algorithm, signer, &options)
+}
+
+/// Encodes an unsigned version 3 certificate (RFC 9925 section 3):
+/// `id-alg-unsigned` as both signature algorithms and an empty
+/// `signatureValue`.
+pub(crate) fn unsigned_certificate(fields: &CertFields) -> Result<Vec<u8>> {
+    let algorithm = unsigned::ALGORITHM.as_bytes();
+    let tbs = tbs_certificate(fields, algorithm)?;
+    Ok(der::sequence(&[
+        &tbs,
+        &der::tlv(der::tag::SEQUENCE, algorithm),
+        &der::bit_string(&[]),
+    ]))
+}
+
+/// The DER `TBSCertificate` of `fields` with signature algorithm
+/// identifier contents `algorithm`.
+fn tbs_certificate(fields: &CertFields, algorithm: &[u8]) -> Result<Vec<u8>> {
     let version = der::tlv(0xa0, &der::unsigned_integer(&[2]));
     let validity = der::sequence(&[
         &DateTime::from_unix(fields.not_before).to_der()?,
@@ -85,8 +106,7 @@ pub(crate) fn certificate(
         parts.push(der::tlv(0xa3, &der::sequence(&refs)));
     }
     let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
-    let tbs = der::sequence(&refs);
-    sign_structure(&tbs, algorithm, signer, &options)
+    Ok(der::sequence(&refs))
 }
 
 /// Encodes and signs a PKCS #10 request for `subject` (DER `Name`) with

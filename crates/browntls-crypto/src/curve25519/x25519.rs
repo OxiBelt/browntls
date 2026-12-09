@@ -51,11 +51,27 @@ pub enum Backend {
     Portable,
     /// x86-64 radix-2^64 field arithmetic with BMI2 `MULX` and ADX.
     X86Adx,
+    /// x86-64 four-lane radix-2^51 ladder with AVX-512 IFMA.
+    X86Ifma,
+    /// x86-64 four-lane radix-2^25.5 ladder with AVX2.
+    X86Avx2,
+    /// aarch64 four-lane radix-2^25.5 ladder with Advanced SIMD.
+    Neon,
+    /// riscv64 four-lane radix-2^25.5 ladder with RVV 1.0. Not measured on
+    /// hardware, so never selected by the acceleration policy on its own.
+    Rvv,
 }
 
 impl Backend {
     /// Every backend, available or not.
-    pub const ALL: [Self; 2] = [Self::Portable, Self::X86Adx];
+    pub const ALL: [Self; 6] = [
+        Self::Portable,
+        Self::X86Adx,
+        Self::X86Ifma,
+        Self::X86Avx2,
+        Self::Neon,
+        Self::Rvv,
+    ];
 
     /// Whether the backend can run on this CPU.
     #[must_use]
@@ -66,6 +82,20 @@ impl Backend {
                 let f = crate::cpu::features();
                 f.x86_bmi2() && f.x86_adx()
             }
+            #[cfg(target_arch = "x86_64")]
+            Self::X86Ifma => super::x86_ifma::available(),
+            #[cfg(target_arch = "x86_64")]
+            Self::X86Avx2 => super::x86_avx2::available(),
+            #[cfg(not(target_arch = "x86_64"))]
+            Self::X86Ifma | Self::X86Avx2 => false,
+            #[cfg(target_arch = "aarch64")]
+            Self::Neon => super::aarch64_neon::available(),
+            #[cfg(not(target_arch = "aarch64"))]
+            Self::Neon => false,
+            #[cfg(target_arch = "riscv64")]
+            Self::Rvv => super::riscv64_rvv::available(),
+            #[cfg(not(target_arch = "riscv64"))]
+            Self::Rvv => false,
         }
     }
 
@@ -78,7 +108,15 @@ impl Backend {
 
 impl crate::accel::Backends for Backend {
     const ALGORITHM: crate::accel::Algorithm = crate::accel::Algorithm::X25519;
-    const PREFERENCE: &'static [Self] = &[Self::X86Adx, Self::Portable];
+    const PREFERENCE: &'static [Self] = &[
+        Self::X86Ifma,
+        Self::X86Adx,
+        Self::X86Avx2,
+        Self::Neon,
+        Self::Portable,
+        // Unmeasured on hardware: only after the portable code.
+        Self::Rvv,
+    ];
 
     fn available(self) -> bool {
         self.is_available()
@@ -89,6 +127,7 @@ impl crate::accel::Backends for Backend {
         match self {
             Self::Portable => Uses::PORTABLE,
             Self::X86Adx => Uses::DEDICATED,
+            Self::X86Ifma | Self::X86Avx2 | Self::Neon | Self::Rvv => Uses::SIMD,
         }
     }
 
@@ -96,6 +135,10 @@ impl crate::accel::Backends for Backend {
         match self {
             Self::Portable => "portable",
             Self::X86Adx => "BMI2/ADX",
+            Self::X86Ifma => "AVX-512 IFMA",
+            Self::X86Avx2 => "AVX2",
+            Self::Neon => "NEON",
+            Self::Rvv => "RVV",
         }
     }
 
@@ -120,8 +163,20 @@ pub fn x25519_with_backend(backend: Backend, scalar: &[u8; 32], u: &[u8; 32]) ->
         Backend::Portable => ladder_portable(&k, u),
         #[cfg(target_arch = "x86_64")]
         Backend::X86Adx => super::x86_adx::x25519(&k, u),
+        #[cfg(target_arch = "x86_64")]
+        Backend::X86Ifma => super::x86_ifma::x25519(&k, u),
+        #[cfg(target_arch = "x86_64")]
+        Backend::X86Avx2 => super::x86_avx2::x25519(&k, u),
         #[cfg(not(target_arch = "x86_64"))]
-        Backend::X86Adx => return None,
+        Backend::X86Adx | Backend::X86Ifma | Backend::X86Avx2 => return None,
+        #[cfg(target_arch = "aarch64")]
+        Backend::Neon => super::aarch64_neon::x25519(&k, u),
+        #[cfg(not(target_arch = "aarch64"))]
+        Backend::Neon => return None,
+        #[cfg(target_arch = "riscv64")]
+        Backend::Rvv => super::riscv64_rvv::x25519(&k, u),
+        #[cfg(not(target_arch = "riscv64"))]
+        Backend::Rvv => return None,
     };
     k.zeroize();
     Some(out)
@@ -137,6 +192,12 @@ pub fn x25519(scalar: &[u8; 32], u: &[u8; 32]) -> [u8; 32] {
     let out = match route.backend() {
         #[cfg(target_arch = "x86_64")]
         Backend::X86Adx => super::x86_adx::x25519(&k, u),
+        #[cfg(target_arch = "x86_64")]
+        Backend::X86Ifma => super::x86_ifma::x25519(&k, u),
+        #[cfg(target_arch = "x86_64")]
+        Backend::X86Avx2 => super::x86_avx2::x25519(&k, u),
+        #[cfg(target_arch = "aarch64")]
+        Backend::Neon => super::aarch64_neon::x25519(&k, u),
         _ => ladder_portable(&k, u),
     };
     route.done();

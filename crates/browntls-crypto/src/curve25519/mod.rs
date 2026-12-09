@@ -16,12 +16,21 @@
 //!   against an independent big-integer affine implementation in Python.)
 //! * [`x25519`] and [`ed25519`] — the public APIs.
 
+#[cfg(target_arch = "aarch64")]
+mod aarch64_neon;
 mod edwards;
 mod field;
+mod ladder4;
+#[cfg(target_arch = "riscv64")]
+mod riscv64_rvv;
 mod scalar;
 mod table;
 #[cfg(target_arch = "x86_64")]
 mod x86_adx;
+#[cfg(target_arch = "x86_64")]
+mod x86_avx2;
+#[cfg(target_arch = "x86_64")]
+mod x86_ifma;
 
 pub mod ed25519;
 pub mod x25519;

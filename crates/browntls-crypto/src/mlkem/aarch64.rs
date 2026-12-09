@@ -1,5 +1,6 @@
 //! aarch64 Advanced SIMD (NEON) backend: NTT, inverse NTT, base
-//! multiplication and reductions on 8 x i16 lanes.
+//! multiplication and reductions on 8 x i16 lanes, plus vectorised uniform
+//! rejection sampling.
 //!
 //! Montgomery multiplication is `(sqdmulh(a, b) - sqdmulh(a b q^-1, q)) / 2`
 //! (via `shsub`), which equals the portable `(a b - t q) >> 16` exactly;
@@ -15,7 +16,8 @@
 use core::arch::aarch64::*;
 
 use super::poly::{
-    BARRETT_V, GAMMAS, GAMMAS_QINV, INVNTT_F, MONT_R2, Poly, Q, QINV, ZETAS, ZETAS_QINV, qinv_table,
+    BARRETT_V, GAMMAS, GAMMAS_QINV, INVNTT_F, MONT_R2, N, Poly, Q, QINV, ZETAS, ZETAS_QINV,
+    qinv_table,
 };
 
 type Vecs = [int16x8_t; 32];
@@ -323,11 +325,111 @@ fn tomont_neon(p: &mut Poly) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Uniform rejection sampling.
+// ---------------------------------------------------------------------------
+
+/// `REJ_IDX[m]`: byte-shuffle indices that move the `i16` lanes selected by
+/// the bits of `m` to the front, in order (unused bytes select zero).
+static REJ_IDX: [[u8; 16]; 256] = {
+    let mut t = [[0xffu8; 16]; 256];
+    let mut m = 0;
+    while m < 256 {
+        let mut n = 0;
+        let mut j = 0;
+        while j < 8 {
+            if m & (1 << j) != 0 {
+                t[m][2 * n] = 2 * j as u8;
+                t[m][2 * n + 1] = 2 * j as u8 + 1;
+                n += 1;
+            }
+            j += 1;
+        }
+        m += 1;
+    }
+    t
+};
+
+/// Byte indices spreading 12 bytes (eight 12-bit values) into eight
+/// little-endian `u16` lanes: lane `2i` holds bytes `3i, 3i + 1`, lane
+/// `2i + 1` bytes `3i + 1, 3i + 2`. The second half reads bytes 12..24.
+static REJ_SPREAD: [[u8; 16]; 2] = {
+    let mut t = [[0u8; 16]; 2];
+    let mut h = 0;
+    while h < 2 {
+        let mut i = 0;
+        while i < 4 {
+            let b = (12 * h + 3 * i) as u8;
+            t[h][4 * i] = b;
+            t[h][4 * i + 1] = b + 1;
+            t[h][4 * i + 2] = b + 1;
+            t[h][4 * i + 3] = b + 2;
+            i += 1;
+        }
+        h += 1;
+    }
+    t
+};
+
+/// Appends the candidates of `v` (eight 12-bit values) that are below `q`
+/// to `out[ctr..]`; `ctr + 8 <= N`. Returns the new count.
+#[inline]
+#[target_feature(enable = "neon")]
+fn rej_store8(out: &mut [i16; N], ctr: usize, v: uint16x8_t) -> usize {
+    const BITS: [u16; 8] = [1, 2, 4, 8, 16, 32, 64, 128];
+    // SAFETY: `BITS` holds 8 `u16`s.
+    let bits = unsafe { vld1q_u16(BITS.as_ptr()) };
+    let good = vcltq_u16(v, vdupq_n_u16(Q as u16));
+    let m = vaddvq_u16(vandq_u16(good, bits)) as usize;
+    let idx = &REJ_IDX[m];
+    // SAFETY: `idx` holds 16 bytes.
+    let idx = unsafe { vld1q_u8(idx.as_ptr()) };
+    let packed = vqtbl1q_u8(vreinterpretq_u8_u16(v), idx);
+    let s = &mut out[ctr..ctr + 8];
+    // SAFETY: `s` holds 8 `i16`s (16 bytes); `st1` needs no alignment beyond
+    // the element's.
+    unsafe { vst1q_s16(s.as_mut_ptr(), vreinterpretq_s16_u8(packed)) };
+    ctr + m.count_ones() as usize
+}
+
+/// Uniform rejection sampling (public data, variable time): 24 bytes (16
+/// candidates) per round while at least 16 output slots and 32 readable
+/// bytes remain, then the portable code for the rest.
+#[target_feature(enable = "neon")]
+fn rej_uniform_neon(out: &mut [i16; N], mut ctr: usize, buf: &[u8]) -> usize {
+    // SAFETY: both tables hold 16 bytes.
+    let (s0, s1) = unsafe {
+        (
+            vld1q_u8(REJ_SPREAD[0].as_ptr()),
+            vld1q_u8(REJ_SPREAD[1].as_ptr()),
+        )
+    };
+    // Even lanes keep their low 12 bits, odd lanes drop 4 bits.
+    const SHIFT: [i16; 8] = [0, -4, 0, -4, 0, -4, 0, -4];
+    // SAFETY: `SHIFT` holds 8 `i16`s.
+    let shift = unsafe { vld1q_s16(SHIFT.as_ptr()) };
+    let mask = vdupq_n_u16(0xfff);
+    let mut pos = 0;
+    while ctr <= N - 16 && pos + 32 <= buf.len() {
+        let b = &buf[pos..pos + 32];
+        // SAFETY: `b` holds 32 bytes.
+        let t = unsafe { vld1q_u8_x2(b.as_ptr()) };
+        let lo = vreinterpretq_u16_u8(vqtbl2q_u8(t, s0));
+        let hi = vreinterpretq_u16_u8(vqtbl2q_u8(t, s1));
+        let lo = vandq_u16(vshlq_u16(lo, shift), mask);
+        let hi = vandq_u16(vshlq_u16(hi, shift), mask);
+        ctr = rej_store8(out, ctr, lo);
+        ctr = rej_store8(out, ctr, hi);
+        pos += 24;
+    }
+    super::poly::rej_uniform(out, ctr, &buf[pos..])
+}
+
 // Safe entry points. Callers hold an `Engine` for `Backend::Neon`, which is
 // only constructed when NEON is available (see `backend::Engine`).
 macro_rules! entry {
-    ($(fn $name:ident($($arg:ident: $ty:ty),*) => $imp:ident;)*) => {$(
-        pub(super) fn $name($($arg: $ty),*) {
+    ($(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)? => $imp:ident;)*) => {$(
+        pub(super) fn $name($($arg: $ty),*) $(-> $ret)? {
             // SAFETY: this module is compiled only with NEON enabled at build
             // time, and it is only reached through an `Engine` for
             // `Backend::Neon`, which requires NEON to be detected.
@@ -342,4 +444,5 @@ entry! {
     fn basemul_acc(r: &mut Poly, a: &[Poly], b: &[Poly]) => basemul_acc_neon;
     fn reduce(p: &mut Poly) => reduce_neon;
     fn tomont(p: &mut Poly) => tomont_neon;
+    fn rej_uniform(out: &mut [i16; N], ctr: usize, buf: &[u8]) -> usize => rej_uniform_neon;
 }

@@ -217,6 +217,10 @@ impl Engine {
         match self.0 {
             #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
             Backend::Avx2 => super::x86::rej_uniform(out, ctr, buf),
+            #[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+            Backend::Neon => super::aarch64::rej_uniform(out, ctr, buf),
+            #[cfg(target_arch = "riscv64")]
+            Backend::Rvv => super::riscv64::rej_uniform(out, ctr, buf),
             _ => poly::rej_uniform(out, ctr, buf),
         }
     }

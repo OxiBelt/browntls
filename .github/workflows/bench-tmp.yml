@@ -1,0 +1,41 @@
+# Temporary benchmark workflow for the hybrid-group SIMD work (not for main).
+name: Bench (temporary)
+
+on:
+  push:
+    branches: [claude/project-thread-wn0428]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: Bench ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-26.04-arm, ubuntu-26.04, ubuntu-24.04-riscv]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh
+      - name: CPU
+        run: lscpu || true
+      - name: Build head and base
+        run: |
+          git worktree add /tmp/base origin/main
+          cargo build --release -p browntls-crypto --example speed
+          (cd /tmp/base && CARGO_TARGET_DIR=/tmp/base-target cargo build --release -p browntls-crypto --example speed)
+      - name: X25519 backends (head)
+        run: cargo test --release -p browntls-crypto --test curve25519_x25519 -- --ignored throughput --nocapture
+      - name: Speed, interleaved base/head
+        run: |
+          for i in 1 2 3; do
+            echo "## base $i"; /tmp/base-target/release/examples/speed --only X25519,P-256,P-384,ML-KEM-768,ML-KEM-1024 --seconds 1 | grep ^ops
+            echo "## head $i"; target/release/examples/speed --only X25519,P-256,P-384,ML-KEM-768,ML-KEM-1024 --seconds 1 | grep ^ops
+          done

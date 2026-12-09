@@ -4,7 +4,8 @@
 
 use browntls_crypto::Error;
 use browntls_crypto::curve25519::x25519::{
-    BASEPOINT, Backend, PrivateKey, x25519, x25519_base, x25519_with_backend,
+    BASEPOINT, Backend, PrivateKey, x25519, x25519_base, x25519_base_with_backend,
+    x25519_with_backend,
 };
 use browntls_crypto::rand::{OsRng, SecureRandom};
 
@@ -48,6 +49,25 @@ fn rfc7748_section_5_2() {
     for (k, u, out) in cases {
         for got in all_x25519(&h32(k), &h32(u)) {
             assert_eq!(hex::encode(got), out);
+        }
+    }
+}
+
+/// The fixed-base path of every backend equals the ladder on the base point,
+/// for random scalars and for the clamping edge cases.
+#[test]
+fn base_matches_ladder_on_every_backend() {
+    let mut scalars = vec![[0u8; 32], [0xff; 32], [0x80; 32], [0x7f; 32]];
+    for _ in 0..200 {
+        let mut k = [0u8; 32];
+        OsRng.fill(&mut k).unwrap();
+        scalars.push(k);
+    }
+    for k in &scalars {
+        let want = x25519_with_backend(Backend::Portable, k, &BASEPOINT).unwrap();
+        assert_eq!(x25519_base(k), want);
+        for b in backends() {
+            assert_eq!(x25519_base_with_backend(b, k).unwrap(), want, "{b:?}");
         }
     }
 }
@@ -270,7 +290,9 @@ fn throughput() {
         "x25519-dalek (reference): {:.0} ops/s ({us:.1} us/op)",
         1e6 / us
     );
-    let us = best_us(10, 1000, || u = x25519_base(&u));
-    eprintln!("x25519_base: {:.0} ops/s ({us:.1} us/op)", 1e6 / us);
+    for b in backends() {
+        let us = best_us(10, 1000, || u = x25519_base_with_backend(b, &u).unwrap());
+        eprintln!("x25519_base {b:?}: {:.0} ops/s ({us:.1} us/op)", 1e6 / us);
+    }
     std::hint::black_box(u);
 }

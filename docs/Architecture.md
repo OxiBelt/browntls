@@ -6230,7 +6230,7 @@ reference for testing, plus accelerated backends selected at run time.
 | AES-GCM | AES-NI + PCLMULQDQ, VAES + VPCLMULQDQ (YMM, and ZMM with a fused CTR+GHASH loop) | FEAT_AES + FEAT_PMULL | Zvkned + Zvkg / Zvbc, Zkne + Zbc/Zbkc |
 | AES decryption (CBC) | AES-NI, VAES (YMM) | FEAT_AES | Zvkned, Zknd |
 | ChaCha20-Poly1305 | AVX2, AVX-512 | NEON | RVV |
-| X25519 / Ed25519 | BMI2 + ADX field arithmetic (X25519 ladder only; Ed25519 portable) | portable 64-bit | portable 64-bit |
+| X25519 / Ed25519 | AVX-512 IFMA four-lane ladder and fixed-base comb (X25519 only), BMI2 + ADX field arithmetic (X25519 ladder only); Ed25519 portable | portable 64-bit | portable 64-bit (an RVV four-lane X25519 ladder exists for explicit selection only, unmeasured on hardware) |
 | X448 / Ed448 | portable 64-bit (Karatsuba field multiplication, precomputed fixed-base comb) | portable 64-bit | portable 64-bit |
 | P-256 / P-384 / P-521 | BMI2 + ADX field arithmetic (per-curve kernels; the same specialised reductions in portable code elsewhere) | portable 64-bit | portable 64-bit |
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
@@ -6267,6 +6267,15 @@ time, the stack use and the key sizes.
 [certificate-policies]: #certificate-policies-rfc-5280-61-rfc-9618
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider
 [ml-dsa-tls13]: #ml-dsa-tls-13-authentication-default
+
+The hybrid key-exchange groups (X25519MLKEM768, SecP256r1MLKEM768,
+SecP384r1MLKEM1024) combine the rows above. Four-lane X25519 ladders (the
+four field elements of a ladder step in four lanes, three four-way
+multiplications per step) are faster than BMI2 + ADX only with AVX-512
+IFMA; the AVX2 and NEON versions (radix 2^25.5) measured 2.2 to 2.5 times
+slower than the scalar ladders and are not provided, and P-256 and P-384
+keep their scalar kernels on every architecture (see
+[Performance](Performance.md#hybrid-key-exchange-groups)).
 
 GHASH is also available on its own as `browntls_crypto::gcm::Ghash` (SP
 800-38D section 6.4, keyed by the hash subkey `H`, the counterpart of the

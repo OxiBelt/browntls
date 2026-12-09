@@ -445,7 +445,9 @@ impl fmt::Display for Algorithm {
 pub(crate) trait Backends: Copy + PartialEq + 'static {
     /// The family.
     const ALGORITHM: Algorithm;
-    /// Every backend, most preferred first, ending with the portable one.
+    /// The backends the policy may select, most preferred first, ending
+    /// with the portable one. A backend left out (such as an unmeasured
+    /// one) runs only when a caller names it explicitly.
     const PREFERENCE: &'static [Self];
     /// Whether the CPU, target and build can run this backend.
     fn available(self) -> bool;

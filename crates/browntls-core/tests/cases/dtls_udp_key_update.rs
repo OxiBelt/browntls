@@ -82,7 +82,10 @@ fn a_blocking_server_sends_a_key_update_at_once() {
     let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
     server.set_read_timeout(Some(Duration::from_secs(20)));
     let addr = server.socket().local_addr().unwrap();
-    let unknown = loopback().local_addr().unwrap();
+    // An address no client uses: the socket stays bound until the test
+    // ends, so the client's socket cannot be given its port.
+    let unknown_socket = loopback();
+    let unknown = unknown_socket.local_addr().unwrap();
     let task = thread::spawn(move || {
         let ServerEvent::Connected(peer) = server.next_event().unwrap() else {
             panic!("expected a handshake");

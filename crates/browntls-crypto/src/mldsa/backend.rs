@@ -46,14 +46,14 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// All backends, best first. AVX2 comes before AVX-512: on the one
-    /// AVX-512 machine measured (a 2.1 GHz Xeon), signing and verification
-    /// were not consistently faster with 512-bit vectors (within the 10%
-    /// noise of that machine) and key generation was slower. AVX-512 stays
-    /// selectable and is an alternate for load-aware routing.
+    /// All backends, best first. AVX-512 comes before AVX2: on an AMD
+    /// EPYC 4585PX it was 1.05 to 1.35 times as fast as AVX2 for every
+    /// operation; on a 2.1 GHz Xeon cloud VM signing and verification were
+    /// about even (within that machine's noise) and key generation up to
+    /// 15% slower. AVX2 stays an alternate for load-aware routing.
     pub const ALL: [Self; 5] = [
-        Self::Avx2,
         Self::Avx512,
+        Self::Avx2,
         Self::Neon,
         Self::Rvv,
         Self::Portable,

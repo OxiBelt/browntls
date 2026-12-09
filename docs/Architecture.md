@@ -6201,7 +6201,7 @@ reference for testing, plus accelerated backends selected at run time.
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
 | ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
-| ML-DSA (FIPS 204) | AVX2 (preferred), AVX-512 | NEON | RVV |
+| ML-DSA (FIPS 204) | AVX-512 (preferred), AVX2 | NEON | RVV |
 
 ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,
 hedged and deterministic signing with a context string, verification and the
@@ -6210,8 +6210,8 @@ and inverse, pointwise products, reductions, the rounding and hint steps,
 the `SampleInBall` swap and the `ExpandA` rejection filter) on the backend
 `mldsa::Backend::detect` selects under the ML-DSA policy, bit for bit like
 the portable code, and draws `ExpandA`, `ExpandS` and `ExpandMask` four
-SHAKE instances at a time. AVX2 is preferred over AVX-512, which measured
-no consistent gain ([Performance](Performance.md#ml-dsa-backends)). Key
+SHAKE instances at a time. AVX-512 is preferred over AVX2 where both run
+([Performance](Performance.md#ml-dsa-backends)). Key
 generation, signing and verification take part in load-aware routing. It
 also reads and writes the
 RFC 9881 key encodings: `VerifyingKey::{from_spki_der, to_spki_der}` for the

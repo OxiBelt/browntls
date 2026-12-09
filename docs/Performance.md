@@ -250,12 +250,30 @@ averages the iterations of the rejection loop.
 - The portable column gains from the batched SHAKE alone (1.1–1.25× for
   signing, 1.45–1.95× elsewhere): key generation and verification spend
   most of their time expanding the matrix `A`.
-- AVX-512 is not consistently faster than AVX2 here (the runs of one row
-  differed by up to 20% for AVX-512) and key generation is slower, so
-  `Backend::detect` prefers AVX2; AVX-512 is selectable and an alternate
-  for load-aware routing. Inference, not profiled: the NTT is bound by
-  32-bit multiplications, whose 512-bit form does not issue at twice the
+- AVX-512 is not consistently faster than AVX2 on this CPU (the runs of
+  one row differed by up to 20% for AVX-512) and key generation is up to
+  15% slower. Inference, not profiled: the NTT is bound by 32-bit
+  multiplications, whose 512-bit form does not issue at twice the
   per-instruction rate of the 256-bit one on this CPU.
+- On a second machine (AMD EPYC 4585PX, rustc 1.100.0, same benchmark,
+  medians of three interleaved runs of about 3 s; the first round ran
+  while the CPU was still warm from a test run and was lower for every
+  backend), AVX-512 is faster than AVX2 for every row:
+
+  | Row | Portable | AVX2 | AVX-512 | AVX-512 / AVX2 |
+  |---|---:|---:|---:|---:|
+  | ML-DSA-44 keygen | 36,225/s | 58,967/s | 62,064/s | 1.05× |
+  | ML-DSA-44 sign | 5,264/s | 17,668/s | 21,403/s | 1.21× |
+  | ML-DSA-44 verify | 34,548/s | 69,468/s | 78,547/s | 1.13× |
+  | ML-DSA-65 keygen | 23,833/s | 32,959/s | 39,528/s | 1.20× |
+  | ML-DSA-65 sign | 3,405/s | 9,822/s | 13,307/s | 1.35× |
+  | ML-DSA-65 verify | 18,119/s | 49,162/s | 53,680/s | 1.09× |
+  | ML-DSA-87 keygen | 16,258/s | 24,594/s | 26,757/s | 1.09× |
+  | ML-DSA-87 sign | 3,187/s | 9,869/s | 12,138/s | 1.23× |
+  | ML-DSA-87 verify | 16,481/s | 33,540/s | 35,572/s | 1.06× |
+
+  So `Backend::detect` prefers AVX-512 where both run; AVX2 is an
+  alternate for load-aware routing and selectable.
 - NEON and RVV were tested for correctness under QEMU only; no
   performance figure exists for them.
 

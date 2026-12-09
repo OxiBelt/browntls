@@ -87,9 +87,11 @@ HashSLH-DSA with the named pre-hash and the empty context over the DER
 `tbs`, raw FIPS 205 keys and signatures; and the RFC 10073 §3.3
 verification with the empty context (`M' = Prefix || Label || 0x00 ||
 PH(tbs)`, the ML-DSA component verified with the label as its context, both
-components required), over the raw concatenated keys and signatures. No
-provider has these verification algorithms yet, so such signatures are
-unsupported in the built-in providers; the tests use RustCrypto-based test
+components required), over the raw concatenated keys and signatures. The
+native provider verifies both families by default (see
+[SLH-DSA and composite ML-DSA certificate verification][pq-verification]);
+the RustCrypto provider does not have them yet, so such signatures are
+unsupported there. The `browntls-pki` tests use RustCrypto-based test
 verifiers, the RFC 9909 Appendix C certificate and the RFC 10073 Appendix E
 vectors (`crates/browntls-pki/tests/data/rfc10073/testvectors.json`).
 
@@ -779,7 +781,7 @@ negotiated when a peer shares nothing earlier.
 | TLS 1.2 suites | none (TLS 1.2 is not enabled) | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
 | Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the NIST hybrids, the pure ML-KEM groups (MLKEM768, MLKEM1024, MLKEM512; see [below](#pure-ml-kem-key-agreement-opt-in)) and P-521 |
 | Signature schemes | the preferred and non-preferred schemes, then `mldsa44`, `mldsa65`, `mldsa87` (TLS 1.3 only: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-default)) | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
-| Certificate and CRL signatures | the algorithms of the signature schemes above, ML-DSA-44, -65 and -87 included (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider)) | | | |
+| Certificate and CRL signatures | the algorithms of the signature schemes above, ML-DSA-44, -65 and -87 included (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider)); in the native provider also the 18 composite ML-DSA and 24 SLH-DSA algorithms, which have no TLS signature scheme (`DEFAULT_VERIFICATION_ALGS`, see [below](#slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider)) | | | |
 
 A browntls server applies the same ranking whatever the client's order:
 within each tier it follows the client's order of suites (or its own with
@@ -808,7 +810,10 @@ lists build). The signature schemes and certificate algorithms are those
 of the table above, ML-DSA included (TLS 1.3 handshake signatures under
 `draft-ietf-tls-mldsa-06`, approved by the IESG but not yet an RFC, and
 RFC 9881 certificates; see
-[ML-DSA TLS 1.3 authentication](#ml-dsa-tls-13-authentication-default)).
+[ML-DSA TLS 1.3 authentication](#ml-dsa-tls-13-authentication-default)),
+and, in the native provider, composite ML-DSA (RFC 10073) and SLH-DSA
+(RFC 9909) for certificates, CRLs and OCSP responses only (see
+[SLH-DSA and composite ML-DSA certificate verification][pq-verification]).
 
 The defaults hold for every API: buffered and unbuffered connections,
 `server::Acceptor`, QUIC, DTLS (whose `dtls::Versions` default is DTLS 1.3
@@ -866,17 +871,20 @@ is an invalid signature; verification does not allocate.
 
 They are in the defaults: `default_provider()` verifies with
 `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, whose `all` list is
-`ALL_VERIFICATION_ALGS_WITH_ML_DSA` (the classical `ALL_VERIFICATION_ALGS`,
-computed at compile time, followed by `ML_DSA_VERIFICATION_ALGS`) and which
-also enables TLS 1.3 authentication with ML-DSA keys
+`DEFAULT_VERIFICATION_ALGS`: `ALL_VERIFICATION_ALGS_WITH_ML_DSA` (the
+classical `ALL_VERIFICATION_ALGS`, computed at compile time, followed by
+`ML_DSA_VERIFICATION_ALGS`) followed by the composite ML-DSA and SLH-DSA
+algorithms ([below][pq-verification]). The table also enables TLS 1.3
+authentication with ML-DSA keys
 ([ML-DSA TLS 1.3 authentication][ml-dsa-tls13]). Two other tables have the
 classical TLS scheme mapping, `VERIFICATION_ALG_MAPPING`, and so name no
 ML-DSA scheme: `SUPPORTED_SIG_ALGS`, which turns ML-DSA off altogether (an
 ML-DSA-signed certificate or CRL is then rejected as an unsupported
 signature algorithm, alert `bad_certificate` from a TLS 1.3 client, since
-the failing signature is inside the chain), and
-`SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list is
-`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, for X.509 validation alone. Set as a
+the failing signature is inside the chain) together with composite ML-DSA
+and SLH-DSA, and `SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list is
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA` (without composite ML-DSA and
+SLH-DSA), for ML-DSA X.509 validation alone. Set as a
 provider's `signature_verification_algorithms`, a table with that `all`
 list makes ML-DSA signatures verify wherever the library verifies with the
 `all` list: certificate paths in
@@ -943,6 +951,97 @@ the RustCrypto `ml-dsa` crate (signatures of each verified by the other, and
 identical deterministic signatures), the RFC 9881 Appendix C certificates,
 paths, CRLs, stapled OCSP responses and TLS 1.3 handshakes with both tables.
 
+### SLH-DSA and composite ML-DSA certificate verification (native provider)
+
+`crypto::native::verify` has the 24 SLH-DSA verification algorithms of
+RFC 9909 (type `SlhDsaVerify`: `SLH_DSA_SHA2_128S` to `SLH_DSA_SHAKE_256F`
+for pure SLH-DSA, `HASH_SLH_DSA_SHA2_128S_SHA256` to
+`HASH_SLH_DSA_SHAKE_256F_SHAKE256` for HashSLH-DSA with the pre-hash
+RFC 9909 assigns to the set) over `browntls_crypto::slhdsa`, and the 18
+composite ML-DSA algorithms of RFC 10073 (type `CompositeMlDsaVerify`:
+`MLDSA44_RSA2048_PSS_SHA256` to `MLDSA87_ECDSA_P521_SHA512`) over
+`browntls_crypto::composite_mldsa`. Each verifies with the empty context
+over the signed `tbs`, takes the raw key of the `subjectPublicKey` BIT
+STRING (`PK.seed || PK.root`; the concatenated ML-DSA and traditional
+keys) and declares one identifier for key and signature, so exact matching
+keeps pure and HashSLH-DSA apart (RFC 9909 §8) and a composite key to its
+own composite. A composite signature verifies only when both components
+do. A key or signature of the wrong length, a component that does not
+decode, and every other failure, is an invalid signature; nothing panics.
+SLH-DSA verification does not allocate; composite verification copies the
+key and the message representative to the heap.
+
+They are on by default in the native provider, for certificate, CRL and
+OCSP signatures only. `COMPOSITE_ML_DSA_VERIFICATION_ALGS` and
+`SLH_DSA_VERIFICATION_ALGS` list them; `DEFAULT_VERIFICATION_ALGS`, the
+`all` list of `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` (and so of
+`default_provider()`) and of `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, is
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA` followed by the composite and then the
+SLH-DSA algorithms, computed at compile time. They therefore verify
+wherever the ML-DSA section above says the `all` list applies: the default
+`WebPkiServerVerifier` and `WebPkiClientVerifier` (built with
+`builder_with_provider`, or `builder` with the process default provider),
+their CRLs, stapled OCSP responses and delegated responder certificates,
+and `ServerStapleResolver`. This changes the default table and the
+RFC 9963 opt-in table, whose `all` list was
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA`. `SUPPORTED_SIG_ALGS` turns them off
+together with ML-DSA; `SUPPORTED_SIG_ALGS_WITH_ML_DSA` keeps ML-DSA
+certificate paths and leaves them out. To keep ML-DSA in TLS 1.3 and in
+certificates without them, set the provider's table to
+`WebPkiSupportedAlgorithms { all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+mapping: VERIFICATION_ALG_MAPPING_WITH_ML_DSA }`, the default table
+before this change.
+
+No TLS signature scheme exists for either family and none is added: the
+TLS scheme mappings are unchanged, so nothing on the wire (ClientHello,
+CertificateRequest) tells a peer that such chains are accepted. A CA,
+intermediate, CRL issuer or OCSP responder may hold such a key; an end
+entity certificate with one validates as a path but cannot authenticate a
+handshake, because no scheme maps to its key's algorithm. The default key
+loader (`KEY_PROVIDER_WITH_ML_DSA`) refuses an SLH-DSA or composite PKCS #8
+private key with an error that says no TLS signature scheme is defined for
+it. The RFC 9909 §6 and RFC 10073 §5.2 key usage rules are enforced by
+`browntls-pki` whatever the table.
+
+SLH-DSA chains are limited by the size of a TLS handshake message:
+`browntls-core` refuses a received handshake message over 65535 octets,
+the `Certificate` message included, with
+`InvalidMessage(HandshakePayloadTooLarge)`. SLH-DSA signatures are 7856 to
+49856 octets long, so a chain whose signatures add up to more than about
+64,000 octets cannot be sent to a browntls peer: two "192f" or "256f"
+signatures, or "256f" with "128f" or "192s". A "128f" root over a "256f"
+intermediate, for instance, makes a served chain of about 67,500 octets
+that the client refuses. See the SLH-DSA X.509 identifiers row of the
+[Roadmap](Roadmap.md#new-rfc-capabilities-by-standing).
+
+Verification costs more than ML-DSA: in one measurement (release build,
+one core of a 2.3 GHz Xeon with SHA-NI and AVX-512, a 1000-byte message,
+with other builds running on the machine) one SLH-DSA verification took
+0.14 to 0.42 ms for the `s` sets and 0.37 to 0.83 ms for the `f` sets, and
+one composite verification 0.09 to 0.25 ms with RSA or Ed25519, 0.15 to
+0.66 ms with ECDSA and 0.33 ms with Ed448. The cost depends on the
+hardware: without the four-way Keccak backends, a SHAKE-256f verification
+takes up to about 2.4 ms, so the 100 signature checks path building
+allows per validation cost about 0.24 s. Several things bound what a
+hostile peer can force. Signatures are checked from the trust anchor
+down, stopping at the first failure, so a peer forces an SLH-DSA
+verification only with a trusted key: an SLH-DSA anchor, or an SLH-DSA key
+in a certificate that already verified under a trusted anchor. A signature
+of the wrong length is refused before any SLH-DSA hashing. The 65535-octet
+handshake message limit caps the number of SLH-DSA-signed certificates a
+peer can send at a handful. Each stapled OCSP response is verified with a
+budget of its own.
+
+`crates/browntls-core/tests/native_slhdsa_composite.rs` checks the RFC 10073
+Appendix E certificates and signatures (`s` verifies, `sWithContext` does
+not) and the RFC 9909 Appendix C.3 certificate through the default
+provider, paths with SLH-DSA (every `f` set, pure and HashSLH-DSA, and two
+`s` sets) and composite roots and intermediates for servers and clients,
+CRLs, stapled OCSP responses and `ServerStapleResolver`, TLS 1.3 handshakes
+(server and client authentication), the off switches, pure and HashSLH-DSA
+confusion, relabelled and stripped composite signatures and corrupted
+signatures.
+
 ### ML-DSA certificate verification (RustCrypto provider)
 
 `crypto::rustcrypto::verify` has the same three algorithms (`ML_DSA_44`,
@@ -964,7 +1063,10 @@ classical `mapping`) and `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, which
 `default_provider()` uses
 ([ML-DSA TLS 1.3 authentication][ml-dsa-tls13]); `SUPPORTED_SIG_ALGS`
 turns ML-DSA off. Everything said above about where the tables apply
-holds for them too.
+holds for them too. The RustCrypto provider has no composite ML-DSA or
+SLH-DSA algorithms yet: its default `all` list is
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, and such signatures are unsupported
+there.
 
 `crates/browntls-core/tests/rustcrypto_mldsa.rs` checks the RustCrypto
 algorithms with signatures by `browntls_crypto::mldsa` and by the `ml-dsa`
@@ -996,7 +1098,8 @@ provider:
 
 - `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` as
   `signature_verification_algorithms`. Its `all` list is
-  `ALL_VERIFICATION_ALGS_WITH_ML_DSA` (as for certificate paths above) and
+  `DEFAULT_VERIFICATION_ALGS` (as for certificate paths above; the
+  RustCrypto table's is `ALL_VERIFICATION_ALGS_WITH_ML_DSA`) and
   its `mapping` is `VERIFICATION_ALG_MAPPING_WITH_ML_DSA`: the classical
   mapping (`VERIFICATION_ALG_MAPPING`) followed, in a list computed at
   compile time, by `ML_DSA_VERIFICATION_ALG_MAPPING`, which maps each
@@ -6376,6 +6479,7 @@ RSA exponent policy, the side-channel and zeroisation scope, and timings.
 [certificate-policies]: #certificate-policies-rfc-5280-61-rfc-9618
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider
 [ml-dsa-tls13]: #ml-dsa-tls-13-authentication-default
+[pq-verification]: #slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider
 
 The hybrid key-exchange groups (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024) combine the rows above. Four-lane X25519 ladders (the

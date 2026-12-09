@@ -210,7 +210,8 @@ for fallback, ECH and the keys a generic SVCB scheme can use.
 
 ## ML-DSA and opt-in signatures
 
-Two signature families need a closer look, field by field of the provider:
+Three signature families need a closer look, field by field of the
+provider:
 
 - ML-DSA in TLS 1.3 (`mldsa44`, `mldsa65`, `mldsa87`) follows
   `draft-ietf-tls-mldsa-06`, an Internet-Draft approved by the IESG but not
@@ -222,6 +223,14 @@ Two signature families need a closer look, field by field of the provider:
   classical `native::SUPPORTED_SIG_ALGS` and `native::KEY_PROVIDER` (the
   `rustcrypto` provider has the same items, with `rustcrypto::RustCrypto`
   as its classical key loader).
+- SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) signatures on
+  certificates, CRLs and OCSP responses verify by default in the native
+  provider (`native::DEFAULT_VERIFICATION_ALGS`, the certificate list of
+  `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`), so CAs and OCSP
+  responders may use them. No TLS signature scheme exists for them: an end
+  entity with such a key cannot authenticate a handshake, and its private
+  key does not load. `native::SUPPORTED_SIG_ALGS` turns them off with
+  ML-DSA. The `rustcrypto` provider does not verify them yet.
 - The RFC 9963 legacy RSA PKCS #1 schemes are off unless a server opts in.
   They are for a TLS 1.3 client's `CertificateVerify` only, for keys that
   cannot make RSA-PSS signatures. A server that accepts them sets
@@ -237,7 +246,8 @@ use std::sync::Arc;
 use browntls::crypto::native;
 
 let mut provider = native::default_provider();
-// Neither verify nor offer ML-DSA, and refuse ML-DSA certificates.
+// Neither verify nor offer ML-DSA, and refuse certificates signed with
+// ML-DSA, composite ML-DSA or SLH-DSA.
 provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
 // Load no ML-DSA private key.
 provider.key_provider = native::KEY_PROVIDER;
@@ -246,13 +256,39 @@ let provider = Arc::new(provider);
 # }
 ```
 
+Changed: the default table and the RFC 9963 opt-in table now also verify
+SLH-DSA and composite ML-DSA certificate signatures. To keep ML-DSA in
+TLS 1.3 and in certificates without them (the default table before that
+change), pair the ML-DSA lists:
+
+```rust
+# #[cfg(feature = "native")] {
+use browntls::crypto::{WebPkiSupportedAlgorithms, native};
+
+let mut provider = native::default_provider();
+provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
+    all: native::ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+    mapping: native::VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+};
+# let _ = provider;
+# }
+```
+
+A received TLS handshake message is limited to 65535 octets, so a chain
+whose SLH-DSA signatures add up to more than about 64,000 octets (two
+"192f" or "256f" signatures, or "256f" with "128f" or "192s") fails the
+handshake with `InvalidMessage(HandshakePayloadTooLarge)`; see the
+[native section][pq-certs].
+
 Pass the provider to `ClientConfig::builder_with_provider` or
-`ServerConfig::builder_with_provider`. Neither family reaches TLS 1.2,
-DTLS 1.2, delegated credentials or exported authenticators. See
-[ML-DSA authentication][mldsa-tls] and
+`ServerConfig::builder_with_provider`. None of these handshake signatures
+reaches TLS 1.2, DTLS 1.2, delegated credentials or exported
+authenticators. See [ML-DSA authentication][mldsa-tls],
+[SLH-DSA and composite ML-DSA certificates][pq-certs] and
 [legacy RSA client authentication][legacy-rsa] in Architecture.
 
 [mldsa-tls]: ../../docs/Architecture.md#ml-dsa-tls-13-authentication-default
+[pq-certs]: ../../docs/Architecture.md#slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider
 [legacy-rsa]: ../../docs/Architecture.md#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in
 
 ## Tokio

@@ -17,7 +17,7 @@ use browntls_pki::{
     PrivateKeyDer, PrivatePkcs8KeyDer, SignatureVerificationAlgorithm, SubjectPublicKeyInfoDer,
 };
 
-use super::verify_mldsa::ALL_VERIFICATION_ALGS_WITH_ML_DSA;
+use super::verify_defaults::DEFAULT_VERIFICATION_ALGS;
 use super::{VERIFICATION_ALG_MAPPING, sign, verify};
 use crate::crypto::KeyProvider;
 use crate::crypto::signer::{NO_TLS12_SIGNATURE_ALGORITHM, Signer, SigningKey};
@@ -212,6 +212,13 @@ pub struct NativeWithMlDsa;
 /// loader's error (so that, for instance, an inconsistent `both` key is
 /// not reported as a malformed ECDSA key), and any other key the first
 /// error.
+///
+/// SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) private keys are
+/// not loaded: no TLS signature scheme exists for them, so such a key
+/// could not sign a handshake. A PKCS #8 key whose `privateKeyAlgorithm`
+/// names one of them fails with an error that says so, without being
+/// parsed further. Certificates signed with these algorithms verify by
+/// default ([`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)).
 pub static KEY_PROVIDER_WITH_ML_DSA: &dyn KeyProvider = &NativeWithMlDsa;
 
 impl KeyProvider for NativeWithMlDsa {
@@ -223,6 +230,11 @@ impl KeyProvider for NativeWithMlDsa {
             PrivateKeyDer::Pkcs8(pkcs8) => any_ml_dsa_type(pkcs8).map_err(|ml_dsa_err| {
                 if names_ml_dsa(pkcs8.secret_der()) {
                     ml_dsa_err
+                } else if let Some(other) = names_x509_only(pkcs8.secret_der()) {
+                    Error::General(alloc::format!(
+                        "{other} private keys cannot authenticate TLS handshakes: \
+                         no TLS signature scheme is defined for them"
+                    ))
                 } else {
                     err
                 }
@@ -247,6 +259,26 @@ fn names_ml_dsa(der: &[u8]) -> bool {
                 _ => false,
             })
     })
+}
+
+/// `"SLH-DSA"` or `"composite ML-DSA"` if the `privateKeyAlgorithm` of the
+/// PKCS #8 key `der` is an RFC 9909 or RFC 10073 object identifier (with
+/// any parameters): algorithms this provider verifies in certificates only.
+/// Only the choice of error message depends on it.
+fn names_x509_only(der: &[u8]) -> Option<&'static str> {
+    const TAG_OID: u8 = 0x06;
+    let algorithm = crate::x509::pkcs8_algorithm_identifier(der)?;
+    let oid = match algorithm {
+        [TAG_OID, len, rest @ ..] if usize::from(*len) <= rest.len() => &rest[..usize::from(*len)],
+        _ => return None,
+    };
+    if browntls_crypto::slhdsa::Algorithm::from_oid(oid).is_some() {
+        Some("SLH-DSA")
+    } else if browntls_crypto::composite_mldsa::Algorithm::from_oid(oid).is_some() {
+        Some("composite ML-DSA")
+    } else {
+        None
+    }
 }
 
 /// The TLS 1.3 signature schemes of `draft-ietf-tls-mldsa-06` and the
@@ -284,16 +316,31 @@ pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
 /// The provider's default verification table:
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with ML-DSA for
 /// certificate paths (RFC 9881) and for TLS 1.3 handshake signatures
-/// (`draft-ietf-tls-mldsa-06`): `all` is
-/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is
-/// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
+/// (`draft-ietf-tls-mldsa-06`), and composite ML-DSA (RFC 10073) and
+/// SLH-DSA (RFC 9909) for certificate paths only: `all` is
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS),
+/// `mapping` is [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
+///
+/// Changed: `all` now also lists composite ML-DSA and SLH-DSA; it was
+/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
+/// For ML-DSA in TLS 1.3 and in certificates without composite ML-DSA or
+/// SLH-DSA, use `WebPkiSupportedAlgorithms { all:
+/// ALL_VERIFICATION_ALGS_WITH_ML_DSA, mapping:
+/// VERIFICATION_ALG_MAPPING_WITH_ML_DSA }` (see the
+/// [module documentation](super#turning-ml-dsa-off)). A received handshake
+/// message is limited to 65535 octets, which limits the SLH-DSA chains a
+/// peer can send (see
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)).
 ///
 /// The draft is approved by the IESG but not yet a published RFC, and its
 /// code points are registered with "Recommended: N";
-/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA off. On
-/// top of what
+/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA, composite
+/// ML-DSA and SLH-DSA off. On top of what
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA)
-/// does for X.509 validation, a provider or verifier using this table:
+/// does for X.509 validation, a provider or verifier using this table
+/// accepts composite ML-DSA and SLH-DSA signatures on certificates, CRLs
+/// and OCSP responses (no TLS scheme exists for them, so it neither
+/// advertises nor accepts them in handshakes), and:
 ///
 /// * offers `mldsa44`, `mldsa65` and `mldsa87` after its other schemes in
 ///   the `signature_algorithms` of a ClientHello that offers TLS 1.3 and
@@ -314,7 +361,7 @@ pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
 /// [`KEY_PROVIDER_WITH_ML_DSA`].
 pub static SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13: WebPkiSupportedAlgorithms =
     WebPkiSupportedAlgorithms {
-        all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+        all: DEFAULT_VERIFICATION_ALGS,
         mapping: VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
     };
 
@@ -484,6 +531,60 @@ mod tests {
         assert!(!names_ml_dsa(&[]));
     }
 
+    /// SLH-DSA and composite ML-DSA keys, which have no TLS signature
+    /// scheme, are refused with an error that names them, by the default
+    /// loader; the classical loader gives its generic error.
+    #[test]
+    fn x509_only_keys_are_refused_with_a_clear_error() {
+        use browntls_crypto::{composite_mldsa, slhdsa};
+        let slh = slhdsa::SigningKey::from_seeds(
+            slhdsa::Algorithm::hash(slhdsa::ParameterSet::Shake128f),
+            &[1; 16],
+            &[2; 16],
+            &[3; 16],
+        )
+        .unwrap();
+        let mut slh_der = vec![0; slhdsa::SigningKey::MAX_PKCS8_LEN];
+        let len = slh.to_pkcs8_der(&mut slh_der).unwrap();
+        slh_der.truncate(len);
+        let composite = composite_mldsa::SigningKey::generate(
+            composite_mldsa::Algorithm::MlDsa44EcdsaP256Sha256,
+            &OsRng,
+        )
+        .unwrap();
+        let composite_der = composite.to_pkcs8_der().unwrap().to_vec();
+        for (der, name) in [(slh_der, "SLH-DSA"), (composite_der, "composite ML-DSA")] {
+            assert_eq!(names_x509_only(&der), Some(name));
+            let key = || PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.clone()));
+            let Err(Error::General(msg)) = KEY_PROVIDER_WITH_ML_DSA.load_private_key(key()) else {
+                panic!("{name} loaded");
+            };
+            assert!(msg.starts_with(name), "{msg}");
+            assert!(msg.contains("no TLS signature scheme"), "{msg}");
+            let defaults = crate::crypto::native::default_provider().key_provider;
+            assert!(defaults.load_private_key(key()).is_err());
+            assert_eq!(
+                KEY_PROVIDER.load_private_key(key()).unwrap_err(),
+                Error::general("failed to parse PKCS#8 private key as ECDSA, EdDSA or RSA")
+            );
+            // A truncated key no longer parses far enough to name its
+            // algorithm: it gets the generic PKCS #8 error, without a panic.
+            let mut truncated = der.clone();
+            truncated.truncate(der.len() / 2);
+            let truncated = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(truncated));
+            assert_eq!(
+                KEY_PROVIDER_WITH_ML_DSA
+                    .load_private_key(truncated)
+                    .unwrap_err(),
+                Error::general("failed to parse PKCS#8 private key as ECDSA, EdDSA or RSA")
+            );
+        }
+        assert_eq!(names_x509_only(&[]), None);
+        assert_eq!(names_x509_only(&[0x30, 0x03, 0x02, 0x01, 0x00]), None);
+        let ed25519 = browntls_crypto::curve25519::ed25519::SigningKey::from_seed(&[7; 32]);
+        assert_eq!(names_x509_only(ed25519.to_pkcs8_der().as_ref()), None);
+    }
+
     #[test]
     fn mapping_extends_the_default_mapping() {
         let default = SUPPORTED_SIG_ALGS.supported_schemes();
@@ -491,11 +592,19 @@ mod tests {
         assert_eq!(opt_in[..default.len()], default[..]);
         assert_eq!(opt_in[default.len()..], ALL_SCHEMES);
         assert!(ALL_SCHEMES.iter().all(|scheme| !default.contains(scheme)));
-        // The certificate path list is the one of the X.509-only opt-in.
+        // The certificate path list is the default one, which begins with
+        // the one of the X.509-only opt-in.
         assert!(core::ptr::eq(
             SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.all,
-            SUPPORTED_SIG_ALGS_WITH_ML_DSA.all
+            DEFAULT_VERIFICATION_ALGS
         ));
+        let x509_only = SUPPORTED_SIG_ALGS_WITH_ML_DSA.all;
+        for (a, b) in x509_only.iter().zip(DEFAULT_VERIFICATION_ALGS) {
+            assert!(core::ptr::addr_eq(
+                *a as *const dyn SignatureVerificationAlgorithm,
+                *b as *const dyn SignatureVerificationAlgorithm,
+            ));
+        }
         // Each default entry is carried over unchanged.
         for (default, opt_in) in VERIFICATION_ALG_MAPPING
             .iter()

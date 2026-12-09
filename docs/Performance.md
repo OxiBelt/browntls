@@ -223,6 +223,42 @@ The portable P-256 path gained 1.6–2.0× and portable RSA signing 2.3–2.4×.
 Loading P-256's `p[3]` from an immediate instead of a static (so the crate
 links into shared objects) cost at most a few percent in A/B runs.
 
+## ML-DSA backends
+
+The SIMD backends of ML-DSA (`browntls_crypto::mldsa::Backend`: AVX2,
+AVX-512, NEON, RVV) and the four-way SHAKE sampling of `ExpandA`, `ExpandS`
+and `ExpandMask`, measured with
+`speed --ml-dsa-backend <B> --only ML-DSA-44,ML-DSA-65,ML-DSA-87` on the
+machine above (rustc 1.100.0, default target CPU, so the backends are
+chosen at run time), against the preceding revision (portable scalar
+code, one SHAKE instance at a time; same benchmark code). Medians of three
+interleaved runs of about 3 s per row; signing is hedged, so its rate
+averages the iterations of the rejection loop.
+
+| Row | Before | Portable after | AVX2 | AVX-512 | AVX2 / before |
+|---|---:|---:|---:|---:|---:|
+| ML-DSA-44 keygen | 13,095/s | 21,019/s | 30,772/s | 28,019/s | 2.35× |
+| ML-DSA-44 sign | 2,815/s | 3,094/s | 8,350/s | 8,902/s | 2.97× |
+| ML-DSA-44 verify | 13,390/s | 19,414/s | 36,585/s | 40,675/s | 2.73× |
+| ML-DSA-65 keygen | 7,651/s | 12,671/s | 20,175/s | 17,655/s | 2.64× |
+| ML-DSA-65 sign | 1,678/s | 1,920/s | 4,845/s | 5,187/s | 2.89× |
+| ML-DSA-65 verify | 8,003/s | 14,035/s | 24,670/s | 23,152/s | 3.08× |
+| ML-DSA-87 keygen | 4,641/s | 9,065/s | 13,127/s | 12,317/s | 2.83× |
+| ML-DSA-87 sign | 1,387/s | 1,740/s | 4,656/s | 4,403/s | 3.36× |
+| ML-DSA-87 verify | 4,842/s | 9,257/s | 16,182/s | 14,843/s | 3.34× |
+
+- The portable column gains from the batched SHAKE alone (1.1–1.25× for
+  signing, 1.45–1.95× elsewhere): key generation and verification spend
+  most of their time expanding the matrix `A`.
+- AVX-512 is not consistently faster than AVX2 here (the runs of one row
+  differed by up to 20% for AVX-512) and key generation is slower, so
+  `Backend::detect` prefers AVX2; AVX-512 is selectable and an alternate
+  for load-aware routing. Inference, not profiled: the NTT is bound by
+  32-bit multiplications, whose 512-bit form does not issue at twice the
+  per-instruction rate of the 256-bit one on this CPU.
+- NEON and RVV were tested for correctness under QEMU only; no
+  performance figure exists for them.
+
 ## Load-aware backend routing
 
 `accel::load` (see [Architecture](Architecture.md#load-aware-backend-routing))

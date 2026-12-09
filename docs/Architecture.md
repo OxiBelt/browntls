@@ -6201,12 +6201,19 @@ reference for testing, plus accelerated backends selected at run time.
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
 | ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
-| ML-DSA (FIPS 204) | portable (scalar NTT; no SIMD backend) | portable | portable |
+| ML-DSA (FIPS 204) | AVX2 (preferred), AVX-512 | NEON | RVV |
 
 ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,
 hedged and deterministic signing with a context string, verification and the
-FIPS 204 key and signature encodings) has the portable scalar backend alone
-and does not take part in load-aware routing. It also reads and writes the
+FIPS 204 key and signature encodings) runs its polynomial arithmetic (NTT
+and inverse, pointwise products, reductions, the rounding and hint steps,
+the `SampleInBall` swap and the `ExpandA` rejection filter) on the backend
+`mldsa::Backend::detect` selects under the ML-DSA policy, bit for bit like
+the portable code, and draws `ExpandA`, `ExpandS` and `ExpandMask` four
+SHAKE instances at a time. AVX2 is preferred over AVX-512, which measured
+no consistent gain ([Performance](Performance.md#ml-dsa-backends)). Key
+generation, signing and verification take part in load-aware routing. It
+also reads and writes the
 RFC 9881 key encodings: `VerifyingKey::{from_spki_der, to_spki_der}` for the
 `SubjectPublicKeyInfo` (§4), and `SigningKey::{from_pkcs8_der,
 to_pkcs8_der}` for the PKCS #8 `OneAsymmetricKey` (§6) in strict DER, with
@@ -6397,8 +6404,8 @@ schedule (AVX2 with BMI2) use both.
 At run time, `browntls_crypto::accel` (re-exported as
 `browntls_core::crypto::native::accel`) holds a process-wide `Policy` per
 algorithm family (SHA-1, SHA-256, SHA-512, Keccak, four-way Keccak, AES, GHASH,
-ChaCha20, Poly1305, X25519, P-256, RSA, ML-KEM, P-384, P-521) with one level
-per kind:
+ChaCha20, Poly1305, X25519, P-256, RSA, ML-KEM, P-384, P-521, ML-DSA) with
+one level per kind:
 
 | Level | Behaviour for that kind |
 |---|---|
@@ -6410,9 +6417,9 @@ per kind:
 `native::default_provider_with_acceleration` set levels; `accel::status_all`,
 `accelerated` and `accelerated_by(kind)` report, per family, the policy, the
 kinds the CPU offers, and the selected backend with the kinds it uses.
-Keyed objects (AES-GCM, ML-KEM and RSA private keys) keep the backend chosen
-when they were created or loaded. Hardware feature checks that guard `unsafe`
-code are independent of the policy.
+Keyed objects (AES-GCM, ML-KEM, ML-DSA and RSA private keys) keep the
+backend chosen when they were created or loaded. Hardware feature checks
+that guard `unsafe` code are independent of the policy.
 
 ### Load-aware backend routing
 
@@ -6470,10 +6477,11 @@ Properties this design keeps:
   alternate three times slower.
 - A keyed object is routed only while the policy still selects the backend
   it was created for, and one created with explicit backends never is.
-- An ML-KEM key and an RSA private key hold nothing that depends on the
-  backend their arithmetic runs on (the ML-KEM backends share one
-  representation of the key polynomials; an RSA key's Montgomery constants
-  are the same for every multiplication kernel), so a routed call uses the
+- An ML-KEM key, an ML-DSA key and an RSA private key hold nothing that
+  depends on the backend their arithmetic runs on (the ML-KEM and ML-DSA
+  backends each share one representation of the key polynomials; an RSA
+  key's Montgomery constants are the same for every multiplication
+  kernel), so a routed call uses the
   key as it is: nothing is added to a key, and it does not matter when the
   key was created. An RSA signature moves only to a backend below the
   key's own; the AVX-512 IFMA backend's per-key constants are used by that
@@ -6537,8 +6545,8 @@ Limits:
   public exponent changes its signing cost by 4% (3 against 65537) to 17%
   (the largest accepted), through the two public-exponent exponentiations
   of blinding and the fault check.
-- Only the polynomial arithmetic of an ML-KEM operation moves; its Keccak
-  permutations follow their own policies and are not routed.
+- Only the polynomial arithmetic of an ML-KEM or ML-DSA operation moves;
+  its Keccak permutations follow their own policies and are not routed.
 - The cost per byte depends somewhat on the record length (about 10%
   between 4096 and 16384 bytes for ChaCha20-Poly1305 on one machine), which
   is why the threshold cannot be set below 20%.
@@ -6556,7 +6564,10 @@ records (AES backends, each with its GHASH companion; one stream per key
 size, since 256-bit keys cost more per byte), the X25519 ladder, P-256,
 P-384 and P-521 (four streams per curve: public key derivation, ECDH, ECDSA
 signing and accepted ECDSA verifications), ML-KEM (nine streams: key
-generation, encapsulation and decapsulation of each parameter set) and RSA
+generation, encapsulation and decapsulation of each parameter set), ML-DSA
+(nine streams: key generation with the expanded-key check, signing and
+accepted verifications of each parameter set; signing costs are per
+iteration of the rejection loop, unit `iteration`) and RSA
 signatures, that is the private-key operation with its blinding and fault
 check, of 2048-, 3072- and 4096-bit keys (one stream per size; keys of
 other sizes are not routed). That includes their uses by the native TLS

@@ -104,7 +104,10 @@ fn a_blocking_server_authenticates_a_client_after_the_handshake() {
         PinnedClientVerifier::new(&client_chain, true),
     );
     let addr = server.socket().local_addr().unwrap();
-    let unknown = loopback().local_addr().unwrap();
+    // An address no client uses: the socket stays bound until the test
+    // ends, so the client's socket cannot be given its port.
+    let unknown_socket = loopback();
+    let unknown = unknown_socket.local_addr().unwrap();
     let expected = client_chain.cert_chain();
     let task = thread::spawn(move || {
         let peer = connected(&mut server);

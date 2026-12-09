@@ -3490,8 +3490,14 @@ time (`ConnectionCore::process_one`) over a `DeframerBuffer`:
   the bound by what they call for (one KeyUpdate, or one post-handshake
   authentication answer per CertificateRequest among them). Reading resumes once
   `write_tls` has taken the backlog; `complete_io` writes before it reads, so it
-  never meets the bound. Until we may send application data, `wants_read`
-  is also false while our own handshake records wait to be written, so that
+  never meets the bound. A `complete_io` call that completes the handshake
+  also writes what the handshake left queued before it returns (a TLS 1.3
+  client's Certificate, CertificateVerify and Finished, a server's
+  tickets), as rustls does: a client is no longer handshaking once its last
+  flight is queued, and one whose application then reads first (the server
+  speaks first) would otherwise leave the server waiting for that flight.
+  Until we may send application data, `wants_read` is also false while our
+  own handshake records wait to be written, so that
   a caller whose reads block writes them first; `wants_read_while_writing`
   drops that condition (and the backlog bound, which `read_tls` does not
   apply until then either) for callers whose reads never wait, such as the

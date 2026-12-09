@@ -157,7 +157,7 @@ fn tickets_leave_the_reserve_free() {
     let ticket = encoded(HandshakeType::NewSessionTicket, 100);
     let mut dtls = Dtls::new(Side::Server, Settings::default());
     let mut queued = 0;
-    while dtls.has_room_for_ticket(&ticket) {
+    while dtls.has_room_for_ticket(&ticket, 0) {
         dtls.queue_handshake(&ticket);
         queued += 1;
     }
@@ -169,9 +169,27 @@ fn tickets_leave_the_reserve_free() {
         .unwrap();
     let ticket = encoded(HandshakeType::NewSessionTicket, 30 * 1024);
     let mut dtls = Dtls::new(Side::Server, settings);
-    while dtls.has_room_for_ticket(&ticket) {
+    while dtls.has_room_for_ticket(&ticket, 0) {
         dtls.queue_handshake(&ticket);
     }
     assert_eq!(dtls.out.retained_body_bytes, 120 * 1024);
+    assert!(dtls.out.retained_body_bytes + TICKET_RESERVE_BYTES <= 128 * 1024);
+}
+
+#[test]
+fn tickets_leave_room_for_a_certificate_request() {
+    let settings = Settings::default()
+        .with_max_retained_handshake_bytes(128 * 1024)
+        .unwrap();
+    let ticket = encoded(HandshakeType::NewSessionTicket, 15 * 1024);
+    let request_len = 20 * 1024;
+    let mut dtls = Dtls::new(Side::Server, settings);
+    while dtls.has_room_for_ticket(&ticket, request_len) {
+        dtls.queue_handshake(&ticket);
+    }
+    assert_eq!(dtls.out.retained_body_bytes, 6 * 15 * 1024);
+    // The request fits beside the tickets, and so does the fixed reserve.
+    dtls.queue_handshake(&encoded(HandshakeType::CertificateRequest, request_len));
+    assert!(!dtls.output_limit_exceeded);
     assert!(dtls.out.retained_body_bytes + TICKET_RESERVE_BYTES <= 128 * 1024);
 }

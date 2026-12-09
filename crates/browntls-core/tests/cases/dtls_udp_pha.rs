@@ -210,14 +210,19 @@ fn a_blocking_server_reports_a_retained_output_failure_once() {
     let client_chain = client_chain(KeyType::EcdsaP256);
     // Two 40 kB tickets await their ACK when the server asks for a
     // certificate with 60 kB of CA hints: 128 KiB cannot retain all three.
-    let mut verifier = Arc::into_inner(PinnedClientVerifier::new(&client_chain, true)).unwrap();
-    verifier.hints = (0..60)
-        .map(|i| DistinguishedName::in_sequence(&[i; 1000]))
-        .collect();
+    // The tickets leave room for the request the verifier would ask for
+    // when they are issued; its hints grow only afterwards.
+    let verifier = Arc::new(GrowingHints {
+        inner: PinnedClientVerifier::new(&client_chain, true),
+        hints: (0..60)
+            .map(|i| DistinguishedName::in_sequence(&[i; 1000]))
+            .collect(),
+        grown: std::sync::atomic::AtomicBool::new(false),
+    });
     let settings = dtls::Settings::default()
         .with_max_retained_handshake_bytes(128 * 1024)
         .unwrap();
-    let mut server = pha_server_with(&server_chain, Arc::new(verifier), settings, |config| {
+    let mut server = pha_server_with(&server_chain, verifier.clone(), settings, |config| {
         config.ticketer = Arc::new(PaddedTickets {
             inner: config.ticketer.clone(),
             len: 40_000,
@@ -226,6 +231,7 @@ fn a_blocking_server_reports_a_retained_output_failure_once() {
     let addr = server.socket().local_addr().unwrap();
     let task = thread::spawn(move || {
         let peer = connected(&mut server);
+        verifier.grown.store(true, Ordering::Relaxed);
         let err = server.request_client_auth(peer).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
         assert_eq!(
@@ -264,6 +270,56 @@ fn a_blocking_server_reports_a_retained_output_failure_once() {
         ))
     );
     task.join().unwrap();
+}
+
+/// The pinned client verifier, whose root hints are empty until `grown`
+/// is set.
+#[derive(Debug)]
+struct GrowingHints {
+    inner: Arc<PinnedClientVerifier>,
+    hints: Vec<DistinguishedName>,
+    grown: std::sync::atomic::AtomicBool,
+}
+
+impl ClientCertVerifier for GrowingHints {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        match self.grown.load(Ordering::Relaxed) {
+            true => &self.hints,
+            false => &[],
+        }
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.inner
+            .verify_client_cert(end_entity, intermediates, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
 }
 
 /// Offers post-handshake authentication but never finds a certificate.

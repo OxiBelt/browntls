@@ -201,6 +201,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "crypto_composite_mldsa"
+path = "fuzz_targets/crypto_composite_mldsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "crypto_hpke"
 path = "fuzz_targets/crypto_hpke.rs"
 test = false

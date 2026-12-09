@@ -73,8 +73,10 @@ pub(super) fn configs(
     let (client, server) = slot.get_or_init(|| {
         let provider = provider(false);
         let revocation = policy(fixture);
+        // The best-effort configuration also takes the SHA-1 CertID opt-in
+        // (RFC 9919 asks with SHA-256 by default).
         let revocation = if best_effort {
-            revocation.best_effort()
+            revocation.best_effort().with_sha1_ocsp_cert_id()
         } else {
             revocation
         };
@@ -133,6 +135,9 @@ fn inspect_query(query: &RevocationQuery, fixture: &Fixture) {
         sha256(issuer.subject_public_key_info().as_ref())
     );
     assert!(!query.request_der().is_empty());
+    // The CertID names exactly one hash: SHA-256, or SHA-1 when opted in.
+    let der = query.request_der();
+    assert!(names(der, SHA1_OID) != names(der, SHA256_OID));
     assert!(matches!(
         query.http_request(RESPONDER),
         Ok(OcspHttpRequest::Get { .. })
@@ -142,6 +147,18 @@ fn inspect_query(query: &RevocationQuery, fixture: &Fixture) {
         query.http_request(&long_url),
         Ok(OcspHttpRequest::Post { body, .. }) if body == query.request_der()
     ));
+}
+
+/// The DER `OBJECT IDENTIFIER`s of SHA-1 and SHA-256, as a CertID's
+/// `hashAlgorithm` names them.
+const SHA1_OID: &[u8] = &[0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a];
+const SHA256_OID: &[u8] = &[
+    0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+];
+
+/// Whether `der` contains `oid`.
+fn names(der: &[u8], oid: &[u8]) -> bool {
+    der.windows(oid.len()).any(|w| w == oid)
 }
 
 pub(super) fn staple_resolver(fixture: &Fixture) -> ServerStapleResolver {
@@ -163,6 +180,12 @@ fn staple(fixture: &Fixture, bytes: &[u8]) {
     let resolver = staple_resolver(fixture);
     let old = resolver.refresh_query().unwrap().unwrap();
     inspect_query(old.query(), fixture);
+    assert!(names(old.query().request_der(), SHA256_OID));
+    // The SHA-1 CertID opt-in of the server side.
+    let sha1 = staple_resolver(fixture).with_sha1_ocsp_cert_id();
+    let sha1_query = sha1.refresh_query().unwrap().unwrap();
+    inspect_query(sha1_query.query(), fixture);
+    assert!(names(sha1_query.query().request_der(), SHA1_OID));
     resolver
         .replace(fixture.certified_key(&provider(false)))
         .unwrap();

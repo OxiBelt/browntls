@@ -45,6 +45,9 @@ ed25519-dalek = "3"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 p384 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 p521 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }
+ecdsa = { version = "0.17", features = ["algorithm", "der"] }
 ml-kem = "0.3"
 ml-dsa = { version = "0.1", default-features = false }
 slh-dsa = "0.2"

@@ -378,7 +378,9 @@ impl Curve<4> for P256Adx {
     const ORDER_ONE: [u64; 4] = P256::ORDER_ONE;
     const ORDER_R2: [u64; 4] = P256::ORDER_R2;
     const ORDER_MINUS_2: [u64; 4] = P256::ORDER_MINUS_2;
+    const A: Fe<4> = P256::A;
     const B: Fe<4> = P256::B;
+    const B3: Fe<4> = P256::B3;
     const G: Affine<4> = P256::G;
     const OID: &'static [u8] = P256::OID;
     const COMB_WIDTH: usize = P256::COMB_WIDTH;

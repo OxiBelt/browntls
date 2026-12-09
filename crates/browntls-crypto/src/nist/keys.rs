@@ -20,14 +20,14 @@ use crate::rand::SecureRandom;
 use crate::zeroize::{Zeroizing, zeroize_u64};
 
 use super::curve::{
-    Affine, Curve, fe_add, fe_from_canonical, fe_neg, fe_sub, fe_to_canonical, is_on_curve,
-    to_affine,
+    Affine, Curve, curve_rhs, fe_from_canonical, fe_neg, fe_to_canonical, is_on_curve, to_affine,
 };
 use super::mont;
 use super::params::ID_EC_PUBLIC_KEY;
 use super::scalar_mul;
 
-/// Largest field element / scalar encoding (P-521).
+/// Largest field element / scalar encoding (P-521; the Brainpool curves are
+/// smaller).
 pub(crate) const MAX_FIELD_LEN: usize = 66;
 
 /// A private scalar in `[1, n - 1]` as little-endian limbs, zeroised on drop.
@@ -85,7 +85,11 @@ pub(crate) fn generate<C: Curve<N>, const N: usize>(
 ) -> Result<SecretScalar<N>, Error> {
     let mut buf = Zeroizing([0u8; MAX_FIELD_LEN]);
     let buf = &mut buf[..C::FIELD_LEN];
-    // Bits above BITS are masked so the rejection probability stays negligible.
+    // Bits above BITS are masked, so a draw is below 2^BITS. It is rejected
+    // when zero or at least n: with probability below 2^-32 on the NIST
+    // curves, but about 0.34 on brainpoolP256r1 and 0.45 on brainpoolP384r1
+    // (n / 2^BITS is about 0.66 and 0.55). All 128 draws fail with
+    // probability below 2^-140, so the bound only stops a broken generator.
     let top_mask: u8 = if C::BITS % 8 == 0 {
         0xff
     } else {
@@ -149,7 +153,8 @@ fn load_coordinate<C: Curve<N>, const N: usize>(bytes: &[u8]) -> Result<[u64; N]
     Ok(v)
 }
 
-/// Square root in `GF(p)` for `p = 3 mod 4` (all three curves): `a^((p+1)/4)`.
+/// Square root in `GF(p)` for `p = 3 mod 4` (every supported curve):
+/// `a^((p+1)/4)`.
 /// Variable time; only used on public data.
 fn sqrt<C: Curve<N>, const N: usize>(a: &[u64; N]) -> Option<[u64; N]> {
     debug_assert_eq!(C::P[0] & 3, 3);
@@ -181,12 +186,8 @@ pub(crate) fn decode_point<C: Curve<N>, const N: usize>(bytes: &[u8]) -> Result<
         }
         [sign @ (0x02 | 0x03), rest @ ..] if rest.len() == fl => {
             let x = fe_from_canonical::<C, N>(&load_coordinate::<C, N>(rest)?);
-            // y^2 = x^3 - 3x + b
-            let x2 = mont::mont_mul(&x, &x, &C::P, C::P_INV);
-            let x3 = mont::mont_mul(&x2, &x, &C::P, C::P_INV);
-            let three_x = fe_add::<C, N>(&fe_add::<C, N>(&x, &x), &x);
-            let rhs = fe_add::<C, N>(&fe_sub::<C, N>(&x3, &three_x), &C::B);
-            let y = sqrt::<C, N>(&rhs).ok_or(Error::InvalidKey)?;
+            // y^2 = x^3 + a x + b
+            let y = sqrt::<C, N>(&curve_rhs::<C, N>(&x)).ok_or(Error::InvalidKey)?;
             let want_odd = *sign == 0x03;
             let is_odd = fe_to_canonical::<C, N>(&y)[0] & 1 == 1;
             let y = if is_odd == want_odd {
@@ -324,11 +325,40 @@ pub(crate) fn decode_pkcs8<C: Curve<N>, const N: usize>(
     })
 }
 
-/// Writes an RFC 5915 `ECPrivateKey` with parameters and public key; returns
-/// the length.
+/// Length of a DER header for `content` bytes (as `der::header_len`, at
+/// compile time; the lengths here are below 2^16).
+const fn der_header_len(content: usize) -> usize {
+    if content < 0x80 {
+        2
+    } else if content < 0x100 {
+        3
+    } else {
+        4
+    }
+}
+
+/// Length of the RFC 5915 `ECPrivateKey` written by [`encode_sec1_private`]
+/// with the public key, the longer of its two forms, for `field_len`-byte
+/// scalars and a curve OID of `oid_len` content bytes.
+pub(crate) const fn sec1_private_max_len(field_len: usize, oid_len: usize) -> usize {
+    let bits = 2 + 2 * field_len;
+    let bits_tlv = der_header_len(bits) + bits;
+    let oid_tlv = 2 + oid_len;
+    let content = 3
+        + der_header_len(field_len)
+        + field_len
+        + 2
+        + oid_tlv
+        + der_header_len(bits_tlv)
+        + bits_tlv;
+    der_header_len(content) + content
+}
+
+/// Writes an RFC 5915 `ECPrivateKey` with the `namedCurve` parameter and,
+/// if given, the public key; returns the length.
 pub(crate) fn encode_sec1_private<C: Curve<N>, const N: usize>(
     d: &SecretScalar<N>,
-    public: &Affine<N>,
+    public: Option<&Affine<N>>,
     out: &mut [u8],
 ) -> Result<usize, Error> {
     let fl = C::FIELD_LEN;
@@ -336,17 +366,26 @@ pub(crate) fn encode_sec1_private<C: Curve<N>, const N: usize>(
     scalar_to_bytes(d, &mut d_bytes[..fl]);
     let mut bits = [0u8; 2 + 2 * MAX_FIELD_LEN];
     let bits = &mut bits[..2 + 2 * fl];
-    encode_uncompressed::<C, N>(public, &mut bits[1..]);
+    if let Some(public) = public {
+        encode_uncompressed::<C, N>(public, &mut bits[1..]);
+    }
     let oid_tlv = 2 + C::OID.len();
     let bits_tlv = der::header_len(bits.len()) + bits.len();
-    let content = 3 + der::header_len(fl) + fl + 2 + oid_tlv + der::header_len(bits_tlv) + bits_tlv;
+    let public_len = if public.is_some() {
+        der::header_len(bits_tlv) + bits_tlv
+    } else {
+        0
+    };
+    let content = 3 + der::header_len(fl) + fl + 2 + oid_tlv + public_len;
     let mut w = Writer::new(out);
     w.header(tag::SEQUENCE, content)?;
     w.tlv(tag::INTEGER, &[1])?;
     w.tlv(tag::OCTET_STRING, &d_bytes[..fl])?;
     w.header(tag::context_constructed(0), oid_tlv)?;
     w.tlv(tag::OID, C::OID)?;
-    w.header(tag::context_constructed(1), bits_tlv)?;
-    w.tlv(tag::BIT_STRING, bits)?;
+    if public.is_some() {
+        w.header(tag::context_constructed(1), bits_tlv)?;
+        w.tlv(tag::BIT_STRING, bits)?;
+    }
     Ok(w.len())
 }

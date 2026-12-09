@@ -1,16 +1,21 @@
-//! The public per-curve API, instantiated by [`curve_module!`] in `p256`,
-//! `p384` and `p521`.
+//! The public per-curve API: [`curve_api!`] writes the types and functions
+//! every curve module shares, over four multiplying operations that the
+//! invoking macro supplies (`public_point`, `ecdh_point`, `sign_scalars`,
+//! `verify_scalars`, plain functions of the module). [`curve_module!`]
+//! instantiates it in `p256`, `p384` and `p521` with load-aware routing;
+//! [`direct_curve_module!`] in `crate::brainpool::{bp256, bp384}`, which have
+//! a single (portable) backend, without.
 //!
-//! Each module wraps the generic implementation for one parameter set. The
-//! four kinds of operation that multiply points (public key derivation, ECDH,
-//! signing, verification) run the generic code for `$fast` or for the
-//! portable `$soft`, which share constants. The backend of a call comes from
-//! [`crate::accel::load::route_call`]: the one the curve's policy selects,
-//! or the other one for a share of the calls while load-aware routing has
-//! moved work. Either way it is a backend the CPU can run, and one call uses
-//! one backend throughout, since everything below these entry points is
-//! generic over it. Encodings and range checks always use `$soft`; they are
-//! independent of the multiplications and the same for both.
+//! In a routed module the four kinds of operation that multiply points
+//! (public key derivation, ECDH, signing, verification) run the generic code
+//! for `$fast` or for the portable `$soft`, which share constants. The
+//! backend of a call comes from [`crate::accel::load::route_call`]: the one
+//! the curve's policy selects, or the other one for a share of the calls
+//! while load-aware routing has moved work. Either way it is a backend the
+//! CPU can run, and one call uses one backend throughout, since everything
+//! below these entry points is generic over it. Encodings and range checks
+//! always use `$soft`; they are independent of the multiplications and the
+//! same for both.
 //!
 //! A call is reported to the routing layer, which times it, only when it
 //! completed: a verification only when it accepted the signature, and a
@@ -29,12 +34,160 @@ macro_rules! curve_module {
         field_len = $field_len:literal,
         tls_hash = $tls_hash:ident
     ) => {
-        use crate::Error;
         use crate::accel::load;
+        use crate::nist::{LOAD_ECDH, LOAD_PUBLIC_KEY, LOAD_SIGN, LOAD_VERIFY};
+        use crate::nist::{$backend as Backend, $load as LOAD};
+
+        // The two backends compute on the same curve: `$fast` forwards
+        // every constant of `$soft`, the defaulted `A` and `B3` included,
+        // so both pick the same formulas (`a_is_minus_3`).
+        const _: () = assert!(crate::nist::curve::same_constants::<$fast, $soft, $n>());
+
+        fn public_point(d: &keys::SecretScalar<$n>) -> Result<Affine<$n>, Error> {
+            let route = load::route_call::<Backend>(&LOAD[LOAD_PUBLIC_KEY], 1);
+            let point = match route.backend() {
+                Backend::BmiAdx => keys::public_key::<$fast, $n>(d),
+                Backend::Portable => keys::public_key::<$soft, $n>(d),
+            }?;
+            route.done();
+            Ok(point)
+        }
+
+        fn ecdh_point(
+            d: &keys::SecretScalar<$n>,
+            peer: &Affine<$n>,
+            out: &mut [u8],
+        ) -> Result<(), Error> {
+            let route = load::route_call::<Backend>(&LOAD[LOAD_ECDH], 1);
+            match route.backend() {
+                Backend::BmiAdx => keys::ecdh::<$fast, $n>(d, peer, out),
+                Backend::Portable => keys::ecdh::<$soft, $n>(d, peer, out),
+            }?;
+            route.done();
+            Ok(())
+        }
+
+        fn sign_scalars(
+            d: &keys::SecretScalar<$n>,
+            hash: HashAlgorithm,
+            digest: &[u8],
+            extra: Option<&[u8]>,
+        ) -> Result<([u64; $n], [u64; $n]), Error> {
+            // Routed after the random bytes were drawn: the time of the
+            // generator is not part of the signature's cost. The nonce
+            // derivation is, and it depends on the hash, so only
+            // signatures with the curve's TLS hash are timed: a stream
+            // holds calls of one cost.
+            let route = load::route_call::<Backend>(&LOAD[LOAD_SIGN], 1);
+            let route = if hash == TLS_HASH {
+                route
+            } else {
+                route.untimed()
+            };
+            let rs = match route.backend() {
+                Backend::BmiAdx => ecdsa::sign::<$fast, $n>(d, hash, digest, extra),
+                Backend::Portable => ecdsa::sign::<$soft, $n>(d, hash, digest, extra),
+            }?;
+            route.done();
+            Ok(rs)
+        }
+
+        fn verify_scalars(
+            public: &PublicKey,
+            digest: &[u8],
+            r: &[u64; $n],
+            s: &[u64; $n],
+        ) -> Result<(), Error> {
+            let route = load::route_call::<Backend>(&LOAD[LOAD_VERIFY], 1);
+            let typical = match route.backend() {
+                Backend::BmiAdx => ecdsa::verify::<$fast, $n>(&public.point, digest, r, s),
+                Backend::Portable => ecdsa::verify::<$soft, $n>(&public.point, digest, r, s),
+            }?;
+            // Only an accepted signature whose verification did the usual
+            // work is reported: a rejection may have returned early, and the
+            // cost follows the public inputs, which whoever supplies both
+            // key and signature can choose to be cheap.
+            if typical {
+                route.done();
+            }
+            Ok(())
+        }
+
+        $crate::nist::api::curve_api! {
+            name = $doc_name,
+            curve = $soft,
+            limbs = $n,
+            field_len = $field_len,
+            tls_hash = $tls_hash
+        }
+    };
+}
+
+/// A curve module without load-aware routing: the four multiplying
+/// operations run the portable generic code for `$curve` directly.
+macro_rules! direct_curve_module {
+    (
+        name = $doc_name:literal,
+        curve = $curve:ty,
+        limbs = $n:literal,
+        field_len = $field_len:literal,
+        tls_hash = $tls_hash:ident
+    ) => {
+        fn public_point(d: &keys::SecretScalar<$n>) -> Result<Affine<$n>, Error> {
+            keys::public_key::<$curve, $n>(d)
+        }
+
+        fn ecdh_point(
+            d: &keys::SecretScalar<$n>,
+            peer: &Affine<$n>,
+            out: &mut [u8],
+        ) -> Result<(), Error> {
+            keys::ecdh::<$curve, $n>(d, peer, out)
+        }
+
+        fn sign_scalars(
+            d: &keys::SecretScalar<$n>,
+            hash: HashAlgorithm,
+            digest: &[u8],
+            extra: Option<&[u8]>,
+        ) -> Result<([u64; $n], [u64; $n]), Error> {
+            ecdsa::sign::<$curve, $n>(d, hash, digest, extra)
+        }
+
+        fn verify_scalars(
+            public: &PublicKey,
+            digest: &[u8],
+            r: &[u64; $n],
+            s: &[u64; $n],
+        ) -> Result<(), Error> {
+            ecdsa::verify::<$curve, $n>(&public.point, digest, r, s).map(|_typical| ())
+        }
+
+        $crate::nist::api::curve_api! {
+            name = $doc_name,
+            curve = $curve,
+            limbs = $n,
+            field_len = $field_len,
+            tls_hash = $tls_hash
+        }
+    };
+}
+
+/// The types and functions shared by every curve module, over the module's
+/// `public_point`, `ecdh_point`, `sign_scalars` and `verify_scalars`.
+/// `$soft` is the portable parameter set, used for encodings and range
+/// checks.
+macro_rules! curve_api {
+    (
+        name = $doc_name:literal,
+        curve = $soft:ty,
+        limbs = $n:literal,
+        field_len = $field_len:literal,
+        tls_hash = $tls_hash:ident
+    ) => {
+        use crate::Error;
         use crate::hash::{DynHash, HashAlgorithm};
         use crate::nist::curve::{Affine, Curve};
-        use crate::nist::{$backend as Backend, $load as LOAD};
-        use crate::nist::{LOAD_ECDH, LOAD_PUBLIC_KEY, LOAD_SIGN, LOAD_VERIFY};
         use crate::nist::{ecdsa, keys};
         use crate::rand::SecureRandom;
         use crate::zeroize::Zeroizing;
@@ -50,23 +203,14 @@ macro_rules! curve_module {
         /// Maximum length of a `SubjectPublicKeyInfo` written by
         /// [`PublicKey::to_spki_der`].
         pub const SPKI_MAX_LEN: usize = 32 + UNCOMPRESSED_LEN;
-        /// Maximum length of an RFC 5915 `ECPrivateKey` written by
-        /// [`SecretKey::to_sec1_der`].
-        pub const SEC1_PRIVATE_MAX_LEN: usize = 24 + FIELD_LEN + UNCOMPRESSED_LEN;
         /// DER contents of the curve's `namedCurve` OBJECT IDENTIFIER.
         pub const OID: &[u8] = <$soft as Curve<$n>>::OID;
+        /// Maximum length of an RFC 5915 `ECPrivateKey` written by
+        /// [`SecretKey::to_sec1_der`] (or the shorter
+        /// [`SecretKey::to_sec1_der_without_public_key`]).
+        pub const SEC1_PRIVATE_MAX_LEN: usize = keys::sec1_private_max_len(FIELD_LEN, OID.len());
         /// The hash TLS pairs with this curve in its ECDSA signature schemes.
         pub const TLS_HASH: HashAlgorithm = HashAlgorithm::$tls_hash;
-
-        fn public_point(d: &keys::SecretScalar<$n>) -> Result<Affine<$n>, Error> {
-            let route = load::route_call::<Backend>(&LOAD[LOAD_PUBLIC_KEY], 1);
-            let point = match route.backend() {
-                Backend::BmiAdx => keys::public_key::<$fast, $n>(d),
-                Backend::Portable => keys::public_key::<$soft, $n>(d),
-            }?;
-            route.done();
-            Ok(point)
-        }
 
         #[doc = concat!("A ", $doc_name, " private key: a scalar in `[1, n - 1]`, zeroised on drop.")]
         #[derive(Clone)]
@@ -149,7 +293,21 @@ macro_rules! curve_module {
             /// Returns [`Error::InvalidLength`] if `out` is shorter than
             /// [`SEC1_PRIVATE_MAX_LEN`].
             pub fn to_sec1_der(&self, out: &mut [u8]) -> Result<usize, Error> {
-                keys::encode_sec1_private::<$soft, $n>(&self.d, &self.public, out)
+                keys::encode_sec1_private::<$soft, $n>(&self.d, Some(&self.public), out)
+            }
+
+            /// Writes an RFC 5915 `ECPrivateKey` with the curve OID as its
+            /// `namedCurve` parameter but without the optional `publicKey`
+            /// field (the form RFC 10073 section 4 requires inside
+            /// composite ML-DSA private keys) into `out` and returns its
+            /// length. [`SecretKey::from_sec1_der`] reads both forms.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::InvalidLength`] if `out` is shorter than
+            /// [`SEC1_PRIVATE_MAX_LEN`].
+            pub fn to_sec1_der_without_public_key(&self, out: &mut [u8]) -> Result<usize, Error> {
+                keys::encode_sec1_private::<$soft, $n>(&self.d, None, out)
             }
 
             /// The corresponding public key.
@@ -166,12 +324,7 @@ macro_rules! curve_module {
             /// identity, which cannot happen for a validated `peer`.
             pub fn diffie_hellman(&self, peer: &PublicKey) -> Result<[u8; FIELD_LEN], Error> {
                 let mut out = [0u8; FIELD_LEN];
-                let route = load::route_call::<Backend>(&LOAD[LOAD_ECDH], 1);
-                match route.backend() {
-                    Backend::BmiAdx => keys::ecdh::<$fast, $n>(&self.d, &peer.point, &mut out),
-                    Backend::Portable => keys::ecdh::<$soft, $n>(&self.d, &peer.point, &mut out),
-                }?;
-                route.done();
+                ecdh_point(&self.d, &peer.point, &mut out)?;
                 Ok(out)
             }
         }
@@ -319,26 +472,7 @@ macro_rules! curve_module {
                     }
                     None => None,
                 };
-                // Routed after the random bytes were drawn: the time of the
-                // generator is not part of the signature's cost. The nonce
-                // derivation is, and it depends on the hash, so only
-                // signatures with the curve's TLS hash are timed: a stream
-                // holds calls of one cost.
-                let route = load::route_call::<Backend>(&LOAD[LOAD_SIGN], 1);
-                let route = if hash == TLS_HASH {
-                    route
-                } else {
-                    route.untimed()
-                };
-                let (r, s) = match route.backend() {
-                    Backend::BmiAdx => {
-                        ecdsa::sign::<$fast, $n>(&self.secret.d, hash, digest, extra)
-                    }
-                    Backend::Portable => {
-                        ecdsa::sign::<$soft, $n>(&self.secret.d, hash, digest, extra)
-                    }
-                }?;
-                route.done();
+                let (r, s) = sign_scalars(&self.secret.d, hash, digest, extra)?;
                 Signature::from_scalars(&r, &s)
             }
         }
@@ -410,27 +544,6 @@ macro_rules! curve_module {
             }
         }
 
-        fn verify_scalars(
-            public: &PublicKey,
-            digest: &[u8],
-            r: &[u64; $n],
-            s: &[u64; $n],
-        ) -> Result<(), Error> {
-            let route = load::route_call::<Backend>(&LOAD[LOAD_VERIFY], 1);
-            let typical = match route.backend() {
-                Backend::BmiAdx => ecdsa::verify::<$fast, $n>(&public.point, digest, r, s),
-                Backend::Portable => ecdsa::verify::<$soft, $n>(&public.point, digest, r, s),
-            }?;
-            // Only an accepted signature whose verification did the usual
-            // work is reported: a rejection may have returned early, and the
-            // cost follows the public inputs, which whoever supplies both
-            // key and signature can choose to be cheap.
-            if typical {
-                route.done();
-            }
-            Ok(())
-        }
-
         /// Verifies a DER signature over `msg` hashed with `hash`. Any
         /// supported hash is accepted (X.509 allows, for example, P-256 with
         /// SHA-384). Variable time: all inputs are public.
@@ -484,4 +597,4 @@ macro_rules! curve_module {
     };
 }
 
-pub(crate) use curve_module;
+pub(crate) use {curve_api, curve_module, direct_curve_module};

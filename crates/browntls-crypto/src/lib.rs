@@ -15,6 +15,7 @@
 //! | X25519 / Ed25519 | 64-bit, BMI2/ADX | 64-bit | 64-bit |
 //! | X448 / Ed448 | 64-bit | 64-bit | 64-bit |
 //! | P-256 / P-384 / P-521 | 64-bit Montgomery, BMI2/ADX (P-256) | 64-bit Montgomery | 64-bit Montgomery |
+//! | brainpoolP256r1 / brainpoolP384r1 ([`brainpool`]) | 64-bit Montgomery | 64-bit Montgomery | 64-bit Montgomery |
 //! | RSA | 64-bit Montgomery, BMI2/ADX | 64-bit Montgomery | 64-bit Montgomery |
 //! | FFDHE | 64-bit Montgomery, BMI2/ADX (RSA kernels) | 64-bit Montgomery | 64-bit Montgomery |
 //! | SRP-6a ([`srp`], RFC 5054) | 64-bit Montgomery, BMI2/ADX (RSA kernels) | 64-bit Montgomery | 64-bit Montgomery |
@@ -89,6 +90,7 @@ pub mod ccm;
 pub mod chacha;
 pub mod gcm;
 
+pub mod brainpool;
 pub mod curve25519;
 pub mod curve448;
 pub mod ffdhe;

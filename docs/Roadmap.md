@@ -143,6 +143,7 @@ end, has one standing:
 | OpenPGP certificates for TLS authentication | RFC 6091 | Partial: TLS 1.2 over TCP, both sides; not DTLS 1.2 | Off: the `openpgp` Cargo feature (not default), then client and server configuration | Legacy (not recommended per RFC 8447, removed from TLS 1.3 by RFC 9846 §4.4.2, dropped by GnuTLS 3.6.0); the authentication key flag is required; never with PSK, SRP or TLS-PWD suites; sessions authenticated with OpenPGP are not resumed; the only third-party interoperability peer is GnuTLS 3.5.18; see [Architecture](Architecture.md#openpgp-certificates-rfc-6091) |
 | RFC 6066 `truncated_hmac` | RFC 6066 §7 | Intentionally unsupported | Recognised, never offered or acknowledged | RFC 9325 §4.6 forbids its use |
 | Kerberos cipher suites | RFC 2712 | Intentionally unsupported | Never offered or selected | Every suite uses DES, 3DES, RC4, IDEA or RC2 without forward secrecy (RFC 7465, RFC 5469, RFC 9325 §4.1); see [Architecture](Architecture.md#legacy-optional-extensions-and-suites) |
+| CRL issuer key usage check | RFC 10007 (updates RFC 5280 §6.3.3) | RFC-complete | On: path validation with CRLs, OCSP delegate CRLs, `browntls crl` | Trust anchors and `OcspIssuer::new` issuers carry no key usage and may sign CRLs; indirect CRLs are not supported, so the CRL issuer is always the certificate's issuer (see [Architecture](Architecture.md#crates)) |
 | QUIC transport | RFC 9000 | Intentionally unsupported | – | Only QUIC-TLS (RFC 9001) is in scope |
 
 ## Governance gaps

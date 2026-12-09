@@ -371,14 +371,19 @@ fn crl_signature_and_issuer_key_usage() {
         Err(Error::UnsupportedCrlSignatureAlgorithmForPublicKey)
     );
 
-    // An issuer whose KeyUsage lacks cRLSign may not revoke; absent
-    // KeyUsage permits it.
+    // An issuer whose KeyUsage lacks cRLSign may not revoke, and neither
+    // may one without KeyUsage (RFC 10007 §4: a v3 CRL issuer certificate
+    // must carry the extension).
     for (usages, expected) in [
         (
             vec![KeyUsagePurpose::KeyCertSign],
             Err(Error::IssuerNotCrlSigner),
         ),
-        (vec![], Err(Error::CertRevoked)),
+        (vec![], Err(Error::IssuerNotCrlSigner)),
+        (
+            vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign],
+            Err(Error::CertRevoked),
+        ),
     ] {
         let mut params = ca_params("intermediate");
         params.key_usages = usages;

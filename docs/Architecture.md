@@ -70,6 +70,17 @@ provider's algorithms, which in the built-in providers means the native
 provider's opt-in table (see
 [ML-DSA certificate verification][ml-dsa-verification]).
 
+CRL issuers follow RFC 10007, which amends RFC 5280 §6.3.3 (f): a CRL counts
+only if the issuer's certificate has a `keyUsage` extension asserting
+cRLSign. An absent extension no longer permits CRL signing (it still
+permits issuing certificates, as RFC 5280 §6.1.4 (n) says). Path validation
+reports `Error::IssuerNotCrlSigner`. A delegated OCSP responder cleared by
+the issuer's CRL is refused with `OcspError::DelegateCrl` when
+`OcspIssuer::from_cert` names that issuer. The rule covers issuer
+certificates, which are all v3 here. A trust anchor carries no key usage
+(RFC 5280 §6.1.1 (d)), so it still signs CRLs, as does an issuer given to
+`OcspIssuer::new` without a certificate.
+
 ### Facade crate (`browntls`)
 
 `browntls` is the one dependency of an application. It exists as a separate

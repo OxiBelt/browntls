@@ -19,7 +19,7 @@ use alloc::vec::Vec;
 use core::iter;
 
 use crate::UnixTime;
-use crate::cert::{Cert, KU_CRL_SIGN, KU_KEY_CERT_SIGN};
+use crate::cert::{Cert, KU_KEY_CERT_SIGN};
 use crate::crl::RevocationOptions;
 use crate::der::Reader;
 use crate::error::Error;
@@ -325,7 +325,9 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
     ) -> Attempt<()> {
         let mut issuer_spki: &[u8] = anchor.subject_public_key_info.as_ref();
         let mut issuer_subject: &[u8] = anchor.subject.as_ref();
-        // Trust anchors carry no key usage; anchors may sign CRLs.
+        // Trust anchors carry no key usage; anchors may sign CRLs. RFC
+        // 10007 constrains CRL issuer certificates, not trust anchor
+        // information (RFC 5280 §6.1.1 (d)).
         let mut issuer_may_sign_crls = true;
         for (role, cert) in path.nodes_from_head() {
             let spki = Spki::from_contents(issuer_spki)?;
@@ -344,7 +346,8 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
             }
             issuer_spki = cert.spki;
             issuer_subject = cert.subject;
-            issuer_may_sign_crls = cert.key_usage_permits(KU_CRL_SIGN);
+            // RFC 10007: a certificate without KeyUsage may not sign CRLs.
+            issuer_may_sign_crls = cert.may_sign_crls();
         }
         Ok(())
     }

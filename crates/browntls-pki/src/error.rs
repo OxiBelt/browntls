@@ -64,7 +64,9 @@ pub enum Error {
     InvalidSignatureForPublicKey,
     /// An issuer's `KeyUsage` extension lacks `keyCertSign`.
     IssuerNotCertSigner,
-    /// The CRL issuer is not allowed to sign CRLs.
+    /// The CRL issuer is not allowed to sign CRLs: its certificate has no
+    /// `KeyUsage` extension, or one without `cRLSign` (RFC 5280 §6.3.3 (f)
+    /// as amended by RFC 10007).
     IssuerNotCrlSigner,
     /// A certificate's `KeyUsage` extension asserts a usage its public key
     /// algorithm does not allow. For an ML-DSA key (`id-ml-dsa-44`, `-65`

@@ -527,6 +527,11 @@ pub(super) fn cert_inspect_op(input: &mut Input<'_>) {
         x500::check_contents(name);
     }
     let signed = cert.signed_data();
+    // RFC 9925: unsigned exactly when the algorithm is id-alg-unsigned.
+    assert_eq!(
+        cert.is_unsigned(),
+        browntls_pki::unsigned::is_unsigned_algorithm(signed.algorithm())
+    );
     let (_, outer, _) = tlv(&der).unwrap();
     let (_, _, rest) = tlv(outer).unwrap();
     assert_eq!(signed.message().len() + rest.len(), outer.len());

@@ -59,6 +59,22 @@ pub fn zeroize_i32(buf: &mut [i32]) {
     compiler_fence(Ordering::SeqCst);
 }
 
+/// Overwrites every element of `buf` with `zero` (a value whose bytes are
+/// all zero, such as a zeroed SIMD vector) using volatile writes. The
+/// elements are `Copy`, so nothing needs dropping.
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+#[inline]
+pub(crate) fn zeroize_with<T: Copy>(buf: &mut [T], zero: T) {
+    for w in buf.iter_mut() {
+        // SAFETY: `w` is a valid, aligned, exclusive reference to a `T`.
+        unsafe { core::ptr::write_volatile(w, zero) };
+    }
+    compiler_fence(Ordering::SeqCst);
+}
+
 /// Drops the values of a boxed slice, overwrites the whole of their storage
 /// with zeros and frees it.
 ///
@@ -146,6 +162,12 @@ impl Zeroize for [u64] {
 impl<const N: usize> Zeroize for [u8; N] {
     fn zeroize(&mut self) {
         zeroize_bytes(self);
+    }
+}
+
+impl<const N: usize, const M: usize> Zeroize for [[u8; N]; M] {
+    fn zeroize(&mut self) {
+        zeroize_bytes(self.as_flattened_mut());
     }
 }
 

@@ -72,10 +72,13 @@
 //! for the whole rejection loop plus about `2 l + 3 k + 3` further
 //! polynomials and `k` 256-byte hint rows. Key generation and the
 //! expanded-key check (`k + l + 3` polynomials) and verification (`l + 4`
-//! polynomials and the hints) sample `A` one entry at a time. Peak stack
-//! measured on x86-64 in a release build: signing about 42, 66 and 102 KiB
-//! (ML-DSA-44, -65, -87), key generation up to about 20 KiB, verification
-//! up to about 15 KiB. Other targets and compiler versions differ.
+//! polynomials and the hints) sample `A` four entries at a time, with four
+//! polynomials and a four-way SHAKE state. The smallest thread stack that
+//! suffices, measured on x86-64 in a release build (rustc 1.100.0, the
+//! same for every backend): signing about 60, 85 and 126 KiB (ML-DSA-44,
+//! -65, -87), key generation 42 to 62 KiB, the expanded-key check 36 to 52
+//! KiB, verification 25 to 29 KiB. Other targets and compiler versions
+//! differ.
 //!
 //! # Hedged and deterministic signing
 //!
@@ -94,9 +97,9 @@
 //!
 //! # Side channels
 //!
-//! The portable scalar code avoids secret-dependent branches, memory
-//! indices and divisions, with these exceptions, all public or independent
-//! of secrets by design:
+//! The portable scalar code and the SIMD backends avoid secret-dependent
+//! branches, memory indices and divisions, with these exceptions, all
+//! public or independent of secrets by design:
 //!
 //! * The number of signing iterations (rejections), the leak inherent in
 //!   signing with aborts (FIPS 204 Algorithm 7): each iteration draws a
@@ -130,6 +133,19 @@
 //!   source, and not a guarantee: `black_box` is a best-effort hint that
 //!   the standard library does not offer for security purposes. The
 //!   evidence is the inspection described next.
+//! * The SIMD backends ([`Backend`]) compute the same functions lane by
+//!   lane. Their masks come from arithmetic shifts and vector compares
+//!   (AVX-512 and RVV mask registers included), never from branches; the
+//!   rejection conditions are OR-reduced across all coefficients and the
+//!   hint count is summed over every lane. Their `SampleInBall` swap
+//!   compares a vector of positions with the secret index and blends,
+//!   reading and writing all 256 coefficients in one pass. The vector
+//!   filter of `ExpandA` indexes a shuffle table by its comparison mask,
+//!   which is public (the matrix is). The RISC-V kernels are inline
+//!   assembly whose only branches are their strip-mining loops (trip
+//!   counts depend on `VLEN` only) and the choice between two variants by
+//!   a public flag. The x86 and NEON NTTs work on a stack copy of the
+//!   polynomial, which they wipe.
 //! * The expanded-key check compares `t0` and `tr` with an accumulated XOR
 //!   and reveals only accept or reject.
 //! * Verification works on public data and may branch (hint decoding,
@@ -143,14 +159,16 @@
 //! check, the only conditional branches were loop control, bounds checks
 //! on public indices, the combined accept bit, the `ExpandMask` counter
 //! bound, the rejection branches listed above, hint packing after
-//! acceptance and CPU-feature detection.
+//! acceptance and CPU-feature detection. That inspection predates the SIMD
+//! backends; theirs is recorded with [`Backend`].
 //! This is a manual inspection of one compiler version, not a proof; other
 //! compilers, options or targets may differ.
 //!
 //! Secret intermediates (`xi`, `rho'`, `K`, `s1`, `s2`, `t0`, their NTT
 //! forms, `y`, `z`, `w`, `c t0`, the hints of rejected iterations, `rho''`
 //! and `rnd`) are zeroised after use, and keys on drop. As elsewhere in this
-//! crate, the SHAKE states that absorbed them are not wiped. Rust moves
+//! crate, the single SHAKE states that absorbed them are not wiped (the
+//! four-way states of the batched samplers are, on drop). Rust moves
 //! values by copying them, and a moved-from copy is not wiped: returning a
 //! key from [`SigningKey::from_seed`], [`SigningKey::from_expanded_bytes`]
 //! or [`SigningKey::generate`], moving a `SigningKey`, and the
@@ -162,10 +180,26 @@
 //!
 //! # Backends
 //!
-//! Only the portable scalar backend exists; the polynomial arithmetic lives
-//! in its own module so that a SIMD backend can be added later. ML-DSA does
-//! not take part in load-aware routing ([`crate::accel::load`]).
+//! The polynomial arithmetic (NTT, inverse NTT, pointwise products,
+//! reductions, the rounding steps of signing and verification and the
+//! rejection filter of `ExpandA`) dispatches at run time to a [`Backend`]
+//! ([`Backend::detect`], under the ML-DSA acceleration policy,
+//! [`crate::accel::Algorithm::MlDsa`]). Every backend computes the same
+//! function bit for bit, so keys, signatures and the rejection loop do not
+//! depend on the backend. The SHAKE instances of `ExpandA`, `ExpandS` and
+//! `ExpandMask` run four at a time through the batched Keccak permutation,
+//! which follows its own policy ([`crate::accel::Algorithm::KeccakX4`]).
+//!
+//! Key generation (and the expanded-key check), signing and verification
+//! take part in load-aware routing ([`crate::accel::load`]), with one
+//! stream per operation and parameter set: while routing is enabled and the
+//! selected backend runs slower than usual, a share of the calls does its
+//! arithmetic on another available backend. A key holds no data that
+//! depends on the backend. A key given an explicit backend
+//! ([`SigningKey::with_backend`] and the like) is never routed. Only
+//! successful operations are timed.
 
+mod backend;
 mod dsa;
 mod encode;
 mod params;
@@ -173,7 +207,21 @@ mod pkcs8;
 mod poly;
 mod rounding;
 mod sample;
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    all(target_arch = "aarch64", target_feature = "neon")
+))]
+mod simd;
 
+#[cfg(all(target_arch = "aarch64", target_feature = "neon"))]
+mod aarch64;
+#[cfg(target_arch = "riscv64")]
+mod riscv64;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod x86;
+
+#[cfg(test)]
+mod backend_tests;
 #[cfg(test)]
 mod kat_tests;
 #[cfg(test)]
@@ -181,10 +229,13 @@ mod tests;
 
 use core::marker::PhantomData;
 
+pub use backend::Backend;
+use backend::{Engine, Op};
 pub use params::{ByteArray, MlDsa44, MlDsa65, MlDsa87, ParameterSet};
 pub use pkcs8::PrivateKeyFormat;
 
 use crate::Error;
+use crate::accel::load::{self, Route};
 use crate::hash::Shake256;
 use crate::rand::SecureRandom;
 use crate::zeroize::{Zeroize, Zeroizing};
@@ -193,6 +244,28 @@ use crate::zeroize::{Zeroize, Zeroizing};
 pub const SEED_LEN: usize = 32;
 /// Maximum context string length in bytes.
 pub const MAX_CONTEXT_LEN: usize = 255;
+
+/// The engine that runs one `op` of parameter set `P` by a key whose own
+/// engine is `own`, and the route to report the call with when it is done:
+/// `own`, or for a `routed` key another backend for a share of the calls
+/// while load-aware routing has moved work. Every backend computes the same
+/// values from the same key data, so any one the CPU can run will do; the
+/// route's backend is checked like any other ([`Engine::new`]).
+fn route<P: ParameterSet>(own: Engine, routed: bool, op: Op) -> (Engine, Route<Backend>) {
+    if !routed {
+        return (own, Route::fixed(own.backend()));
+    }
+    let route = load::route(backend::stream::<P>(op), own.backend(), 1, |_| true);
+    if route.backend() == own.backend() {
+        return (own, route);
+    }
+    match Engine::new(route.backend()) {
+        Ok(engine) => (engine, route),
+        // Not reached: a route names backends the CPU can run. Such a call
+        // would run, untimed, on the key's own engine.
+        Err(_) => (own, route.untimed()),
+    }
+}
 
 /// `mu = H(tr || M', 64)` with `M' = prefix || msg`.
 fn compute_mu(tr: &[u8; 64], prefix: &[&[u8]], msg: &[u8]) -> [u8; 64] {
@@ -222,6 +295,11 @@ pub struct VerifyingKey<P: ParameterSet> {
     bytes: P::VerifyingKeyBytes,
     /// `tr = H(pk, 64)`.
     tr: [u8; 64],
+    /// The backend the key was created with.
+    engine: Engine,
+    /// Whether load-aware routing may run a call on another backend: not
+    /// for a key that was given an explicit one.
+    routed: bool,
     _p: PhantomData<P>,
 }
 
@@ -229,6 +307,7 @@ impl<P: ParameterSet> core::fmt::Debug for VerifyingKey<P> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("VerifyingKey")
             .field("parameter_set", &P::NAME)
+            .field("backend", &self.engine.backend())
             .finish_non_exhaustive()
     }
 }
@@ -254,10 +333,10 @@ impl<P: ParameterSet> VerifyingKey<P> {
         }
         let mut arr = P::VerifyingKeyBytes::zeroed();
         arr.as_mut().copy_from_slice(bytes);
-        Ok(Self::from_array(arr))
+        Ok(Self::from_array(arr, Engine::detect(), true))
     }
 
-    fn from_array(bytes: P::VerifyingKeyBytes) -> Self {
+    fn from_array(bytes: P::VerifyingKeyBytes, engine: Engine, routed: bool) -> Self {
         let mut tr = [0u8; 64];
         let mut h = Shake256::new();
         h.update(bytes.as_ref());
@@ -265,8 +344,30 @@ impl<P: ParameterSet> VerifyingKey<P> {
         Self {
             bytes,
             tr,
+            engine,
+            routed,
             _p: PhantomData,
         }
+    }
+
+    /// Returns a copy that uses `backend` for its arithmetic (for testing and
+    /// benchmarking). Load-aware routing ([`crate::accel::load`]) never
+    /// moves the calls of such a key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the backend is not available on this CPU.
+    pub fn with_backend(mut self, backend: Backend) -> Result<Self, Error> {
+        self.engine = Engine::new(backend)?;
+        self.routed = false;
+        Ok(self)
+    }
+
+    /// The arithmetic backend this key uses (while load-aware routing has
+    /// moved work, a share of its calls runs on another one).
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        self.engine.backend()
     }
 
     /// The encoded key.
@@ -306,7 +407,14 @@ impl<P: ParameterSet> VerifyingKey<P> {
     /// Verification from `mu` (the external-mu form of
     /// ML-DSA.Verify_internal).
     pub(crate) fn verify_mu(&self, mu: &[u8; 64], sig: &[u8]) -> Result<(), Error> {
-        if sig.len() == P::SIGNATURE_LEN && P::verify_mu(self.bytes.as_ref(), mu, sig) {
+        if sig.len() != P::SIGNATURE_LEN {
+            return Err(Error::InvalidSignature);
+        }
+        let (engine, route) = route::<P>(self.engine, self.routed, Op::Verify);
+        let ok = P::verify_mu(engine, self.bytes.as_ref(), mu, sig);
+        // A rejected signature may stop early: only accepted ones are timed.
+        if ok {
+            route.done();
             Ok(())
         } else {
             Err(Error::InvalidSignature)
@@ -363,18 +471,39 @@ impl<P: ParameterSet> SigningKey<P> {
     /// Algorithm 6).
     #[must_use]
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        let own = Engine::detect();
+        let (engine, route) = route::<P>(own, true, Op::Keygen);
+        let key = Self::keygen(engine, own, true, seed);
+        route.done();
+        key
+    }
+
+    /// [`Self::from_seed`] with the arithmetic on `backend` (for testing
+    /// and benchmarking); the key keeps using it ([`Self::with_backend`]).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the backend is not available on this CPU.
+    pub fn from_seed_with_backend(seed: &[u8; SEED_LEN], backend: Backend) -> Result<Self, Error> {
+        let engine = Engine::new(backend)?;
+        Ok(Self::keygen(engine, engine, false, seed))
+    }
+
+    /// Key generation on `engine`, for a key whose own engine is `own` and
+    /// is `routed` or not.
+    fn keygen(engine: Engine, own: Engine, routed: bool, seed: &[u8; SEED_LEN]) -> Self {
         // The private key is written in place rather than moved in.
-        let mut key = Self::empty();
+        let mut key = Self::empty(own, routed);
         let mut pk = P::VerifyingKeyBytes::zeroed();
-        P::keygen(seed, pk.as_mut(), key.sk.as_mut());
+        P::keygen(engine, seed, pk.as_mut(), key.sk.as_mut());
         key.seed = *seed;
         key.has_seed = true;
-        key.vk = VerifyingKey::from_array(pk);
+        key.vk = VerifyingKey::from_array(pk, own, routed);
         key
     }
 
     /// An all-zero key, to be filled in place.
-    fn empty() -> Self {
+    fn empty(engine: Engine, routed: bool) -> Self {
         Self {
             sk: P::SigningKeyBytes::zeroed(),
             seed: [0; SEED_LEN],
@@ -382,9 +511,31 @@ impl<P: ParameterSet> SigningKey<P> {
             vk: VerifyingKey {
                 bytes: P::VerifyingKeyBytes::zeroed(),
                 tr: [0; 64],
+                engine,
+                routed,
                 _p: PhantomData,
             },
         }
+    }
+
+    /// Returns the key with its arithmetic on `backend`, also for its
+    /// verifying key (for testing and benchmarking). Load-aware routing
+    /// ([`crate::accel::load`]) never moves the calls of such a key.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unsupported`] if the backend is not available on this CPU.
+    pub fn with_backend(mut self, backend: Backend) -> Result<Self, Error> {
+        self.vk.engine = Engine::new(backend)?;
+        self.vk.routed = false;
+        Ok(self)
+    }
+
+    /// The arithmetic backend this key uses (while load-aware routing has
+    /// moved work, a share of its calls runs on another one).
+    #[must_use]
+    pub fn backend(&self) -> Backend {
+        self.vk.backend()
     }
 
     /// Loads an expanded private key (`skDecode`, FIPS 204 Algorithm 25)
@@ -404,12 +555,15 @@ impl<P: ParameterSet> SigningKey<P> {
             return Err(Error::InvalidLength);
         }
         let mut pk = P::VerifyingKeyBytes::zeroed();
-        if !P::check_expanded(bytes, pk.as_mut()) {
+        let own = Engine::detect();
+        let (engine, route) = route::<P>(own, true, Op::Keygen);
+        if !P::check_expanded(engine, bytes, pk.as_mut()) {
             return Err(Error::InvalidKey);
         }
-        let mut key = Self::empty();
+        route.done();
+        let mut key = Self::empty(own, true);
         key.sk.as_mut().copy_from_slice(bytes);
-        key.vk = VerifyingKey::from_array(pk);
+        key.vk = VerifyingKey::from_array(pk, own, true);
         Ok(key)
     }
 
@@ -469,7 +623,11 @@ impl<P: ParameterSet> SigningKey<P> {
     /// Signing from `mu` (the external-mu form of ML-DSA.Sign_internal).
     pub(crate) fn sign_mu(&self, mu: &[u8; 64], rnd: &[u8; 32]) -> Result<P::Signature, Error> {
         let mut sig = P::Signature::zeroed();
-        P::sign_mu(self.sk.as_ref(), mu, rnd, sig.as_mut())?;
+        let (engine, route) = route::<P>(self.vk.engine, self.vk.routed, Op::Sign);
+        let iterations = P::sign_mu(engine, self.sk.as_ref(), mu, rnd, sig.as_mut())?;
+        // Signing time grows with the number of iterations of the rejection
+        // loop, which the duration reveals anyway: it is the unit of work.
+        route.done_units(iterations);
         Ok(sig)
     }
 

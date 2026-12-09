@@ -10,7 +10,7 @@
 //! Only [`use_hint`], which runs during verification on public data,
 //! branches.
 
-use super::poly::{D, Q, sign_mask};
+use super::poly::{D, N, Poly, Q, abs_ge, centre, freeze, norm_ge, sign_mask};
 
 /// `(q - 1) / 88`, the `gamma2` of ML-DSA-44.
 pub(crate) const GAMMA2_88: i32 = (Q - 1) / 88;
@@ -86,5 +86,65 @@ pub(crate) fn use_hint(h: bool, r: i32, gamma2: i32) -> i32 {
         m - 1
     } else {
         r1 - 1
+    }
+}
+
+/// `z = centre(z + e)` on every coefficient, then `-1` if any `|z|` is at
+/// least `bound`, otherwise `0` ([`norm_ge`]). Inputs: `|z + e|` within the
+/// range of [`freeze`]. Branch-free; every coefficient is checked.
+pub(crate) fn add_centre_check(z: &mut Poly, e: &Poly, bound: i32) -> i32 {
+    for (c, &x) in z.0.iter_mut().zip(e.0.iter()) {
+        *c = centre(*c + x);
+    }
+    norm_ge(z, bound)
+}
+
+/// `out = HighBits(w)` coefficient-wise, for `w` in `[0, q)`.
+pub(crate) fn high_bits_poly(w: &Poly, out: &mut Poly, gamma2: i32) {
+    for (o, &c) in out.0.iter_mut().zip(w.0.iter()) {
+        *o = high_bits(c, gamma2);
+    }
+}
+
+/// One row of the signing checks (FIPS 204 Algorithm 7, lines 21 to 28),
+/// with `w` in `[0, q)` and `cs2 = c s2`, `ct0 = c t0` in `(-q, q)`:
+///
+/// * `ct0` is centred and `||c t0|| >= gamma2` rejects;
+/// * `r = freeze(w - c s2)`, and `||LowBits(r)|| >= gamma2 - beta`
+///   rejects;
+/// * `hints[i] = MakeHint(-c t0, r + c t0)`, as `0` or `1`.
+///
+/// Returns `(reject, count)`: `reject` is `-1` if a check of this row
+/// failed, otherwise `0`; `count` is the number of hints set. Branch-free;
+/// every coefficient is processed.
+pub(crate) fn hint_row(
+    w: &Poly,
+    cs2: &Poly,
+    ct0: &Poly,
+    gamma2: i32,
+    beta: i32,
+    hints: &mut [u8; N],
+) -> (i32, i32) {
+    let mut reject = 0i32;
+    let mut count = 0i32;
+    for i in 0..N {
+        let ct0 = centre(ct0.0[i]);
+        reject |= abs_ge(ct0, gamma2);
+        let a = freeze(w.0[i] - cs2.0[i]);
+        reject |= abs_ge(decompose(a, gamma2).1, gamma2 - beta);
+        let b = freeze(a + ct0);
+        let hint = make_hint(b, a, gamma2);
+        // hint is 0 or 1.
+        hints[i] = hint as u8;
+        count += hint;
+    }
+    (reject, count)
+}
+
+/// `w = UseHint(h, freeze(w))` coefficient-wise, for `w` within the range
+/// of [`freeze`] (verification: public data).
+pub(crate) fn use_hint_poly(w: &mut Poly, hints: &[u8; N], gamma2: i32) {
+    for (c, &h) in w.0.iter_mut().zip(hints.iter()) {
+        *c = use_hint(h != 0, freeze(*c), gamma2);
     }
 }

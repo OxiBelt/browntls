@@ -1,5 +1,5 @@
 //! Load-aware routing of key exchange and signature operations
-//! (`accel::load`): the NIST curves, ML-KEM and RSA signatures.
+//! (`accel::load`): the NIST curves, ML-KEM, ML-DSA and RSA signatures.
 //!
 //! Routing state and policies are process-wide, so everything runs in one
 //! test function (each integration test file is its own process). RSA keys
@@ -13,6 +13,9 @@ use browntls_crypto::Error;
 use browntls_crypto::accel::load::{self, Config, Phase, StreamStatus};
 use browntls_crypto::accel::{self, Acceleration, Algorithm, Policy};
 use browntls_crypto::hash::HashAlgorithm;
+use browntls_crypto::mldsa::{
+    self, MlDsa44, MlDsa65, MlDsa87, ParameterSet as DsaParameterSet, SigningKey, VerifyingKey,
+};
 use browntls_crypto::mlkem::{
     self, DecapsulationKey, EncapsulationKey, MlKem512, MlKem768, MlKem1024, ParameterSet,
 };
@@ -22,7 +25,7 @@ use browntls_crypto::rsa::{
 };
 
 /// The routed families and the names of their streams, in lane order.
-const STREAMS: [(Algorithm, &[&str]); 5] = [
+const STREAMS: [(Algorithm, &[&str]); 6] = [
     (Algorithm::P256, &CURVE_STREAMS),
     (Algorithm::P384, &CURVE_STREAMS),
     (Algorithm::P521, &CURVE_STREAMS),
@@ -38,6 +41,20 @@ const STREAMS: [(Algorithm, &[&str]); 5] = [
             "keygen (1024)",
             "encaps (1024)",
             "decaps (1024)",
+        ],
+    ),
+    (
+        Algorithm::MlDsa,
+        &[
+            "keygen (44)",
+            "sign (44)",
+            "verify (44)",
+            "keygen (65)",
+            "sign (65)",
+            "verify (65)",
+            "keygen (87)",
+            "sign (87)",
+            "verify (87)",
         ],
     ),
     (
@@ -431,6 +448,141 @@ fn mlkem_cases<P: ParameterSet>(cases: &mut Vec<Case>, set: usize) {
     });
 }
 
+/// The three streams of one ML-DSA parameter set (`set` counts them).
+fn mldsa_cases<P: DsaParameterSet>(cases: &mut Vec<Case>, set: usize) {
+    const OPS: usize = 3;
+    fn seed(i: usize) -> [u8; mldsa::SEED_LEN] {
+        core::array::from_fn(|j| (i * 13 + j * 5 + 3) as u8)
+    }
+    /// What a generated key pair is, byte for byte.
+    fn encoded<P: DsaParameterSet>(sk: &SigningKey<P>) -> Vec<u8> {
+        let mut out = sk.verifying_key().as_bytes().to_vec();
+        out.extend_from_slice(sk.to_expanded_bytes().as_ref());
+        out
+    }
+    /// Deterministic signatures, each checked by the portable verifier.
+    fn signed<P: DsaParameterSet>(sk: &SigningKey<P>) -> Vec<u8> {
+        let vk = sk.verifying_key().clone();
+        let vk = vk.with_backend(mldsa::Backend::Portable).unwrap();
+        (0..OPS)
+            .flat_map(|i| {
+                let sig = sk.sign_deterministic(&message(i), b"ctx").unwrap();
+                vk.verify_with_context(&message(i), b"ctx", sig.as_ref())
+                    .unwrap();
+                sig.as_ref().to_vec()
+            })
+            .collect()
+    }
+    /// Verification of valid signatures, and of damaged copies, which are
+    /// refused (a refused signature is not timed).
+    fn verified<P: DsaParameterSet>(vk: &VerifyingKey<P>, sigs: &[Vec<u8>]) -> Vec<u8> {
+        sigs.iter()
+            .enumerate()
+            .flat_map(|(i, sig)| {
+                let ok = vk.verify_with_context(&message(i), b"ctx", sig);
+                let mut damaged = sig.clone();
+                damaged[0] ^= 1;
+                let bad = vk.verify_with_context(&message(i), b"ctx", &damaged);
+                [u8::from(ok.is_ok()), u8::from(bad.is_ok())]
+            })
+            .collect()
+    }
+
+    let alg = Algorithm::MlDsa;
+    let own = mldsa::Backend::detect();
+    let sk = Arc::new(SigningKey::<P>::from_seed(&seed(0)));
+    let vk = sk.verifying_key().clone();
+    assert_eq!((sk.backend(), vk.backend()), (own, own));
+    let pinned_sk = Arc::new(SigningKey::<P>::from_seed_with_backend(&seed(0), own).unwrap());
+    let pinned_vk = vk.clone().with_backend(own).unwrap();
+    let sigs: Arc<Vec<Vec<u8>>> = Arc::new(
+        (0..OPS)
+            .map(|i| {
+                let sig = pinned_sk.sign_deterministic(&message(i), b"ctx");
+                sig.unwrap().as_ref().to_vec()
+            })
+            .collect(),
+    );
+
+    cases.push(Case {
+        alg,
+        lane: 3 * set,
+        label: format!("{} keygen", P::NAME),
+        keyed: false,
+        work: Box::new(|| {
+            (0..OPS)
+                .flat_map(|i| {
+                    let sk = SigningKey::<P>::from_seed(&seed(i));
+                    // The key belongs to the backend the policy selects,
+                    // wherever routing had it computed.
+                    assert_eq!(sk.backend(), mldsa::Backend::detect());
+                    encoded(&sk)
+                })
+                .collect()
+        }),
+        // Key generation from a seed cannot fail; a malformed expanded key
+        // is refused before its check is routed.
+        failures: Box::new(|| {
+            assert_eq!(
+                SigningKey::<P>::from_expanded_bytes(&[0; 9]).err(),
+                Some(Error::InvalidLength)
+            );
+        }),
+        pinned: Some(Box::new(|| {
+            (0..OPS)
+                .flat_map(|i| {
+                    let own = mldsa::Backend::detect();
+                    encoded(&SigningKey::<P>::from_seed_with_backend(&seed(i), own).unwrap())
+                })
+                .collect()
+        })),
+        untimed: None,
+    });
+    cases.push(Case {
+        alg,
+        lane: 3 * set + 1,
+        label: format!("{} sign", P::NAME),
+        keyed: true,
+        work: {
+            let sk = sk.clone();
+            Box::new(move || signed(&sk))
+        },
+        // An overlong context is refused before the signing loop.
+        failures: {
+            let sk = sk.clone();
+            Box::new(move || {
+                let ctx = [0u8; mldsa::MAX_CONTEXT_LEN + 1];
+                let sig = sk.sign_deterministic(b"m", &ctx);
+                assert_eq!(sig.err(), Some(Error::InvalidLength));
+            })
+        },
+        pinned: Some(Box::new(move || signed(&pinned_sk))),
+        untimed: None,
+    });
+    cases.push(Case {
+        alg,
+        lane: 3 * set + 2,
+        label: format!("{} verify", P::NAME),
+        keyed: true,
+        work: {
+            let (vk, sigs) = (vk.clone(), sigs.clone());
+            Box::new(move || verified(&vk, &sigs))
+        },
+        failures: {
+            let (vk, sigs) = (vk.clone(), sigs.clone());
+            Box::new(move || {
+                let sig = &sigs[0];
+                for wrong in [&sig[1..], &[], &[sig.as_slice(), &[0]].concat()] {
+                    let r = vk.verify_with_context(&message(0), b"ctx", wrong);
+                    assert!(r.is_err());
+                }
+            })
+        },
+        pinned: Some(Box::new(move || verified(&pinned_vk, &sigs))),
+        untimed: None,
+    });
+}
+
 /// The stream of each RSA key size, with keys loaded from `ders`.
 fn rsa_cases(cases: &mut Vec<Case>, ders: &[Vec<u8>]) {
     /// A PKCS #1 v1.5 and a PSS signature. The first is deterministic (the
@@ -492,6 +644,9 @@ fn cases(rsa_ders: &[Vec<u8>]) -> Vec<Case> {
     mlkem_cases::<MlKem512>(&mut cases, 0);
     mlkem_cases::<MlKem768>(&mut cases, 1);
     mlkem_cases::<MlKem1024>(&mut cases, 2);
+    mldsa_cases::<MlDsa44>(&mut cases, 0);
+    mldsa_cases::<MlDsa65>(&mut cases, 1);
+    mldsa_cases::<MlDsa87>(&mut cases, 2);
     rsa_cases(&mut cases, rsa_ders);
     let streams: Vec<(Algorithm, usize)> = STREAMS
         .iter()
@@ -516,7 +671,13 @@ fn load_aware_key_exchange_and_signature_routing() {
         for (lane, name) in names.iter().enumerate() {
             let s = load::status(alg, lane).unwrap();
             assert_eq!((s.algorithm, s.lane), (alg, lane));
-            assert_eq!((s.name, s.unit), (*name, "op"), "{alg} lane {lane}");
+            // ML-DSA signatures cost one rejection-loop iteration or more.
+            let unit = if name.starts_with("sign (") && alg == Algorithm::MlDsa {
+                "iteration"
+            } else {
+                "op"
+            };
+            assert_eq!((s.name, s.unit), (*name, unit), "{alg} lane {lane}");
         }
         assert_eq!(load::status(alg, names.len()), None);
     }

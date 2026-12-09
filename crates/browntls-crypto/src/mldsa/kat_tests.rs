@@ -24,6 +24,7 @@ use std::vec::Vec;
 
 use serde_json::Value;
 
+use super::backend::{Backend, with_forced};
 use super::{
     MlDsa44, MlDsa65, MlDsa87, ParameterSet, SigningKey, VerifyingKey, compute_mu, external_mu,
 };
@@ -45,6 +46,14 @@ fn opt_hex(v: &Value, k: &str) -> Option<Vec<u8>> {
 
 fn arr<const N: usize>(v: &[u8]) -> [u8; N] {
     v.try_into().unwrap()
+}
+
+/// Runs `f` once with every backend available on this CPU, keys created
+/// by the default constructors using it.
+fn on_every_backend(f: impl Fn()) {
+    for b in Backend::available() {
+        with_forced(b, &f);
+    }
 }
 
 /// Runs `f::<P>` for the parameter set named `name`.
@@ -78,15 +87,17 @@ fn acvp_keygen_case<P: ParameterSet>(t: &Value) {
 
 #[test]
 fn acvp_keygen() {
-    let v = load("acvp", "ML-DSA-keyGen-FIPS204.json");
-    let mut count = 0;
-    for g in v["testGroups"].as_array().unwrap() {
-        for t in g["tests"].as_array().unwrap() {
-            dispatch!(g["parameterSet"].as_str().unwrap(), acvp_keygen_case(t));
-            count += 1;
+    on_every_backend(|| {
+        let v = load("acvp", "ML-DSA-keyGen-FIPS204.json");
+        let mut count = 0;
+        for g in v["testGroups"].as_array().unwrap() {
+            for t in g["tests"].as_array().unwrap() {
+                dispatch!(g["parameterSet"].as_str().unwrap(), acvp_keygen_case(t));
+                count += 1;
+            }
         }
-    }
-    assert_eq!(count, 75);
+        assert_eq!(count, 75);
+    });
 }
 
 /// The interface of an ACVP group: external (pure, with context), internal
@@ -159,26 +170,28 @@ fn acvp_siggen_case<P: ParameterSet>(g: &Value, t: &Value) {
 
 #[test]
 fn acvp_siggen() {
-    let v = load("acvp", "ML-DSA-sigGen-FIPS204.json");
-    let mut seen = std::collections::BTreeSet::new();
-    let (mut groups, mut cases) = (0, 0);
-    for g in v["testGroups"].as_array().unwrap() {
-        groups += 1;
-        let name = g["parameterSet"].as_str().unwrap();
-        seen.insert(format!(
-            "{name} {:?} {}",
-            interface(g),
-            g["deterministic"].as_bool().unwrap()
-        ));
-        for t in g["tests"].as_array().unwrap() {
-            cases += 1;
-            dispatch!(name, acvp_siggen_case(g, t));
+    on_every_backend(|| {
+        let v = load("acvp", "ML-DSA-sigGen-FIPS204.json");
+        let mut seen = std::collections::BTreeSet::new();
+        let (mut groups, mut cases) = (0, 0);
+        for g in v["testGroups"].as_array().unwrap() {
+            groups += 1;
+            let name = g["parameterSet"].as_str().unwrap();
+            seen.insert(format!(
+                "{name} {:?} {}",
+                interface(g),
+                g["deterministic"].as_bool().unwrap()
+            ));
+            for t in g["tests"].as_array().unwrap() {
+                cases += 1;
+                dispatch!(name, acvp_siggen_case(g, t));
+            }
         }
-    }
-    // Three sets, three interfaces, deterministic and hedged; two cases
-    // each after trimming.
-    assert_eq!(seen.len(), 18);
-    assert_eq!((groups, cases), (18, 36));
+        // Three sets, three interfaces, deterministic and hedged; two cases
+        // each after trimming.
+        assert_eq!(seen.len(), 18);
+        assert_eq!((groups, cases), (18, 36));
+    });
 }
 
 fn acvp_sigver_case<P: ParameterSet>(g: &Value, t: &Value) -> bool {
@@ -199,18 +212,20 @@ fn acvp_sigver_case<P: ParameterSet>(g: &Value, t: &Value) -> bool {
 
 #[test]
 fn acvp_sigver() {
-    let v = load("acvp", "ML-DSA-sigVer-FIPS204.json");
-    let (mut valid, mut invalid) = (0, 0);
-    for g in v["testGroups"].as_array().unwrap() {
-        for t in g["tests"].as_array().unwrap() {
-            if dispatch!(g["parameterSet"].as_str().unwrap(), acvp_sigver_case(g, t)) {
-                valid += 1;
-            } else {
-                invalid += 1;
+    on_every_backend(|| {
+        let v = load("acvp", "ML-DSA-sigVer-FIPS204.json");
+        let (mut valid, mut invalid) = (0, 0);
+        for g in v["testGroups"].as_array().unwrap() {
+            for t in g["tests"].as_array().unwrap() {
+                if dispatch!(g["parameterSet"].as_str().unwrap(), acvp_sigver_case(g, t)) {
+                    valid += 1;
+                } else {
+                    invalid += 1;
+                }
             }
         }
-    }
-    assert_eq!((valid, invalid), (9, 36));
+        assert_eq!((valid, invalid), (9, 36));
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -328,17 +343,23 @@ fn wycheproof_all<P: ParameterSet>(n: u32) -> usize {
 
 #[test]
 fn wycheproof_mldsa44() {
-    assert_eq!(wycheproof_all::<MlDsa44>(44), 180 + 86 + 73);
+    on_every_backend(|| {
+        assert_eq!(wycheproof_all::<MlDsa44>(44), 180 + 86 + 73);
+    });
 }
 
 #[test]
 fn wycheproof_mldsa65() {
-    assert_eq!(wycheproof_all::<MlDsa65>(65), 210 + 105 + 78);
+    on_every_backend(|| {
+        assert_eq!(wycheproof_all::<MlDsa65>(65), 210 + 105 + 78);
+    });
 }
 
 #[test]
 fn wycheproof_mldsa87() {
-    assert_eq!(wycheproof_all::<MlDsa87>(87), 241 + 96 + 69);
+    on_every_backend(|| {
+        assert_eq!(wycheproof_all::<MlDsa87>(87), 241 + 96 + 69);
+    });
 }
 
 /// `compute_mu` with the external prefix matches `external_mu`.

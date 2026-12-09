@@ -211,7 +211,9 @@ without post-quantum key exchange (OpenSSL before 3.5, for example).
 `--group` names the key exchange groups instead, in preference order and
 comma-separated (`--group X25519MLKEM768,X25519`); it is the only way to
 offer the opt-in pure ML-KEM groups `MLKEM512`, `MLKEM768` and `MLKEM1024`
-(draft-ietf-tls-mlkem, TLS 1.3 and DTLS 1.3 only).
+(draft-ietf-tls-mlkem, TLS 1.3 and DTLS 1.3 only). It replaces the classical
+groups `--tls-version 1.2` would add, so with TLS 1.2 name at least one
+classical group (`X25519`, `secp256r1`, ...).
 `--alpn` offers or accepts application protocols in preference order.
 
 `connect HOST[:PORT]` (port 443 by default; `[::1]:443` for IPv6) checks

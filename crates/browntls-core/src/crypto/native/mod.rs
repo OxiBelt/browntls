@@ -79,9 +79,9 @@
 //! (RFC 9909, [`SLH_DSA_VERIFICATION_ALGS`]) signatures on certificates,
 //! CRLs and OCSP responses. Changed: [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`]
 //! and [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`] now also accept them
-//! (their `all` list was [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`]). No TLS
-//! signature scheme exists for them and none is advertised: a CA,
-//! intermediate, CRL issuer or OCSP responder may hold such a key, an end
+//! (their `all` list was [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`]). No
+//! standardised TLS signature scheme exists for them and none is advertised: a
+//! CA, intermediate, CRL issuer or OCSP responder may hold such a key, an end
 //! entity whose key it is cannot authenticate a handshake, and
 //! [`KEY_PROVIDER_WITH_ML_DSA`] refuses such private keys. A received TLS
 //! handshake message is limited to 65535 octets, so a chain whose SLH-DSA

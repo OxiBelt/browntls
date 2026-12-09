@@ -24,9 +24,10 @@
 //! component crates, each with the empty context and one identifier for
 //! key and signature. `id-MLDSA87-Ed448-SHAKE256` has no algorithm here:
 //! the provider has no Ed448. They verify certificate, CRL and OCSP
-//! signatures only (no TLS signature scheme exists for them), are not part
-//! of the `all` list of [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS),
-//! and are in the provider's default list
+//! signatures only (no standardised TLS signature scheme exists for them), are
+//! not part of the `all` list of
+//! [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS), and are in the provider's
+//! default list
 //! [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS).
 
 use core::fmt;

@@ -39,7 +39,7 @@ const CLASSICAL_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:ed25
 /// Writes `line` to the process's standard error directly: the test harness
 /// captures `eprintln!` of passing tests, and CI logs must show whether these
 /// cases ran.
-fn report(line: &str) {
+pub(super) fn report(line: &str) {
     let _ = writeln!(std::io::stderr(), "{line}");
 }
 
@@ -95,7 +95,7 @@ fn openssl_with_ml_dsa_or_skip() -> Option<&'static Path> {
 
 /// The native provider with its default signature tables, which include
 /// ML-DSA, and the compat suites and groups.
-fn ml_dsa_provider() -> Arc<CryptoProvider> {
+pub(super) fn ml_dsa_provider() -> Arc<CryptoProvider> {
     let provider = compat_provider();
     assert_eq!(
         provider.signature_verification_algorithms.mapping.len(),
@@ -106,7 +106,7 @@ fn ml_dsa_provider() -> Arc<CryptoProvider> {
 
 /// The native provider with ML-DSA turned off: the classical signature
 /// tables and key provider.
-fn classical_provider() -> Arc<CryptoProvider> {
+pub(super) fn classical_provider() -> Arc<CryptoProvider> {
     Arc::new(CryptoProvider {
         signature_verification_algorithms: native::SUPPORTED_SIG_ALGS,
         key_provider: native::KEY_PROVIDER,
@@ -160,17 +160,17 @@ fn line_names(out: &str, label: &str, scheme: &str) -> bool {
 }
 
 /// What the browntls side of a run uses.
-struct Side<'a> {
-    provider: Arc<CryptoProvider>,
-    versions: &'a [&'static SupportedProtocolVersion],
+pub(super) struct Side<'a> {
+    pub(super) provider: Arc<CryptoProvider>,
+    pub(super) versions: &'a [&'static SupportedProtocolVersion],
     /// Client authentication: the browntls client presents `client.pem`,
     /// the browntls server requires a client certificate.
-    client_auth: bool,
+    pub(super) client_auth: bool,
 }
 
 impl Side<'_> {
     /// The default provider with every protocol version of the build.
-    fn opt_in(client_auth: bool) -> Self {
+    pub(super) fn opt_in(client_auth: bool) -> Self {
         Self {
             provider: ml_dsa_provider(),
             versions: browntls_core::ALL_VERSIONS,
@@ -196,7 +196,7 @@ fn browntls_error(e: &std::io::Error) -> Option<Error> {
 /// certificate of `pki` and `extra` arguments; returns the outcome, the
 /// server's output (stdout and stderr) and the browntls error the
 /// connection failed with, if it did.
-fn browntls_client(
+pub(super) fn browntls_client(
     openssl: &Path,
     pki: &Pki,
     extra: &[&str],
@@ -264,7 +264,7 @@ fn browntls_client(
 /// holding `key` and the server certificate of `pki`; returns the outcome
 /// and the client's standard output. s_client runs without `-quiet` so that
 /// it prints the session summary.
-fn openssl_client(
+pub(super) fn openssl_client(
     openssl: &Path,
     pki: &Pki,
     key: PrivateKeyDer<'static>,
@@ -366,10 +366,10 @@ fn server_key(pki: &Pki) -> PrivateKeyDer<'static> {
 }
 
 /// One named run of a test.
-type Case<'a> = (String, Box<dyn FnOnce() -> Result<(), String> + 'a>);
+pub(super) type Case<'a> = (String, Box<dyn FnOnce() -> Result<(), String> + 'a>);
 
 /// Runs every case and reports all failures together.
-fn run_all(cases: Vec<Case<'_>>) {
+pub(super) fn run_all(cases: Vec<Case<'_>>) {
     let mut failures = Vec::new();
     let runs = cases.len();
     for (name, run) in cases {
@@ -393,7 +393,7 @@ fn run_all(cases: Vec<Case<'_>>) {
 }
 
 /// Checks that a run failed with an error that mentions `reason`.
-fn refused(result: Result<(), String>, reason: &str) {
+pub(super) fn refused(result: Result<(), String>, reason: &str) {
     match result {
         Ok(()) => panic!("handshake succeeded"),
         Err(e) => {

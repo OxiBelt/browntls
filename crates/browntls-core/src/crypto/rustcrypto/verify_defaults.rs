@@ -51,8 +51,8 @@ static DEFAULT: [&dyn SignatureVerificationAlgorithm;
 /// signatures it refuses as signed with an unsupported algorithm (and
 /// whose private keys its key loader refuses like the others').
 ///
-/// No TLS signature scheme exists for composite ML-DSA or SLH-DSA, and
-/// none is added: the TLS scheme mappings do not name these algorithms, so
+/// No standardised TLS signature scheme exists for composite ML-DSA or SLH-DSA,
+/// and none is added: the TLS scheme mappings do not name these algorithms, so
 /// an end-entity certificate with such a key validates as a path but cannot
 /// authenticate a TLS handshake (no scheme can verify its
 /// `CertificateVerify` or `ServerKeyExchange`), and the provider's key

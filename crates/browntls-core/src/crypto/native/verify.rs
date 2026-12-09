@@ -28,9 +28,9 @@
 //! ([`MLDSA44_RSA2048_PSS_SHA256`] to [`MLDSA87_ECDSA_P521_SHA512`])
 //! composite ML-DSA (RFC 10073), each with the empty context and one
 //! identifier for key and signature. They verify certificate, CRL and OCSP
-//! signatures only (no TLS signature scheme exists for them), are not part
-//! of [`ALL_VERIFICATION_ALGS`](super::ALL_VERIFICATION_ALGS), and are in
-//! the provider's default list
+//! signatures only (no standardised TLS signature scheme exists for them), are
+//! not part of [`ALL_VERIFICATION_ALGS`](super::ALL_VERIFICATION_ALGS), and are
+//! in the provider's default list
 //! [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS).
 //!
 //! # RSASSA-PSS public keys

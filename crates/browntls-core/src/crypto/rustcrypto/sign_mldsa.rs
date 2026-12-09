@@ -431,9 +431,9 @@ pub struct RustCryptoWithMlDsa;
 /// `CertifiedKey::from_der`): see [`any_ml_dsa_type`].
 ///
 /// SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) private keys are
-/// not loaded, as in the native provider: no TLS signature scheme exists
-/// for them, so such a key could not sign a handshake. A PKCS #8 key whose
-/// `privateKeyAlgorithm` names one of them (any of the eighteen
+/// not loaded, as in the native provider: no standardised TLS signature scheme
+/// exists for them, so such a key could not sign a handshake. A PKCS #8 key
+/// whose `privateKeyAlgorithm` names one of them (any of the eighteen
 /// composites, `id-MLDSA87-Ed448-SHAKE256` included) fails with an error
 /// that says so, without being parsed further. Certificates signed with
 /// these algorithms verify by default

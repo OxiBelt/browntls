@@ -214,8 +214,8 @@ pub struct NativeWithMlDsa;
 /// error.
 ///
 /// SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) private keys are
-/// not loaded: no TLS signature scheme exists for them, so such a key
-/// could not sign a handshake. A PKCS #8 key whose `privateKeyAlgorithm`
+/// not loaded: no standardised TLS signature scheme exists for them, so such a
+/// key could not sign a handshake. A PKCS #8 key whose `privateKeyAlgorithm`
 /// names one of them fails with an error that says so, without being
 /// parsed further. Certificates signed with these algorithms verify by
 /// default ([`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)).

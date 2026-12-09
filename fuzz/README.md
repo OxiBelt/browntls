@@ -21,7 +21,8 @@ The crypto targets also depend on the RustCrypto crates that `browntls-crypto`
 uses as test oracles. No private key, corpus or crash artifact is committed;
 the ML-DSA seeds read the published RFC 9881 Appendix C examples from the
 crates' test data (`crates/browntls-crypto/tests/data/rfc9881/`,
-`crates/browntls-pki/tests/data/rfc9881/`).
+`crates/browntls-pki/tests/data/rfc9881/`), and the `pki_cert` SLH-DSA seeds
+the RFC 9909 Appendix C example (`crates/browntls-pki/tests/data/rfc9909/`).
 
 ## Targets
 

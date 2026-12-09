@@ -59,7 +59,7 @@ impl SignatureVerificationAlgorithm for FakeAlgorithm {
     }
 }
 
-fn algorithms(verdict: Verdict) -> [FakeAlgorithm; 9] {
+fn algorithms(verdict: Verdict) -> [FakeAlgorithm; 12] {
     let alg = |public_key, signature| FakeAlgorithm {
         public_key,
         signature,
@@ -76,6 +76,17 @@ fn algorithms(verdict: Verdict) -> [FakeAlgorithm; 9] {
         alg(alg_id::ML_DSA_44, alg_id::ML_DSA_44),
         alg(alg_id::ML_DSA_65, alg_id::ML_DSA_65),
         alg(alg_id::ML_DSA_87, alg_id::ML_DSA_87),
+        // RFC 9909 (pure and HashSLH-DSA) and RFC 10073 (composite
+        // ML-DSA): likewise.
+        alg(alg_id::SLH_DSA_SHA2_128S, alg_id::SLH_DSA_SHA2_128S),
+        alg(
+            alg_id::HASH_SLH_DSA_SHA2_128S_SHA256,
+            alg_id::HASH_SLH_DSA_SHA2_128S_SHA256,
+        ),
+        alg(
+            alg_id::MLDSA44_ECDSA_P256_SHA256,
+            alg_id::MLDSA44_ECDSA_P256_SHA256,
+        ),
     ]
 }
 

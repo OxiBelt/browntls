@@ -213,11 +213,14 @@ class CommandTest(unittest.TestCase):
         # The peer stays on its own defaults.
         self.assertNotIn("-groups", e2e.peer_server_command(compat, "openssl"))
 
-    def test_hybrid_groups_direct_and_forced_retry_commands(self):
+    def test_ml_kem_groups_direct_and_forced_retry_commands(self):
         for group, openssl_name in (
             ("X25519MLKEM768", "X25519MLKEM768"),
             ("secp256r1MLKEM768", "SecP256r1MLKEM768"),
             ("secp384r1MLKEM1024", "SecP384r1MLKEM1024"),
+            ("MLKEM512", "MLKEM512"),
+            ("MLKEM768", "MLKEM768"),
+            ("MLKEM1024", "MLKEM1024"),
         ):
             retry = next(
                 s for s in e2e.SCENARIOS
@@ -249,6 +252,21 @@ class CommandTest(unittest.TestCase):
             )
             self.assertEqual(direct.expect_handshake, "Full")
             self.assertEqual(direct.expect_group, group)
+
+    def test_pure_ml_kem_groups_need_openssl_35_only(self):
+        # Pure ML-KEM runs against OpenSSL 3.5 or later (and not against
+        # peers without it), whatever the peer's X25519MLKEM768 support.
+        openssl_35 = next(s for s in e2e.SUITES.values() if "openssl-35" in s.features)
+        without = next(
+            s for s in e2e.SUITES.values()
+            if s.implementation == "openssl" and "openssl-35" not in s.features
+        )
+        for group in e2e.PURE_MLKEM_GROUPS:
+            for name in (f"tls13-{group.lower()}", f"tls13-{group.lower()}-hello-retry-request"):
+                sc = self.scenario(name)
+                self.assertEqual(sc.requires, frozenset({"openssl-35"}))
+                self.assertTrue(sc.applies_to(openssl_35))
+                self.assertFalse(sc.applies_to(without))
 
     def test_openssl_tls12_cbc_without_etm(self):
         sc = self.scenario("tls12-cbc-without-etm-refused")

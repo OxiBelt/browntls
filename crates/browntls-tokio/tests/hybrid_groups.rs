@@ -1,4 +1,6 @@
-//! Positive adapter coverage for the three standardized hybrid groups.
+//! Positive adapter coverage for the three standardized hybrid groups
+//! (RFC 10024) and the three opt-in pure ML-KEM groups
+//! (draft-ietf-tls-mlkem).
 #![cfg(any(feature = "native", feature = "rustcrypto"))]
 #![deny(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -23,66 +25,48 @@ struct GroupCase {
     named: NamedGroup,
 }
 
+/// The RFC 10024 hybrids and the opt-in pure ML-KEM groups
+/// (draft-ietf-tls-mlkem), by their OpenSSL names.
+const GROUPS: [(&str, NamedGroup); 6] = [
+    ("X25519MLKEM768", NamedGroup::X25519MLKEM768),
+    ("SecP256r1MLKEM768", NamedGroup::secp256r1MLKEM768),
+    ("SecP384r1MLKEM1024", NamedGroup::secp384r1MLKEM1024),
+    ("MLKEM512", NamedGroup::MLKEM512),
+    ("MLKEM768", NamedGroup::MLKEM768),
+    ("MLKEM1024", NamedGroup::MLKEM1024),
+];
+
+/// One case per group of [`GROUPS`], each taken from `all`.
+fn push_cases(
+    cases: &mut Vec<GroupCase>,
+    base: &CryptoProvider,
+    all: &[&'static dyn browntls_core::crypto::SupportedKxGroup],
+) {
+    for (name, named) in GROUPS {
+        let mut provider = base.clone();
+        provider.kx_groups = vec![*all.iter().find(|g| g.name() == named).unwrap()];
+        cases.push(GroupCase {
+            name,
+            provider,
+            named,
+        });
+    }
+}
+
 fn cases() -> Vec<GroupCase> {
     let mut cases = Vec::new();
     #[cfg(feature = "native")]
-    {
-        let groups = [
-            (
-                "X25519MLKEM768",
-                browntls_core::crypto::native::kx_group::X25519MLKEM768,
-                NamedGroup::X25519MLKEM768,
-            ),
-            (
-                "SecP256r1MLKEM768",
-                browntls_core::crypto::native::kx_group::SECP256R1MLKEM768,
-                NamedGroup::secp256r1MLKEM768,
-            ),
-            (
-                "SecP384r1MLKEM1024",
-                browntls_core::crypto::native::kx_group::SECP384R1MLKEM1024,
-                NamedGroup::secp384r1MLKEM1024,
-            ),
-        ];
-        for (name, group, named) in groups {
-            let mut provider = browntls_core::crypto::native::default_provider();
-            provider.kx_groups = vec![group];
-            cases.push(GroupCase {
-                name,
-                provider,
-                named,
-            });
-        }
-    }
+    push_cases(
+        &mut cases,
+        &browntls_core::crypto::native::default_provider(),
+        browntls_core::crypto::native::ALL_KX_GROUPS,
+    );
     #[cfg(feature = "rustcrypto")]
-    {
-        let groups = [
-            (
-                "X25519MLKEM768",
-                browntls_core::crypto::rustcrypto::kx_group::X25519MLKEM768,
-                NamedGroup::X25519MLKEM768,
-            ),
-            (
-                "SecP256r1MLKEM768",
-                browntls_core::crypto::rustcrypto::kx_group::SECP256R1MLKEM768,
-                NamedGroup::secp256r1MLKEM768,
-            ),
-            (
-                "SecP384r1MLKEM1024",
-                browntls_core::crypto::rustcrypto::kx_group::SECP384R1MLKEM1024,
-                NamedGroup::secp384r1MLKEM1024,
-            ),
-        ];
-        for (name, group, named) in groups {
-            let mut provider = browntls_core::crypto::rustcrypto::default_provider();
-            provider.kx_groups = vec![group];
-            cases.push(GroupCase {
-                name,
-                provider,
-                named,
-            });
-        }
-    }
+    push_cases(
+        &mut cases,
+        &browntls_core::crypto::rustcrypto::default_provider(),
+        browntls_core::crypto::rustcrypto::ALL_KX_GROUPS,
+    );
     cases
 }
 
@@ -134,7 +118,7 @@ async fn exchange_streams(
 }
 
 #[tokio::test]
-async fn direct_and_lazy_buffered_and_unbuffered_streams_negotiate_each_hybrid_group() {
+async fn direct_and_lazy_buffered_and_unbuffered_streams_negotiate_each_ml_kem_group() {
     use browntls_core::server::{Acceptor, UnbufferedAcceptor};
     use browntls_tokio::unbuffered;
 
@@ -245,7 +229,7 @@ async fn direct_and_lazy_buffered_and_unbuffered_streams_negotiate_each_hybrid_g
 
 #[cfg(feature = "dtls")]
 #[tokio::test]
-async fn dtls_event_and_session_adapters_negotiate_each_hybrid_group() {
+async fn dtls_event_and_session_adapters_negotiate_each_ml_kem_group() {
     use browntls_core::pki_types::ServerName;
     use browntls_tokio::dtls::{
         Recv, ServerEvent, SessionLimits, UdpClient, UdpListener, UdpServer,

@@ -547,9 +547,9 @@ pub mod cipher_suite {
 /// The individual key exchange groups.
 pub mod kx_group {
     pub use super::kx::{
-        FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM768, MLKEM1024, SECP256R1,
-        SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP384R1MLKEM1024_CODEPOINT, SECP521R1,
-        X448, X25519, X25519MLKEM768,
+        FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM512, MLKEM768, MLKEM1024,
+        SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP384R1MLKEM1024_CODEPOINT,
+        SECP521R1, X448, X25519, X25519MLKEM768,
     };
 }
 
@@ -593,14 +593,17 @@ pub static COMPAT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 /// Every key exchange group this provider implements, in preference order.
 ///
-/// As in [`COMPAT_KX_GROUPS`], the RFC 9846 optional groups come last as a
-/// non-preferred tier: X448, then FFDHE2048 to FFDHE8192 (TLS 1.3 only).
+/// The pure ML-KEM groups (draft-ietf-tls-mlkem) follow the hybrids:
+/// ML-KEM-768, then ML-KEM-1024 and ML-KEM-512. As in [`COMPAT_KX_GROUPS`],
+/// the RFC 9846 optional groups come last as a non-preferred tier: X448,
+/// then FFDHE2048 to FFDHE8192 (TLS 1.3 only).
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::X25519MLKEM768,
     kx::SECP256R1MLKEM768,
     kx::SECP384R1MLKEM1024,
     kx::MLKEM768,
     kx::MLKEM1024,
+    kx::MLKEM512,
     kx::X25519,
     kx::SECP256R1,
     kx::SECP384R1,

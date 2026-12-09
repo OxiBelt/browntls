@@ -154,11 +154,11 @@ enum_builder! {
         FFDHE6144 => 0x0103,
         /// 8192-bit finite field group (RFC 7919).
         FFDHE8192 => 0x0104,
-        /// ML-KEM-512 (FIPS 203).
+        /// ML-KEM-512 (FIPS 203) used alone (draft-ietf-tls-mlkem).
         MLKEM512 => 0x0200,
-        /// ML-KEM-768 (FIPS 203).
+        /// ML-KEM-768 (FIPS 203) used alone (draft-ietf-tls-mlkem).
         MLKEM768 => 0x0201,
-        /// ML-KEM-1024 (FIPS 203).
+        /// ML-KEM-1024 (FIPS 203) used alone (draft-ietf-tls-mlkem).
         MLKEM1024 => 0x0202,
         /// Hybrid secp256r1 + ML-KEM-768 (RFC 10024).
         secp256r1MLKEM768 => 0x11eb,
@@ -175,6 +175,11 @@ impl NamedGroup {
             self,
             Self::X25519MLKEM768 | Self::secp256r1MLKEM768 | Self::secp384r1MLKEM1024
         )
+    }
+
+    /// Whether the group is ML-KEM used alone (draft-ietf-tls-mlkem).
+    pub(crate) fn is_pure_ml_kem(self) -> bool {
+        matches!(self, Self::MLKEM512 | Self::MLKEM768 | Self::MLKEM1024)
     }
 
     /// Whether the group belongs to the non-preferred tier: the groups

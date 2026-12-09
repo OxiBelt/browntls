@@ -316,6 +316,9 @@ The same group policy applies through the core, Tokio and DTLS APIs, the
 QUIC v1 handshake, and the handshake that precedes a kTLS handoff. Use
 `negotiated_key_exchange_group()` on the connection to inspect the result.
 The matching RustCrypto provider and group are in `crypto::rustcrypto`.
+The opt-in pure ML-KEM groups of draft-ietf-tls-mlkem
+(`kx_group::MLKEM512`, `MLKEM768` and `MLKEM1024`, TLS 1.3 and DTLS 1.3
+only) are chosen the same way; no default list holds them.
 
 
 ## Kernel TLS (Linux)

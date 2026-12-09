@@ -50,12 +50,16 @@ mod acceptor {
     }
 
     #[test]
-    fn rfc10024_hybrids_through_direct_and_acceptor_paths() {
+    fn ml_kem_groups_through_direct_and_acceptor_paths() {
         let chain = server_chain(KeyType::EcdsaP256);
         for group in [
             prov::kx_group::X25519MLKEM768,
             prov::kx_group::SECP256R1MLKEM768,
             prov::kx_group::SECP384R1MLKEM1024,
+            // draft-ietf-tls-mlkem, opt-in.
+            prov::kx_group::MLKEM512,
+            prov::kx_group::MLKEM768,
+            prov::kx_group::MLKEM1024,
         ] {
             let mut provider = prov::default_provider();
             provider.kx_groups = vec![group];

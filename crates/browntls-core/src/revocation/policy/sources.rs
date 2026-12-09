@@ -112,8 +112,9 @@ pub(super) enum OcspVerdict<'a> {
     Unknown { sct_list: Option<&'a [u8]> },
     /// Authentic and "revoked".
     Revoked,
-    /// Not evidence, without being demonstrably wrong: stale, "unknown", or
-    /// not verifiable with the digests and CRLs configured here.
+    /// Not evidence, without being demonstrably wrong: stale, without the
+    /// `nextUpdate` RFC 9919 requires, "unknown", or not verifiable with
+    /// the digests and CRLs configured here.
     Unusable,
     /// Malformed, not authentic, or not about the certificate.
     Invalid,
@@ -140,6 +141,7 @@ fn verdict<'a>(result: Result<VerifiedOcspStatus<'a>, OcspError>) -> OcspVerdict
         Err(error) if error.is_stale() => OcspVerdict::Unusable,
         Err(
             OcspError::DigestUnavailable(_)
+            | OcspError::MissingNextUpdate
             | OcspError::DelegateRevocationUnknown
             | OcspError::ResponderUnsuccessful(_),
         ) => OcspVerdict::Unusable,
@@ -198,18 +200,20 @@ pub(super) struct OcspQuery {
     pub(super) request_der: Vec<u8>,
 }
 
-/// Builds the request for `cert`, with the SHA-1 identifier RFC 5019
-/// responders require when SHA-1 is available.
+/// Builds the request for `cert`, with the SHA-256 identifier RFC 9919
+/// section 3.1.1 requires, or the SHA-1 one of RFC 5019 when `sha1` asks
+/// for it and SHA-1 is available.
 pub(super) fn ocsp_query(
     digests: &RevocationDigests,
+    sha1: bool,
     cert: &Cert<'_>,
     issuer: &IssuerRef<'_>,
 ) -> Option<OcspQuery> {
     use browntls_pki::ocsp::{CertId, CertIdHash, encode_request};
 
     let hash = match digests.sha1 {
-        Some(_) => CertIdHash::Sha1,
-        None => CertIdHash::Sha256,
+        Some(_) if sha1 => CertIdHash::Sha1,
+        _ => CertIdHash::Sha256,
     };
     let spki = issuer.spki_der();
     let cert_id = CertId::new(hash, &hashers(digests), cert, &spki).ok()?;

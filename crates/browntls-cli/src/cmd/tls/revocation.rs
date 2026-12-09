@@ -10,7 +10,7 @@ use browntls::CommonState;
 use browntls::client::ServerCertVerifierBuilder;
 use browntls::pki_types::ocsp::OcspResponse;
 use browntls::revocation::{
-    RevocationDigests, RevocationPolicy, RevocationQuery, RevocationStatus,
+    OcspHttpRequest, RevocationDigests, RevocationPolicy, RevocationQuery, RevocationStatus,
 };
 use browntls::time_provider::DefaultTimeProvider;
 use browntls::tokio::TlsConnector;
@@ -95,15 +95,30 @@ impl OcspClientArgs {
                 .find(|url| url.starts_with("http://"))
                 .cloned();
             let body = query.request_der().to_vec();
+            // GET when the URL fits in 255 bytes (RFC 9919 §6).
+            let method = url.as_deref().map(|url| match query.http_request(url) {
+                Ok(OcspHttpRequest::Get { url }) => Ok(http::Method::Get(url)),
+                Ok(_) => Ok(http::Method::Post),
+                Err(error) => Err(io::Error::new(io::ErrorKind::InvalidInput, error)),
+            });
             async move {
-                let Some(url) = url else {
+                let (Some(url), Some(method)) = (url, method) else {
                     return Err(io::Error::new(
                         io::ErrorKind::PermissionDenied,
                         "the certificate names no http:// OCSP responder",
                     ));
                 };
+                let method = method?;
                 eprintln!("fetching an OCSP response from {}", url.escape_debug());
-                http::post_ocsp(&url, &body, limits.max_response_len, limits.deadline).await
+                http::fetch_ocsp(
+                    &url,
+                    &method,
+                    &body,
+                    false,
+                    limits.max_response_len,
+                    limits.deadline,
+                )
+                .await
             }
         })
         .deadline(Duration::from_secs(5))

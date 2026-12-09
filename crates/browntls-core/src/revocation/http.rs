@@ -38,10 +38,14 @@ impl fmt::Debug for OcspHttpRequest<'_> {
 impl RevocationQuery {
     /// Formats a request to an endpoint authorized by the application.
     ///
-    /// RFC 5019 uses GET when the encoded URL fits in 255 bytes, and POST
-    /// otherwise. The application still validates and authorizes the endpoint
-    /// and the address it dials. Send `Accept: application/ocsp-response` for
-    /// either method, and `Content-Type: application/ocsp-request` for POST.
+    /// RFC 9919 section 6 uses GET when the encoded URL fits in 255 bytes,
+    /// and POST otherwise. The application still validates and authorizes
+    /// the endpoint and the address it dials. Send
+    /// `Accept: application/ocsp-response` for either method, and
+    /// `Content-Type: application/ocsp-request` for POST. Cache
+    /// authenticated responses until their `nextUpdate` (section 7.1), and
+    /// send `Cache-Control: no-cache` only to retry after a stale answer
+    /// (section 7.2).
     pub fn http_request<'a>(&'a self, responder: &'a str) -> Result<OcspHttpRequest<'a>, Error> {
         let valid_endpoint = responder
             .strip_prefix("http://")

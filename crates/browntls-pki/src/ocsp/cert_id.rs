@@ -151,14 +151,20 @@ impl fmt::Debug for CertId {
     }
 }
 
-/// Encodes an unsigned `OCSPRequest` for one certificate (RFC 5019
-/// section 2.1.1), to send by HTTP `POST` as `application/ocsp-request` or
-/// base64 encoded in a `GET` path (RFC 6960 appendix A).
+/// Encodes an unsigned `OCSPRequest` for one certificate (RFC 9919
+/// section 3.1: one `Request`, no `requestorName`, no
+/// `singleRequestExtensions`), to send by HTTP `GET`, base64 and URL
+/// encoded in the path, when the URL fits in 255 octets, and by `POST` as
+/// `application/ocsp-request` otherwise (RFC 9919 section 6, RFC 6960
+/// appendix A). A [`CertId`] under [`CertIdHash::Sha256`] gives the request
+/// RFC 9919 section 3.1.1 requires; the encoding then matches the example
+/// of its appendix B.4.
 ///
 /// `nonce` adds the nonce extension (RFC 8954) with 1 to
 /// [`MAX_NONCE_LEN`] octets, which must come from a cryptographically
-/// secure generator. Responders following RFC 5019 ignore it and serve
-/// cacheable responses; leave it out to allow that.
+/// secure generator; it is the only request extension the profile allows,
+/// and it should be left out (RFC 9919 section 3.1.1). Lightweight
+/// responders ignore it and serve cacheable responses.
 ///
 /// # Errors
 ///

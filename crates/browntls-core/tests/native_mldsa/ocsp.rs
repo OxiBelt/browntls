@@ -250,6 +250,22 @@ fn server_staple_resolver() {
             NOW + 86_400
         )))
     );
+    // Refresh requests identify the certificate with SHA-256 (RFC 9919
+    // section 3.1.1), or with SHA-1 once opted into.
+    let sha256_oid = [
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+    ];
+    let sha1_oid = [0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a];
+    let has = |request: &[u8], oid: &[u8]| request.windows(oid.len()).any(|w| w == oid);
+    let query = installed.refresh_query().unwrap().unwrap();
+    let request = query.query().request_der();
+    assert!(has(request, &sha256_oid) && !has(request, &sha1_oid));
+    let sha1 = resolver(&chain, &ee, staple.clone(), opt_in_provider())
+        .unwrap()
+        .with_sha1_ocsp_cert_id();
+    let query = sha1.refresh_query().unwrap().unwrap();
+    let request = query.query().request_der();
+    assert!(has(request, &sha1_oid) && !has(request, &sha256_oid));
     assert_eq!(
         resolver(&chain, &ee, staple, classical_provider()).err(),
         Some(UNSUPPORTED)

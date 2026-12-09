@@ -1,5 +1,5 @@
 //! `browntls ocsp`: Online Certificate Status Protocol (RFC 6960, in the
-//! lightweight profile of RFC 5019) requests, responses signed by a CA,
+//! lightweight profile of RFC 9919) requests, responses signed by a CA,
 //! their verification with `browntls-pki`, and fetching from a responder.
 
 pub(crate) mod http;
@@ -48,9 +48,10 @@ pub(crate) enum OcspCommand {
 /// The hash of a `CertID`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum IdHash {
-    /// SHA-1, which RFC 5019 responders expect (it only names the issuer).
+    /// SHA-1, for responders that only know RFC 5019 (it only names the
+    /// issuer).
     Sha1,
-    /// SHA-256.
+    /// SHA-256, which RFC 9919 requires.
     Sha256,
 }
 
@@ -80,7 +81,7 @@ pub(crate) struct RequestArgs {
     #[command(flatten)]
     subject: Subject,
     /// The hash of the certificate identifier.
-    #[arg(long, value_enum, default_value_t = IdHash::Sha1)]
+    #[arg(long, value_enum, default_value_t = IdHash::Sha256)]
     id_hash: IdHash,
     #[command(flatten)]
     output: OutputArgs,
@@ -110,7 +111,7 @@ pub(crate) enum Reason {
 pub(crate) enum Status {
     /// The certificate is not revoked.
     Good,
-    /// The certificate is revoked (now, or at `--revoked-at`).
+    /// The certificate is revoked (at thisUpdate, or at `--revoked-at`).
     Revoked,
     /// The responder does not know the certificate.
     Unknown,
@@ -123,7 +124,7 @@ pub(crate) struct RespondArgs {
     #[arg(long, value_name = "CERT")]
     cert: PathBuf,
     /// The CA certificate that issued it; the response is signed with its
-    /// key and names it by name.
+    /// key and names it by key hash (`byKey`, RFC 9919 §3.2.2).
     #[arg(long, value_name = "CERT")]
     ca_cert: PathBuf,
     /// The CA's private key.
@@ -133,17 +134,21 @@ pub(crate) struct RespondArgs {
     #[arg(long, value_enum, default_value_t = Status::Good)]
     status: Status,
     /// With `--status revoked`, the revocation time (UTC, such as
-    /// 2026-12-05T06:00:00Z; default now).
+    /// 2026-12-05T06:00:00Z; default thisUpdate).
     #[arg(long, value_name = "TIME")]
     revoked_at: Option<String>,
     /// With `--status revoked`, the reason.
     #[arg(long, value_enum)]
     reason: Option<Reason>,
-    /// Days from thisUpdate (now) to nextUpdate.
+    /// Days from thisUpdate to nextUpdate.
     #[arg(long, default_value_t = 7)]
     days: u32,
+    /// thisUpdate and producedAt (UTC, such as 2026-12-05T06:00:00Z;
+    /// default now), for example to make a stale response for a test.
+    #[arg(long, value_name = "TIME")]
+    this_update: Option<String>,
     /// The hash of the certificate identifier.
-    #[arg(long, value_enum, default_value_t = IdHash::Sha1)]
+    #[arg(long, value_enum, default_value_t = IdHash::Sha256)]
     id_hash: IdHash,
     #[command(flatten)]
     scheme: HashPaddingArgs,
@@ -163,9 +168,9 @@ pub(crate) struct CheckArgs {
     /// instead of now.
     #[arg(long, value_name = "TIME")]
     at: Option<String>,
-    /// Apply the policy for a response fetched from a responder
-    /// (nextUpdate required) rather than for a stapled one (at most ten
-    /// days old).
+    /// Apply the policy for a response fetched from a responder (valid
+    /// until nextUpdate) rather than for a stapled one (also at most ten
+    /// days old). Both require nextUpdate (RFC 9919 §5).
     #[arg(long)]
     fetched: bool,
     /// The report format.
@@ -183,7 +188,7 @@ pub(crate) struct FetchArgs {
     #[arg(long, value_name = "URL")]
     url: Option<String>,
     /// The hash of the certificate identifier.
-    #[arg(long, value_enum, default_value_t = IdHash::Sha1)]
+    #[arg(long, value_enum, default_value_t = IdHash::Sha256)]
     id_hash: IdHash,
     /// Seconds allowed for the exchange.
     #[arg(long, value_name = "SECONDS", default_value_t = 10)]
@@ -192,6 +197,10 @@ pub(crate) struct FetchArgs {
     /// the status, for example to staple it.
     #[arg(long, value_name = "FILE")]
     save: Option<PathBuf>,
+    /// Keep verified responses in this directory and answer from it until
+    /// their nextUpdate, without asking the responder (RFC 9919 §7.1).
+    #[arg(long, value_name = "DIR")]
+    cache: Option<PathBuf>,
     /// Replace an existing `--save` file.
     #[arg(long, requires = "save")]
     force: bool,
@@ -296,12 +305,15 @@ fn respond(args: &RespondArgs) -> Result<()> {
         return Err(Error::new("--days must be at least 1"));
     }
     let id = cert_id(args.id_hash, &cert, &ca)?;
-    let now = UnixTime::now().as_secs();
+    let now = time_option(args.this_update.as_deref())?.as_secs();
     let status = match args.status {
         Status::Good => der::tlv(0x80, &[]),
         Status::Unknown => der::tlv(0x82, &[]),
         Status::Revoked => {
-            let when = time_option(args.revoked_at.as_deref())?.as_secs();
+            let when = match &args.revoked_at {
+                Some(text) => time_option(Some(text))?.as_secs(),
+                None => now,
+            };
             let mut info = DateTime::from_unix(when).to_generalized_der()?;
             if let Some(reason) = args.reason {
                 info.extend(der::tlv(0xa0, &enumerated(reason as u8)));
@@ -321,9 +333,11 @@ fn respond(args: &RespondArgs) -> Result<()> {
             &DateTime::from_unix(next_update).to_generalized_der()?,
         ),
     ]);
-    // ResponseData: version v1 (the default, omitted), responderID byName
-    // ([1] EXPLICIT Name), producedAt, responses.
-    let responder = der::tlv(0xa1, &der::tlv(der::tag::SEQUENCE, ca.subject()));
+    // ResponseData: version v1 (the default, omitted), responderID byKey
+    // ([2] EXPLICIT KeyHash, the SHA-1 of the subjectPublicKey bits, which
+    // RFC 9919 §3.2.2 requires), producedAt, responses.
+    let key_hash = ocsp_key_hash(ca.subject_public_key_info().as_ref())?;
+    let responder = der::tlv(0xa2, &der::octet_string(&key_hash));
     let tbs = der::sequence(&[
         &responder,
         &DateTime::from_unix(now).to_generalized_der()?,
@@ -338,12 +352,12 @@ fn respond(args: &RespondArgs) -> Result<()> {
             &der::sequence(&[&der::oid(OID_OCSP_BASIC), &der::octet_string(&basic)]),
         ),
     ]);
-    // Read it back as a client does.
+    // Read it back as a client does, at thisUpdate.
     let provider = browntls::crypto::native::default_provider();
     let policy = OcspPolicy::fetched(
         provider.signature_verification_algorithms.all,
         hashers(),
-        UnixTime::now(),
+        UnixTime::since_unix_epoch(Duration::from_secs(now)),
     );
     ocsp::verify_response(&response, &cert, &OcspIssuer::from_cert(&ca), &policy).map_err(|e| {
         Error::new(format!(
@@ -437,6 +451,17 @@ fn check(args: &CheckArgs) -> Result<()> {
     outcome
 }
 
+/// The `byKey` responder identifier of the holder of `spki`: the SHA-1 of
+/// its `subjectPublicKey` bits (RFC 6960 §4.2.1).
+fn ocsp_key_hash(spki: &[u8]) -> Result<[u8; 20]> {
+    let bits = crate::x509::ext::spki_key_bits(spki)
+        .ok_or_else(|| Error::new("malformed SubjectPublicKeyInfo"))?;
+    let sha1 = hashers()
+        .sha1
+        .ok_or_else(|| Error::new("SHA-1 is unavailable"))?;
+    Ok(sha1(bits))
+}
+
 /// The first `http://` responder URL the certificate names.
 pub(crate) fn responder_url(cert: &Cert<'_>) -> Option<String> {
     ocsp::ocsp_responder_uris(cert)
@@ -445,11 +470,55 @@ pub(crate) fn responder_url(cert: &Cert<'_>) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Checks what RFC 9919 §4.2 asks before a status request: the
+/// certificate's signature verifies with the issuer's key, and the
+/// certificate has not expired.
+fn check_before_asking(cert: &Cert<'_>, issuer: &Cert<'_>, now: UnixTime) -> Result<()> {
+    let provider = browntls::crypto::native::default_provider();
+    cert.signed_data()
+        .verify_signature(
+            provider.signature_verification_algorithms.all,
+            issuer.subject_public_key_info().as_ref(),
+        )
+        .map_err(|e| {
+            Error::new(format!(
+                "the certificate's signature does not verify with --issuer's key ({e:?}); \
+                 not asking the responder"
+            ))
+        })?;
+    if now > cert.not_after() {
+        return Err(Error::new(
+            "the certificate has expired; not asking the responder",
+        ));
+    }
+    Ok(())
+}
+
+/// Whether `response` verifies for `cert` under the fetched-response
+/// policy at `now` (the answer may still be revoked or unknown).
+fn verifies(response: &[u8], cert: &Cert<'_>, issuer: &Cert<'_>, now: UnixTime) -> bool {
+    let provider = browntls::crypto::native::default_provider();
+    let policy = OcspPolicy::fetched(
+        provider.signature_verification_algorithms.all,
+        hashers(),
+        now,
+    );
+    ocsp::verify_response(response, cert, &OcspIssuer::from_cert(issuer), &policy).is_ok()
+}
+
+/// The file that caches responses for `id` in `dir`: the hexadecimal
+/// SHA-256 of the `CertID` encoding.
+fn cache_file(dir: &Path, id: &CertId) -> PathBuf {
+    let digest = RevocationDigests::native().sha256;
+    dir.join(format!("{}.ocsp", encoding::hex(&digest(&id.to_der()))))
+}
+
 fn fetch(args: &FetchArgs) -> Result<()> {
     let cert_der = CertificateDer::from(first_cert(&args.subject.cert)?);
     let issuer_der = CertificateDer::from(first_cert(&args.subject.issuer)?);
     let cert = parse(&cert_der, &args.subject.cert)?;
     let issuer = parse(&issuer_der, &args.subject.issuer)?;
+    let now = UnixTime::now();
     let url = match &args.url {
         Some(url) => url.clone(),
         None => responder_url(&cert).ok_or_else(|| {
@@ -457,26 +526,68 @@ fn fetch(args: &FetchArgs) -> Result<()> {
         })?,
     };
     let id = cert_id(args.id_hash, &cert, &issuer)?;
-    let request = ocsp::encode_request(&id, None)
-        .map_err(|e| Error::new(format!("cannot encode the request: {e:?}")))?;
-    let rt = super::tls::runtime()?;
-    let response = rt
-        .block_on(http::post_ocsp(
-            &url,
-            &request,
-            ocsp::MAX_RESPONSE_LEN,
-            Duration::from_secs(args.timeout),
-        ))
-        .map_err(|e| Error::new(format!("{url}: {e}")))?;
+    check_before_asking(&cert, &issuer, now)?;
+    let cached = args.cache.as_ref().map(|dir| cache_file(dir, &id));
+    let from_cache = cached
+        .as_deref()
+        .and_then(|path| std::fs::read(path).ok())
+        .filter(|response| verifies(response, &cert, &issuer, now));
+
+    let (response, source) = if let Some(response) = from_cache {
+        (response, "cache".to_owned())
+    } else {
+        let request = ocsp::encode_request(&id, None)
+            .map_err(|e| Error::new(format!("cannot encode the request: {e:?}")))?;
+        let method = http::Method::for_request(&url, &request);
+        let rt = super::tls::runtime()?;
+        let ask = |no_cache: bool| {
+            rt.block_on(http::fetch_ocsp(
+                &url,
+                &method,
+                &request,
+                no_cache,
+                ocsp::MAX_RESPONSE_LEN,
+                Duration::from_secs(args.timeout),
+            ))
+            .map_err(|e| Error::new(format!("{url}: {e}")))
+        };
+        let mut response = ask(false)?;
+        let is_get = matches!(method, http::Method::Get(_));
+        // RFC 9919 §7.2: a stale answer to a GET may come from a cache on
+        // the way; ask once more past the caches.
+        if is_get && stale(&response, &cert, &issuer, now) {
+            response = ask(true)?;
+        }
+        let source = format!("{url} ({})", if is_get { "GET" } else { "POST" });
+        (response, source)
+    };
     let report = Report::new()
         .str("Certificate", name::format_contents(cert.subject()))
         .str("Serial", encoding::colon_hex(cert.serial()))
-        .str("Responder", url.clone());
-    let (report, outcome) =
-        verify_and_report(&response, &cert, &issuer, true, UnixTime::now(), report)?;
+        .str("Responder", url.clone())
+        .str("Source", source);
+    let (report, outcome) = verify_and_report(&response, &cert, &issuer, true, now, report)?;
+    // Only authenticated, successful responses reach this point (RFC 9919
+    // §7.1 caches those).
+    if let (Some(dir), Some(path)) = (&args.cache, &cached) {
+        std::fs::create_dir_all(dir).context(dir.display())?;
+        io::Output::new(Some(path.clone()), true).write(&response)?;
+    }
     if let Some(path) = &args.save {
         io::Output::new(Some(path.clone()), args.force).write(&response)?;
     }
     io::write_stdout(report.render(args.format).as_bytes())?;
     outcome
+}
+
+/// Whether `response` is authentic but outside its validity window.
+fn stale(response: &[u8], cert: &Cert<'_>, issuer: &Cert<'_>, now: UnixTime) -> bool {
+    let provider = browntls::crypto::native::default_provider();
+    let policy = OcspPolicy::fetched(
+        provider.signature_verification_algorithms.all,
+        hashers(),
+        now,
+    );
+    ocsp::verify_response(response, cert, &OcspIssuer::from_cert(issuer), &policy)
+        .is_err_and(|e| e.is_stale())
 }

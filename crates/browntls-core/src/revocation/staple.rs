@@ -91,6 +91,8 @@ pub struct ServerStapleResolver {
     provider: Arc<CryptoProvider>,
     digests: RevocationDigests,
     clock: Arc<dyn TimeProvider>,
+    /// Whether refresh requests identify the certificate with SHA-1.
+    sha1_cert_id: bool,
 }
 
 impl fmt::Debug for ServerStapleResolver {
@@ -120,7 +122,19 @@ impl ServerStapleResolver {
             provider,
             digests,
             clock,
+            sha1_cert_id: false,
         })
+    }
+
+    /// Identifies the certificate in refresh requests with SHA-1, for
+    /// responders that only know the RFC 5019 profile, when
+    /// [`RevocationDigests::sha1`] is available. By default requests use
+    /// SHA-256, as RFC 9919 section 3.1.1 requires; responses are accepted
+    /// under either hash.
+    #[must_use]
+    pub fn with_sha1_ocsp_cert_id(mut self) -> Self {
+        self.sha1_cert_id = true;
+        self
     }
 
     /// Validates and installs a replacement credential.
@@ -169,7 +183,7 @@ impl ServerStapleResolver {
             .take(8)
             .map(ToString::to_string)
             .collect();
-        let hash = if self.digests.sha1.is_some() {
+        let hash = if self.sha1_cert_id && self.digests.sha1.is_some() {
             CertIdHash::Sha1
         } else {
             CertIdHash::Sha256
@@ -201,12 +215,11 @@ impl ServerStapleResolver {
             }
         }
         let now = self.now()?;
-        let mut policy = OcspPolicy::stapled(
+        let policy = OcspPolicy::stapled(
             self.provider.signature_verification_algorithms.all,
             hashers(self.digests),
             now,
         );
-        policy.require_next_update = true;
         let cert = Cert::try_from(query.credential.key.end_entity_cert()?).map_err(pki_error)?;
         let issuer = OcspIssuer::new(
             &query.credential.issuer_subject,

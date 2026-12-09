@@ -90,3 +90,26 @@ including its subparts and its expected user-constrained policy sets. The
 file header describes the format and the cases whose end entity is a CA
 certificate (4.8.6, 4.8.7, 4.8.8 and 4.12.10), which path validation
 refuses for that reason.
+
+## `rfc9919/`
+
+The examples of [RFC 9919](https://www.rfc-editor.org/rfc/rfc9919.html)
+("The Lightweight Online Certificate Status Protocol (OCSP) Profile for
+High-Volume Environments"), Appendix B, stored as the DER that the RFC
+prints in Base64 (the Base64 lines decoded, nothing else changed). The RFC
+text is "Copyright (c) 2026 IETF Trust and the persons identified as the
+document authors" and is subject to BCP 78 and the IETF Trust's Legal
+Provisions Relating to IETF Documents
+(<https://trustee.ietf.org/license-info>).
+
+| File | Source |
+| --- | --- |
+| `ca.der` | B.1, the issuing CA (P-521, self-signed) |
+| `ee.der` | B.2, the end entity whose status is asked (P-256) |
+| `responder.der` | B.3, the delegated responder (P-384, `id-pkix-ocsp-nocheck`) |
+| `request.der` | B.4, the `OCSPRequest` for `ee.der` (SHA-256 `CertID`) |
+| `response.der` | B.5, the `OCSPResponse` signed by `responder.der` (`byKey`) |
+
+All three certificates are valid from 2024-04-02T12:37:47Z to
+2025-04-02T12:37:47Z. The response is good for `ee.der`, with `thisUpdate`
+2024-04-03T12:37:47Z and `nextUpdate` 2024-04-10T12:37:47Z.

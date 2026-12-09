@@ -6,9 +6,22 @@
 /// A verifier with both a revocation policy (stapled OCSP required, or a
 /// live query when `live`) and a CT 2.0 policy trusting `log`.
 fn revocation_and_ct(pki: &CtPki, log: &Log, live: bool) -> Arc<WebPkiServerVerifier> {
+    revocation_and_ct_with(pki, log, live, false)
+}
+
+/// As [`revocation_and_ct`], with SHA-1 live requests when `sha1`.
+fn revocation_and_ct_with(
+    pki: &CtPki,
+    log: &Log,
+    live: bool,
+    sha1: bool,
+) -> Arc<WebPkiServerVerifier> {
     let mut policy = browntls_core::revocation::RevocationPolicy::new(digests());
     if live {
         policy = policy.with_live_ocsp(Arc::new(browntls_core::time_provider::DefaultTimeProvider));
+    }
+    if sha1 {
+        policy = policy.with_sha1_ocsp_cert_id();
     }
     WebPkiServerVerifier::builder_with_provider(pki.roots(), provider())
         .with_revocation_policy(policy)
@@ -148,4 +161,37 @@ fn transparency_is_decided_before_a_live_query() {
     let verified = check(Some(&items), true).unwrap();
     assert!(matches!(verified.revocation, RevocationCheck::Pending(_)));
     assert_eq!(verified.transparency, Some(status(1, 1, 0)));
+
+    // The live request identifies the certificate with SHA-256 (RFC 9919
+    // section 3.1.1), or with SHA-1 when the policy opts into it.
+    let sha256_oid = [
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x01,
+    ];
+    let sha1_oid = [0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a];
+    for (sha1, expected, other) in [
+        (false, &sha256_oid[..], &sha1_oid[..]),
+        (true, &sha1_oid, &sha256_oid),
+    ] {
+        let verifier = revocation_and_ct_with(&fx.pki, &fx.log_a, true, sha1);
+        let verified = verifier
+            .verify_server_cert_with_context(
+                ee,
+                &[],
+                CertificateIdentity::Name(&server_name()),
+                &evidence(Some(&items)),
+                now,
+                ServerCertVerificationContext::TlsHandshake {
+                    offered_transparency_info: true,
+                    offered_status_request: true,
+                    acknowledged_status_request_v2: false,
+                },
+            )
+            .unwrap();
+        let RevocationCheck::Pending(pending) = verified.revocation else {
+            panic!("no live query");
+        };
+        let request = pending.query().request_der();
+        let has = |oid: &[u8]| request.windows(oid.len()).any(|w| w == oid);
+        assert!(has(expected) && !has(other), "sha1 {sha1}: {request:02x?}");
+    }
 }

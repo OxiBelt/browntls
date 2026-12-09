@@ -32,7 +32,7 @@ pub enum ResponseStatus {
     /// The responder requires signed requests.
     SigRequired,
     /// The responder is not authorized to answer for this certificate, or
-    /// the client is not authorized to ask (RFC 5019 section 2.2.3).
+    /// the client is not authorized to ask (RFC 9919 section 3.2.3).
     Unauthorized,
 }
 

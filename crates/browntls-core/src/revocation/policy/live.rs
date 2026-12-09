@@ -197,9 +197,14 @@ impl Live {
             .take(MAX_RESPONDER_URLS)
             .map(String::from)
             .collect();
-        let request = subject
-            .issuer
-            .with(|issuer| ocsp_query(&self.policy.digests, &cert, issuer))??;
+        let request = subject.issuer.with(|issuer| {
+            ocsp_query(
+                &self.policy.digests,
+                self.policy.sha1_ocsp_cert_id,
+                &cert,
+                issuer,
+            )
+        })??;
         Some(Query {
             issuer_key_hash: request.issuer_key_hash,
             responder_urls,

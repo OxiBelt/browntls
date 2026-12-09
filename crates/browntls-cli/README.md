@@ -40,10 +40,10 @@ output.
 
 | Command | What it does |
 |---|---|
-| `key generate` | P-256 (default), P-384, P-521, Ed25519, Ed448, RSA and RSA-PSS (2048, 3072 or 4096 bits), ML-DSA-44, -65 and -87; writes PKCS #8 PEM |
+| `key generate` | P-256 (default), P-384, P-521, Ed25519, Ed448, RSA and RSA-PSS (2048, 3072 or 4096 bits), ML-DSA-44, -65 and -87, SLH-DSA (all twelve parameter sets, pure and HashSLH-DSA) and the eighteen composite ML-DSA algorithms; writes PKCS #8 PEM |
 | `key public` | The `SubjectPublicKeyInfo` of a key, as PEM or `--der` |
 | `key inspect` | Private or public; type and size; SHA-256 of the `SubjectPublicKeyInfo` in hexadecimal and Base64 (the form of an HTTP public key pin) |
-| `key sign`, `key verify` | ECDSA (DER signature), Ed25519, Ed448, RSA PKCS #1 v1.5 and PSS, ML-DSA; `--hash`, `--rsa-padding`, `--context` |
+| `key sign`, `key verify` | ECDSA (DER signature), Ed25519, Ed448, RSA PKCS #1 v1.5 and PSS, ML-DSA, SLH-DSA, composite ML-DSA; `--hash`, `--rsa-padding`, `--context` |
 | `csr create`, `csr inspect` | PKCS #10 requests with a subject and subject alternative names; inspection checks the signature |
 | `cert self-signed` | A root CA (`--ca`, `--path-len`) or a self-signed leaf |
 | `cert issue` | A certificate for a request, signed by a CA certificate and key |
@@ -62,11 +62,37 @@ output.
 
 ## Keys
 
+`key generate --algorithm` takes `p256`, `p384`, `p521`, `ed25519`,
+`ed448`, `rsa`, `rsa-pss`, `ml-dsa-44`, `ml-dsa-65`, `ml-dsa-87` and
+names derived from the post-quantum algorithms' own names, in lower case
+(`--help` and the completion scripts list all of them):
+
+- pure SLH-DSA (FIPS 205, RFC 9909 `id-slh-dsa-*`): the FIPS 205 name,
+  `slh-dsa-sha2-128s` to `slh-dsa-shake-256f`;
+- HashSLH-DSA with the pre-hash function RFC 9909 assigns to the set
+  (`id-hash-slh-dsa-*-with-*`): `hash-`, the pure name and the function,
+  such as `hash-slh-dsa-sha2-128s-sha256`,
+  `hash-slh-dsa-sha2-256f-sha512` or `hash-slh-dsa-shake-192s-shake256`;
+- composite ML-DSA (RFC 10073): the identifier name without `id-`, such
+  as `mldsa44-ecdsa-p256-sha256`, `mldsa65-ecdsa-brainpoolp256r1-sha512`
+  or `mldsa87-ed448-shake256`. The RSA modulus size is part of the
+  algorithm (`mldsa44-rsa2048-pss-sha256` has a 2048-bit modulus,
+  `mldsa65-rsa4096-pkcs15-sha512` a 4096-bit one), so `--bits` is
+  ignored for the composite RSA algorithms, as it is for every key type
+  other than `rsa` and `rsa-pss`.
+
+SLH-DSA signing takes tens to hundreds of milliseconds at the `s` sets,
+and RSA-4096 key generation for a composite key seconds. Reports name
+these keys `SLH-DSA-SHA2-128s`, `HashSLH-DSA-SHA2-128s with SHA-256` or
+`MLDSA65-ECDSA-P256-SHA512`, and give no `Bits`.
+
 Keys are read as PKCS #8 (`PRIVATE KEY`), PKCS #1 (`RSA PRIVATE KEY`) or
 SEC 1 (`EC PRIVATE KEY`, with its named curve) PEM, or PKCS #8 DER, and are
 always written as PKCS #8. ML-DSA keys are written in the RFC 9881 §6 seed
-form. Encrypted private keys (`ENCRYPTED PRIVATE KEY`) are refused with a
-message saying so. An RSA-PSS key whose parameters leave a field at its
+form, SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073 §5.3) keys as
+PKCS #8 version 1 with the raw private key and no public key. Encrypted
+private keys (`ENCRYPTED PRIVATE KEY`) are refused with a message saying
+so. An RSA-PSS key whose parameters leave a field at its
 SHA-1 default is refused, as by the library (`RsaKeyAlgorithm`); OpenSSL's
 `genpkey -algorithm rsa-pss -pkeyopt rsa_pss_keygen_md:sha384` writes such
 a key.
@@ -91,8 +117,11 @@ Signatures use the key's natural scheme unless options say otherwise:
 ECDSA with the curve's hash (SHA-256, SHA-384, SHA-512), RSA with PKCS #1
 v1.5 and SHA-256, an RSA-PSS key with PSS and its bound hash. An option
 that does not apply to the key (`--rsa-padding` for an EC key, `--hash`
-for EdDSA or ML-DSA, `--context` for anything but Ed448 and ML-DSA) is an
-error, not ignored.
+for EdDSA, ML-DSA, SLH-DSA and composite ML-DSA, `--context` for anything
+but Ed448, ML-DSA, SLH-DSA and composite ML-DSA) is an error, not ignored.
+An SLH-DSA key signs with the algorithm of its identifier only: a key
+generated as `slh-dsa-*` makes pure SLH-DSA signatures, one generated as
+`hash-slh-dsa-*` HashSLH-DSA signatures (RFC 9909 §8).
 
 ## Certificates
 
@@ -117,7 +146,11 @@ inspect`, signature included.
   `--path-len`) and a critical `keyUsage` of digitalSignature,
   keyCertSign and cRLSign; another certificate a critical `keyUsage` of
   digitalSignature and the extended key usages serverAuth and clientAuth
-  unless `--ext-key-usage` says otherwise. Every certificate gets a subject
+  unless `--ext-key-usage` says otherwise. Neither asserts an encipherment
+  or agreement bit, so both satisfy the key usage rules of RFC 9881 §5,
+  RFC 9909 §6 and RFC 10073 §5.2 for ML-DSA, SLH-DSA and composite
+  subject keys; no option asks for other bits, and a request's keyUsage
+  is not copied. Every certificate gets a subject
   key identifier (RFC 7093 method 1: the first 160 bits of the SHA-256 of
   the key) and an authority key identifier (the issuer's subject key
   identifier, or the same computation on its key).
@@ -136,9 +169,12 @@ inspect`, signature included.
   and other requested extensions are shown by `csr inspect` but not
   copied.
 - Signature algorithms: ECDSA with SHA-256/384/512, RSA PKCS #1 v1.5 and
-  PSS with SHA-256/384/512, Ed25519, Ed448 and ML-DSA-44/65/87 (RFC 9881),
-  chosen from the signing key as for `key sign` (`--hash`,
-  `--rsa-padding`).
+  PSS with SHA-256/384/512, Ed25519, Ed448, ML-DSA-44/65/87 (RFC 9881),
+  the 24 SLH-DSA and HashSLH-DSA identifiers (RFC 9909) and the 18
+  composite ML-DSA identifiers (RFC 10073), chosen from the signing key as
+  for `key sign` (`--hash`, `--rsa-padding`). The same keys sign requests,
+  CRLs and OCSP responses, and any of them can be a CA key or a subject
+  key.
 
 ## Validation and revocation
 
@@ -146,7 +182,8 @@ inspect`, signature included.
 of the `--roots`, using the other certificates of the input and of
 `--intermediates` as candidate issuers, with
 `browntls_pki::EndEntityCert::verify_for_usage` and the signature
-algorithms of the native provider (ML-DSA included). It checks what TLS
+algorithms of the native provider's defaults (ML-DSA, SLH-DSA and
+composite ML-DSA included). It checks what TLS
 connections check, with the RFC 5280 §6.1 policy processing defaults;
 `--purpose` names the extended key usage (server and client also accept a
 certificate without the extension), and `--hostname` matches subject
@@ -215,6 +252,15 @@ offer the opt-in pure ML-KEM groups `MLKEM512`, `MLKEM768` and `MLKEM1024`
 groups `--tls-version 1.2` would add, so with TLS 1.2 name at least one
 classical group (`X25519`, `secp256r1`, ...).
 `--alpn` offers or accepts application protocols in preference order.
+
+No standardised TLS signature scheme exists for SLH-DSA or composite
+ML-DSA and browntls implements none, so such a key cannot be the
+end-entity key of `serve --key`, `connect --key` or `--raw-key`, nor a
+pinned peer key of `connect --server-public-key` or
+`serve --client-public-key`; the tool refuses it with an error saying so
+(status 2).
+Certificates signed with these algorithms work in the chains both sides
+verify, through the default provider.
 
 `connect HOST[:PORT]` (port 443 by default; `[::1]:443` for IPv6) checks
 the server's certificate against `--roots`, or against `SSL_CERT_FILE` or
@@ -483,6 +529,19 @@ modes, a missing staple in both modes, Must-Staple, and `connect
 --ocsp-fetch` with good and revoked answers. Where `openssl` is installed
 it checks that `openssl ocsp` writes the same request and verifies the good
 and revoked responses.
+`tests/slh_dsa_composite.rs` covers SLH-DSA and composite ML-DSA keys:
+every one of the 24 SLH-DSA and 18 composite algorithms through generate,
+public, inspect, sign and verify (with and without a context, and the
+refused hash and padding options); requests, a self-signed CA, a leaf it
+issues and its path, and a leaf for the key issued by an Ed25519 root, with
+the key usage of each, for every composite and every `f` SLH-DSA
+algorithm and two `s` ones; an SLH-DSA root over a composite intermediate
+with CRLs and OCSP responses signed by both; a TLS 1.3 handshake over such
+a chain and the refusal of these keys as TLS end-entity keys; the RFC
+10073 Appendix E certificates and keys, and the RFC 9909 Appendix C
+certificate and key issuing a leaf; and the names in `--help` and the
+completion scripts. No OpenSSL check covers these algorithms yet (OpenSSL
+3.0 has neither).
 
 The tool does not change library behaviour; its evidence is the one of the
 crates it uses. Interoperability of its keys and signatures with OpenSSL

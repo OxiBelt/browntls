@@ -233,6 +233,7 @@ fn chain_and_key(
         .map(CertificateDer::from)
         .collect();
     let private = super::key::load_private_key(key)?;
+    private.check_tls_usable(key)?;
     let mut pkcs8 = private.to_pkcs8_der()?;
     // Move the encoding rather than copy it: the configuration's key
     // wipes it when dropped (after the provider has loaded it).

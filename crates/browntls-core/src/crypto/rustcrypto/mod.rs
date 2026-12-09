@@ -295,8 +295,8 @@ pub mod cipher_suite {
 /// The individual key exchange groups.
 pub mod kx_group {
     pub use super::kx::{
-        MLKEM768, SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP521R1, X25519,
-        X25519MLKEM768,
+        MLKEM512, MLKEM768, MLKEM1024, SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024,
+        SECP521R1, X25519, X25519MLKEM768,
     };
 }
 
@@ -312,12 +312,16 @@ pub static DEFAULT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[kx::X25519MLKEM768];
 pub static COMPAT_KX_GROUPS: &[&dyn SupportedKxGroup] =
     &[kx::X25519MLKEM768, kx::X25519, kx::SECP256R1, kx::SECP384R1];
 
-/// Every key exchange group this provider implements.
+/// Every key exchange group this provider implements. The pure ML-KEM
+/// groups (draft-ietf-tls-mlkem) follow the hybrids: ML-KEM-768, then
+/// ML-KEM-1024 and ML-KEM-512.
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::X25519MLKEM768,
     kx::SECP256R1MLKEM768,
     kx::SECP384R1MLKEM1024,
     kx::MLKEM768,
+    kx::MLKEM1024,
+    kx::MLKEM512,
     kx::X25519,
     kx::SECP256R1,
     kx::SECP384R1,

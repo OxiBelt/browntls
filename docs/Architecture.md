@@ -754,7 +754,7 @@ negotiated when a peer shares nothing earlier.
 |---|---|---|---|---|
 | TLS 1.3 suites | AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM | AES-256-GCM, ChaCha20-Poly1305, AES-128-GCM | AES-128-CCM, then AES-128-CCM-8 (64-bit tag; no kernel TLS export) | |
 | TLS 1.2 suites | none (TLS 1.2 is not enabled) | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
-| Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the other ML-KEM groups and P-521 |
+| Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the NIST hybrids, the pure ML-KEM groups (MLKEM768, MLKEM1024, MLKEM512; see [below](#pure-ml-kem-key-agreement-opt-in)) and P-521 |
 | Signature schemes | the preferred and non-preferred schemes, then `mldsa44`, `mldsa65`, `mldsa87` (TLS 1.3 only: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-default)) | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
 | Certificate and CRL signatures | the algorithms of the signature schemes above, ML-DSA-44, -65 and -87 included (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider)) | | | |
 
@@ -1321,6 +1321,40 @@ datagram budget, the client offers the group with an empty key-share
 list. The HelloRetryRequest selects the group, and the second ClientHello
 can carry the share across fragments after the cookie in its first
 fragment. This keeps the stateless acceptor's address-validation policy.
+
+### Pure ML-KEM key agreement (opt-in)
+
+Both providers implement the three groups of
+[draft-ietf-tls-mlkem](https://datatracker.ietf.org/doc/draft-ietf-tls-mlkem/)
+(in the RFC Editor queue): `MLKEM512` (0x0200), `MLKEM768` (0x0201) and
+`MLKEM1024` (0x0202), each ML-KEM (FIPS 203) used alone, without a
+classical component. They are in each provider's `kx_group` module and in
+`ALL_KX_GROUPS`, after the RFC 10024 hybrids (ML-KEM-768, then ML-KEM-1024
+and ML-KEM-512), and never in `DEFAULT_KX_GROUPS` or `COMPAT_KX_GROUPS`:
+an application offers or accepts them only by naming them. The draft's
+IANA entries are Recommended N; the hybrids stay the default.
+
+The groups work with TLS 1.3, DTLS 1.3 (the draft marks them DTLS-OK) and
+TLS 1.3 over QUIC v1, through the same configurations as every other group,
+so the buffered, unbuffered, QUIC, DTLS and Tokio APIs and the kTLS handoff
+reach them. TLS 1.2 cannot use them. The client's key share is the
+encapsulation key (800, 1184 or 1568 bytes), the server's the ciphertext
+(768, 1088 or 1568 bytes), and the 32-byte ML-KEM shared secret takes the
+place of the (EC)DHE secret in the key schedule.
+
+As the draft requires, a server applies the FIPS 203 §7.2 encapsulation key
+check and answers a share that fails it, or has the wrong length, with
+`illegal_parameter`; a client answers a ciphertext of the wrong length with
+`illegal_parameter` and a local decapsulation failure with
+`internal_error`. A ciphertext of the right length always decapsulates
+(implicit rejection), so a tampered one gives the two sides different
+handshake keys and the handshake fails on the first encrypted record.
+Both sides draw fresh randomness for every key pair and encapsulation.
+
+A pure ML-KEM share carries no classical component: a client that lists a
+pure group first and a classical group second sends only the ML-KEM share,
+and a server that accepts only the classical group answers with a
+HelloRetryRequest.
 
 ### Protocol version policy (RFC 9852, RFC 9851)
 

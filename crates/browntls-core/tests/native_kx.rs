@@ -1,6 +1,6 @@
 //! Differential tests of the native provider's key exchange groups against
-//! the RustCrypto provider (and, for ML-KEM-1024, the `ml-kem` crate), plus
-//! rejection of invalid peer key shares.
+//! the RustCrypto provider (and, for ML-KEM-1024, the `ml-kem` crate
+//! directly), plus rejection of invalid peer key shares.
 
 #![cfg(all(feature = "native", feature = "rustcrypto"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -31,7 +31,7 @@ fn common_groups() -> Vec<(&'static dyn SupportedKxGroup, &'static dyn Supported
             (*n, *r)
         })
         .collect();
-    assert_eq!(pairs.len(), 8);
+    assert_eq!(pairs.len(), 10);
     pairs
 }
 
@@ -213,8 +213,8 @@ fn hybrid_classical_components_interoperate() {
     assert_eq!(secret.secret_bytes(), server.secret.secret_bytes());
 }
 
-// ML-KEM-1024 is not offered by the RustCrypto provider; use the `ml-kem`
-// crate directly as the oracle.
+// ML-KEM-1024 also against the `ml-kem` crate directly, outside either
+// provider's group code.
 
 type Dk1024 = ml_kem::ml_kem_1024::DecapsulationKey;
 type Ek1024 = ml_kem::ml_kem_1024::EncapsulationKey;
@@ -360,7 +360,10 @@ fn malformed_shares_are_rejected_by_both_providers() {
         // An all-0xff ML-KEM encapsulation key fails the modulus check; for
         // the ECDH groups it is not a valid point. For pure ML-KEM an all-zero
         // key is valid, so only use it where an ECDH part is present.
-        if n.name() == NamedGroup::MLKEM768 {
+        if matches!(
+            n.name(),
+            NamedGroup::MLKEM512 | NamedGroup::MLKEM768 | NamedGroup::MLKEM1024
+        ) {
             client_cases.retain(|c| c.iter().any(|b| *b != 0) || c.is_empty());
         }
         // For X25519 every 32-byte string is a valid u-coordinate (all 0xff
@@ -485,5 +488,5 @@ fn default_and_all_groups() {
     assert!(pos(NamedGroup::X25519MLKEM768) < pos(NamedGroup::X448));
     assert!(pos(NamedGroup::X25519) < pos(NamedGroup::X448));
     assert!(pos(NamedGroup::X448) < pos(NamedGroup::FFDHE2048));
-    assert_eq!(native::ALL_KX_GROUPS.len(), 15);
+    assert_eq!(native::ALL_KX_GROUPS.len(), 16);
 }

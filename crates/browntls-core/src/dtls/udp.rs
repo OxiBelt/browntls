@@ -287,6 +287,12 @@ impl UdpClient {
                     "live OCSP checks are not supported by UdpClient",
                 ));
             }
+            // Sending what is queued may complete the final flight (all of
+            // a small one): then there is nothing to wait for.
+            self.flush()?;
+            if !self.handshake_pending() {
+                break;
+            }
             let expired = self.expired(deadline);
             let read = self.wait(deadline)?;
             if expired {

@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use browntls::crypto::{CryptoProvider, native};
+use browntls::crypto::{CryptoProvider, SupportedKxGroup, native};
 use browntls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use browntls::{CommonState, RootCertStore, SupportedProtocolVersion, version};
 use clap::{Args, ValueEnum};
@@ -39,6 +39,26 @@ pub(crate) enum TlsVersion {
     Tls13,
 }
 
+/// A key exchange group of the native provider by its TLS name, ignoring
+/// case: the `NamedGroup` name (`secp384r1MLKEM1024`) or the IANA
+/// description (`SecP384r1MLKEM1024`).
+fn parse_group(name: &str) -> std::result::Result<&'static dyn SupportedKxGroup, String> {
+    native::ALL_KX_GROUPS
+        .iter()
+        .copied()
+        .find(|g| format!("{:?}", g.name()).eq_ignore_ascii_case(name))
+        .ok_or_else(|| {
+            let known: Vec<String> = native::ALL_KX_GROUPS
+                .iter()
+                .map(|g| format!("{:?}", g.name()))
+                .collect();
+            format!(
+                "unknown key exchange group {name:?} (known: {})",
+                known.join(", ")
+            )
+        })
+}
+
 /// Protocol choices shared by `connect` and `serve`.
 #[derive(Args, Debug)]
 pub(crate) struct TlsArgs {
@@ -53,8 +73,20 @@ pub(crate) struct TlsArgs {
     versions: Vec<TlsVersion>,
     /// Also offer the classical key exchange groups (X25519, P-256, P-384,
     /// X448, FFDHE) after X25519MLKEM768, the only default group.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "groups")]
     compat_groups: bool,
+    /// Key exchange groups in preference order, comma-separated, in place
+    /// of the default list: any group of the provider by its TLS name
+    /// (X25519MLKEM768, SecP256r1MLKEM768, SecP384r1MLKEM1024, MLKEM512,
+    /// MLKEM768, MLKEM1024, X25519, secp256r1, ...; case-insensitive). The
+    /// pure ML-KEM groups are offered only this way.
+    #[arg(
+        long = "group",
+        value_delimiter = ',',
+        value_name = "GROUP",
+        value_parser = parse_group
+    )]
+    groups: Vec<&'static dyn SupportedKxGroup>,
     /// Enable every certificate-authenticated suite of the provider,
     /// including the non-preferred ones: TLS 1.3 AES-CCM and AES-CCM-8
     /// (64-bit tag) and, with TLS 1.2, the AES-CBC suites (HMAC-SHA1
@@ -99,8 +131,8 @@ impl TlsArgs {
 
     /// The native provider with the suites and groups the options ask
     /// for: TLS 1.2 brings its AEAD suites and the classical groups, which
-    /// it needs (it has no hybrid group), and `tls12_psk` the TLS 1.2 PSK
-    /// suites.
+    /// it needs (it has no hybrid group), unless `--group` names the
+    /// groups, and `tls12_psk` the TLS 1.2 PSK suites.
     fn provider(&self, tls12_psk: bool) -> Arc<CryptoProvider> {
         use browntls::crypto::native::cipher_suite as cs;
         let mut provider = native::default_provider();
@@ -121,7 +153,9 @@ impl TlsArgs {
                 .cipher_suites
                 .extend(psk::tls12_suites(self.all_suites));
         }
-        if self.compat_groups || self.versions.contains(&TlsVersion::Tls12) {
+        if !self.groups.is_empty() {
+            provider.kx_groups.clone_from(&self.groups);
+        } else if self.compat_groups || self.versions.contains(&TlsVersion::Tls12) {
             provider.kx_groups = native::COMPAT_KX_GROUPS.to_vec();
         }
         Arc::new(provider)

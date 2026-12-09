@@ -208,6 +208,10 @@ AES-CCM and AES-CCM-8, and the TLS 1.2 AES-CBC suites, HMAC-SHA1
 included) for testing old peers; `--compat-groups` adds the
 classical groups (X25519, P-256, P-384, X448, FFDHE) to TLS 1.3, for peers
 without post-quantum key exchange (OpenSSL before 3.5, for example).
+`--group` names the key exchange groups instead, in preference order and
+comma-separated (`--group X25519MLKEM768,X25519`); it is the only way to
+offer the opt-in pure ML-KEM groups `MLKEM512`, `MLKEM768` and `MLKEM1024`
+(draft-ietf-tls-mlkem, TLS 1.3 and DTLS 1.3 only).
 `--alpn` offers or accepts application protocols in preference order.
 
 `connect HOST[:PORT]` (port 443 by default; `[::1]:443` for IPv6) checks

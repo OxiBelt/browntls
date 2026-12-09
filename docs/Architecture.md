@@ -1354,7 +1354,8 @@ Both sides draw fresh randomness for every key pair and encapsulation.
 A pure ML-KEM share carries no classical component: a client that lists a
 pure group first and a classical group second sends only the ML-KEM share,
 and a server that accepts only the classical group answers with a
-HelloRetryRequest.
+HelloRetryRequest. The `browntls` command-line tool selects groups with
+`--group`.
 
 ### Protocol version policy (RFC 9852, RFC 9851)
 

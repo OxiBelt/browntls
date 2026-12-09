@@ -203,6 +203,55 @@ Owner: the project owner, who approved the addition and asked for the
 the open review items (`cargo vet`, re-review of the crate and of the
 provider's checks on version changes).
 
+### RustCrypto SLH-DSA and brainpool dependencies
+
+The `rustcrypto` feature of `browntls-core` also makes `slh-dsa` (FIPS 205,
+from the RustCrypto signatures repository, locked at 0.2.0), `bp256` and
+`bp384` (brainpoolP256r1 and brainpoolP384r1, from the RustCrypto
+elliptic-curves repository, locked at 0.14.0) and `ecdsa` (locked at
+0.17.0) optional runtime dependencies, all `Apache-2.0 OR MIT`. They back
+the RustCrypto provider's verification of RFC 9909 SLH-DSA and RFC 10073
+composite ML-DSA certificate, CRL and OCSP signatures, which is in that
+provider's defaults (see
+[Architecture](Architecture.md#slh-dsa-and-composite-ml-dsa-certificate-verification-rustcrypto-provider)):
+`slh-dsa` for the 24 SLH-DSA algorithms, and the brainpool crates for the
+two composites with a brainpool ECDSA component. The provider only
+verifies with them, so they never handle private keys. The default
+`native` provider does not use them at run time; they were already
+dev-dependencies of `browntls-crypto` (and `slh-dsa` of `browntls-pki`), as
+test oracles.
+
+`slh-dsa` is used with default features off: no `alloc` (it verifies on
+the stack), no `pkcs8` encoding (the provider takes the raw key from the
+certificate) and no `zeroize`. Pure SLH-DSA uses the crate's verification
+with a context; HashSLH-DSA has no verification in version 0.2, so the
+provider builds the M′ of FIPS 205 Algorithms 23/25 itself and calls
+`slh_verify_internal` (Algorithm 20), which the crate publishes, hidden from
+its documentation, for known-answer tests. Re-check that function when the
+version changes (a release with HashSLH-DSA verification would replace
+it); the provider's unit tests and the differential tests against
+`browntls_crypto::slhdsa` catch a change in its behaviour. The brainpool
+crates are used with `arithmetic` and `ecdsa` only (no `pkcs8`, `std` or
+signing digests). They do not re-export the generic ECDSA verifying key,
+so `ecdsa` is named directly, with `algorithm` and `der`; it was already
+in the `rustcrypto` runtime tree through `p256`, `p384` and `p521`, at the
+same version.
+
+`cargo tree -e normal` with `std,rustcrypto`, before and after, shows five
+added crates: `slh-dsa`, `bp256`, `bp384`, and `zerocopy` with its
+procedural macro `zerocopy-derive` (0.8.66, `BSD-2-Clause OR Apache-2.0 OR
+MIT`), which `slh-dsa` uses to lay out its hash addresses. Both `zerocopy`
+crates were already in `Cargo.lock` through other packages, so the lock
+files gain only the `browntls-core` dependency edges and no version.
+`zerocopy` contains `unsafe` code (its purpose is checked transmutation)
+and has a build script that detects the compiler version; `slh-dsa`,
+`bp256`, `bp384` and `ecdsa` contain none (the elliptic-curve crates and
+`ecdsa` forbid it), and `slh-dsa` has no build script. `slh-dsa` also turns
+on the `db` feature of `const-oid` (a table of named object identifiers,
+already a dependency at the same version). As the provider's other
+RustCrypto crates, they are runtime dependencies of that feature only
+(`safe-to-deploy`) and have no `cargo vet` audit yet.
+
 ### Tokio dependency
 
 The workspace requires `tokio` 1.53 or later (`[workspace.dependencies]` in

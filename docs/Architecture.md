@@ -89,9 +89,10 @@ verification with the empty context (`M' = Prefix || Label || 0x00 ||
 PH(tbs)`, the ML-DSA component verified with the label as its context, both
 components required), over the raw concatenated keys and signatures. The
 native provider verifies both families by default (see
-[SLH-DSA and composite ML-DSA certificate verification][pq-verification]);
-the RustCrypto provider does not have them yet, so such signatures are
-unsupported there. The `browntls-pki` tests use RustCrypto-based test
+[SLH-DSA and composite ML-DSA certificate verification][pq-verification]),
+and so does the RustCrypto provider except the Ed448 composite, which it
+leaves unsupported (see [its section][pq-verification-rc]). The
+`browntls-pki` tests use RustCrypto-based test
 verifiers, the RFC 9909 Appendix C certificate and the RFC 10073 Appendix E
 vectors (`crates/browntls-pki/tests/data/rfc10073/testvectors.json`).
 
@@ -781,7 +782,7 @@ negotiated when a peer shares nothing earlier.
 | TLS 1.2 suites | none (TLS 1.2 is not enabled) | ECDHE with AES-256-GCM, AES-128-GCM, ChaCha20-Poly1305 (ECDSA and RSA) | ECDHE AES-CBC: AES-256-CBC-SHA384, AES-128-CBC-SHA256, then AES-256-CBC-SHA, AES-128-CBC-SHA (ECDSA and RSA; RFC 5289, RFC 8422); Encrypt-then-MAC only by default; no kernel TLS export | |
 | Groups | X25519MLKEM768 | X25519MLKEM768, X25519, P-256, P-384 (`COMPAT_KX_GROUPS`) | X448, then FFDHE2048, FFDHE3072, FFDHE4096 (TLS 1.3 only, RFC 10015 §3; `COMPAT_KX_GROUPS`) | FFDHE6144, FFDHE8192 (server cost 10 to 20 ms per handshake); the NIST hybrids, the pure ML-KEM groups (MLKEM768, MLKEM1024, MLKEM512; see [below](#pure-ml-kem-key-agreement-opt-in)) and P-521 |
 | Signature schemes | the preferred and non-preferred schemes, then `mldsa44`, `mldsa65`, `mldsa87` (TLS 1.3 only: `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, see [below](#ml-dsa-tls-13-authentication-default)) | ECDSA, Ed25519, RSA-PSS (rsae), RSA PKCS #1 v1.5 | Ed448, then `rsa_pss_pss_sha512/384/256` (RSASSA-PSS public keys) | `rsa_pkcs1_sha512/384/256_legacy` after every default scheme (a TLS 1.3 client's `CertificateVerify` only: `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`, see [below](#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in)) |
-| Certificate and CRL signatures | the algorithms of the signature schemes above, ML-DSA-44, -65 and -87 included (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider)); in the native provider also the 18 composite ML-DSA and 24 SLH-DSA algorithms, which have no TLS signature scheme (`DEFAULT_VERIFICATION_ALGS`, see [below](#slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider)) | | | |
+| Certificate and CRL signatures | the algorithms of the signature schemes above, ML-DSA-44, -65 and -87 included (`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, see [below](#ml-dsa-certificate-verification-native-provider)), then the 18 composite ML-DSA and 24 SLH-DSA algorithms, which have no TLS signature scheme (`DEFAULT_VERIFICATION_ALGS`, see [below](#slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider); the RustCrypto provider has 17 composites, without Ed448) | | | |
 
 A browntls server applies the same ranking whatever the client's order:
 within each tier it follows the client's order of suites (or its own with
@@ -811,9 +812,10 @@ of the table above, ML-DSA included (TLS 1.3 handshake signatures under
 `draft-ietf-tls-mldsa-06`, approved by the IESG but not yet an RFC, and
 RFC 9881 certificates; see
 [ML-DSA TLS 1.3 authentication](#ml-dsa-tls-13-authentication-default)),
-and, in the native provider, composite ML-DSA (RFC 10073) and SLH-DSA
-(RFC 9909) for certificates, CRLs and OCSP responses only (see
-[SLH-DSA and composite ML-DSA certificate verification][pq-verification]).
+and composite ML-DSA (RFC 10073) and SLH-DSA (RFC 9909) for certificates,
+CRLs and OCSP responses only (see
+[SLH-DSA and composite ML-DSA certificate verification][pq-verification];
+the RustCrypto provider has no Ed448 composite).
 
 The defaults hold for every API: buffered and unbuffered connections,
 `server::Acceptor`, QUIC, DTLS (whose `dtls::Versions` default is DTLS 1.3
@@ -1063,10 +1065,9 @@ classical `mapping`) and `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, which
 `default_provider()` uses
 ([ML-DSA TLS 1.3 authentication][ml-dsa-tls13]); `SUPPORTED_SIG_ALGS`
 turns ML-DSA off. Everything said above about where the tables apply
-holds for them too. The RustCrypto provider has no composite ML-DSA or
-SLH-DSA algorithms yet: its default `all` list is
-`ALL_VERIFICATION_ALGS_WITH_ML_DSA`, and such signatures are unsupported
-there.
+holds for them too. The provider's default `all` list is its
+`DEFAULT_VERIFICATION_ALGS`, which adds the composite ML-DSA and SLH-DSA
+algorithms (see [the RustCrypto section on them][pq-verification-rc]).
 
 `crates/browntls-core/tests/rustcrypto_mldsa.rs` checks the RustCrypto
 algorithms with signatures by `browntls_crypto::mldsa` and by the `ml-dsa`
@@ -1075,6 +1076,90 @@ certificates, agreement with the native algorithms on valid and mutated
 inputs (including malformed hint encodings) for every parameter set, paths
 and a TLS 1.3 handshake with an ML-DSA CA chain and an ECDSA end entity,
 with the X.509-only table and with ML-DSA turned off.
+
+### SLH-DSA and composite ML-DSA certificate verification (RustCrypto provider)
+
+`crypto::rustcrypto::verify` mirrors the native algorithms of
+[the native section][pq-verification], with the same names and types
+(`SlhDsaVerify`, `CompositeMlDsaVerify`), over RustCrypto crates enabled by
+the `rustcrypto` feature (see
+[Maintenance](Maintenance.md#rustcrypto-slh-dsa-and-brainpool-dependencies)):
+the 24 SLH-DSA algorithms of RFC 9909 over the `slh-dsa` crate, and 17 of
+the 18 composite ML-DSA algorithms of RFC 10073 over `ml-dsa` and the
+crates of the traditional components (`rsa`, `p256`, `p384`, `p521`,
+`bp256`, `bp384` with `ecdsa`, and `ed25519-dalek`). The provider has no
+Ed448, so `id-MLDSA87-Ed448-SHAKE256` has no algorithm there: a
+certificate, CRL or OCSP response signed with it, or with such a key, is
+refused as signed with an unsupported algorithm, as with the classical
+table. Everything else is as in the native provider: the empty context
+over the signed `tbs`, raw keys and signatures, one identifier for key and
+signature matched byte for byte, both composite components required, and
+every failure an invalid signature without a panic.
+
+HashSLH-DSA builds the M′ of FIPS 205 Algorithms 23/25 (`0x01 || 0x00 ||
+OID(PH) || PH(M)` with the pre-hash RFC 9909 assigns to the set) itself and
+verifies it with the crate's `slh_verify_internal` (Algorithm 20), which
+the crate publishes, hidden from its documentation, for known-answer tests:
+`slh-dsa` 0.2 has no HashSLH-DSA verification of its own. Pure SLH-DSA uses
+the crate's verification with the empty context. Composite verification
+builds `M' = Prefix || Label || 0x00 || PH(tbs)` on the stack and checks
+the components as strictly as the native provider: an RSA key must be the
+one canonical DER `RSAPublicKey` with a modulus of exactly the named size
+and an odd exponent from 3 to `2^33 - 1`, and its signature as long as the
+modulus; an ECDSA key the uncompressed point of the named curve (exact
+length, leading `0x04`, on the curve) with a DER signature; an Ed25519 key
+the canonical encoding of a point not of small order, with a cofactorless
+check and `S < L`. The tests compare the provider's table of labels,
+identifiers and components with `browntls_crypto::composite_mldsa`'s.
+
+The lists and defaults mirror the native ones:
+`COMPOSITE_ML_DSA_VERIFICATION_ALGS` and `SLH_DSA_VERIFICATION_ALGS` list
+them, and `DEFAULT_VERIFICATION_ALGS` (the native list without Ed448) is
+the `all` list of `SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`, and so of
+`default_provider()`, and of `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`.
+`SUPPORTED_SIG_ALGS` turns them off and `SUPPORTED_SIG_ALGS_WITH_ML_DSA`
+leaves them out; as in the native provider, the provider's
+`ALL_VERIFICATION_ALGS_WITH_ML_DSA` with its
+`VERIFICATION_ALG_MAPPING_WITH_ML_DSA` keeps ML-DSA in TLS 1.3 and in
+certificates without them (the default table before this change). No TLS
+signature scheme is added, and `KEY_PROVIDER_WITH_ML_DSA` refuses an
+SLH-DSA or composite PKCS #8 private key (Ed448 included) with the native
+provider's error. The 65535-octet handshake message limit of the native
+section applies to chains verified by this provider too.
+
+Verification is slower than with the native provider, most of all for
+the SHAKE sets, for which the native implementation computes four SHAKE
+states at once.
+In one measurement (release build, one core of a 2.3 GHz Xeon with SHA-NI
+and AVX-512, a 1000-byte message, with other builds running on the
+machine) one SLH-DSA verification took 0.16 to 0.80 ms for the SHA2 sets
+(native 0.13 to 0.74 ms) and 0.65 to 3.7 ms for the SHAKE sets (native
+0.19 to 0.98 ms), and one composite verification 0.16 to 0.48 ms with RSA
+or Ed25519 (native 0.10 to 0.26 ms) and 0.25 to 0.90 ms with ECDSA (native
+0.11 to 0.51 ms). The cost depends on the hardware; at the measured
+3.7 ms for the slowest set, the 100 signature checks path building allows
+per validation cost about 0.4 s with this provider. The bounds of the
+native section hold here too: signatures are checked from the trust
+anchor down, so a peer forces an SLH-DSA verification only with a trusted
+SLH-DSA key; a signature of the wrong length is refused before any
+SLH-DSA hashing (the crate accepts only signatures of the set's length);
+the 65535-octet handshake message limit caps the number of
+SLH-DSA-signed certificates a peer can send; and each stapled OCSP
+response has a budget of its own.
+
+`crates/browntls-core/tests/rustcrypto_slhdsa_composite.rs` checks the
+RFC 10073 Appendix E vectors (the 17 supported composites verify, the
+Ed448 one is unsupported) and the RFC 9909 Appendix C.3 certificate
+through the RustCrypto defaults, paths with SLH-DSA and composite roots and
+intermediates, the CRL and OCSP cases of the native test, TLS 1.3
+handshakes between the two providers with such chains, and the key loader
+refusals. Its differential tests verify with both providers signatures of
+`browntls_crypto` for all 24 SLH-DSA and 18 composite algorithms, of the
+`slh-dsa` crate for the twelve fast SLH-DSA algorithms, and of the
+RustCrypto signing crates for the 17 composites (with the Appendix E
+private keys), together with damaged copies of each. The `pki_api` fuzz
+target's `pq` operation also runs over the RustCrypto lists and checks
+that each composite and SLH-DSA algorithm agrees with the native one.
 
 ### ML-DSA TLS 1.3 authentication (default)
 
@@ -1099,7 +1184,7 @@ provider:
 - `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13` as
   `signature_verification_algorithms`. Its `all` list is
   `DEFAULT_VERIFICATION_ALGS` (as for certificate paths above; the
-  RustCrypto table's is `ALL_VERIFICATION_ALGS_WITH_ML_DSA`) and
+  RustCrypto table's is that provider's list, without Ed448) and
   its `mapping` is `VERIFICATION_ALG_MAPPING_WITH_ML_DSA`: the classical
   mapping (`VERIFICATION_ALG_MAPPING`) followed, in a list computed at
   compile time, by `ML_DSA_VERIFICATION_ALG_MAPPING`, which maps each
@@ -6480,6 +6565,7 @@ RSA exponent policy, the side-channel and zeroisation scope, and timings.
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider
 [ml-dsa-tls13]: #ml-dsa-tls-13-authentication-default
 [pq-verification]: #slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider
+[pq-verification-rc]: #slh-dsa-and-composite-ml-dsa-certificate-verification-rustcrypto-provider
 
 The hybrid key-exchange groups (X25519MLKEM768, SecP256r1MLKEM768,
 SecP384r1MLKEM1024) combine the rows above. Four-lane X25519 ladders (the

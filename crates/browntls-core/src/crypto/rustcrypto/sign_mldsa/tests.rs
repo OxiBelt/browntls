@@ -373,11 +373,19 @@ fn mapping_extends_the_default_mapping() {
     assert_eq!(opt_in[..default.len()], default[..]);
     assert_eq!(opt_in[default.len()..], ALL_SCHEMES);
     assert!(ALL_SCHEMES.iter().all(|scheme| !default.contains(scheme)));
-    // The certificate path list is the one of the X.509-only opt-in.
+    // The certificate path list is the default one, which begins with
+    // the one of the X.509-only opt-in.
     assert!(core::ptr::eq(
         SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.all,
-        SUPPORTED_SIG_ALGS_WITH_ML_DSA.all
+        DEFAULT_VERIFICATION_ALGS
     ));
+    let x509_only = SUPPORTED_SIG_ALGS_WITH_ML_DSA.all;
+    for (a, b) in x509_only.iter().zip(DEFAULT_VERIFICATION_ALGS) {
+        assert!(core::ptr::addr_eq(
+            *a as *const dyn SignatureVerificationAlgorithm,
+            *b as *const dyn SignatureVerificationAlgorithm,
+        ));
+    }
     // Each default entry is carried over unchanged.
     for (default, opt_in) in SUPPORTED_SIG_ALGS
         .mapping
@@ -430,4 +438,104 @@ fn default_loader_refuses_other_keys_on_a_small_stack() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// A minimal PKCS #8 key naming `alg` (with `params` after the OID): the
+/// key loader decides on the identifier before parsing the rest.
+fn named(alg: AlgorithmIdentifier, params: &[u8]) -> Vec<u8> {
+    let alg = tlv(0x30, &[alg.as_ref(), params].concat());
+    let key = tlv(0x04, &[0x42; 16]);
+    tlv(0x30, &[&[0x02, 0x01, 0x00][..], &alg, &key].concat())
+}
+
+/// SLH-DSA and composite ML-DSA keys (all eighteen composites, Ed448
+/// included), which have no TLS signature scheme, are refused with an
+/// error that names them by the default loader, as in the native
+/// provider; the classical loader gives its generic error.
+#[test]
+fn x509_only_keys_are_refused_with_a_clear_error() {
+    let slh = [
+        alg_id::SLH_DSA_SHA2_128S,
+        alg_id::SLH_DSA_SHAKE_256F,
+        alg_id::HASH_SLH_DSA_SHA2_128F_SHA256,
+        alg_id::HASH_SLH_DSA_SHAKE_256S_SHAKE256,
+    ];
+    let composite = [
+        alg_id::MLDSA44_RSA2048_PSS_SHA256,
+        alg_id::MLDSA65_ECDSA_BRAINPOOLP256R1_SHA512,
+        alg_id::MLDSA87_ED448_SHAKE256,
+        alg_id::MLDSA87_ECDSA_P521_SHA512,
+    ];
+    let cases = slh
+        .iter()
+        .map(|id| (*id, "SLH-DSA"))
+        .chain(composite.iter().map(|id| (*id, "composite ML-DSA")));
+    for (id, name) in cases {
+        for params in [&[][..], &[0x05, 0x00]] {
+            let der = named(id, params);
+            assert_eq!(names_x509_only(&der), Some(name));
+            let key = || PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.clone()));
+            let Err(Error::General(msg)) = KEY_PROVIDER_WITH_ML_DSA.load_private_key(key()) else {
+                panic!("{name} loaded");
+            };
+            assert!(msg.starts_with(name), "{msg}");
+            assert!(msg.contains("no TLS signature scheme"), "{msg}");
+            assert_eq!(
+                RustCrypto.load_private_key(key()).unwrap_err(),
+                RustCrypto
+                    .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(named(
+                        alg_id::ED448,
+                        &[]
+                    ))))
+                    .unwrap_err()
+            );
+        }
+    }
+    assert_eq!(names_x509_only(&[]), None);
+    assert_eq!(names_x509_only(&[0x30, 0x03, 0x02, 0x01, 0x00]), None);
+    assert_eq!(names_x509_only(&named(alg_id::ML_DSA_44, &[])), None);
+    assert_eq!(names_x509_only(&named(alg_id::ED25519, &[])), None);
+}
+
+/// Real keys of `browntls_crypto`, and the native provider's answer for
+/// the same keys: the two providers refuse them with the same error.
+#[cfg(feature = "native")]
+#[test]
+fn x509_only_keys_are_refused_as_the_native_provider_refuses_them() {
+    use browntls_crypto::{composite_mldsa, slhdsa};
+    let slh = slhdsa::SigningKey::from_seeds(
+        slhdsa::Algorithm::hash(slhdsa::ParameterSet::Shake128f),
+        &[1; 16],
+        &[2; 16],
+        &[3; 16],
+    )
+    .unwrap();
+    let mut slh_der = vec![0; slhdsa::SigningKey::MAX_PKCS8_LEN];
+    let len = slh.to_pkcs8_der(&mut slh_der).unwrap();
+    slh_der.truncate(len);
+    let rng = browntls_crypto::rand::OsRng;
+    let mut ders = vec![slh_der];
+    for alg in [
+        composite_mldsa::Algorithm::MlDsa44EcdsaP256Sha256,
+        composite_mldsa::Algorithm::MlDsa87Ed448Shake256,
+    ] {
+        let key = composite_mldsa::SigningKey::generate(alg, &rng).unwrap();
+        ders.push(key.to_pkcs8_der().unwrap().to_vec());
+    }
+    let native = crate::crypto::native::KEY_PROVIDER_WITH_ML_DSA;
+    for der in ders {
+        let key = || PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der.clone()));
+        let ours = KEY_PROVIDER_WITH_ML_DSA
+            .load_private_key(key())
+            .unwrap_err();
+        assert_eq!(ours, native.load_private_key(key()).unwrap_err());
+        // A truncated key gets the same answer, without a panic.
+        let truncated =
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(der[..der.len() / 2].to_vec()));
+        assert!(
+            KEY_PROVIDER_WITH_ML_DSA
+                .load_private_key(truncated)
+                .is_err()
+        );
+    }
 }

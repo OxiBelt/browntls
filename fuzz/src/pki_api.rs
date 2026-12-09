@@ -63,14 +63,16 @@
 //!   algorithm only, never tampered or under another set's identifier;
 //! * the RFC 9909 Appendix C.3 SLH-DSA certificate, possibly corrupted,
 //!   verifies with its Appendix C.1 key exactly when the table (the native
-//!   default list, directly or through `default_provider`, the classical
-//!   one, the X.509-only ML-DSA one or a fuzzed subset of the composite
-//!   ML-DSA and SLH-DSA lists) has SLH-DSA-SHA2-128s, never with another
-//!   key, and never validates as an end entity; HashSLH-DSA and composite
-//!   ML-DSA signatures verify through `RawPublicKeyEntity` and
-//!   `SignedData` with their own algorithm only, never tampered, and never
-//!   with the same key bytes under another identifier (pure SLH-DSA,
-//!   another composite, plain ML-DSA).
+//!   or RustCrypto default list, directly or through `default_provider`,
+//!   the classical one, the X.509-only ML-DSA one or a fuzzed subset of the
+//!   composite ML-DSA and SLH-DSA lists) has SLH-DSA-SHA2-128s, never with
+//!   another key, and never validates as an end entity; HashSLH-DSA and
+//!   composite ML-DSA signatures verify through `RawPublicKeyEntity` and
+//!   `SignedData` with their own algorithm only (none of the RustCrypto
+//!   provider's for the Ed448 composite), never tampered, and never with
+//!   the same key bytes under another identifier (pure SLH-DSA, another
+//!   composite, plain ML-DSA); each provider's composite and SLH-DSA
+//!   algorithms decide every such signature as the other's do.
 //!
 //! Keys, certificates and CRLs come from the `tls_config` fixtures,
 //! generated once per process, and from certificates `inspect` generates
@@ -499,18 +501,19 @@ pub fn seeds() -> Vec<Vec<u8>> {
     add(op::ML_DSA, &[&[0, 1, 1, 0, 2], &field(&[0x30, 0x00])]);
 
     // SLH-DSA and composite ML-DSA: the C.3 certificate with its own key
-    // under each table, with another key, corrupted; each signer's
-    // signature under each table, then tampered; a fuzzed subset.
-    for table in 0..4u8 {
+    // under each table (native 0 to 3, RustCrypto 5 to 8), with another
+    // key, corrupted; each signer's signature under each table, then
+    // tampered; a fuzzed subset of each provider's lists (4 and 9).
+    for table in (0..4u8).chain(5..9) {
         add(op::PQ, &[&[table, 0, 0, 0]]);
-        for signer in 1..4u8 {
+        for signer in 1..6u8 {
             add(op::PQ, &[&[table, signer, 0]]);
         }
     }
     add(op::PQ, &[&[0, 0, 0, 1]]);
     add(op::PQ, &[&[0, 0, 1, 0x80, 0, 3, 0]]);
     add(op::PQ, &[&[0, 0, 0, 2], &field(&[0x30, 0x00])]);
-    for signer in 1..4u8 {
+    for signer in 1..6u8 {
         add(op::PQ, &[&[0, signer, 1, 0, 30, 5]]);
         add(op::PQ, &[&[0, signer, 2, 0, 3, 1]]);
         add(op::PQ, &[&[0, signer, 3, 0, 100]]);
@@ -520,6 +523,33 @@ pub fn seeds() -> Vec<Vec<u8>> {
             &[&[4, 0, 0, 0x03, 0xff, 0xff, 0xff, 0xff, 0xff, signer, 0]],
         );
         add(op::PQ, &[&[4, 0, 0, 0, 0, 0, 0x03, 0xff, 0xff, signer, 0]]);
+        // The same with the RustCrypto lists (17 composites, then 24
+        // SLH-DSA algorithms), and their tampered signatures.
+        add(
+            op::PQ,
+            &[&[9, 0, 0, 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, signer, 0]],
+        );
+        add(op::PQ, &[&[9, 0, 0, 0, 0, 0, 0x01, 0xff, 0xff, signer, 0]]);
+        add(op::PQ, &[&[5, signer, 1, 0, 30, 5]]);
+        add(op::PQ, &[&[5, signer, 3, 0, 100]]);
+        // Fuzzed key bytes under every composite of both lists: the
+        // second-to-last octet of the key changed (in the traditional part
+        // of a composite key), then a key replaced by two octets.
+        let at: u16 = [30, 1342, 2647, 1375, 1580][usize::from(signer - 1)];
+        let [hi, lo] = at.to_be_bytes();
+        add(
+            op::PQ,
+            &[&[
+                4, 0, 0, 0, 0, 0, 0x03, 0xff, 0xff, signer, 0, 1, hi, lo, 0x40,
+            ]],
+        );
+        add(
+            op::PQ,
+            &[
+                &[9, 0, 0, 0, 0, 0, 0x01, 0xff, 0xff, signer, 0, 0],
+                &field(&[0x30, 0x00]),
+            ],
+        );
     }
 
     seeds

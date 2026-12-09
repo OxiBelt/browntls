@@ -44,6 +44,10 @@ features had not met. These combinations are now covered:
 | ML-DSA and RFC 9963 across providers | `mldsa_transports/cross_provider.rs`, `rsa_pkcs1_legacy_transports/cross_provider.rs`, the QUIC files of both | RustCrypto key loaders and verifier tables against native peers over buffered, unbuffered and QUIC connections. |
 | HTTPS/SVCB attempts and earlier policies | `svcb/resolution_tests.rs`, Tokio `svcb` | An attempt keeps the resolution's versions, key log, client-auth resolver and provider; a TLS 1.3-only resolution stays TLS 1.3-only behind a connector configured for TLS 1.2; discovered attempts send no 0-RTT while the authority fallback keeps the caller's session policy. |
 | HTTPS/SVCB malformed and limit inputs | `svcb/wire.rs`, `svcb/resolution_negative_tests.rs` | Every SvcParam encoding rule, alias hop limit and loops, priorities and tie shuffles, record and byte budgets, `PreserveConfigured` with GREASE, and the RustCrypto provider. |
+| ECH with an ML-DSA server, on the post-quantum defaults | `mldsa_transports/ech.rs`, `mldsa_transports/dtls_ech.rs` | Accepted ECH with an ML-DSA server of each parameter set over TLS 1.3, and with mutual ML-DSA-87 authentication over TLS 1.3 and DTLS 1.3 (HelloRetryRequest for the hybrid share, 512-byte datagrams, a lost fragment); a rejected offer is authenticated with the public name's ML-DSA key and fails with `RejectedEch`. |
+| ML-DSA over the Tokio DTLS adapters | Tokio `mldsa_dtls`, core `mldsa_transports/dtls_udp.rs` | Every parameter set through the event server and `UdpClient`, and ML-DSA-87 through the session listener and the low-level drivers, with post-handshake authentication through each; a send-only ML-DSA-87 client completes the server's handshake. |
+| Kernel TLS after ML-DSA and RFC 9963 authentication | `browntls-ktls` `authenticated_handoff` | Handoff after mutual ML-DSA authentication (every set, blocking; ML-DSA-87 through the buffered and unbuffered Tokio streams) and after an ML-DSA-87 or legacy RSA client certificate asked for after the handshake; the kernel connection keeps the client's certificates. Run on Linux 7.0 with the `tls` module. |
+| DTLS post-handshake CertificateRequest beside many tickets | `mldsa_transports/dtls_request_room.rs` | 56 tickets after an ML-DSA-87 mutual handshake under a 128 KiB budget, then a request with more than 12 kB of root hints. |
 | Fuzzing | `tls_ech` (`service_binding`), `tls_auth` (`client_auth::identity`) | The SVCB program chooses DNS ECH policies, client ECH modes and up to 65 records; `tls_ech` is now planned for changes under `svcb`. The client-authentication program chooses ML-DSA and legacy RSA identities. |
 
 ## Defects found and fixed
@@ -62,6 +66,25 @@ features had not met. These combinations are now covered:
   ServiceMode record but fell back as HTTP/1.1 over TLS. It now uses
   records whose ALPN set holds `http/1.1` (RFC 9460 §§7.1.2, 9), and an
   `h3`-only client no longer falls back to TLS without ALPN.
+- **DTLS CertificateRequest beside tickets.** A post-handshake
+  CertificateRequest sent before the client acknowledged the server's
+  tickets had to fit the 8 KiB reserve, but its root hints have no size
+  bound. After an ML-DSA-87 mutual handshake each ticket is about 15 kB,
+  so 56 tickets and 13 kB of root hints failed the connection at a
+  128 KiB budget. The server now keeps room for the request it would send
+  beside the reserve and issues fewer tickets.
+- **A DTLS client's unsent final flight.** A DTLS 1.3 client stops
+  handshaking once its final flight is queued, but sends at most ten
+  records of it before the server's ACK (RFC 9147 §5.8.3). An ML-DSA-87
+  client's flight takes about eighteen, and the blocking and Tokio
+  clients returned from their handshake calls with the rest unsent, so a
+  client that only sent afterwards stalled the server's handshake. They
+  now wait until `final_flight_unsent` is false.
+- **`complete_io` and the last flight.** The buffered `complete_io`
+  returned as soon as the handshake completed, leaving a TLS 1.3
+  client's Finished queued; a client that read first left the server
+  waiting. It now writes the queued records before returning, as rustls
+  does.
 - **A test that hid an error.** The Tokio DTLS ECH test discarded a
   rejected handshake's error, which was a certificate name mismatch
   rather than the ECH rejection it meant to show.
@@ -77,6 +100,7 @@ the code they reviewed and not human reviewers.
 | `fix(dtls): fit session tickets within the retained-output bound` | The commit before review fixes | Approved with required fixes: rustfmt of an included test, the typed `Failed` error, the Tokio client's later operations, the documented reserve. All fixed by the author; the fixes were not reviewed again. No test reaches the Tokio write-time alert path. |
 | `fix(svcb): select HTTP/1.1 records for HTTPS clients without ALPN` | The commit before review fixes | Approved with one required fix, the `h3`-only fallback, fixed with a test; wording nits applied, and the fuzz program now builds connections for the first eight attempts of a plan. The fixes were not reviewed again. |
 | `test(dtls): cover DTLS 1.3 features in combination` and `test(tls): cover ML-DSA and RFC 9963 client authentication across transports` | Both commits before review fixes | Approved with one should-fix, the `EchRetry` address rustdoc, fixed; the pinned behaviours are documented on `Accepted::EchRetry` and `request_client_auth`, and the fuzz seed classifier skips mode 3. Not done: counting resumed handshakes in the fuzz seed test, and stronger loss and chain assertions in three tests. |
+| Post-quantum combination stack: the CertificateRequest room, final-flight and `complete_io` fixes and their tests | The six commits before this report's update and the review fixes | No blocking defect. Should-fix: after the handshake, a blocking `send` or `recv` (and a Tokio `send`) could wait on a retransmitted final flight, and time out with data queued; fixed: only the first transmission counts, and the blocking `recv` returns queued data first. Nits applied: the accessor's DTLS 1.2 scope, a named header length. Left: the low-level driver change has no test that fails without it. The fixes were not reviewed again. |
 | This report, the Roadmap standings and the README examples | The commit before review fixes | Changes requested, none blocking: ML-DSA's OpenSSL peer, the Standards note, missing gaps, the review record, the qualification list and README comments. All applied. |
 
 ## Qualification
@@ -114,9 +138,7 @@ the pull requests are the authoritative full check.
   no external peer; ML-DSA TLS authentication has been tested with
   OpenSSL 3.5 alone. RFC 9850 records are not compared with Wireshark or
   another implementation's log.
-- Not tested: ECH with an ML-DSA server, ECH with an RFC 9963 legacy
-  client, ML-DSA over the Tokio DTLS adapter, and a real kernel offload
-  after either kind of authentication.
+- Not tested: ECH with an RFC 9963 legacy client.
 - The RFC 9149 count a DTLS server reports is not lowered when the
   byte budget stops its tickets early.
 - The Tokio adapters' write-time alert path has no test: no public API

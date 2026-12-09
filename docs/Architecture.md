@@ -6235,7 +6235,7 @@ reference for testing, plus accelerated backends selected at run time.
 | P-256 / P-384 / P-521 | BMI2 + ADX field arithmetic (per-curve kernels; the same specialised reductions in portable code elsewhere) | portable 64-bit | portable 64-bit |
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
-| ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
+| ML-KEM | AVX2 NTT and rejection sampling | NEON NTT and rejection sampling | RVV NTT and rejection sampling |
 | ML-DSA (FIPS 204) | portable (scalar NTT; no SIMD backend) | portable | portable |
 
 ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,

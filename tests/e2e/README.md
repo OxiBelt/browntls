@@ -372,7 +372,12 @@ python3 -B tests/e2e/zstd_interop.py --image browntls-e2e:zstd-amd64
 The peer builds checksum-pinned OpenSSL 4.1.1 with `enable-zstd`.
 Both browntls roles and both OpenSSL roles are exercised. Each side
 permits only Zstandard, authenticates the peer, and exchanges application
-data. An OpenSSL
+data. Each browntls endpoint presents its leaf followed by the CA
+certificate. The single fast level of ruzstd shrinks one fresh P-256 leaf by
+only 0 to 8 bytes, depending on its key and validity dates, and browntls
+sends the message uncompressed when compression does not shorten it. The
+repeated issuer name and key identifier make the two-certificate message
+shrink by more than 150 bytes. An OpenSSL
 message callback records the algorithm identifier in each transmitted and
 received `CompressedCertificate`; the run fails unless it sees Zstandard in
 both directions for each role. The peer emits only counts and status fields.

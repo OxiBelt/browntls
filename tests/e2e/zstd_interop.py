@@ -12,6 +12,14 @@ MESSAGE = e2e.MESSAGE
 PEER = "openssl-zstd"
 PEER_TAG = e2e.peer_image_tag(PEER)
 DOCKERFILE = e2e.E2E_DIR / "peer" / "openssl-zstd.Dockerfile"
+PKI = "/pki/ecdsa-p256"
+# The browntls endpoints present their leaf followed by the CA certificate.
+# ruzstd's single fast level shrinks one fresh P-256 leaf by only 0 to 8
+# bytes, depending on the key and the validity dates, and browntls sends a
+# message uncompressed when compression does not make it shorter. The CA's
+# repeated issuer name and key identifier make a two-certificate message
+# shrink by more than 150 bytes.
+CHAIN_ROLES = ("server", "client")
 
 
 def build_peer():
@@ -20,15 +28,28 @@ def build_peer():
                env={"BUILDKIT_PROGRESS": "plain"})
 
 
+def chain_script():
+    """Shell commands writing `<role>-chain.pem` (leaf, then CA) for each
+    browntls role into the PKI volume."""
+    return " && ".join(
+        [f"cat {PKI}/{role}.pem {PKI}/ca.pem > {PKI}/{role}-chain.pem"
+         for role in CHAIN_ROLES]
+        + [f"chmod 0644 {PKI}/*-chain.pem"])
+
+
+def write_chains(run):
+    e2e.docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki",
+               "--entrypoint", "sh", run.peer, "-ec", chain_script(), timeout=120)
+
+
 def brown_args(role):
-    cert = ["--cert", "/pki/ecdsa-p256/" + role + ".pem", "--key",
-            "/pki/ecdsa-p256/" + role + ".key"]
+    cert = ["--cert", f"{PKI}/{role}-chain.pem", "--key", f"{PKI}/{role}.key"]
     common = ["--tls", "1.3", "--zstd-cert-compression"]
     if role == "server":
         return ["server", "--listen", f"0.0.0.0:{PORT}", "--accept", "1",
-                "--client-ca", "/pki/ecdsa-p256/ca.pem", *cert, *common]
+                "--client-ca", f"{PKI}/ca.pem", *cert, *common]
     return ["client", "--connect", f"tls-server:{PORT}", "--server-name", "tls-server",
-            "--ca", "/pki/ecdsa-p256/ca.pem", *cert, "--message", MESSAGE,
+            "--ca", f"{PKI}/ca.pem", *cert, "--message", MESSAGE,
             "--expect-reply", MESSAGE[::-1], *common]
 
 
@@ -104,6 +125,7 @@ def main():
     try:
         with e2e.Run(arch, suite, args.image) as run:
             run.generate_pki()
+            write_chains(run)
             for role in ("client", "server"):
                 exchange(run, role)
         return 0

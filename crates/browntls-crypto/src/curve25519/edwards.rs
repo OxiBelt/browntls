@@ -44,10 +44,10 @@ struct CompletedPoint {
 
 /// `(y + x, y - x, 2dxy)` for an affine point.
 #[derive(Clone, Copy, Debug)]
-struct AffineNiels {
-    y_plus_x: Fe,
-    y_minus_x: Fe,
-    xy2d: Fe,
+pub(super) struct AffineNiels {
+    pub(super) y_plus_x: Fe,
+    pub(super) y_minus_x: Fe,
+    pub(super) xy2d: Fe,
 }
 
 /// `(Y + X, Y - X, Z, 2dT)`.
@@ -267,41 +267,69 @@ impl EdwardsPoint {
     /// Constant-time `[a]B` for a 256-bit little-endian scalar with
     /// `a[31] <= 127` (true for clamped and for reduced scalars).
     pub(crate) fn mul_base(a: &[u8; 32]) -> Self {
-        debug_assert!(a[31] <= 127);
-        // Signed radix-16 digits e[i] in [-8, 8] (stored as two's complement
-        // bytes so they can be zeroised), a = sum e[i] 16^i.
-        let mut e = [0u8; 64];
-        for (i, &byte) in a.iter().enumerate() {
-            e[2 * i] = byte & 15;
-            e[2 * i + 1] = byte >> 4;
-        }
-        let mut carry = 0i8;
-        for d in e.iter_mut().take(63) {
-            let v = *d as i8 + carry;
-            carry = (v + 8) >> 4;
-            *d = (v - (carry << 4)) as u8;
-        }
-        e[63] = (e[63] as i8 + carry) as u8;
-
+        let mut e = base_digits(a);
         let mut h = Self::IDENTITY;
         for i in (1..64).step_by(2) {
             h = h.add_affine(&select(i / 2, e[i] as i8)).to_extended();
         }
-        let p = h.to_projective().double().to_projective();
-        let p = p.double().to_projective();
-        let p = p.double().to_projective();
-        h = p.double().to_extended();
+        h = h.mul_by_16();
         for i in (0..64).step_by(2) {
             h = h.add_affine(&select(i / 2, e[i] as i8)).to_extended();
         }
         e.zeroize();
         h
     }
+
+    /// `[16]P` (four doublings).
+    pub(super) fn mul_by_16(&self) -> Self {
+        let p = self.to_projective().double().to_projective();
+        let p = p.double().to_projective();
+        let p = p.double().to_projective();
+        p.double().to_extended()
+    }
+
+    /// `(X, Y, Z, T)`.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    pub(super) fn coords(&self) -> [Fe; 4] {
+        [self.x, self.y, self.z, self.t]
+    }
+
+    /// The point `(X : Y : Z : T)`; the caller guarantees `X Y = Z T` and
+    /// that it lies on the curve.
+    #[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+    pub(super) fn from_coords(c: &[Fe; 4]) -> Self {
+        Self {
+            x: c[0],
+            y: c[1],
+            z: c[2],
+            t: c[3],
+        }
+    }
+}
+
+/// Signed radix-16 digits `e[i]` in `[-8, 8]` of `a` (`a[31] <= 127`),
+/// stored as two's complement bytes so they can be zeroised:
+/// `a = sum e[i] 16^i`.
+pub(super) fn base_digits(a: &[u8; 32]) -> [u8; 64] {
+    debug_assert!(a[31] <= 127);
+    let mut e = [0u8; 64];
+    for (i, &byte) in a.iter().enumerate() {
+        e[2 * i] = byte & 15;
+        e[2 * i + 1] = byte >> 4;
+    }
+    let mut carry = 0i8;
+    for d in e.iter_mut().take(63) {
+        let v = *d as i8 + carry;
+        carry = (v + 8) >> 4;
+        *d = (v - (carry << 4)) as u8;
+    }
+    e[63] = (e[63] as i8 + carry) as u8;
+    e
 }
 
 /// Constant-time lookup of `b * 256^row * B` for `b` in `[-8, 8]`.
 #[inline]
-fn select(row: usize, b: i8) -> AffineNiels {
+pub(super) fn select(row: usize, b: i8) -> AffineNiels {
     let bneg = u64::from((b as u8) >> 7);
     let babs = b.wrapping_sub(((bneg as i8).wrapping_neg() & b).wrapping_shl(1)) as u8;
     let mut t: [[u64; 5]; 3] = [[1, 0, 0, 0, 0], [1, 0, 0, 0, 0], [0; 5]];

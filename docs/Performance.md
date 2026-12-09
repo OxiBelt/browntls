@@ -223,6 +223,46 @@ The portable P-256 path gained 1.6–2.0× and portable RSA signing 2.3–2.4×.
 Loading P-256's `p[3]` from an immediate instead of a static (so the crate
 links into shared objects) cost at most a few percent in A/B runs.
 
+## Hybrid key-exchange groups
+
+The X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 groups spend
+most of their time in the elliptic-curve half (on the x86-64 machine above:
+X25519 derivation about 33 µs, P-256 ECDH about 62 µs, P-384 ECDH about
+250 µs, against 10 to 20 µs per ML-KEM-768 operation). Interleaved A/B runs
+of the `speed` example (medians of three runs of about 1 s per row, default
+policy, x86-64-v3 builds) of the revision that added the four-lane X25519
+ladders against the preceding revision:
+
+| Machine | Row | Before | After | Ratio |
+|---|---|---:|---:|---:|
+| Intel Xeon with AVX-512 IFMA (the machine above) | X25519 keygen | 79,946/s | 103,556/s | 1.30× |
+| | X25519 derive | 28,213/s | 48,114/s | 1.71× |
+| AMD EPYC 9V45 (Zen 5, GitHub `ubuntu-26.04`) | X25519 derive | 45,563/s | 61,881/s | 1.36× |
+
+The P-256 and P-384 rows of those runs stayed within 0.97–1.08×, which is
+noise on these machines; their code did not change.
+The derivation gain comes from the AVX-512 IFMA ladder (radix 2^51, the
+four field elements of a ladder step in the four lanes), the key
+generation gain from the fixed-base comb with IFMA point additions.
+
+Vector backends that were measured and not provided:
+
+| Backend | Machine | Vector | Scalar |
+|---|---|---:|---:|
+| X25519, AVX2 four-lane ladder (radix 2^25.5) | Intel Xeon above | 82 µs | 33 µs (BMI2/ADX), 36 µs (portable) |
+| | AMD EPYC 9V45 | 56 µs | 22 µs (BMI2/ADX), 28 µs (portable) |
+| X25519, NEON four-lane ladder (radix 2^25.5) | Neoverse N2 | 87 µs | 39 µs (portable) |
+| P-384 field multiplication, AVX-512 IFMA (one limb per lane) | Intel Xeon above | 110 ns | 32 ns (BMI2/ADX) |
+
+Inference from the implementations (not profiled): the radix-2^25.5 ladders
+need 100 32x32-bit limb products per field multiplication, against 25
+64x64-bit products in the scalar code, and AVX2 spills the ten-limb
+operands from its 16 registers; the NIST curve formulas offer
+too little four-way parallelism for the four-lane layout. The RVV four-lane
+X25519 ladder exists for explicit selection
+(`x25519::x25519_with_backend`), but no RVV 1.0 hardware was available to
+measure it, so the default policy never selects it.
+
 ## Load-aware backend routing
 
 `accel::load` (see [Architecture](Architecture.md#load-aware-backend-routing))
@@ -296,6 +336,6 @@ enabling it buys on a machine like this one.
   IFMA) is the remaining route to an accelerated backend; aarch64 and
   riscv64 kernels for the NIST curves (`umulh`/`adcs`, `mulhu`) would need
   measurements on real hardware.
-- X25519: the BMI2/ADX ladder shows no gain over the portable code here;
-  an AVX-512 IFMA field or a preference change would need measurements on
-  more CPUs.
+- X25519: a safegcd inversion (the final Fermat inversion is about 3.4 µs
+  of each operation); measurements of the RVV four-lane ladder on RVV 1.0
+  hardware before it can be preferred.

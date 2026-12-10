@@ -159,14 +159,81 @@ jobs:
         run: docker load --input "${RUNNER_TEMP}/browntls-e2e-image/browntls-e2e-amd64.tar"
 
       # Extensions and suites only one external peer implements;
-      # tests/e2e/README.md describes the peers and the scenarios.
+      # tests/e2e/README.md describes the peers and the scenarios. Fizz has
+      # a job of its own (ext-interop-fizz).
       - name: Run the scenarios against their peers
-        run: python3 -B tests/e2e/ext_interop.py --arch amd64
+        run: python3 -B tests/e2e/ext_interop.py --arch amd64 --exclude-peer fizz
 
       # RFC 9345: a browntls client accepts a BoringSSL server's delegated
       # credential (the tlslite-ng scenarios above check a browntls server).
       - name: BoringSSL delegated credentials
         run: python3 -B tests/e2e/boringssl_dc.py --image browntls-e2e:amd64 --build-peer
+
+  # The ext_interop.py scenarios of Fizz (RFC 9261 exported
+  # authenticators, RFC 9345 client delegated credentials). Its image builds
+  # Folly and Fizz from source, about ten minutes on four cores, so it is
+  # cached as the e2e job caches the matrix peers: per ISO week and
+  # tests/e2e/peer/ tree, saved only on main.
+  ext-interop-fizz:
+    name: Extension interoperability (Fizz)
+    needs: image
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download amd64 image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: browntls-e2e-image-amd64
+          path: ${{ runner.temp }}/browntls-e2e-image
+
+      - name: Load amd64 image
+        run: docker load --input "${RUNNER_TEMP}/browntls-e2e-image/browntls-e2e-amd64.tar"
+
+      - name: Peer image cache key
+        id: peer-key
+        run: |
+          peer_tree="$(git rev-parse --verify HEAD:tests/e2e/peer)"
+          {
+            printf 'tree=%s\n' "${peer_tree}"
+            printf 'week=%s\n' "$(date -u +%G-W%V)"
+          } >> "${GITHUB_OUTPUT}"
+
+      - name: Restore peer image
+        id: peer-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/browntls-e2e-peer-fizz.tar
+          key: browntls-e2e-peer-fizz-ubuntu-26.04-${{ steps.peer-key.outputs.tree }}-${{ steps.peer-key.outputs.week }}
+
+      - name: Load peer image
+        if: steps.peer-cache.outputs.cache-hit == 'true'
+        run: docker load --input "${RUNNER_TEMP}/browntls-e2e-peer-fizz.tar"
+
+      - name: Build peer image
+        if: steps.peer-cache.outputs.cache-hit != 'true'
+        run: |
+          docker build --pull -t browntls-e2e-peer:fizz \
+            -f tests/e2e/peer/fizz.Dockerfile tests/e2e/peer
+          docker save -o "${RUNNER_TEMP}/browntls-e2e-peer-fizz.tar" browntls-e2e-peer:fizz
+
+      # Saved before the scenarios run, so that a failing scenario does not
+      # keep the next runs building the image again.
+      - name: Save peer image
+        if: steps.peer-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/browntls-e2e-peer-fizz.tar
+          key: ${{ steps.peer-cache.outputs.cache-primary-key }}
+
+      - name: Run the scenarios against Fizz
+        run: python3 -B tests/e2e/ext_interop.py --arch amd64 --peer fizz --skip-peer-build
 
   # Harnesses with a peer of their own, each for one feature, on the amd64
   # matrix image; tests/e2e/README.md describes them.

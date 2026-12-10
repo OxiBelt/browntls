@@ -63,8 +63,11 @@
 //! separate, a peer cannot stop answers to our own requests from
 //! validating.
 //!
-//! No interoperability with other implementations has been tested; browntls
-//! talks to itself only.
+//! Interoperability is tested against Fizz (TLS 1.3, patched where it
+//! departs from RFC 9261) in the Docker end-to-end tests
+//! (`tests/e2e/ext_interop.py`): requests, answers and empty authenticators
+//! both ways and spontaneous server authenticators; TLS 1.2 and DTLS have
+//! no external peer.
 
 mod api;
 mod connection;

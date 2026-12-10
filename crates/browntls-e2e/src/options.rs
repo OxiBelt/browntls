@@ -141,6 +141,12 @@ pub(crate) struct Options {
     pub(crate) openpgp_peer: Option<String>,
     pub(crate) openpgp_user_id: Option<String>,
     pub(crate) openpgp_send_fingerprint: bool,
+    /// RFC 9261 exported authenticators (`--ea MODE`, `--ea-cert`,
+    /// `--ea-key`, `--ea-scheme`); see `exported_auth.rs`.
+    pub(crate) ea: Option<String>,
+    pub(crate) ea_cert: Option<String>,
+    pub(crate) ea_key: Option<String>,
+    pub(crate) ea_schemes: Vec<browntls::SignatureScheme>,
 }
 
 impl Options {
@@ -314,6 +320,13 @@ impl Options {
                     o.openpgp_peer = Some(value);
                 }
                 "--user-id" if command == "openpgp-cert" => o.openpgp_user_id = Some(value),
+                "--ea" if matches!(command, "client" | "server") => o.ea = Some(value),
+                "--ea-cert" if matches!(command, "client" | "server") => o.ea_cert = Some(value),
+                "--ea-key" if matches!(command, "client" | "server") => o.ea_key = Some(value),
+                "--ea-scheme" if matches!(command, "client" | "server") => {
+                    o.ea_schemes
+                        .push(crate::exported_auth::parse_scheme(&value)?);
+                }
                 "--srp-user" => o.srp_user = Some(value),
                 "--pwd-user" => o.pwd_user = Some(value),
                 "--pwd-password" => o.pwd_password = Some(value),
@@ -350,6 +363,7 @@ impl Options {
             }
         }
         o.validate_ech_options(command)?;
+        crate::exported_auth::check(&o, command)?;
         if o.zstd_cert_compression && !cfg!(feature = "zstd") {
             return Err("--zstd-cert-compression requires a build with the zstd feature".into());
         }

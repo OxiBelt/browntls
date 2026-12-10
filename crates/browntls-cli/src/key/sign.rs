@@ -28,7 +28,8 @@ pub(crate) struct SignOptions {
     pub(crate) hash: Option<HashArg>,
     /// The RSA padding.
     pub(crate) padding: Option<RsaPadding>,
-    /// The context string (Ed448 and ML-DSA only, at most 255 bytes).
+    /// The context string (Ed448, ML-DSA, SLH-DSA and composite ML-DSA
+    /// only, at most 255 bytes).
     pub(crate) context: Vec<u8>,
 }
 
@@ -76,6 +77,8 @@ impl SignOptions {
                 | PublicKey::MlDsa44(_)
                 | PublicKey::MlDsa65(_)
                 | PublicKey::MlDsa87(_)
+                | PublicKey::SlhDsa(_)
+                | PublicKey::Composite(_)
         );
         if !self.context.is_empty() && !context_ok {
             return reject("--context");
@@ -152,6 +155,8 @@ impl PrivateKey {
             Self::MlDsa44(k) => k.sign(msg, ctx, &rng)?.as_ref().to_vec(),
             Self::MlDsa65(k) => k.sign(msg, ctx, &rng)?.as_ref().to_vec(),
             Self::MlDsa87(k) => k.sign(msg, ctx, &rng)?.as_ref().to_vec(),
+            Self::SlhDsa(k) => k.sign(msg, ctx, &rng)?,
+            Self::Composite(k) => k.sign(msg, ctx, &rng)?,
         })
     }
 }

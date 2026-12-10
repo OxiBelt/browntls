@@ -2,6 +2,7 @@
 //! and signature verification.
 
 use browntls::pki_types::pem::{self, SectionKind};
+use browntls_crypto::composite_mldsa;
 use browntls_crypto::curve448::ed448;
 use browntls_crypto::curve25519::ed25519;
 use browntls_crypto::der::Reader;
@@ -9,7 +10,9 @@ use browntls_crypto::hash::HashAlgorithm;
 use browntls_crypto::mldsa::{self, MlDsa44, MlDsa65, MlDsa87, ParameterSet};
 use browntls_crypto::nist::{p256, p384, p521};
 use browntls_crypto::rsa::{self, RsaKeyAlgorithm, RsaPublicKey};
+use browntls_crypto::slhdsa;
 
+use super::algorithm::{composite_label, slh_dsa_display};
 use super::parse::{is_pem, parse_private_key};
 use super::sign::{RsaPadding, SignOptions};
 use super::{OID_EC_PUBLIC_KEY, eddsa_algorithm, rsa_spki};
@@ -37,6 +40,10 @@ pub(crate) enum PublicKey {
     MlDsa65(Box<mldsa::VerifyingKey<MlDsa65>>),
     /// ML-DSA-87.
     MlDsa87(Box<mldsa::VerifyingKey<MlDsa87>>),
+    /// SLH-DSA or HashSLH-DSA (FIPS 205, RFC 9909).
+    SlhDsa(Box<slhdsa::VerifyingKey>),
+    /// Composite ML-DSA (RFC 10073).
+    Composite(Box<composite_mldsa::VerifyingKey>),
 }
 
 impl std::fmt::Debug for PublicKey {
@@ -85,6 +92,10 @@ impl PublicKey {
             Self::MlDsa65(Box::new(mldsa::VerifyingKey::from_spki_der(der)?))
         } else if oid == MlDsa87::OID {
             Self::MlDsa87(Box::new(mldsa::VerifyingKey::from_spki_der(der)?))
+        } else if slhdsa::Algorithm::from_oid(oid).is_some() {
+            Self::SlhDsa(Box::new(slhdsa::VerifyingKey::from_spki_der(der)?))
+        } else if composite_mldsa::Algorithm::from_oid(oid).is_some() {
+            Self::Composite(Box::new(composite_mldsa::VerifyingKey::from_spki_der(der)?))
         } else {
             let (key, alg) = RsaPublicKey::from_spki_der_with_algorithm(der)
                 .map_err(|_| browntls_crypto::Error::Unsupported)?;
@@ -118,6 +129,13 @@ impl PublicKey {
             Self::MlDsa44(k) => ml(k),
             Self::MlDsa65(k) => ml(k),
             Self::MlDsa87(k) => ml(k),
+            Self::SlhDsa(k) => {
+                let mut out = vec![0u8; slhdsa::VerifyingKey::MAX_SPKI_LEN];
+                let len = k.to_spki_der(&mut out)?;
+                out.truncate(len);
+                Ok(out)
+            }
+            Self::Composite(k) => Ok(k.to_spki_der()?),
         }
     }
 
@@ -143,12 +161,14 @@ impl PublicKey {
             Self::MlDsa44(_) => "ML-DSA-44".into(),
             Self::MlDsa65(_) => "ML-DSA-65".into(),
             Self::MlDsa87(_) => "ML-DSA-87".into(),
+            Self::SlhDsa(k) => slh_dsa_display(k.algorithm()),
+            Self::Composite(k) => composite_label(k.algorithm()).into(),
         }
     }
 
     /// The security-relevant size: the RSA modulus or the curve's field, in
-    /// bits; `None` for ML-DSA, whose strength is named by its parameter
-    /// set.
+    /// bits; `None` for ML-DSA, SLH-DSA and composite ML-DSA, whose
+    /// strength is named by their algorithm.
     pub(crate) fn bits(&self) -> Option<usize> {
         match self {
             Self::P256(_) | Self::Ed25519(_) => Some(256),
@@ -156,8 +176,33 @@ impl PublicKey {
             Self::P521(_) => Some(521),
             Self::Ed448(_) => Some(448),
             Self::Rsa(k, _) => Some(k.modulus_bits()),
-            Self::MlDsa44(_) | Self::MlDsa65(_) | Self::MlDsa87(_) => None,
+            Self::MlDsa44(_)
+            | Self::MlDsa65(_)
+            | Self::MlDsa87(_)
+            | Self::SlhDsa(_)
+            | Self::Composite(_) => None,
         }
+    }
+
+    /// Refuses a key that cannot authenticate a TLS handshake, as an end
+    /// entity's key or as a pinned raw public key (RFC 7250): no
+    /// standardised TLS signature scheme exists for SLH-DSA or composite
+    /// ML-DSA and browntls implements none, so such keys sign
+    /// certificates, CRLs and OCSP responses only. `path` names the key in
+    /// the error.
+    pub(crate) fn check_tls_usable(&self, path: &std::path::Path) -> Result<()> {
+        if matches!(self, Self::SlhDsa(_) | Self::Composite(_)) {
+            return Err(Error::new(format!(
+                "{}: {} keys cannot authenticate a TLS handshake (no \
+                 standardised TLS signature scheme exists for them and \
+                 browntls implements none); use them to sign certificates, \
+                 CRLs and OCSP responses, and an ECDSA, EdDSA, RSA or \
+                 ML-DSA key for TLS",
+                path.display(),
+                self.describe()
+            )));
+        }
+        Ok(())
     }
 
     /// Verifies `signature` over `msg` with the scheme `options` resolve to
@@ -181,6 +226,8 @@ impl PublicKey {
             Self::MlDsa44(k) => k.verify_with_context(msg, &options.context, signature),
             Self::MlDsa65(k) => k.verify_with_context(msg, &options.context, signature),
             Self::MlDsa87(k) => k.verify_with_context(msg, &options.context, signature),
+            Self::SlhDsa(k) => k.verify(msg, &options.context, signature),
+            Self::Composite(k) => k.verify(msg, &options.context, signature),
         };
         result.map_err(|_| Error::negative("signature verification failed"))
     }

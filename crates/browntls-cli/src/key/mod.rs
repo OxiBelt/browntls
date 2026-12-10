@@ -1,11 +1,13 @@
 //! Private keys: generation, the PEM and DER forms this tool reads and
 //! writes, and their public halves.
 
+mod algorithm;
 mod parse;
 mod public;
 mod sign;
 
 use browntls::pki_types::alg_id;
+use browntls_crypto::composite_mldsa;
 use browntls_crypto::curve448::ed448;
 use browntls_crypto::curve25519::ed25519;
 use browntls_crypto::mldsa::{self, MlDsa44, MlDsa65, MlDsa87, PrivateKeyFormat};
@@ -14,46 +16,19 @@ use browntls_crypto::rand::OsRng;
 use browntls_crypto::rsa::{
     MAX_MODULUS_BYTES, MAX_PKCS8_PRIVATE_KEY_DER_LEN, RsaKeyAlgorithm, RsaPrivateKey,
 };
+use browntls_crypto::slhdsa;
 use browntls_crypto::zeroize::Zeroizing;
-use clap::ValueEnum;
 
 use crate::der;
 use crate::error::{Error, Result};
 
+pub(crate) use algorithm::{KeyAlgorithm, composite_label, slh_dsa_display};
 pub(crate) use parse::{is_pem, parse_private_key};
 pub(crate) use public::{PublicKey, parse_public_key};
 pub(crate) use sign::{RsaPadding, SignOptions};
 
 /// `id-ecPublicKey` (RFC 5480 §2.1.1).
 pub(crate) const OID_EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
-
-/// A key type `key generate` can create.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum KeyAlgorithm {
-    /// ECDSA on NIST P-256.
-    P256,
-    /// ECDSA on NIST P-384.
-    P384,
-    /// ECDSA on NIST P-521.
-    P521,
-    /// Ed25519 (RFC 8032).
-    Ed25519,
-    /// Ed448 (RFC 8032).
-    Ed448,
-    /// RSA (`rsaEncryption`), for PKCS #1 v1.5 and PSS signatures.
-    Rsa,
-    /// RSA restricted to PSS signatures (`id-RSASSA-PSS`, RFC 4055).
-    RsaPss,
-    /// ML-DSA-44 (FIPS 204, RFC 9881).
-    #[value(name = "ml-dsa-44")]
-    MlDsa44,
-    /// ML-DSA-65 (FIPS 204, RFC 9881).
-    #[value(name = "ml-dsa-65")]
-    MlDsa65,
-    /// ML-DSA-87 (FIPS 204, RFC 9881).
-    #[value(name = "ml-dsa-87")]
-    MlDsa87,
-}
 
 /// A private key of any supported type.
 pub(crate) enum PrivateKey {
@@ -75,6 +50,10 @@ pub(crate) enum PrivateKey {
     MlDsa65(Box<mldsa::SigningKey<MlDsa65>>),
     /// ML-DSA-87.
     MlDsa87(Box<mldsa::SigningKey<MlDsa87>>),
+    /// SLH-DSA or HashSLH-DSA (FIPS 205, RFC 9909).
+    SlhDsa(Box<slhdsa::SigningKey>),
+    /// Composite ML-DSA (RFC 10073).
+    Composite(Box<composite_mldsa::SigningKey>),
 }
 
 impl std::fmt::Debug for PrivateKey {
@@ -112,12 +91,20 @@ impl PrivateKey {
             KeyAlgorithm::MlDsa44 => Self::MlDsa44(Box::new(mldsa::SigningKey::generate(&rng)?)),
             KeyAlgorithm::MlDsa65 => Self::MlDsa65(Box::new(mldsa::SigningKey::generate(&rng)?)),
             KeyAlgorithm::MlDsa87 => Self::MlDsa87(Box::new(mldsa::SigningKey::generate(&rng)?)),
+            KeyAlgorithm::SlhDsa(alg) => {
+                Self::SlhDsa(Box::new(slhdsa::SigningKey::generate(alg, &rng)?))
+            }
+            KeyAlgorithm::Composite(alg) => {
+                Self::Composite(Box::new(composite_mldsa::SigningKey::generate(alg, &rng)?))
+            }
         })
     }
 
     /// The PKCS #8 encoding (RFC 5958), wiped when dropped. ML-DSA keys are
     /// written in the seed form RFC 9881 §6 recommends where the seed is
-    /// known, and in the expanded form otherwise.
+    /// known, and in the expanded form otherwise; SLH-DSA (RFC 9909 §7) and
+    /// composite ML-DSA (RFC 10073 §5.3) keys as version 1 without public
+    /// key.
     pub(crate) fn to_pkcs8_der(&self) -> Result<Zeroizing<Vec<u8>>> {
         fn fixed(bytes: &[u8]) -> Zeroizing<Vec<u8>> {
             Zeroizing(bytes.to_vec())
@@ -162,6 +149,13 @@ impl PrivateKey {
             Self::MlDsa44(k) => mldsa_pkcs8(k)?,
             Self::MlDsa65(k) => mldsa_pkcs8(k)?,
             Self::MlDsa87(k) => mldsa_pkcs8(k)?,
+            Self::SlhDsa(k) => {
+                let mut out = Zeroizing(vec![0u8; slhdsa::SigningKey::MAX_PKCS8_LEN]);
+                let len = k.to_pkcs8_der(&mut out)?;
+                out.truncate(len);
+                out
+            }
+            Self::Composite(k) => k.to_pkcs8_der()?,
         })
     }
 
@@ -185,7 +179,18 @@ impl PrivateKey {
             Self::MlDsa44(k) => PublicKey::MlDsa44(Box::new(k.verifying_key().clone())),
             Self::MlDsa65(k) => PublicKey::MlDsa65(Box::new(k.verifying_key().clone())),
             Self::MlDsa87(k) => PublicKey::MlDsa87(Box::new(k.verifying_key().clone())),
+            Self::SlhDsa(k) => PublicKey::SlhDsa(Box::new(k.verifying_key().clone())),
+            Self::Composite(k) => PublicKey::Composite(Box::new(k.verifying_key().clone())),
         }
+    }
+}
+
+impl PrivateKey {
+    /// Refuses a key that cannot authenticate a TLS handshake:
+    /// [`PublicKey::check_tls_usable`] of its public key. `path` names the
+    /// key in the error.
+    pub(crate) fn check_tls_usable(&self, path: &std::path::Path) -> Result<()> {
+        self.public_key().check_tls_usable(path)
     }
 }
 

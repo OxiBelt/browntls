@@ -277,11 +277,16 @@ writes shell completion scripts. The [README](../crates/browntls-cli/README.md)
 lists the commands, key formats and exit statuses.
 
 - Keys: generation of every signature key type of `browntls-crypto`
-  (ECDSA P-256/384/521, Ed25519, Ed448, RSA and RSA-PSS, ML-DSA-44/65/87),
-  PKCS #8 output (ML-DSA in the RFC 9881 seed form), PKCS #8, PKCS #1 and
-  SEC 1 input, `SubjectPublicKeyInfo` output and signing and verification
-  of files. Private key files are created with mode 0600 and never
-  silently replaced.
+  (ECDSA P-256/384/521, Ed25519, Ed448, RSA and RSA-PSS, ML-DSA-44/65/87,
+  SLH-DSA at the 24 RFC 9909 identifiers, the 18 composite ML-DSA
+  algorithms of RFC 10073), PKCS #8 output (ML-DSA in the RFC 9881 seed
+  form), PKCS #8, PKCS #1 and SEC 1 input, `SubjectPublicKeyInfo` output
+  and signing and verification of files. Private key files are created
+  with mode 0600 and never silently replaced. SLH-DSA and composite keys
+  sign requests, certificates, CRLs and OCSP responses; `connect` and
+  `serve` refuse them as end-entity keys and as pinned raw public keys,
+  since no standardised TLS signature scheme exists for them and
+  browntls implements none.
 - Certificates: PKCS #10 requests, self-signed and CA-issued
   certificates and their inspection. The X.509 encoders (names, times,
   extensions, signature algorithm identifiers) are part of the tool, not of

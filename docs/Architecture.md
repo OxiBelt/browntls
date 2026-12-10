@@ -6260,6 +6260,7 @@ reference for testing, plus accelerated backends selected at run time.
 | ML-KEM | AVX2 NTT and rejection sampling | NEON NTT and rejection sampling | RVV NTT and rejection sampling |
 | ML-DSA (FIPS 204) | portable (scalar NTT; no SIMD backend) | portable | portable |
 | SLH-DSA (FIPS 205) | the SHA-2 backends (one compression per `F`, `H`, `PRF`); SHAKE four-way | as SHA-2; SHAKE four-way | as SHA-2; SHAKE four-way |
+| Composite ML-DSA (RFC 10073) | its components above (ML-DSA with RSA, ECDSA, Ed25519 or Ed448) | as the components | as the components |
 
 ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,
 hedged and deterministic signing with a context string, verification and the
@@ -6318,6 +6319,36 @@ the primitive and the decoders against that crate
 code uses SLH-DSA yet. The module documentation states the security notes
 (the 2^64 signature limit, fault and side-channel attacks), the
 constant-time and zeroisation scope, the stack use and timings.
+
+Composite ML-DSA (`browntls_crypto::composite_mldsa`, RFC 10073, with the
+`alloc` feature) implements the eighteen algorithms of RFC 10073 §6 (OIDs
+1.3.6.1.5.5.7.6.37 to .54) on the crate's own components: pure ML-DSA with
+the algorithm's label as context, and RSASSA-PSS or RSASSA-PKCS1-v1_5 (with
+the modulus size and the PSS parameters of §6.1), ECDSA on P-256, P-384,
+P-521, brainpoolP256r1 or brainpoolP384r1, Ed25519 or Ed448, both over the
+message representative `Prefix || Label || len(ctx) || ctx || PH(M)`.
+`Algorithm` carries the table (name, label, ML-DSA parameter set, pre-hash,
+traditional component); `VerifyingKey` reads the raw composite key (§4.1)
+and validates both components (an RSA modulus of exactly the named size,
+an uncompressed point on the named curve, a canonical EdDSA key) and the
+`SubjectPublicKeyInfo` with absent parameters (§5); `SigningKey` generates
+fresh components (§3.1), reads and writes the raw private key (§4.2: the
+ML-DSA seed, then `RSAPrivateKey`, an `ECPrivateKey` with `namedCurve`
+and no public key, or the raw EdDSA key) and the PKCS #8
+`OneAsymmetricKey`, and signs hedged (or, except with RSASSA-PSS,
+deterministically). Verification accepts a signature only when both
+components verify. Tests: all RFC 10073 Appendix E vectors
+(`crates/browntls-crypto/tests/data/rfc10073/`: keys, both signatures,
+re-encoding byte for byte, and the self-signed certificates), the
+Appendix D message representatives, negative and label-binding tests, and
+component-wise differential tests against RustCrypto `ml-dsa`, `p256`,
+`p384`, `ecdsa` (brainpoolP256r1), `ed25519-dalek` and `ed448-goldilocks`
+in both directions; the `crypto_composite_mldsa` fuzz target
+([fuzz targets](../fuzz/README.md)) checks the API against those oracles
+and a model of the encodings. No provider, `browntls-pki` or TLS code uses
+it yet. The module documentation states the RFC 10073 §9 security notes
+(no component key reuse, non-separability, no strong unforgeability), the
+RSA exponent policy, the side-channel and zeroisation scope, and timings.
 
 [certificate-policies]: #certificate-policies-rfc-5280-61-rfc-9618
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider

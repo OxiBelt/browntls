@@ -34,6 +34,11 @@
 //! HashSLH-DSA, all twelve parameter sets) with the RFC 9909 key encodings,
 //! on the SHA-2 backends and the four-way Keccak backends.
 //!
+//! `composite_mldsa` implements the eighteen Composite ML-DSA signature
+//! algorithms of RFC 10073 (ML-DSA paired with RSA, ECDSA or EdDSA) from
+//! the crate's own components, with their X.509 and PKCS #8 encodings
+//! (feature `alloc`).
+//!
 //! [`hpke`] implements Hybrid Public Key Encryption (RFC 9180, base mode)
 //! from the primitives above.
 //!
@@ -42,12 +47,12 @@
 //! protection with AES-SIV ([`siv`], RFC 5297, on the AES backends).
 //!
 //! The crate is `no_std`, and allocation-free without its default features;
-//! `alloc` adds the allocating APIs (HPKE `seal`/`open`, SLH-DSA `sign`) and
-//! `std` (the default) adds runtime feature detection on aarch64 and
-//! load-aware routing, which allocates per-backend key copies. Unsafe code is
-//! denied crate-wide and allowed only in architecture backend modules, CPU
-//! detection and the system-call trampoline, each with documented safety
-//! invariants.
+//! `alloc` adds the allocating APIs (HPKE `seal`/`open`, SLH-DSA `sign`,
+//! Composite ML-DSA) and `std` (the default) adds runtime feature detection
+//! on aarch64 and load-aware routing, which allocates per-backend key
+//! copies. Unsafe code is denied crate-wide and allowed only in
+//! architecture backend modules, CPU detection and the system-call
+//! trampoline, each with documented safety invariants.
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -91,6 +96,8 @@ pub mod chacha;
 pub mod gcm;
 
 pub mod brainpool;
+#[cfg(feature = "alloc")]
+pub mod composite_mldsa;
 pub mod curve25519;
 pub mod curve448;
 pub mod ffdhe;

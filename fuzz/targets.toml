@@ -387,6 +387,17 @@ sources = [
   "crates/browntls-crypto/tests/data/rfc9909/**",
 ]
 
+[targets.crypto_composite_mldsa]
+topic = "crypto-asymmetric"
+sources = [
+  "crates/browntls-crypto/src/composite_mldsa/**",
+  "crates/browntls-crypto/src/mldsa/pkcs8.rs",
+  "crates/browntls-crypto/src/nist/keys.rs",
+  "crates/browntls-crypto/src/der.rs",
+  "crates/browntls-crypto/src/zeroize.rs",
+  "crates/browntls-crypto/tests/data/rfc10073/**",
+]
+
 [targets.crypto_hpke]
 topic = "crypto-asymmetric"
 sources = [

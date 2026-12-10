@@ -66,8 +66,12 @@ class PlanTests(unittest.TestCase):
 
     def test_ml_dsa_changes_select_the_ml_dsa_harnesses(self):
         for path, extra in (
-            # The SLH-DSA PKCS #8 parser shares its attribute check.
-            ("crates/browntls-crypto/src/mldsa/pkcs8.rs", {"crypto_slhdsa"}),
+            # The SLH-DSA and composite ML-DSA PKCS #8 parsers share its
+            # attribute check.
+            (
+                "crates/browntls-crypto/src/mldsa/pkcs8.rs",
+                {"crypto_slhdsa", "crypto_composite_mldsa"},
+            ),
             ("crates/browntls-crypto/tests/data/rfc9881/ml-dsa-44-seed.der", set()),
         ):
             include = PLAN.matrix("target", [path], None)["include"]

@@ -239,6 +239,101 @@ fn complete_io_returns_when_close_notify_arrives_during_the_handshake() {
     }
 }
 
+/// `complete_io` writes what completing the handshake queued before it
+/// returns: a client whose application reads first (the server speaks
+/// first) leaves no Certificate, CertificateVerify or Finished queued, so
+/// the server completes its handshake too.
+#[test]
+fn complete_io_writes_the_last_flight_before_reporting_the_handshake() {
+    init_logging();
+    let chain = server_chain(KeyType::Ed25519);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client_tcp = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server_tcp, _) = listener.accept().unwrap();
+    for tcp in [&client_tcp, &server_tcp] {
+        tcp.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
+    }
+    let server_config = Arc::new(server_config(&chain));
+    let server = std::thread::spawn(move || {
+        let mut server = ServerConnection::new(server_config).unwrap();
+        while server.is_handshaking() {
+            server.complete_io(&mut server_tcp)?;
+        }
+        assert!(
+            !server.wants_write(),
+            "the server's tickets are still queued"
+        );
+        Stream::new(&mut server, &mut server_tcp).write_all(b"server first")
+    });
+
+    let mut client = ClientConnection::new(Arc::new(client_config(&chain)), server_name()).unwrap();
+    while client.is_handshaking() {
+        client.complete_io(&mut client_tcp).unwrap();
+    }
+    assert!(
+        !client.wants_write(),
+        "the client's last flight is still queued"
+    );
+    server
+        .join()
+        .unwrap()
+        .expect("the server never completed its handshake");
+    let mut got = [0; 12];
+    Stream::new(&mut client, &mut client_tcp)
+        .read_exact(&mut got)
+        .unwrap();
+    assert_eq!(&got, b"server first");
+}
+
+/// A transport that replays fixed bytes and would block every write.
+struct BlockedWrites {
+    incoming: std::io::Cursor<Vec<u8>>,
+}
+
+impl Read for BlockedWrites {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.incoming.read(buf)
+    }
+}
+
+impl Write for BlockedWrites {
+    fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::ErrorKind::WouldBlock.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A transport that would block the write of the last flight does not
+/// turn the call that completed the handshake into an error: the flight
+/// stays queued for the next call.
+#[test]
+fn complete_io_completes_the_handshake_when_the_last_flight_would_block() {
+    init_logging();
+    let chain = server_chain(KeyType::Ed25519);
+    let mut client = ClientConnection::new(Arc::new(client_config(&chain)), server_name()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config(&chain))).unwrap();
+    let mut hello = Vec::new();
+    client.write_tls(&mut hello).unwrap();
+    server.read_tls(&mut &hello[..]).unwrap();
+    server.process_new_packets().unwrap();
+    let mut flight = Vec::new();
+    while server.wants_write() {
+        server.write_tls(&mut flight).unwrap();
+    }
+    let mut io = BlockedWrites {
+        incoming: std::io::Cursor::new(flight),
+    };
+    let (read, written) = client.complete_io(&mut io).unwrap();
+    assert!(read > 0);
+    assert_eq!(written, 0);
+    assert!(!client.is_handshaking());
+    assert!(client.wants_write(), "the last flight is kept");
+}
+
 mod key_log_protocol {
     use super::*;
     use browntls_core::KeyLog;

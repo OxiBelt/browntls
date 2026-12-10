@@ -96,6 +96,29 @@ leaves unsupported (see [its section][pq-verification-rc]). The
 verifiers, the RFC 9909 Appendix C certificate and the RFC 10073 Appendix E
 vectors (`crates/browntls-pki/tests/data/rfc10073/testvectors.json`).
 
+CRL issuers follow RFC 10007, which amends RFC 5280 §6.3.3 (f): a CRL counts
+only if the issuer's certificate has a `keyUsage` extension asserting
+cRLSign. An absent extension no longer permits CRL signing (it still
+permits issuing certificates, as RFC 5280 §6.1.4 (n) says). Path validation
+reports `Error::IssuerNotCrlSigner`. A delegated OCSP responder cleared by
+the issuer's CRL is refused with `OcspError::DelegateCrl` when
+`OcspIssuer::from_cert` names that issuer. The rule covers issuer
+certificates, which are all v3 here. A trust anchor carries no key usage
+(RFC 5280 §6.1.1 (d)), so it still signs CRLs, as does an issuer given to
+`OcspIssuer::new` without a certificate.
+
+Unsigned certificates (RFC 9925) carry `id-alg-unsigned` as their signature
+algorithm and an empty signature. Every signature check in the crate refuses
+that algorithm with `Error::UnsupportedSignatureAlgorithm`, before and
+whatever the supplied verification algorithms claim, so an unsigned
+certificate is never an end entity or intermediate of a path, nor a CRL,
+OCSP response or delegated responder. Trust anchors are accepted from
+unsigned certificates as from self-signed ones, since
+`anchor_from_trusted_cert` checks no signature. `Cert::is_unsigned` tells
+them apart, and the `unsigned` module holds the algorithm and the
+placeholder issuer name. `browntls cert unsigned` builds them (without an
+authority key identifier, RFC 9925 §3.3).
+
 ### Facade crate (`browntls`)
 
 `browntls` is the one dependency of an application. It exists as a separate
@@ -521,9 +544,19 @@ depth, freshness, and missing-status rules.
 OCSP responses are checked against the certificate and its verified issuer.
 A response can be signed by the issuer or a directly issued responder
 authorized for OCSP signing. Authenticated revocation takes precedence over
-affirmative evidence. A certificate marked Must-Staple requires a fresh
-good staple. TLS 1.2 carries server staples in CertificateStatus, for the
-end entity or, with `status_request_v2`, for the whole chain (see
+affirmative evidence. The lightweight profile of RFC 9919 is followed:
+requests carry one SHA-256 `CertID` and no extensions (SHA-1 is opt-in with
+`RevocationPolicy::with_sha1_ocsp_cert_id` and
+`ServerStapleResolver::with_sha1_ocsp_cert_id`), are sent by GET when the
+URL fits in 255 bytes, and every response, stapled or fetched, must carry
+`nextUpdate`. A response without it is no evidence, like a stale one: the
+policy's missing-status rule decides, rather than a failed handshake. A
+response may answer twice, under SHA-1 and SHA-256, if both entries give
+the same status; an entry under a digest the policy lacks is accepted
+beside a matching one only when its status agrees. A certificate marked
+Must-Staple requires a fresh good staple. TLS 1.2 carries server staples
+in CertificateStatus, for the end entity or, with `status_request_v2`,
+for the whole chain (see
 [RFC 6961](#multiple-certificate-status-requests-rfc-6961)). TLS 1.3
 carries per-certificate staples in CertificateEntry, including client
 authentication when requested. With the policy enabled, the client offers the
@@ -1776,8 +1809,10 @@ transform is implemented, for the opt-in, in time independent of the padding
 (`browntls_crypto::tls_cbc`): a fixed number of hash compressions per record
 length and a constant-time padding check, the Lucky Thirteen countermeasure.
 In the protocol SHA-1 exists only as the HMAC of the `*_CBC_SHA` suites; no
-signature uses it (RFC 9155). Outside it, revocation checking hashes OCSP
-`CertID`s with SHA-1. The explicit per-record IV comes from the operating
+signature uses it (RFC 9155). Outside it, revocation checking matches OCSP
+`CertID`s that use SHA-1 and `byKey` responder identifiers (SHA-1 by RFC
+6960); requests use SHA-256 unless an application opts into SHA-1 for a
+legacy responder. The explicit per-record IV comes from the operating
 system.
 
 A TLS 1.2 client also requires the server to acknowledge

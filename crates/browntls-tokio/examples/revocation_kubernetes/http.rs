@@ -1,6 +1,6 @@
 //! The smallest HTTP client an OCSP lookup needs: one request over a new
 //! plain TCP connection, formatted by [`RevocationQuery::http_request`]
-//! (`GET` or `POST`, RFC 5019 section 5), with a bounded response and no
+//! (`GET` or `POST`, RFC 9919 section 6), with a bounded response and no
 //! redirects.
 
 use std::io;

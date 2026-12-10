@@ -244,6 +244,11 @@ pub(crate) fn verify_signed_data(
     budget: &mut Budget,
 ) -> Result<(), Error> {
     budget.consume_signature()?;
+    // RFC 9925 section 4: `id-alg-unsigned` is never a valid signature,
+    // whatever the supplied algorithms claim to match.
+    if crate::unsigned::is_unsigned_algorithm(signed.algorithm) {
+        return Err(Error::UnsupportedSignatureAlgorithm);
+    }
     // Canonicalise each input once, not once per algorithm: a crafted
     // identifier can be long.
     let signature_alg = crate::alg_id::canonical_signature_alg_id(signed.algorithm);

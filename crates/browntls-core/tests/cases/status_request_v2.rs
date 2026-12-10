@@ -135,6 +135,11 @@ impl Pki {
     /// end entity, 1 the intermediate) from its issuer: "good", or
     /// "revoked" an hour ago.
     fn ocsp(&self, index: usize, revoked: bool) -> Vec<u8> {
+        self.ocsp_with(index, revoked, true)
+    }
+
+    /// As [`Self::ocsp`], with `nextUpdate` only when `next_update` is set.
+    fn ocsp_with(&self, index: usize, revoked: bool, next_update: bool) -> Vec<u8> {
         let (subject, issuer) = match index {
             0 => (self.leaf.clone(), &self.intermediate),
             _ => (self.intermediate_der(), &self.root),
@@ -156,6 +161,9 @@ impl Pki {
         let mut single = wire::Single::for_cert(&cert_id, now - 3600, now + 86_400);
         if revoked {
             single.status = wire::revoked(now - 3600, None);
+        }
+        if !next_update {
+            single.next_update = None;
         }
         wire::Response {
             version: None,

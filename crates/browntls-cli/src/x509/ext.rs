@@ -225,7 +225,7 @@ pub(crate) fn key_identifier(spki: &[u8]) -> Result<Vec<u8>> {
     Ok(hash.as_ref()[..20].to_vec())
 }
 
-fn spki_key_bits(spki: &[u8]) -> Option<&[u8]> {
+pub(crate) fn spki_key_bits(spki: &[u8]) -> Option<&[u8]> {
     let mut outer = browntls_crypto::der::Reader::new(spki);
     let mut seq = outer.read_sequence().ok()?;
     seq.read_sequence().ok()?;
@@ -280,7 +280,7 @@ pub(crate) fn must_staple() -> Vec<u8> {
     )
 }
 
-/// Checks a URL for `authorityInfoAccess`: `http://` (RFC 5019 §5: OCSP
+/// Checks a URL for `authorityInfoAccess`: `http://` (RFC 9919 §6: OCSP
 /// over HTTP), printable ASCII without spaces.
 pub(crate) fn check_ocsp_url(url: &str) -> Result<()> {
     let rest = url.strip_prefix("http://").unwrap_or("");

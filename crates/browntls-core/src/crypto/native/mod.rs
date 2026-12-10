@@ -21,9 +21,9 @@
 //! |---|---|
 //! | [`cipher_suite`] | SHA-2, HMAC, HKDF, the TLS 1.2 PRF, AES-GCM, ChaCha20-Poly1305 and AES-CCM from `browntls_crypto::{hash, hmac, hkdf, tls12_prf, gcm, chacha, ccm}`; TLS 1.2 AES-CBC with HMAC-SHA1/SHA-256/SHA-384 from `browntls_crypto::{cbc, tls_cbc}` |
 //! | [`kx_group`] | `browntls_crypto::{curve25519::x25519, curve448::x448, nist, mlkem, ffdhe}` |
-//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] (default) | `browntls_crypto::{nist, curve25519::ed25519, curve448::ed448, rsa, mldsa}` |
+//! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] (default) | `browntls_crypto::{nist, curve25519::ed25519, curve448::ed448, rsa, mldsa}`; for certificates also `browntls_crypto::{composite_mldsa, slhdsa}` |
 //! | [`KEY_PROVIDER_WITH_ML_DSA`] (default; [`sign`]) | ECDSA, Ed25519, Ed448, RSA and ML-DSA signing keys from `browntls-crypto` |
-//! | [`SUPPORTED_SIG_ALGS`], [`KEY_PROVIDER`] (ML-DSA turned off) | the above without `browntls_crypto::mldsa` |
+//! | [`SUPPORTED_SIG_ALGS`], [`KEY_PROVIDER`] (ML-DSA turned off) | the above without `browntls_crypto::{mldsa, composite_mldsa, slhdsa}` |
 //! | [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] | ML-DSA certificate paths without the TLS 1.3 ML-DSA schemes |
 //! | [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`], [`sign::RsaPkcs1LegacySigningKey`] (opt-in) | `browntls_crypto::rsa` for the RFC 9963 legacy schemes of a TLS 1.3 client |
 //! | [`SECURE_RANDOM`] | `browntls_crypto::rand::OsRng` |
@@ -71,14 +71,49 @@
 //! any unsupported key type; nothing falls back to another algorithm
 //! unless the application configures another certified key.
 //!
+//! # Composite ML-DSA and SLH-DSA certificates (default)
+//!
+//! The default table's certificate path list, [`DEFAULT_VERIFICATION_ALGS`],
+//! also verifies composite ML-DSA (RFC 10073,
+//! [`COMPOSITE_ML_DSA_VERIFICATION_ALGS`]) and SLH-DSA and HashSLH-DSA
+//! (RFC 9909, [`SLH_DSA_VERIFICATION_ALGS`]) signatures on certificates,
+//! CRLs and OCSP responses. Changed: [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`]
+//! and [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`] now also accept them
+//! (their `all` list was [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`]). No
+//! standardised TLS signature scheme exists for them and none is advertised: a
+//! CA, intermediate, CRL issuer or OCSP responder may hold such a key, an end
+//! entity whose key it is cannot authenticate a handshake, and
+//! [`KEY_PROVIDER_WITH_ML_DSA`] refuses such private keys. A received TLS
+//! handshake message is limited to 65535 octets, so a chain whose SLH-DSA
+//! signatures add up to more than about 64,000 octets cannot be sent to a
+//! browntls peer (see [`DEFAULT_VERIFICATION_ALGS`]).
+//!
 //! ## Turning ML-DSA off
 //!
 //! The classical items are kept: [`SUPPORTED_SIG_ALGS`] verifies and
-//! advertises no ML-DSA, [`KEY_PROVIDER`] loads no ML-DSA key. Between the
-//! two, [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] verifies ML-DSA certificate
-//! paths but adds no TLS signature scheme;
-//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists exactly which signatures the
-//! ML-DSA tables cover.
+//! advertises no ML-DSA, composite ML-DSA or SLH-DSA, [`KEY_PROVIDER`]
+//! loads no ML-DSA key. Between the two, [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`]
+//! verifies ML-DSA certificate paths, not composite or SLH-DSA ones, and
+//! adds no TLS signature scheme; [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists
+//! exactly which signatures the ML-DSA tables cover.
+//!
+//! To keep ML-DSA in TLS 1.3 and in certificates but refuse composite
+//! ML-DSA and SLH-DSA (the default table before they joined it), pair
+//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] with the default mapping,
+//! [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`]:
+//!
+//! ```
+//! use browntls_core::crypto::{WebPkiSupportedAlgorithms, native};
+//!
+//! let mut provider = native::default_provider();
+//! provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
+//!     all: native::ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+//!     mapping: native::VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+//! };
+//! # let _ = provider;
+//! ```
+//!
+//! To turn all of them off:
 //!
 //! ```
 //! use std::sync::Arc;
@@ -88,7 +123,7 @@
 //!
 //! let mut provider = native::default_provider();
 //! // Neither offer nor accept ML-DSA handshake signatures, and refuse
-//! // ML-DSA-signed certificates.
+//! // certificates signed with ML-DSA, composite ML-DSA or SLH-DSA.
 //! provider.signature_verification_algorithms = native::SUPPORTED_SIG_ALGS;
 //! // Load no ML-DSA private key (`with_single_cert`,
 //! // `with_client_auth_cert`, `CertifiedKey::from_der`).
@@ -286,7 +321,10 @@ pub(crate) mod tls12_pwd;
 #[cfg(feature = "tls12")]
 pub(crate) mod tls12_srp;
 pub(crate) mod tls13;
+mod verify_composite;
+mod verify_defaults;
 mod verify_mldsa;
+mod verify_slhdsa;
 
 pub use rsa_pkcs1_legacy::{
     RSA_PKCS1_LEGACY_VERIFICATION_ALG_MAPPING, SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY,
@@ -296,15 +334,20 @@ pub use sign_mldsa::{
     KEY_PROVIDER_WITH_ML_DSA, ML_DSA_VERIFICATION_ALG_MAPPING, NativeWithMlDsa,
     SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13, VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
 };
+pub use verify_composite::COMPOSITE_ML_DSA_VERIFICATION_ALGS;
+pub use verify_defaults::DEFAULT_VERIFICATION_ALGS;
 pub use verify_mldsa::{
     ALL_VERIFICATION_ALGS_WITH_ML_DSA, ML_DSA_VERIFICATION_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA,
 };
+pub use verify_slhdsa::SLH_DSA_VERIFICATION_ALGS;
 
 /// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`],
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], [`SECURE_RANDOM`] and
 /// [`KEY_PROVIDER_WITH_ML_DSA`]: ML-DSA certificates and TLS 1.3 ML-DSA
 /// authentication are enabled (see the
-/// [module documentation](self#ml-dsa-in-tls-13-default)).
+/// [module documentation](self#ml-dsa-in-tls-13-default)), and so are
+/// composite ML-DSA and SLH-DSA certificates, CRLs and OCSP responses
+/// ([`DEFAULT_VERIFICATION_ALGS`]), without TLS signature schemes.
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
@@ -547,9 +590,9 @@ pub mod cipher_suite {
 /// The individual key exchange groups.
 pub mod kx_group {
     pub use super::kx::{
-        FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM768, MLKEM1024, SECP256R1,
-        SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP384R1MLKEM1024_CODEPOINT, SECP521R1,
-        X448, X25519, X25519MLKEM768,
+        FFDHE2048, FFDHE3072, FFDHE4096, FFDHE6144, FFDHE8192, MLKEM512, MLKEM768, MLKEM1024,
+        SECP256R1, SECP256R1MLKEM768, SECP384R1, SECP384R1MLKEM1024, SECP384R1MLKEM1024_CODEPOINT,
+        SECP521R1, X448, X25519, X25519MLKEM768,
     };
 }
 
@@ -593,14 +636,17 @@ pub static COMPAT_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 
 /// Every key exchange group this provider implements, in preference order.
 ///
-/// As in [`COMPAT_KX_GROUPS`], the RFC 9846 optional groups come last as a
-/// non-preferred tier: X448, then FFDHE2048 to FFDHE8192 (TLS 1.3 only).
+/// The pure ML-KEM groups (draft-ietf-tls-mlkem) follow the hybrids:
+/// ML-KEM-768, then ML-KEM-1024 and ML-KEM-512. As in [`COMPAT_KX_GROUPS`],
+/// the RFC 9846 optional groups come last as a non-preferred tier: X448,
+/// then FFDHE2048 to FFDHE8192 (TLS 1.3 only).
 pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
     kx::X25519MLKEM768,
     kx::SECP256R1MLKEM768,
     kx::SECP384R1MLKEM1024,
     kx::MLKEM768,
     kx::MLKEM1024,
+    kx::MLKEM512,
     kx::X25519,
     kx::SECP256R1,
     kx::SECP384R1,
@@ -621,7 +667,8 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 /// (`rsa_pss_pss_*`, RFC 4055), for keys without parameters and for keys
 /// restricted to one hash.
 ///
-/// ML-DSA is not included; [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] adds it.
+/// ML-DSA, composite ML-DSA and SLH-DSA are not included;
+/// [`DEFAULT_VERIFICATION_ALGS`] adds them.
 pub static ALL_VERIFICATION_ALGS: &[&dyn SignatureVerificationAlgorithm] = &[
     &verify::ECDSA_P256_SHA256,
     &verify::ECDSA_P256_SHA384,
@@ -734,238 +781,14 @@ pub static VERIFICATION_ALG_MAPPING: &[(
 ];
 
 /// The classical signature verification algorithms and their TLS scheme
-/// mapping, without ML-DSA: the table that turns ML-DSA off.
-/// [`default_provider`] uses [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`],
-/// which is this table followed by the three ML-DSA schemes.
+/// mapping, without ML-DSA, composite ML-DSA or SLH-DSA: the table that
+/// turns them off. [`default_provider`] uses
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], which is this table followed
+/// by the three ML-DSA schemes, with [`DEFAULT_VERIFICATION_ALGS`].
 pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: ALL_VERIFICATION_ALGS,
     mapping: VERIFICATION_ALG_MAPPING,
 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{CipherSuite, NamedGroup};
-
-    /// FIPS 180-4 example: SHA-1("abc").
-    #[test]
-    fn sha1_of_abc() {
-        assert_eq!(
-            sha1(b"abc"),
-            [
-                0xa9, 0x99, 0x3e, 0x36, 0x47, 0x06, 0x81, 0x6a, 0xba, 0x3e, 0x25, 0x71, 0x78, 0x50,
-                0xc2, 0x6c, 0x9c, 0xd0, 0xd8, 0x9d
-            ]
-        );
-    }
-
-    #[test]
-    fn provider_is_consistent() {
-        let p = default_provider();
-        // The three TLS 1.3 AEAD suites, and X25519MLKEM768 alone, whatever
-        // the features.
-        let suites: alloc::vec::Vec<_> = p.cipher_suites.iter().map(|s| s.suite()).collect();
-        assert_eq!(
-            suites,
-            [
-                CipherSuite::TLS13_AES_256_GCM_SHA384,
-                CipherSuite::TLS13_CHACHA20_POLY1305_SHA256,
-                CipherSuite::TLS13_AES_128_GCM_SHA256,
-            ]
-        );
-        assert!(ALL_CIPHER_SUITES.starts_with(&p.cipher_suites));
-        let groups: alloc::vec::Vec<_> = p.kx_groups.iter().map(|g| g.name()).collect();
-        assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
-        assert!(!p.fips());
-        let mut buf = [0u8; 32];
-        p.secure_random.fill(&mut buf).unwrap();
-        assert_ne!(buf, [0u8; 32]);
-        // The verification table with ML-DSA for TLS 1.3 and X.509.
-        let algs = p.signature_verification_algorithms;
-        assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS_WITH_ML_DSA.len());
-        assert!(
-            algs.all
-                .iter()
-                .zip(ALL_VERIFICATION_ALGS_WITH_ML_DSA)
-                .all(|(a, b)| {
-                    core::ptr::addr_eq(
-                        *a as *const dyn SignatureVerificationAlgorithm,
-                        *b as *const dyn SignatureVerificationAlgorithm,
-                    ) && a.public_key_alg_id() == b.public_key_alg_id()
-                })
-        );
-        assert_eq!(
-            algs.supported_schemes(),
-            SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13.supported_schemes()
-        );
-        // The classical schemes first, in their order, then mldsa44,
-        // mldsa65 and mldsa87.
-        let schemes = algs.supported_schemes();
-        let classical = SUPPORTED_SIG_ALGS.supported_schemes();
-        assert_eq!(schemes[..classical.len()], classical[..]);
-        assert_eq!(
-            schemes[classical.len()..],
-            [
-                SignatureScheme::ML_DSA_44,
-                SignatureScheme::ML_DSA_65,
-                SignatureScheme::ML_DSA_87,
-            ]
-        );
-    }
-
-    #[test]
-    fn mapping_only_references_listed_algorithms() {
-        for (_, algs) in VERIFICATION_ALG_MAPPING {
-            for alg in *algs {
-                for list in [ALL_VERIFICATION_ALGS, ALL_VERIFICATION_ALGS_WITH_ML_DSA] {
-                    assert!(list.iter().any(|a| core::ptr::addr_eq(
-                        *a as *const dyn SignatureVerificationAlgorithm,
-                        *alg as *const dyn SignatureVerificationAlgorithm
-                    )));
-                }
-                // No TLS scheme maps to ML-DSA.
-                assert!(!is_ml_dsa(*alg), "{alg:?}");
-            }
-        }
-        // The opt-in changes the path algorithms only: the schemes (what
-        // the library advertises and accepts in handshakes) are the same.
-        assert_eq!(
-            SUPPORTED_SIG_ALGS_WITH_ML_DSA.supported_schemes(),
-            SUPPORTED_SIG_ALGS.supported_schemes()
-        );
-        // Every scheme in the TLS 1.2 suite lists has a verifier.
-        let schemes = SUPPORTED_SIG_ALGS.supported_schemes();
-        #[cfg(feature = "tls12")]
-        for scheme in crate::tls12::TLS12_ECDSA_SCHEMES
-            .iter()
-            .chain(crate::tls12::TLS12_RSA_SCHEMES)
-        {
-            assert!(schemes.contains(scheme), "{scheme:?}");
-        }
-        assert_eq!(schemes.len(), 14);
-        // The optional schemes come last (non-preferred): ed448, then the
-        // RSASSA-PSS public key schemes.
-        assert_eq!(
-            schemes[schemes.len() - 4..],
-            [
-                SignatureScheme::ED448,
-                SignatureScheme::RSA_PSS_PSS_SHA512,
-                SignatureScheme::RSA_PSS_PSS_SHA384,
-                SignatureScheme::RSA_PSS_PSS_SHA256,
-            ]
-        );
-    }
-
-    fn is_ml_dsa(alg: &dyn SignatureVerificationAlgorithm) -> bool {
-        use browntls_pki::alg_id::{ML_DSA_44, ML_DSA_65, ML_DSA_87};
-        [ML_DSA_44, ML_DSA_65, ML_DSA_87]
-            .iter()
-            .any(|id| alg.public_key_alg_id() == *id || alg.signature_alg_id() == *id)
-    }
-
-    /// The tables that turn ML-DSA off, and the X.509-only one, name no
-    /// ML-DSA scheme.
-    #[test]
-    fn classical_tables_exclude_ml_dsa() {
-        assert!(!ALL_VERIFICATION_ALGS.iter().any(|a| is_ml_dsa(*a)));
-        assert!(!SUPPORTED_SIG_ALGS.all.iter().any(|a| is_ml_dsa(*a)));
-        let ml_dsa: alloc::vec::Vec<_> = ALL_VERIFICATION_ALGS_WITH_ML_DSA
-            .iter()
-            .filter(|a| is_ml_dsa(**a))
-            .collect();
-        assert_eq!(ml_dsa.len(), 3);
-        for schemes in [
-            SUPPORTED_SIG_ALGS.supported_schemes(),
-            SUPPORTED_SIG_ALGS_WITH_ML_DSA.supported_schemes(),
-        ] {
-            for scheme in [
-                SignatureScheme::ML_DSA_44,
-                SignatureScheme::ML_DSA_65,
-                SignatureScheme::ML_DSA_87,
-            ] {
-                assert!(!schemes.contains(&scheme), "{scheme:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn optional_algorithms_are_non_preferred() {
-        // The lists end with exactly the entries the server ranks last
-        // (`is_non_preferred`), so list order and selection agree.
-        for list in [COMPAT_KX_GROUPS, ALL_KX_GROUPS] {
-            let flags: alloc::vec::Vec<bool> =
-                list.iter().map(|g| g.name().is_non_preferred()).collect();
-            let first = flags.iter().position(|f| *f).unwrap();
-            assert!(flags[first..].iter().all(|f| *f), "{flags:?}");
-        }
-        assert!(
-            DEFAULT_CIPHER_SUITES
-                .iter()
-                .all(|s| !s.suite().is_non_preferred())
-        );
-        assert!(
-            DEFAULT_KX_GROUPS
-                .iter()
-                .all(|g| !g.name().is_non_preferred())
-        );
-        let tls13: alloc::vec::Vec<bool> = ALL_CIPHER_SUITES
-            .iter()
-            .filter(|s| s.tls13().is_some())
-            .map(|s| s.suite().is_non_preferred())
-            .collect();
-        let first = tls13.iter().position(|f| *f).unwrap();
-        assert!(tls13[first..].iter().all(|f| *f), "{tls13:?}");
-        // X448, then FFDHE, follow every mandatory and recommended group.
-        for list in [COMPAT_KX_GROUPS, ALL_KX_GROUPS] {
-            let pos = |n: NamedGroup| list.iter().position(|g| g.name() == n).unwrap();
-            let x448 = pos(NamedGroup::X448);
-            assert!(x448 < pos(NamedGroup::FFDHE2048));
-            for n in [
-                NamedGroup::X25519MLKEM768,
-                NamedGroup::X25519,
-                NamedGroup::secp256r1,
-                NamedGroup::secp384r1,
-            ] {
-                assert!(pos(n) < x448, "{n:?}");
-            }
-        }
-        // ed448 follows every mandatory and recommended scheme.
-        let schemes = SUPPORTED_SIG_ALGS.supported_schemes();
-        let pos = |s: SignatureScheme| schemes.iter().position(|x| *x == s).unwrap();
-        for s in [
-            SignatureScheme::ECDSA_NISTP256_SHA256,
-            SignatureScheme::ED25519,
-            SignatureScheme::RSA_PSS_SHA256,
-            SignatureScheme::RSA_PKCS1_SHA256,
-        ] {
-            assert!(pos(s) < pos(SignatureScheme::ED448), "{s:?}");
-        }
-        // Identified by key type: the EdDSA verifiers are zero-sized, so
-        // their addresses do not tell them apart.
-        let ed448 = ALL_VERIFICATION_ALGS
-            .iter()
-            .position(|a| a.public_key_alg_id() == browntls_pki::alg_id::ED448)
-            .unwrap();
-        let existing = [
-            browntls_pki::alg_id::ECDSA_P256,
-            browntls_pki::alg_id::ECDSA_P384,
-            browntls_pki::alg_id::ECDSA_P521,
-            browntls_pki::alg_id::ED25519,
-            browntls_pki::alg_id::RSA_ENCRYPTION,
-        ];
-        for (i, alg) in ALL_VERIFICATION_ALGS.iter().enumerate() {
-            if existing.contains(&alg.public_key_alg_id()) {
-                assert!(i < ed448, "{alg:?}");
-            }
-        }
-    }
-
-    #[test]
-    fn kx_group_names_are_unique() {
-        for (i, a) in ALL_KX_GROUPS.iter().enumerate() {
-            for b in &ALL_KX_GROUPS[i + 1..] {
-                assert_ne!(a.name(), b.name());
-            }
-        }
-    }
-}
+mod tests;

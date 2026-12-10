@@ -3,7 +3,8 @@
 //! portable and accelerated backends.
 //!
 //! Each curve gets the same five operations from [`nist_ops`]: keys (raw,
-//! generated; ECDH; SEC 1 and PKCS #8), public keys (SEC 1 points; SPKI;
+//! generated; ECDH; SEC 1 with and without the public key, and PKCS #8),
+//! public keys (SEC 1 points; SPKI;
 //! ECDH), DER (fuzzed SEC 1, PKCS #8 and SPKI documents), signing
 //! (deterministic, hedged, prehashed; encodings) and verification of fuzzed
 //! signatures.
@@ -29,7 +30,7 @@ use crate::input::Input;
 /// in the v2 syntax and browntls accepts a v2 key without it (as it does
 /// for Ed25519 and Ed448). The oracle refuses one, so the harness asks it
 /// about the same key as v1 instead; any other difference still fails.
-fn pkcs8_v2_as_v1(der: &[u8]) -> Option<Vec<u8>> {
+pub fn pkcs8_v2_as_v1(der: &[u8]) -> Option<Vec<u8>> {
     let header = match der.get(..2)? {
         [0x30, len] if *len < 0x80 => 2,
         [0x30, 0x81] => 3,
@@ -233,6 +234,18 @@ macro_rules! nist_ops {
                 let mut out = vec![0u8; size];
                 match key.to_sec1_der(&mut out) {
                     Ok(m) => assert_eq!(out[..m], buf[..n]),
+                    Err(e) => assert_eq!(e, Error::InvalidLength),
+                }
+                // Without the public key (RFC 10073): loads both ways.
+                let mut short = [0u8; ours::SEC1_PRIVATE_MAX_LEN];
+                let m = key.to_sec1_der_without_public_key(&mut short).expect("full buffer");
+                assert!(m < n);
+                let back = ours::SecretKey::from_sec1_der(&short[..m]).expect("own SEC 1");
+                assert_eq!(back.public_key(), public);
+                let back = ::$rc::SecretKey::from_sec1_der(&short[..m]).expect("oracle SEC 1");
+                assert_eq!(back.to_bytes()[..], bytes[..]);
+                match key.to_sec1_der_without_public_key(&mut out) {
+                    Ok(k) => assert_eq!(out[..k], short[..m]),
                     Err(e) => assert_eq!(e, Error::InvalidLength),
                 }
                 let pkcs8 = theirs.to_pkcs8_der().expect("oracle PKCS #8");

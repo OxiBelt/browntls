@@ -639,3 +639,47 @@ fn p256_comb_entries_match_rustcrypto() {
         }
     }
 }
+
+/// `SEC1_PRIVATE_MAX_LEN` is the exact length of `to_sec1_der`, and
+/// `to_sec1_der_without_public_key` writes the same `ECPrivateKey` without
+/// its `[1]` field, which loads back (RFC 10073 section 4 form).
+#[test]
+fn sec1_without_public_key() {
+    macro_rules! check {
+        ($curve:ident, $rc:ident) => {{
+            let k = $curve::SecretKey::generate(&OsRng).unwrap();
+            let mut with = [0u8; $curve::SEC1_PRIVATE_MAX_LEN];
+            let n = k.to_sec1_der(&mut with).unwrap();
+            assert_eq!(n, $curve::SEC1_PRIVATE_MAX_LEN);
+            let mut without = [0u8; $curve::SEC1_PRIVATE_MAX_LEN];
+            let m = k.to_sec1_der_without_public_key(&mut without).unwrap();
+            // The public key field: [1] { BIT STRING { 0, point } }.
+            let point = k.public_key().to_uncompressed();
+            let tail = n - m;
+            assert!(tail > point.len() + 3 && with[n - point.len()..n] == point[..]);
+            // Same fields up to the parameters, after the outer header.
+            let skip = |b: &[u8]| {
+                if b[1] & 0x80 == 0 {
+                    2
+                } else {
+                    2 + usize::from(b[1] & 0x7f)
+                }
+            };
+            assert_eq!(
+                &without[skip(&without)..m],
+                &with[skip(&with)..skip(&with) + m - skip(&without)]
+            );
+            let loaded = $curve::SecretKey::from_sec1_der(&without[..m]).unwrap();
+            assert_eq!(&loaded.to_bytes()[..], &k.to_bytes()[..]);
+            let theirs = ::$rc::SecretKey::from_sec1_der(&without[..m]).unwrap();
+            assert_eq!(theirs.to_bytes().as_slice(), &k.to_bytes()[..]);
+            assert_eq!(
+                k.to_sec1_der_without_public_key(&mut without[..m - 1]),
+                Err(browntls_crypto::Error::InvalidLength)
+            );
+        }};
+    }
+    check!(p256, p256);
+    check!(p384, p384);
+    check!(p521, p521);
+}

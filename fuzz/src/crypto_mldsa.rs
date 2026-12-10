@@ -9,13 +9,18 @@
 //! - Key generation from a fuzzed seed gives the public key and the
 //!   expanded private key of the RustCrypto `ml-dsa` oracle; `generate`
 //!   draws exactly the 32-byte seed from its random source and fails with
-//!   it; the encodings of both keys round-trip.
+//!   it; the encodings of both keys round-trip. Keys report the detected
+//!   backend, a key pinned to a fuzz-chosen available backend
+//!   (`from_seed_with_backend`) is the same key, and unavailable backends
+//!   are refused (`Backend::{detect, is_available, available}`).
 //! - Signing with a fuzzed seed, message, context (up to 255 bytes) and
 //!   `rnd` is byte for byte the oracle's `ML-DSA.Sign_internal` (`rnd = 0`
 //!   for `sign_deterministic`); the signatures verify with both, and a
 //!   flipped signature byte, another message or another context verifies
 //!   with neither. A 256-byte context and a failing random source are
 //!   refused. A key reloaded from its expanded encoding signs identically.
+//!   The signing key and a second verifier run on fuzz-chosen available
+//!   backends (`with_backend`), so the SIMD backends meet the oracle too.
 //! - Verification of a fuzzed or genuine-then-mutated signature under a
 //!   fuzzed or genuine public key, message and context agrees with the
 //!   oracle's verdict; a key of the wrong length is refused.
@@ -68,7 +73,7 @@ const OP_SPKI: u8 = 6;
 const OPS: usize = 7;
 
 /// Cost of each operation against [`BUDGET`], in [`OPS`] order.
-const COST: [u32; OPS] = [3, 12, 3, 4, 8, 6, 1];
+const COST: [u32; OPS] = [4, 12, 3, 4, 8, 6, 1];
 
 /// A parameter set with its oracle.
 pub(crate) trait Set: ParameterSet + oracle::Oracle {}

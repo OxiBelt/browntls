@@ -309,7 +309,7 @@ pub(crate) fn decrypt(e: Engine, p: Params, s_hat: &PolyVec, ct: &[u8], m: &mut 
     e.invntt(&mut w);
     poly::rsub_assign(&mut w, &v);
     e.reduce(&mut w);
-    poly::to_msg(&w, m);
+    poly::compress_encode(&w, 1, m);
 
     poly::zeroize_vec(&mut u);
     v.zeroize();

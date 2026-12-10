@@ -17,7 +17,7 @@ use crate::ct::conditional_copy;
 use crate::hash::{HashFunction, Output};
 use crate::hmac::Hmac;
 use crate::nist::arith::{Arith, choice, field, on_backend, point, public, scalar};
-use crate::nist::curve::{Affine, Curve, Fe, fe_pow_pubexp};
+use crate::nist::curve::{Affine, Curve, Fe, a_is_minus_3, fe_pow_pubexp};
 use crate::nist::mont;
 use crate::rand::SecureRandom;
 use crate::zeroize::{Zeroizing, zeroize_bytes, zeroize_u64};
@@ -102,8 +102,10 @@ fn random_nonzero<A: Arith<N>, const N: usize>(rng: &dyn SecureRandom) -> Result
     Ok(v)
 }
 
-/// `x^3 - 3x + b`.
+/// `x^3 - 3x + b`: TLS-PWD runs on the NIST curves only, which all have
+/// `a = -3` (asserted at compile time).
 fn curve_rhs<A: Arith<N>, const N: usize>(x: &Fe<N>) -> Fe<N> {
+    const { assert!(a_is_minus_3::<A::Soft, N>()) };
     let x3 = field::mul::<A, N>(&field::square::<A, N>(x), x);
     let three_x = field::add::<A, N>(&field::add::<A, N>(x, x), x);
     field::add::<A, N>(

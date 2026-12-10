@@ -40,6 +40,25 @@ fn datagrams_are_echoed_in_both_versions() {
 }
 
 #[test]
+fn dtls13_negotiates_a_pure_ml_kem_group() {
+    let tmp = TempDir::new("dtls-mlkem");
+    let dir = tmp.dir();
+    pki(dir);
+    let server = Server::start(dir, "--dtls --group MLKEM1024");
+    let report = text(ok(
+        dir,
+        &connect(
+            &server.addr,
+            "--roots root.pem --group MLKEM1024 --handshake-only",
+        ),
+    ));
+    assert!(report.contains("DTLSv1_3"), "{report}");
+    assert!(report.contains("MLKEM1024"), "{report}");
+    let (status, log) = server.finish();
+    assert_eq!(status, Some(0), "{log}");
+}
+
+#[test]
 fn exporters_key_update_and_client_certificates() {
     let tmp = TempDir::new("dtls-session");
     let dir = tmp.dir();

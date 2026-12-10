@@ -205,8 +205,12 @@ fn load_aware_routing() {
         let accelerated = accel::status(s.algorithm).available.any();
         assert!(s.alternates == 0 || accelerated, "{s}");
     }
-    // X25519 has at most the portable alternate.
-    assert_eq!(status(Algorithm::X25519).alternates, 0);
+    // Without the portable ladder, X25519's only alternate is the BMI2/ADX
+    // ladder behind the AVX-512 IFMA one.
+    let s = status(Algorithm::X25519);
+    let adx = x25519::Backend::X86Adx.is_available();
+    let expected = usize::from(s.primary == "AVX-512 IFMA" && adx);
+    assert_eq!(s.alternates, expected, "{s}");
     load::enable(Config::DEFAULT).unwrap();
 
     // A fixed share made under one policy is ignored under another, and the

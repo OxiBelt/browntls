@@ -737,6 +737,13 @@ fn misc<'a>(pair: &mut Pair, net: &mut Net<'a>, input: &mut Input<'a>) {
                 pair.client.wants_write(later),
                 pair.server.wants_write(later),
             );
+            // Only a DTLS 1.3 client's flight, or the last sender's in
+            // DTLS 1.2, can be left partly unsent.
+            let _ = pair.client.final_flight_unsent();
+            assert!(
+                !pair.server.final_flight_unsent()
+                    || pair.server.protocol_version() != Some(ProtocolVersion::DTLSv1_3)
+            );
             let _ = (pair.client.next_timeout(), pair.server.next_timeout());
             // Measured on the virtual clock, from protected answers only.
             for rtt in [pair.client.rtt_estimate(), pair.server.rtt_estimate()] {

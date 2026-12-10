@@ -50,7 +50,8 @@ pub fn provider() -> CryptoProvider {
     }
 }
 
-/// One explicit provider policy for each RFC 10024 group it must implement.
+/// One explicit provider policy for each RFC 10024 hybrid and each opt-in
+/// pure ML-KEM group (draft-ietf-tls-mlkem) it must implement.
 pub fn hybrid_providers() -> Vec<(browntls_core::NamedGroup, CryptoProvider)> {
     use browntls_core::NamedGroup;
     use browntls_core::crypto::SupportedKxGroup;
@@ -61,6 +62,9 @@ pub fn hybrid_providers() -> Vec<(browntls_core::NamedGroup, CryptoProvider)> {
             NamedGroup::X25519MLKEM768,
             NamedGroup::secp256r1MLKEM768,
             NamedGroup::secp384r1MLKEM1024,
+            NamedGroup::MLKEM512,
+            NamedGroup::MLKEM768,
+            NamedGroup::MLKEM1024,
         ] {
             let mut provider = provider.clone();
             provider.kx_groups = vec![*groups.iter().find(|group| group.name() == name).unwrap()];

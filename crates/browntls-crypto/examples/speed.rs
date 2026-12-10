@@ -2,10 +2,14 @@
 //!
 //! ```text
 //! cargo run --release -p browntls-crypto --example speed -- [--policy P] [--seconds S]
+//!     [--only NAMES] [--ml-dsa-backend B]
 //! ```
 //!
 //! `P` is `preferred` (default), `none` (portable only), `no-simd` or
-//! `no-dedicated`; see `browntls_crypto::accel`. Output lines are
+//! `no-dedicated`; see `browntls_crypto::accel`. `NAMES` is a comma-separated
+//! list of the algorithms to measure. `B` pins the ML-DSA arithmetic to one
+//! backend by name (`portable`, `AVX2`, `AVX-512`, `NEON`, `RVV`), for
+//! comparing backends the policy alone cannot select. Output lines are
 //! tab-separated:
 //!
 //! ```text
@@ -17,7 +21,8 @@
 //! time, AEADs sealed TLS-style (fresh call with nonce, 13-byte AAD and tag
 //! per message, like `-aead`), hashes computed one-shot per message, ECDSA
 //! over a pre-hashed digest with hedged nonces, Ed25519 and Ed448 over a
-//! 20-byte message, RSA PKCS #1 v1.5 over SHA-256.
+//! 20-byte message, RSA PKCS #1 v1.5 over SHA-256, ML-DSA hedged signing of
+//! a 20-byte message (the rate averages the rejection loop's iterations).
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -36,7 +41,8 @@ use browntls_crypto::curve448::{ed448, x448};
 use browntls_crypto::curve25519::{ed25519, x25519};
 use browntls_crypto::gcm::{Aes128Gcm, Aes256Gcm};
 use browntls_crypto::hash::{HashAlgorithm, HashFunction, Sha3_256, Sha256, Sha512};
-use browntls_crypto::mlkem::{DecapsulationKey, MlKem768};
+use browntls_crypto::mldsa::{self, MlDsa44, MlDsa65, MlDsa87};
+use browntls_crypto::mlkem::{DecapsulationKey, MlKem768, MlKem1024, ParameterSet};
 use browntls_crypto::nist::{p256, p384, p521};
 use browntls_crypto::rand::OsRng;
 use browntls_crypto::rsa::RsaPrivateKey;
@@ -117,9 +123,43 @@ fn scalar<const N: usize>(byte: u8) -> [u8; N] {
 /// Algorithms selected with `--only` (comma-separated names); all if unset.
 static ONLY: OnceLock<Vec<String>> = OnceLock::new();
 
+/// The ML-DSA backend chosen with `--ml-dsa-backend`; the policy's if unset.
+static ML_DSA_BACKEND: OnceLock<mldsa::Backend> = OnceLock::new();
+
 fn wanted(name: &str) -> bool {
     ONLY.get()
         .is_none_or(|only| only.iter().any(|o| o.eq_ignore_ascii_case(name)))
+}
+
+/// ML-KEM key generation, encapsulation and decapsulation (no OpenSSL 3.0
+/// counterpart).
+fn mlkem<P: ParameterSet>(name: &str, budget: Duration) {
+    if !wanted(name) {
+        return;
+    }
+    ops_line(
+        name,
+        "keygen",
+        rate(budget, || {
+            black_box(DecapsulationKey::<P>::generate(&OsRng).unwrap());
+        }),
+    );
+    let (dk, ek) = DecapsulationKey::<P>::generate(&OsRng).unwrap();
+    let (ct, _) = ek.encapsulate(&OsRng).unwrap();
+    ops_line(
+        name,
+        "encaps",
+        rate(budget, || {
+            black_box(ek.encapsulate(&OsRng).unwrap());
+        }),
+    );
+    ops_line(
+        name,
+        "decaps",
+        rate(budget, || {
+            black_box(dk.decapsulate(ct.as_ref()).unwrap());
+        }),
+    );
 }
 
 fn main() {
@@ -144,6 +184,15 @@ fn main() {
                 let list = args.next().unwrap();
                 ONLY.set(list.split(',').map(str::to_owned).collect())
                     .unwrap();
+            }
+            "--ml-dsa-backend" => {
+                let name = args.next().unwrap();
+                let backend = mldsa::Backend::ALL
+                    .into_iter()
+                    .find(|b| format!("{b:?}").eq_ignore_ascii_case(&name.replace('-', "")))
+                    .unwrap_or_else(|| panic!("unknown ML-DSA backend {name}"));
+                assert!(backend.is_available(), "{name} is not available");
+                ML_DSA_BACKEND.set(backend).unwrap();
             }
             other => panic!("unknown argument {other}"),
         }
@@ -179,6 +228,13 @@ fn main() {
         // X25519: one Diffie-Hellman derivation (as
         // `openssl speed ecdhx25519`).
         let peer = x25519::x25519_base(&[9; 32]);
+        ops_line(
+            "X25519",
+            "keygen",
+            rate(budget, || {
+                black_box(x25519::x25519_base(black_box(&[7; 32])));
+            }),
+        );
         ops_line(
             "X25519",
             "derive",
@@ -277,6 +333,16 @@ fn main() {
                 let other = $m::SecretKey::from_bytes(&scalar::<{ $m::FIELD_LEN }>(8)).unwrap();
                 ops_line(
                     $name,
+                    "keygen",
+                    rate(budget, || {
+                        black_box(
+                            $m::SecretKey::from_bytes(black_box(&scalar::<{ $m::FIELD_LEN }>(8)))
+                                .unwrap(),
+                        );
+                    }),
+                );
+                ops_line(
+                    $name,
                     "ecdh",
                     rate(budget, || {
                         black_box(other.diffie_hellman(&pk).unwrap());
@@ -323,30 +389,50 @@ fn main() {
         );
     }
 
-    if wanted("ML-KEM-768") {
-        // ML-KEM-768 (no OpenSSL 3.0 counterpart).
-        ops_line(
-            "ML-KEM-768",
-            "keygen",
-            rate(budget, || {
-                black_box(DecapsulationKey::<MlKem768>::generate(&OsRng).unwrap());
-            }),
-        );
-        let (dk, ek) = DecapsulationKey::<MlKem768>::generate(&OsRng).unwrap();
-        let (ct, _) = ek.encapsulate(&OsRng).unwrap();
-        ops_line(
-            "ML-KEM-768",
-            "encaps",
-            rate(budget, || {
-                black_box(ek.encapsulate(&OsRng).unwrap());
-            }),
-        );
-        ops_line(
-            "ML-KEM-768",
-            "decaps",
-            rate(budget, || {
-                black_box(dk.decapsulate(ct.as_ref()).unwrap());
-            }),
-        );
+    mlkem::<MlKem768>("ML-KEM-768", budget);
+    mlkem::<MlKem1024>("ML-KEM-1024", budget);
+
+    if wanted("ML-DSA-44") {
+        ml_dsa::<MlDsa44>("ML-DSA-44", budget);
     }
+    if wanted("ML-DSA-65") {
+        ml_dsa::<MlDsa65>("ML-DSA-65", budget);
+    }
+    if wanted("ML-DSA-87") {
+        ml_dsa::<MlDsa87>("ML-DSA-87", budget);
+    }
+}
+
+/// ML-DSA key generation from a seed, hedged signing of a 20-byte message
+/// (its rate averages the iterations of the rejection loop, which vary from
+/// one signature to the next) and verification.
+fn ml_dsa<P: mldsa::ParameterSet>(name: &str, budget: Duration) {
+    let backend = *ML_DSA_BACKEND.get_or_init(mldsa::Backend::detect);
+    let keygen =
+        |seed: &[u8; 32]| mldsa::SigningKey::<P>::from_seed_with_backend(seed, backend).unwrap();
+    let msg = [0x42u8; 20];
+    ops_line(
+        name,
+        "keygen",
+        rate(budget, || {
+            black_box(keygen(black_box(&[5; 32])));
+        }),
+    );
+    let sk = keygen(&[5; 32]);
+    ops_line(
+        name,
+        "sign",
+        rate(budget, || {
+            black_box(sk.sign(black_box(&msg), b"", &OsRng).unwrap());
+        }),
+    );
+    let sig = sk.sign(&msg, b"", &OsRng).unwrap();
+    let vk = sk.verifying_key();
+    ops_line(
+        name,
+        "verify",
+        rate(budget, || {
+            vk.verify(black_box(&msg), sig.as_ref()).unwrap();
+        }),
+    );
 }

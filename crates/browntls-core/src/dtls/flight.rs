@@ -48,7 +48,9 @@ const MAX_RETAINED_HANDSHAKE_MESSAGES: usize = 64;
 
 /// Retained messages and body bytes that the session tickets of a
 /// handshake leave free for the messages the peer can make us send before
-/// it acknowledges them: a KeyUpdate, a NewConnectionId.
+/// it acknowledges them: a KeyUpdate, a NewConnectionId. A server that may
+/// still request post-handshake client authentication also leaves room
+/// for its CertificateRequest ([`Dtls::has_room_for_ticket`]).
 const TICKET_RESERVE_MESSAGES: usize = 8;
 const TICKET_RESERVE_BYTES: usize = 8 * 1024;
 
@@ -71,6 +73,8 @@ struct OutMessage {
     unacked: Vec<Range<u32>>,
     /// Parts to (re)transmit at the next opportunity.
     pending: Vec<Range<u32>>,
+    /// Parts never sent yet: the first transmission is incomplete.
+    unsent: Vec<Range<u32>>,
 }
 
 /// Which fragment a record we sent carried.
@@ -297,6 +301,12 @@ impl Outgoing {
     pub(super) fn has_pending(&self) -> bool {
         self.messages.iter().any(|m| !m.pending.is_empty())
     }
+
+    /// Whether a part of a queued message was never sent: its first
+    /// transmission is incomplete. Retransmissions do not count.
+    fn has_unsent(&self) -> bool {
+        self.messages.iter().any(|m| !m.unsent.is_empty())
+    }
 }
 
 impl Dtls {
@@ -358,6 +368,7 @@ impl Dtls {
             post_handshake,
             unacked: alloc::vec![0..span],
             pending: alloc::vec![0..span],
+            unsent: alloc::vec![0..span],
         });
     }
 
@@ -365,7 +376,14 @@ impl Dtls {
     /// retained output with the reserve for later messages left free. A
     /// ticket that does not is not issued, rather than failing the
     /// connection.
-    pub(crate) fn has_room_for_ticket(&self, encoded: &[u8]) -> bool {
+    ///
+    /// `request_body_len` is the body of the post-handshake
+    /// CertificateRequest the application may still send (RFC 9147
+    /// §5.8.4), or zero when it cannot: that request is retained until
+    /// the client answers, possibly while the tickets are, and its
+    /// `certificate_authorities` list can by itself exceed the fixed
+    /// reserve.
+    pub(crate) fn has_room_for_ticket(&self, encoded: &[u8], request_body_len: usize) -> bool {
         let body_len = encoded.len().saturating_sub(wire::TLS_HANDSHAKE_HEADER_LEN);
         self.out.messages.len() + TICKET_RESERVE_MESSAGES < MAX_RETAINED_HANDSHAKE_MESSAGES
             && self
@@ -373,6 +391,7 @@ impl Dtls {
                 .retained_body_bytes
                 .saturating_add(body_len)
                 .saturating_add(TICKET_RESERVE_BYTES)
+                .saturating_add(request_body_len)
                 <= self.settings.max_retained_handshake_bytes
     }
 
@@ -398,6 +417,7 @@ impl Dtls {
             post_handshake: false,
             unacked: alloc::vec![0..1],
             pending: alloc::vec![0..1],
+            unsent: alloc::vec![0..1],
         });
     }
 
@@ -514,6 +534,15 @@ impl Dtls {
         }
     }
 
+    /// Whether part of our final flight of the main handshake was never
+    /// sent: held back by the limit of a transmission (§5.8.3). Parts due
+    /// for retransmission do not count, so that once the whole flight went
+    /// out a lost ACK holds nobody up. Not after we or the peer closed,
+    /// when that flight is sent on other terms.
+    pub(crate) fn final_flight_unsent(&self) -> bool {
+        self.holds_last_flight() && self.out.has_unsent() && !self.out.stopped()
+    }
+
     /// Whether our unacknowledged Finished belongs to the final flight.
     /// DTLS 1.2 reverses its sender when resuming; DTLS 1.3 uses the client.
     fn holds_last_flight(&self) -> bool {
@@ -604,6 +633,7 @@ impl Dtls {
                 }
                 self.seal_record(out, 0, ContentType::ChangeCipherSpec, &[1])?;
                 self.out.messages[index].pending.clear();
+                self.out.messages[index].unsent.clear();
                 index += 1;
                 wrote = true;
                 continue;
@@ -635,6 +665,7 @@ impl Dtls {
             let message_seq = message.message_seq;
             let number = self.seal_record(out, epoch, ContentType::Handshake, &content)?;
             remove_range(&mut self.out.messages[index].pending, &piece);
+            remove_range(&mut self.out.messages[index].unsent, &piece);
             self.out.burst = self.out.burst.saturating_sub(1);
             self.out.sent.push_back(SentRecord {
                 number,

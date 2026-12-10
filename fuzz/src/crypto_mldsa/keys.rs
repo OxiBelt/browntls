@@ -1,7 +1,7 @@
 //! Keys, signing and verification against the oracle.
 
 use browntls_crypto::Error;
-use browntls_crypto::mldsa::{MAX_CONTEXT_LEN, SEED_LEN, SigningKey, VerifyingKey};
+use browntls_crypto::mldsa::{Backend, MAX_CONTEXT_LEN, SEED_LEN, SigningKey, VerifyingKey};
 
 use super::{Failing, Fixed, Set, encodings, exact, flip};
 use crate::input::Input;
@@ -9,6 +9,12 @@ use crate::input::Input;
 /// Bytes 32..64 of an expanded key: the signing seed `K`, which the
 /// expanded-key check cannot bind to the rest of the key.
 const K: core::ops::Range<usize> = 32..64;
+
+/// One of the backends available on this CPU, chosen by the input.
+fn backend(input: &mut Input<'_>) -> Backend {
+    let available: Vec<Backend> = Backend::available().collect();
+    *input.pick(&available)
+}
 
 /// Key generation from a fuzzed seed.
 pub(super) fn keygen_op<P: Set>(input: &mut Input<'_>) {
@@ -36,6 +42,29 @@ pub(super) fn keygen_op<P: Set>(input: &mut Input<'_>) {
         SigningKey::<P>::generate(&Failing),
         Err(Error::RandomFailure)
     ));
+
+    // Keys use the detected backend; every available backend derives the
+    // same key, and an unavailable one is refused.
+    assert_eq!(key.backend(), Backend::detect());
+    assert_eq!(vk.backend(), Backend::detect());
+    assert_eq!(
+        Backend::detect(),
+        Backend::available().next().expect("portable")
+    );
+    assert!(Backend::Portable.is_available());
+    for b in Backend::ALL {
+        assert_eq!(b.is_available(), Backend::available().any(|a| a == b));
+        if !b.is_available() {
+            let pinned = SigningKey::<P>::from_seed_with_backend(&seed, b);
+            assert!(matches!(pinned, Err(Error::Unsupported)));
+            assert_eq!(vk.clone().with_backend(b).err(), Some(Error::Unsupported));
+        }
+    }
+    let b = backend(input);
+    let pinned = SigningKey::<P>::from_seed_with_backend(&seed, b).expect("available backend");
+    assert_eq!((pinned.backend(), pinned.verifying_key().backend()), (b, b));
+    assert_eq!(pinned.verifying_key(), vk);
+    assert_eq!(pinned.to_expanded_bytes().as_ref(), &sk[..]);
 
     // Debug output names the parameter set and nothing else.
     for debug in [format!("{key:?}"), format!("{vk:?}")] {
@@ -65,8 +94,14 @@ pub(super) fn sign_op<P: Set>(input: &mut Input<'_>) {
     let msg = input.field();
     let ctx = input.short_field();
     let rnd: [u8; 32] = input.array();
-    let key = SigningKey::<P>::from_seed(&seed);
+    // Signing and verification on backends chosen by the input.
+    let b = backend(input);
+    let key = SigningKey::<P>::from_seed(&seed)
+        .with_backend(b)
+        .expect("available backend");
+    assert_eq!(key.backend(), b);
     let vk = key.verifying_key();
+    let other = vk.clone().with_backend(backend(input)).expect("available");
 
     let det = key.sign_deterministic(msg, ctx).expect("signing");
     assert_eq!(
@@ -83,6 +118,7 @@ pub(super) fn sign_op<P: Set>(input: &mut Input<'_>) {
     for sig in [det.as_ref(), hedged.as_ref()] {
         assert_eq!(sig.len(), P::SIGNATURE_LEN);
         assert_eq!(vk.verify_with_context(msg, ctx, sig), Ok(()));
+        assert_eq!(other.verify_with_context(msg, ctx, sig), Ok(()));
         assert_eq!(P::oracle_verify(vk.as_bytes(), msg, ctx, sig), Some(true));
         if ctx.is_empty() {
             assert_eq!(vk.verify(msg, sig), Ok(()));
@@ -109,6 +145,10 @@ pub(super) fn sign_op<P: Set>(input: &mut Input<'_>) {
     ] {
         assert_eq!(
             vk.verify_with_context(m, c, s),
+            Err(Error::InvalidSignature)
+        );
+        assert_eq!(
+            other.verify_with_context(m, c, s),
             Err(Error::InvalidSignature)
         );
         assert_eq!(P::oracle_verify(vk.as_bytes(), m, c, s), Some(false));

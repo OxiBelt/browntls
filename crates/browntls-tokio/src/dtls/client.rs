@@ -290,8 +290,11 @@ impl UdpClient {
         Ok(client)
     }
 
-    /// Completes the handshake and sends its queued output. Calling again
-    /// after cancellation or an operation timeout continues the handshake.
+    /// Completes the handshake and sends its queued output, all of its
+    /// final flight included (see
+    /// `browntls_core::dtls::ConnectionCommon::final_flight_unsent`).
+    /// Calling again after cancellation or an operation timeout continues
+    /// the handshake.
     /// Closing before the handshake finishes causes `ConnectionAborted`.
     /// Live OCSP queries return `Unsupported`.
     pub async fn complete_handshake(&mut self) -> io::Result<()> {
@@ -698,8 +701,12 @@ impl UdpClient {
                 }
                 continue;
             }
+            // The handshake is reported complete once its final flight is
+            // all sent: a flight of more than ten records leaves in parts
+            // as the server acknowledges them, and a caller that only
+            // sends afterwards would stall the server's handshake.
             if !self.conn.is_handshaking()
-                && (matches!(goal, Goal::Handshake)
+                && ((matches!(goal, Goal::Handshake) && !self.conn.final_flight_unsent())
                     || !self.received.is_empty()
                     || self.conn.peer_has_closed())
             {

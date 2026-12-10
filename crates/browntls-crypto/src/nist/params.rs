@@ -199,9 +199,10 @@ define_curve! {
     }
 }
 
-/// Field inversion in the Montgomery domain of backend `C` for P-384 and
-/// P-521: `safegcd(a R) = a^-1 R^-1`, times `R^3` in Montgomery form. The
-/// intermediate `a^-1 R^-1` is wiped (`mod_inverse` wipes its own state).
+/// Field inversion in the Montgomery domain of backend `C` for P-384,
+/// P-521 and brainpoolP384r1: `safegcd(a R) = a^-1 R^-1`, times `R^3` in
+/// Montgomery form. The intermediate `a^-1 R^-1` is wiped (`mod_inverse`
+/// wipes its own state).
 #[inline]
 pub(crate) fn wide_invert<C: Curve<N>, const N: usize>(a: &Fe<N>) -> Fe<N> {
     let r3 = const { mont::mont_mul_const(&C::R2, &C::R2, &C::P, C::P_INV) };
@@ -211,8 +212,9 @@ pub(crate) fn wide_invert<C: Curve<N>, const N: usize>(a: &Fe<N>) -> Fe<N> {
     out
 }
 
-/// Scalar inversion in the Montgomery domain of the group order for P-384
-/// and P-521 (same construction as [`wide_invert`], modulo `n`).
+/// Scalar inversion in the Montgomery domain of the group order for P-384,
+/// P-521 and brainpoolP384r1 (same construction as [`wide_invert`], modulo
+/// `n`).
 #[inline]
 pub(crate) fn wide_scalar_invert<C: Curve<N>, const N: usize>(a: &[u64; N]) -> [u64; N] {
     let r3 = const { mont::mont_mul_const(&C::ORDER_R2, &C::ORDER_R2, &C::ORDER, C::ORDER_INV) };
@@ -223,7 +225,7 @@ pub(crate) fn wide_scalar_invert<C: Curve<N>, const N: usize>(a: &[u64; N]) -> [
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::curve::{fe_neg, is_on_curve, to_affine};
     use super::super::scalar_mul;
     use super::*;
@@ -234,7 +236,7 @@ mod tests {
         t
     }
 
-    fn check<C: Curve<N>, const N: usize>() {
+    pub(crate) fn check<C: Curve<N>, const N: usize>() {
         assert!(is_on_curve::<C, N>(&C::G));
         assert_eq!(C::P_INV.wrapping_mul(C::P[0]), u64::MAX);
         assert_eq!(C::ORDER_INV.wrapping_mul(C::ORDER[0]), u64::MAX);
@@ -304,9 +306,12 @@ mod tests {
         }
     }
 
-    /// The safegcd inversions of P-384 and P-521 agree with the generic
-    /// Fermat routines on edge and random Montgomery-form inputs.
-    fn wide_inversions_match_fermat<C: Curve<N>, const N: usize>() {
+    /// The field and scalar inversions of `C` (`Curve::invert` and
+    /// `Curve::scalar_invert`) agree with the generic Fermat routines on
+    /// edge and random Montgomery-form inputs. Used for the curves whose
+    /// inversions are safegcd-based: P-384, P-521 and brainpoolP384r1 (the
+    /// wide routines) and brainpoolP256r1 (its own safegcd constants).
+    pub(crate) fn wide_inversions_match_fermat<C: Curve<N>, const N: usize>() {
         use super::super::curve::fe_invert_fermat;
         let mut seed = 0xbb67_ae85_84ca_a73bu64;
         let mut next = || {

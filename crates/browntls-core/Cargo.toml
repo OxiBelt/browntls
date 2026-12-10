@@ -50,6 +50,10 @@ rustcrypto = [
   "dep:ed25519-dalek",
   "dep:ml-kem",
   "dep:ml-dsa",
+  "dep:slh-dsa",
+  "dep:bp256",
+  "dep:bp384",
+  "dep:ecdsa",
   "dep:shake",
   "dep:rsa",
   "dep:getrandom",
@@ -93,9 +97,28 @@ ml-kem = { version = "0.3", default-features = false, features = ["zeroize", "al
 # `pkcs8`, which reads the `seed` form only: the provider parses RFC 9881
 # private keys itself.
 ml-dsa = { version = "0.1", default-features = false, features = ["alloc", "rand_core", "zeroize"], optional = true }
+# SLH-DSA (FIPS 205), in the RustCrypto provider's default certificate
+# path list: verification of RFC 9909 certificate, CRL and OCSP signatures
+# (pure SLH-DSA and HashSLH-DSA, all twelve parameter sets). Verification
+# only, so no `alloc` (the crate verifies on the stack), no `pkcs8`
+# encoding and no `zeroize`. HashSLH-DSA goes through the crate's
+# `slh_verify_internal` (FIPS 205 Algorithm 20), which it publishes for
+# known-answer tests: re-check it when the version changes.
+slh-dsa = { version = "0.2", default-features = false, optional = true }
+# brainpoolP256r1 and brainpoolP384r1 ECDSA verification for the RFC 10073
+# composites `MLDSA65-ECDSA-brainpoolP256r1-SHA512` and
+# `MLDSA87-ECDSA-brainpoolP384r1-SHA512`, in the RustCrypto provider's
+# defaults: `arithmetic` and `ecdsa` only (no `pkcs8`, `std` or signing
+# digests). The crates do not re-export the generic ECDSA verifying key,
+# so `ecdsa` (already in the tree through `p256`) is named directly, with
+# `algorithm` for `VerifyingKey` and `der` for DER signatures.
+bp256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"], optional = true }
+bp384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdsa"], optional = true }
+ecdsa = { version = "0.17", default-features = false, features = ["algorithm", "der"], optional = true }
 # SHAKE128 and SHAKE256 (FIPS 202) for the provider's own checks of an
-# ML-DSA `expandedKey` private key, which `ml-dsa` decodes unchecked. The
-# crate is the one `ml-dsa` and `ml-kem` hash with.
+# ML-DSA `expandedKey` private key, which `ml-dsa` decodes unchecked, and
+# for the HashSLH-DSA pre-hash of the SHAKE parameter sets (RFC 9909). The
+# crate is the one `ml-dsa`, `ml-kem` and `slh-dsa` hash with.
 shake = { version = "0.1", default-features = false, optional = true }
 # Verification only: the RustCrypto provider never signs with `rsa` (releases
 # before 0.10.0 are affected by RUSTSEC-2023-0071, Marvin, in private-key operations).

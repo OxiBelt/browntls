@@ -318,6 +318,7 @@ sources = [
   "crates/browntls-crypto/src/curve25519/**",
   "crates/browntls-crypto/src/curve448/**",
   "crates/browntls-crypto/src/nist/**",
+  "crates/browntls-crypto/src/brainpool/**",
   "crates/browntls-crypto/src/hash/**",
   "crates/browntls-crypto/src/accel.rs",
   "crates/browntls-crypto/src/accel/**",
@@ -373,6 +374,28 @@ sources = [
   "crates/browntls-crypto/src/hash/**",
   "crates/browntls-crypto/src/zeroize.rs",
   "crates/browntls-crypto/tests/data/rfc9881/**",
+]
+
+[targets.crypto_slhdsa]
+topic = "crypto-asymmetric"
+sources = [
+  "crates/browntls-crypto/src/slhdsa/**",
+  "crates/browntls-crypto/src/mldsa/pkcs8.rs",
+  "crates/browntls-crypto/src/der.rs",
+  "crates/browntls-crypto/src/hash/**",
+  "crates/browntls-crypto/src/zeroize.rs",
+  "crates/browntls-crypto/tests/data/rfc9909/**",
+]
+
+[targets.crypto_composite_mldsa]
+topic = "crypto-asymmetric"
+sources = [
+  "crates/browntls-crypto/src/composite_mldsa/**",
+  "crates/browntls-crypto/src/mldsa/pkcs8.rs",
+  "crates/browntls-crypto/src/nist/keys.rs",
+  "crates/browntls-crypto/src/der.rs",
+  "crates/browntls-crypto/src/zeroize.rs",
+  "crates/browntls-crypto/tests/data/rfc10073/**",
 ]
 
 [targets.crypto_hpke]

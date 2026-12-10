@@ -111,12 +111,16 @@ fn quic_rfc9973_rejects_an_over_limit_offer_without_server_opt_in() {
 }
 
 #[test]
-fn quic_v1_negotiates_each_rfc10024_hybrid() {
+fn quic_v1_negotiates_each_rfc10024_hybrid_and_pure_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
     for group in [
         prov::kx_group::X25519MLKEM768,
         prov::kx_group::SECP256R1MLKEM768,
         prov::kx_group::SECP384R1MLKEM1024,
+        // draft-ietf-tls-mlkem, opt-in.
+        prov::kx_group::MLKEM512,
+        prov::kx_group::MLKEM768,
+        prov::kx_group::MLKEM1024,
     ] {
         let mut provider = prov::default_provider();
         provider.kx_groups = vec![group];

@@ -17,7 +17,9 @@ impl Settings {
     /// byte limit. Reaching either limit fails the connection with
     /// [`Error::DtlsHandshakeOutputLimitExceeded`]. A DTLS 1.3 server's
     /// session tickets stop short of both limits instead: it sends at most
-    /// 56, and none that would leave less than 8 messages or 8 KiB free (see
+    /// 56, and none that would leave less than 8 messages or 8 KiB free,
+    /// plus the size of its post-handshake CertificateRequest when the
+    /// client offered post-handshake authentication (see
     /// [`crate::ServerConfig::send_tls13_tickets`]). The setting is separate
     /// from [`crate::CommonState::set_buffer_limit`] and applies to DTLS 1.2
     /// and DTLS 1.3 clients and servers.

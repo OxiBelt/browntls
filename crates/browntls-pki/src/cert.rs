@@ -31,15 +31,16 @@ pub(crate) const KU_CRL_SIGN: usize = 6;
 pub(crate) const KU_ENCIPHER_ONLY: usize = 7;
 pub(crate) const KU_DECIPHER_ONLY: usize = 8;
 
-/// The `KeyUsage` bits an ML-DSA key must assert at least one of, and the
-/// bits it must not assert (RFC 9881 §5).
-const KU_ML_DSA_REQUIRED_ONE_OF: [usize; 4] = [
+/// The `KeyUsage` bits a signature-only key (ML-DSA, SLH-DSA, HashSLH-DSA
+/// or composite ML-DSA) must assert at least one of, and the bits it must
+/// not assert (RFC 9881 §5, RFC 9909 §6, RFC 10073 §5.2).
+const KU_SIGNATURE_ONLY_REQUIRED_ONE_OF: [usize; 4] = [
     KU_DIGITAL_SIGNATURE,
     KU_NON_REPUDIATION,
     KU_KEY_CERT_SIGN,
     KU_CRL_SIGN,
 ];
-const KU_ML_DSA_FORBIDDEN: [usize; 5] = [
+const KU_SIGNATURE_ONLY_FORBIDDEN: [usize; 5] = [
     KU_KEY_ENCIPHERMENT,
     KU_DATA_ENCIPHERMENT,
     KU_KEY_AGREEMENT,
@@ -354,21 +355,25 @@ impl<'a> Cert<'a> {
     }
 
     /// Whether the `KeyUsage` extension, when present, is one the subject
-    /// public key's algorithm allows. Only ML-DSA keys (any `id-ml-dsa-*`
-    /// algorithm OID, whatever follows it) are restricted: at least one of
-    /// digitalSignature, nonRepudiation, keyCertSign and cRLSign, and none
-    /// of the encipherment and agreement bits (RFC 9881 §5). An absent
-    /// `KeyUsage` permits any usage, as for [`Self::key_usage_permits`].
+    /// public key's algorithm allows. Only signature-only keys are
+    /// restricted: ML-DSA, SLH-DSA, HashSLH-DSA and composite ML-DSA (the
+    /// algorithm OID of any `alg_id` constant of RFC 9881, RFC 9909 or
+    /// RFC 10073, whatever follows it) must assert at least one of
+    /// digitalSignature, nonRepudiation, keyCertSign and cRLSign, and none of
+    /// the encipherment and agreement bits (RFC 9881 §5, RFC 9909 §6,
+    /// RFC 10073 §5.2). An absent `KeyUsage` permits any usage, as for
+    /// [`Self::key_usage_permits`].
     pub(crate) fn key_usage_allowed_for_public_key(&self) -> Result<(), Error> {
         let Some(ku) = self.key_usage else {
             return Ok(());
         };
         let spki = Spki::from_contents(self.spki)?;
-        if !crate::alg_id::is_ml_dsa_public_key(spki.algorithm) {
+        if !crate::alg_id::is_signature_only_public_key(spki.algorithm) {
             return Ok(());
         }
-        if KU_ML_DSA_REQUIRED_ONE_OF.iter().any(|&bit| ku.bit_set(bit))
-            && !KU_ML_DSA_FORBIDDEN.iter().any(|&bit| ku.bit_set(bit))
+        let asserts_any = |bits: &[usize]| bits.iter().any(|&bit| ku.bit_set(bit));
+        if asserts_any(&KU_SIGNATURE_ONLY_REQUIRED_ONE_OF)
+            && !asserts_any(&KU_SIGNATURE_ONLY_FORBIDDEN)
         {
             Ok(())
         } else {

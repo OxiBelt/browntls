@@ -69,13 +69,17 @@ pub enum Error {
     /// as amended by RFC 10007).
     IssuerNotCrlSigner,
     /// A certificate's `KeyUsage` extension asserts a usage its public key
-    /// algorithm does not allow. For an ML-DSA key (`id-ml-dsa-44`, `-65`
-    /// or `-87`), a present `KeyUsage` must assert at least one of
-    /// digitalSignature, nonRepudiation, keyCertSign and cRLSign, and none
-    /// of keyEncipherment, dataEncipherment, keyAgreement, encipherOnly and
-    /// decipherOnly (RFC 9881 §5). Path validation checks this for the end
-    /// entity and every intermediate, not for trust anchors. A delegated
-    /// OCSP responder certificate that breaks the rule is rejected with
+    /// algorithm does not allow. For a signature-only key (ML-DSA,
+    /// `id-ml-dsa-*`; SLH-DSA and HashSLH-DSA, `id-slh-dsa-*` and
+    /// `id-hash-slh-dsa-*`; composite ML-DSA, `id-MLDSA*`), a present
+    /// `KeyUsage` must assert at least one of digitalSignature,
+    /// nonRepudiation, keyCertSign and cRLSign, and none of
+    /// keyEncipherment, dataEncipherment, keyAgreement, encipherOnly and
+    /// decipherOnly (RFC 9881 §5, RFC 9909 §6, RFC 10073 §5.2; see
+    /// [`alg_id`](crate::alg_id#key-usage-of-signature-only-keys)). Path
+    /// validation checks this for the end entity and every intermediate,
+    /// not for trust anchors. A delegated OCSP responder certificate that
+    /// breaks the rule is rejected with
     /// [`OcspError::DelegateKeyUsage`](crate::ocsp::OcspError::DelegateKeyUsage)
     /// instead.
     KeyUsageNotPermittedForPublicKey,

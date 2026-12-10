@@ -39,7 +39,9 @@ pub(crate) struct GenerateArgs {
     /// The key type.
     #[arg(short, long, value_enum, default_value_t = KeyAlgorithm::P256)]
     algorithm: KeyAlgorithm,
-    /// RSA modulus size in bits (2048, 3072 or 4096).
+    /// RSA modulus size in bits (2048, 3072 or 4096); ignored for other
+    /// key types, the composite RSA algorithms included, whose size is
+    /// part of the algorithm.
     #[arg(long, default_value_t = 3072)]
     bits: usize,
     /// Also write the public key to this file.
@@ -102,7 +104,8 @@ impl HashPaddingArgs {
 pub(crate) struct SchemeArgs {
     #[command(flatten)]
     hash_padding: HashPaddingArgs,
-    /// Context string for Ed448 and ML-DSA (UTF-8, at most 255 bytes).
+    /// Context string for Ed448, ML-DSA, SLH-DSA and composite ML-DSA
+    /// (UTF-8, at most 255 bytes).
     #[arg(long, default_value = "")]
     context: String,
 }

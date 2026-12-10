@@ -1,0 +1,155 @@
+diff --git a/epan/dissectors/packet-dtls.c b/epan/dissectors/packet-dtls.c
+index d2fb410..4fe8382 100644
+--- a/epan/dissectors/packet-dtls.c
++++ b/epan/dissectors/packet-dtls.c
+@@ -2177,7 +2177,7 @@ dissect_dtls_handshake(tvbuff_t *tvb, packet_info *pinfo,
+             }
+             ssl_dissect_hnd_cli_hello(&dissect_dtls_hf, sub_tvb, pinfo,
+                                       ssl_hand_tree, 0, length, session, ssl,
+-                                      &dtls_hfs, NULL);
++                                      &dtls_hfs, tls_get_master_key_map(true));
+             if (ssl) {
+                 tls_save_crandom(ssl, tls_get_master_key_map(false));
+                 /* force DTLSv1.3 version if early data is seen */
+diff --git a/epan/dissectors/packet-tls-utils.c b/epan/dissectors/packet-tls-utils.c
+index d387cb1..9fbea70 100644
+--- a/epan/dissectors/packet-tls-utils.c
++++ b/epan/dissectors/packet-tls-utils.c
+@@ -9891,7 +9891,7 @@ static uint32_t
+ ssl_dissect_hnd_hello_ext_ech(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_info *pinfo,
+                               proto_tree *tree, uint32_t offset, uint32_t offset_end,
+                               uint8_t hnd_type, SslSession *session, SslDecryptSession *ssl, ssl_master_key_map_t *mk_map,
+-                              uint32_t initial_offset, uint32_t hello_length)
++                              uint32_t initial_offset, uint32_t hello_length, dtls_hfs_t *dtls_hfs)
+ {
+     uint32_t ch_type, length;
+     proto_item *ti, *payload_ti;
+@@ -10049,6 +10049,14 @@ ssl_dissect_hnd_hello_ext_ech(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_in
+                         tvb_get_uint8(tvb, initial_offset + 34) + 1);
+                     ssl->ech_transcript.data_len += tvb_get_uint8(tvb, initial_offset + 34) + 1;
+                     uint32_t ech_offset = 35 + tvb_get_uint8(ech_tvb, 34);
++                    if (dtls_hfs) {
++                        /* DTLS: the inner legacy_cookie follows legacy_session_id (RFC 9849 Section 5.1,
++                         * RFC 9147 Section 5.3). */
++                        tvb_memcpy(ech_tvb, ssl->ech_transcript.data + ssl->ech_transcript.data_len, ech_offset,
++                                   1 + tvb_get_uint8(ech_tvb, ech_offset));
++                        ssl->ech_transcript.data_len += 1 + tvb_get_uint8(ech_tvb, ech_offset);
++                        ech_offset += 1 + tvb_get_uint8(ech_tvb, ech_offset);
++                    }
+                     tvb_memcpy(ech_tvb, ssl->ech_transcript.data + ssl->ech_transcript.data_len, ech_offset,
+                                2 + tvb_get_ntohs(ech_tvb, ech_offset));
+                     ssl->ech_transcript.data_len += 2 + tvb_get_ntohs(ech_tvb, ech_offset);
+@@ -10071,6 +10079,10 @@ ssl_dissect_hnd_hello_ext_ech(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_in
+                             uint8_t outer_extensions_end = tvb_get_uint8(ech_tvb, ech_offset + 4) + ech_offset + 5;
+                             ech_offset += 5;
+                             uint16_t outer_offset = initial_offset + 35 + tvb_get_uint8(tvb, initial_offset + 34);
++                            if (dtls_hfs) {
++                                /* DTLS: skip the outer legacy_cookie (RFC 9147 Section 5.3). */
++                                outer_offset += tvb_get_uint8(tvb, outer_offset) + 1;
++                            }
+                             outer_offset += tvb_get_ntohs(tvb, outer_offset) + 2;
+                             outer_offset += tvb_get_uint8(tvb, outer_offset) + 3;
+                             while (outer_extensions_end - ech_offset >= 2) {
+@@ -10096,7 +10108,7 @@ ssl_dissect_hnd_hello_ext_ech(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_in
+                     *(ssl->ech_transcript.data + len_offset + 3) = (ssl->ech_transcript.data_len - len_offset - 4) & 0xff;
+                 }
+                 uint32_t ech_padding_begin = (uint32_t)ssl_dissect_hnd_cli_hello(hf, ech_tvb, pinfo, payload_tree, 0, length - 16, session,
+-                                                                               ssl, NULL, mk_map);
++                                                                               ssl, dtls_hfs, mk_map);
+                 if (ech_padding_begin < length - 16) {
+                     proto_tree_add_item(payload_tree, hf->hf.ech_padding_data, ech_tvb, ech_padding_begin, length - 16 - ech_padding_begin,
+                                         ENC_NA);
+@@ -10661,7 +10673,8 @@ ssl_dissect_hnd_extension(ssl_common_dissect_t *hf, tvbuff_t *tvb, proto_tree *t
+                           packet_info* pinfo, uint32_t offset, uint32_t offset_end, uint8_t hnd_type,
+                           SslSession *session, SslDecryptSession *ssl,
+                           bool is_dtls, wmem_strbuf_t *ja3, ja4_data_t *ja4_data,
+-                          ssl_master_key_map_t *mk_map, uint32_t initial_offset, uint32_t hello_length);
++                          ssl_master_key_map_t *mk_map, uint32_t initial_offset, uint32_t hello_length,
++                          dtls_hfs_t *dtls_hfs);
+ int
+ // NOLINTNEXTLINE(misc-no-recursion)
+ ssl_dissect_hnd_cli_hello(ssl_common_dissect_t *hf, tvbuff_t *tvb,
+@@ -10823,7 +10836,8 @@ ssl_dissect_hnd_cli_hello(ssl_common_dissect_t *hf, tvbuff_t *tvb,
+     if (offset < offset_end) {
+         offset = ssl_dissect_hnd_extension(hf, tvb, tree, pinfo, offset,
+                                            offset_end, SSL_HND_CLIENT_HELLO,
+-                                           session, ssl, dtls_hfs != NULL, ja3, &ja4_data, mk_map, initial_offset, hello_length);
++                                           session, ssl, dtls_hfs != NULL, ja3, &ja4_data, mk_map, initial_offset, hello_length,
++                                           dtls_hfs);
+         if (ja4_data.max_version > 0) {
+             client_version = ja4_data.max_version;
+         }
+@@ -11011,7 +11025,7 @@ ssl_dissect_hnd_srv_hello(ssl_common_dissect_t *hf, tvbuff_t *tvb,
+         offset = ssl_dissect_hnd_extension(hf, tvb, tree, pinfo, offset,
+                                            offset_end,
+                                            is_hrr ? SSL_HND_HELLO_RETRY_REQUEST : SSL_HND_SERVER_HELLO,
+-                                           session, ssl, is_dtls, ja3, NULL, NULL, 0, 0);
++                                           session, ssl, is_dtls, ja3, NULL, NULL, 0, 0, NULL);
+     }
+
+     if (ssl && ssl->ech_transcript.data_len > 0 && (ssl->state & SSL_CIPHER) && ssl->client_random.data_len > 0) {
+@@ -11229,7 +11243,7 @@ ssl_dissect_hnd_new_ses_ticket(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_i
+     if (is_tls13) {
+         ssl_dissect_hnd_extension(hf, tvb, subtree, pinfo, offset,
+                                   offset_end, SSL_HND_NEWSESSION_TICKET,
+-                                  session, ssl, is_dtls, NULL, NULL, NULL, 0, 0);
++                                  session, ssl, is_dtls, NULL, NULL, NULL, 0, 0, NULL);
+     }
+ } /* }}} */
+
+@@ -11263,7 +11277,7 @@ ssl_dissect_hnd_hello_retry_request(ssl_common_dissect_t *hf, tvbuff_t *tvb,
+
+     ssl_dissect_hnd_extension(hf, tvb, tree, pinfo, offset,
+                               offset_end, SSL_HND_HELLO_RETRY_REQUEST,
+-                              session, ssl, is_dtls, NULL, NULL, NULL, 0, 0);
++                              session, ssl, is_dtls, NULL, NULL, NULL, 0, 0, NULL);
+ }
+
+ void
+@@ -11279,7 +11293,7 @@ ssl_dissect_hnd_encrypted_extensions(ssl_common_dissect_t *hf, tvbuff_t *tvb,
+      */
+     ssl_dissect_hnd_extension(hf, tvb, tree, pinfo, offset,
+                               offset_end, SSL_HND_ENCRYPTED_EXTENSIONS,
+-                              session, ssl, is_dtls, NULL, NULL, NULL, 0, 0);
++                              session, ssl, is_dtls, NULL, NULL, NULL, 0, 0, NULL);
+ }
+
+ /* Certificate and Certificate Request dissections. {{{ */
+@@ -11428,7 +11442,7 @@ ssl_dissect_hnd_cert(ssl_common_dissect_t *hf, tvbuff_t *tvb, proto_tree *tree,
+         if ((session->version == TLSV1DOT3_VERSION || session->version == DTLSV1DOT3_VERSION)) {
+             offset = ssl_dissect_hnd_extension(hf, tvb, subtree, pinfo, offset,
+                                                next_offset, SSL_HND_CERTIFICATE,
+-                                               session, ssl, is_dtls, NULL, NULL, NULL, 0, 0);
++                                               session, ssl, is_dtls, NULL, NULL, NULL, 0, 0, NULL);
+         }
+
+ #if defined(HAVE_LIBGNUTLS)
+@@ -11566,7 +11580,7 @@ ssl_dissect_hnd_cert_req(ssl_common_dissect_t *hf, tvbuff_t *tvb, packet_info *p
+          */
+         ssl_dissect_hnd_extension(hf, tvb, tree, pinfo, offset,
+                                   offset_end, SSL_HND_CERT_REQUEST,
+-                                  session, NULL, is_dtls, NULL, NULL, NULL, 0, 0);
++                                  session, NULL, is_dtls, NULL, NULL, NULL, 0, 0, NULL);
+     } else if (is_tls13 && draft_version <= 18) {
+         /*
+          * TLS 1.3 draft 18 and older: certificate_authorities and
+@@ -11769,7 +11783,8 @@ ssl_dissect_hnd_extension(ssl_common_dissect_t *hf, tvbuff_t *tvb, proto_tree *t
+                           packet_info* pinfo, uint32_t offset, uint32_t offset_end, uint8_t hnd_type,
+                           SslSession *session, SslDecryptSession *ssl,
+                           bool is_dtls, wmem_strbuf_t *ja3, ja4_data_t *ja4_data,
+-                          ssl_master_key_map_t *mk_map, uint32_t initial_offset, uint32_t hello_length)
++                          ssl_master_key_map_t *mk_map, uint32_t initial_offset, uint32_t hello_length,
++                          dtls_hfs_t *dtls_hfs)
+ {
+     uint32_t    exts_len;
+     uint16_t    ext_type;
+@@ -11899,7 +11914,8 @@ ssl_dissect_hnd_extension(ssl_common_dissect_t *hf, tvbuff_t *tvb, proto_tree *t
+             offset = ssl_dissect_hnd_ech_outer_ext(hf, tvb, pinfo, ext_tree, offset, next_offset);
+             break;
+         case SSL_HND_HELLO_EXT_ENCRYPTED_CLIENT_HELLO:
+-            offset = ssl_dissect_hnd_hello_ext_ech(hf, tvb, pinfo, ext_tree, offset, next_offset, hnd_type, session, ssl, mk_map, initial_offset, hello_length);
++            offset = ssl_dissect_hnd_hello_ext_ech(hf, tvb, pinfo, ext_tree, offset, next_offset, hnd_type, session, ssl, mk_map, initial_offset, hello_length,
++                                                   dtls_hfs);
+             break;
+         case SSL_HND_HELLO_EXT_HEARTBEAT:
+             proto_tree_add_item(ext_tree, hf->hf.hs_ext_heartbeat_mode,

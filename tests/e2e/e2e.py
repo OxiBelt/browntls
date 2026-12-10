@@ -381,7 +381,15 @@ GROUP_NAMES: dict[str, tuple[str, str | None]] = {
     "X25519MLKEM768": ("X25519MLKEM768", None),
     "secp256r1MLKEM768": ("SecP256r1MLKEM768", None),
     "secp384r1MLKEM1024": ("SecP384r1MLKEM1024", None),
+    # Pure ML-KEM (draft-ietf-tls-mlkem), opt-in on both sides: OpenSSL 3.5
+    # or later.
+    "MLKEM512": ("MLKEM512", None),
+    "MLKEM768": ("MLKEM768", None),
+    "MLKEM1024": ("MLKEM1024", None),
 }
+
+# The pure ML-KEM groups, which browntls offers only when asked to.
+PURE_MLKEM_GROUPS = ("MLKEM512", "MLKEM768", "MLKEM1024")
 
 ROLES = ("client", "server")
 
@@ -744,6 +752,16 @@ SCENARIOS: tuple[Scenario, ...] = (
         )
         for group in ("secp256r1MLKEM768", "secp384r1MLKEM1024")
     ),
+    *(
+        _tls13(
+            f"tls13-{group.lower()}",
+            "TLS13_AES_128_GCM_SHA256",
+            group,
+            "ecdsa-p256",
+            requires=frozenset({"openssl-35"}),
+        )
+        for group in PURE_MLKEM_GROUPS
+    ),
     # In both roles, the client offers an X25519 share first while the
     # server accepts only the target hybrid group. OpenSSL's configured
     # group order predicts the first share for its client role.
@@ -766,6 +784,23 @@ SCENARIOS: tuple[Scenario, ...] = (
             "secp256r1MLKEM768",
             "secp384r1MLKEM1024",
         )
+    ),
+    # The same forced retry onto each pure ML-KEM group.
+    *(
+        Scenario(
+            f"tls13-{group.lower()}-hello-retry-request",
+            "ecdsa-p256",
+            tls="1.3",
+            suite="TLS13_AES_128_GCM_SHA256",
+            groups=(group,),
+            client_groups=("X25519", group),
+            requires=frozenset({"openssl-35"}),
+            expect_version="TLSv1_3",
+            expect_suite="TLS13_AES_128_GCM_SHA256",
+            expect_group=group,
+            expect_handshake="FullWithHelloRetryRequest",
+        )
+        for group in PURE_MLKEM_GROUPS
     ),
     # The browntls client's key shares (COMPAT_KX_GROUPS order) do not
     # include P-256.

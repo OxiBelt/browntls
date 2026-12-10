@@ -1,5 +1,6 @@
 //! riscv64 RVV 1.0 backend: NTT, inverse NTT, base multiplication and
-//! reductions with SEW = 16 (`vmulh.vv` / `vmul.vv` Montgomery arithmetic).
+//! reductions with SEW = 16 (`vmulh.vv` / `vmul.vv` Montgomery arithmetic),
+//! plus uniform rejection sampling with `vcompress.vm`.
 //!
 //! The kernels are vector-length agnostic: every loop strip-mines with
 //! `vsetvli`, so they are correct for any VLEN (tested with 128, 256 and
@@ -525,4 +526,99 @@ pub(super) fn reduce(p: &mut Poly) {
 pub(super) fn tomont(p: &mut Poly) {
     // SAFETY: RVV 1.0 is available (Engine invariant).
     unsafe { mul_const(p, MONT_R2, MONT_R2.wrapping_mul(QINV)) };
+}
+
+/// Rejection-samples the `n` byte triples at `buf` into `out[ctr..]`, at
+/// most `N - ctr` values; returns the new count.
+///
+/// Per strip of `vl` triples (`vl <= VLEN / 8`): a three-field segment load
+/// de-interleaves the bytes, the two 12-bit candidates of each triple are
+/// formed in 16-bit lanes and interleaved as `d1 + 2^16 d2` in 32-bit
+/// lanes (read back as `2 vl` 16-bit lanes in order), `vmsltu`
+/// marks those below `q`, and `vcompress.vm` packs them for a store of at
+/// most the remaining capacity.
+///
+/// # Safety
+///
+/// RVV 1.0 must be available, `buf` valid for `3 n` byte reads, `ctr <= N`.
+unsafe fn rej_strips(out: &mut [i16; N], mut ctr: usize, buf: *const u8, mut n: usize) -> usize {
+    let mut src = buf;
+    while n > 0 && ctr < N {
+        let vl: usize;
+        let cnt: usize;
+        let dst = out.as_mut_ptr().wrapping_add(ctr);
+        let room = N - ctr;
+        // SAFETY: RVV 1.0 is available (caller). The segment load reads
+        // `3 vl <= 3 n` bytes from `src`; the store writes
+        // `min(cnt, room) <= N - ctr` elements at `dst`.
+        unsafe {
+            asm!(
+                ".option push",
+                ".option arch, +v",
+                "vsetvli {vl}, {n}, e8, m1, ta, ma",
+                "vlseg3e8.v v1, ({src})",
+                "vsetvli zero, {vl}, e16, m2, ta, ma",
+                "vzext.vf2 v4, v1",
+                "vzext.vf2 v6, v2",
+                "vzext.vf2 v8, v3",
+                // d1 = b0 | (b1 & 15) << 8.
+                "vand.vi v10, v6, 15",
+                "vsll.vi v10, v10, 8",
+                "vor.vv v10, v10, v4",
+                // d2 = b1 >> 4 | b2 << 4.
+                "vsrl.vi v12, v6, 4",
+                "vsll.vi v8, v8, 4",
+                "vor.vv v12, v12, v8",
+                // 32-bit lanes d1 + 2^16 d2: d1, d2 in order as 16-bit lanes.
+                // (A `.vx` widening multiply would truncate 2^16 to SEW.)
+                "vsetvli zero, {vl}, e32, m4, ta, ma",
+                "vzext.vf2 v16, v12",
+                "vsll.vi v16, v16, 16",
+                "vsetvli zero, {vl}, e16, m2, ta, ma",
+                "vwaddu.wv v16, v16, v10",
+                "slli {t}, {vl}, 1",
+                "vsetvli zero, {t}, e16, m4, ta, ma",
+                "vmsltu.vx v0, v16, {q}",
+                "vcompress.vm v20, v16, v0",
+                "vcpop.m {cnt}, v0",
+                // t = min(cnt, room) (Zbb `minu` is not assumed).
+                "mv {t}, {cnt}",
+                "bleu {t}, {room}, 3f",
+                "mv {t}, {room}",
+                "3:",
+                "vsetvli zero, {t}, e16, m4, ta, ma",
+                "vse16.v v20, ({dst})",
+                ".option pop",
+                vl = out(reg) vl,
+                cnt = out(reg) cnt,
+                t = out(reg) _,
+                n = in(reg) n,
+                src = in(reg) src,
+                dst = in(reg) dst,
+                room = in(reg) room,
+                q = in(reg) Q as usize,
+                out("v0") _, out("v1") _, out("v2") _, out("v3") _,
+                out("v4") _, out("v5") _, out("v6") _, out("v7") _,
+                out("v8") _, out("v9") _, out("v10") _, out("v11") _,
+                out("v12") _, out("v13") _,
+                out("v16") _, out("v17") _, out("v18") _, out("v19") _,
+                out("v20") _, out("v21") _, out("v22") _, out("v23") _,
+                options(nostack),
+            );
+        }
+        ctr += cnt.min(room);
+        n -= vl;
+        src = src.wrapping_add(3 * vl);
+    }
+    ctr
+}
+
+/// Uniform rejection sampling (public data, variable time).
+pub(super) fn rej_uniform(out: &mut [i16; N], ctr: usize, buf: &[u8]) -> usize {
+    if ctr >= N {
+        return ctr;
+    }
+    // SAFETY: RVV 1.0 is available (Engine invariant); `buf` holds
+    // `3 (len / 3)` readable bytes and `ctr < N`.
+    unsafe { rej_strips(out, ctr, buf.as_ptr(), buf.len() / 3) }
 }

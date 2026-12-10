@@ -8,11 +8,16 @@ use browntls_core::server::Acceptor;
 use browntls_core::{ClientConnection, CommonState, ServerConnection, version};
 use common::*;
 
-fn rfc10024_groups() -> [&'static dyn browntls_core::crypto::SupportedKxGroup; 3] {
+/// The RFC 10024 hybrids and the pure ML-KEM groups of
+/// draft-ietf-tls-mlkem, each an opt-in provider choice but X25519MLKEM768.
+fn ml_kem_groups() -> [&'static dyn browntls_core::crypto::SupportedKxGroup; 6] {
     [
         prov::kx_group::SECP256R1MLKEM768,
         prov::kx_group::SECP384R1MLKEM1024,
         prov::kx_group::X25519MLKEM768,
+        prov::kx_group::MLKEM512,
+        prov::kx_group::MLKEM768,
+        prov::kx_group::MLKEM1024,
     ]
 }
 
@@ -58,9 +63,9 @@ fn configs(
 }
 
 #[test]
-fn buffered_tls_direct_and_acceptor_negotiate_each_hybrid_group() {
+fn buffered_tls_direct_and_acceptor_negotiate_each_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
-    for group in rfc10024_groups() {
+    for group in ml_kem_groups() {
         let (client_config, server_config) = configs(&chain, group);
         let mut client = ClientConnection::new(Arc::new(client_config), server_name()).unwrap();
         let mut server = ServerConnection::new(Arc::new(server_config.clone())).unwrap();
@@ -91,9 +96,9 @@ fn exchange_tls(client: &mut ClientConnection, server: &mut ServerConnection) {
 }
 
 #[test]
-fn tls13_psk_dhe_resumption_keeps_each_hybrid_group() {
+fn tls13_psk_dhe_resumption_keeps_each_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
-    for group in rfc10024_groups() {
+    for group in ml_kem_groups() {
         let (client_config, mut server_config) = configs(&chain, group);
         server_config.ticketer = prov::Ticketer::new().unwrap();
         server_config.send_tls13_tickets = 1;
@@ -119,9 +124,9 @@ fn tls13_psk_dhe_resumption_keeps_each_hybrid_group() {
 }
 
 #[test]
-fn dtls_connection_negotiates_each_hybrid_group() {
+fn dtls_connection_negotiates_each_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
-    for group in rfc10024_groups() {
+    for group in ml_kem_groups() {
         let (client_config, mut server_config) = configs(&chain, group);
         server_config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
         let mut client =
@@ -163,9 +168,9 @@ fn client_socket(server: SocketAddr) -> UdpSocket {
 }
 
 #[test]
-fn blocking_dtls_udp_adapters_negotiate_each_hybrid_group() {
+fn blocking_dtls_udp_adapters_negotiate_each_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
-    for group in rfc10024_groups() {
+    for group in ml_kem_groups() {
         let (client_config, mut server_config) = configs(&chain, group);
         server_config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
         let mut server = UdpServer::new(Arc::new(server_config), loopback()).unwrap();

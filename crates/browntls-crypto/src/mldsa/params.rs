@@ -1,10 +1,12 @@
 //! ML-DSA parameter sets (FIPS 204 §4, Table 1 and Table 2).
 
+use super::backend::Engine;
 use super::dsa;
 use crate::Error;
 pub use crate::mlkem::ByteArray;
 
 pub(super) mod sealed {
+    use super::super::backend::Engine;
     use crate::Error;
 
     /// Dispatch from a parameter set to the algorithms instantiated with its
@@ -12,16 +14,23 @@ pub(super) mod sealed {
     /// temporary is sized for the parameter set in use.
     pub trait Sealed {
         /// ML-DSA.KeyGen_internal: writes `pk` and the expanded `sk`.
-        fn keygen(xi: &[u8; 32], pk: &mut [u8], sk: &mut [u8]);
+        fn keygen(e: Engine, xi: &[u8; 32], pk: &mut [u8], sk: &mut [u8]);
         /// Validates an expanded `sk` (coefficient ranges, `t0` and `tr`
         /// consistency) and writes the public key it implies to `pk`.
         /// Returns whether the key is valid; only that bit depends on secret
         /// data.
-        fn check_expanded(sk: &[u8], pk: &mut [u8]) -> bool;
-        /// ML-DSA.Sign_internal from `mu` onwards.
-        fn sign_mu(sk: &[u8], mu: &[u8; 64], rnd: &[u8; 32], sig: &mut [u8]) -> Result<(), Error>;
+        fn check_expanded(e: Engine, sk: &[u8], pk: &mut [u8]) -> bool;
+        /// ML-DSA.Sign_internal from `mu` onwards; returns the number of
+        /// iterations of the rejection loop.
+        fn sign_mu(
+            e: Engine,
+            sk: &[u8],
+            mu: &[u8; 64],
+            rnd: &[u8; 32],
+            sig: &mut [u8],
+        ) -> Result<usize, Error>;
         /// ML-DSA.Verify_internal from `mu` onwards.
-        fn verify_mu(pk: &[u8], mu: &[u8; 64], sig: &[u8]) -> bool;
+        fn verify_mu(e: Engine, pk: &[u8], mu: &[u8; 64], sig: &[u8]) -> bool;
     }
 }
 
@@ -115,22 +124,23 @@ macro_rules! parameter_set {
         pub struct $name;
 
         impl sealed::Sealed for $name {
-            fn keygen(xi: &[u8; 32], pk: &mut [u8], sk: &mut [u8]) {
-                dsa::keygen::<Self, $k, $l>(xi, pk, sk);
+            fn keygen(e: Engine, xi: &[u8; 32], pk: &mut [u8], sk: &mut [u8]) {
+                dsa::keygen::<Self, $k, $l>(e, xi, pk, sk);
             }
-            fn check_expanded(sk: &[u8], pk: &mut [u8]) -> bool {
-                dsa::check_expanded::<Self, $k, $l>(sk, pk)
+            fn check_expanded(e: Engine, sk: &[u8], pk: &mut [u8]) -> bool {
+                dsa::check_expanded::<Self, $k, $l>(e, sk, pk)
             }
             fn sign_mu(
+                e: Engine,
                 sk: &[u8],
                 mu: &[u8; 64],
                 rnd: &[u8; 32],
                 sig: &mut [u8],
-            ) -> Result<(), Error> {
-                dsa::sign_mu::<Self, $k, $l>(sk, mu, rnd, sig)
+            ) -> Result<usize, Error> {
+                dsa::sign_mu::<Self, $k, $l>(e, sk, mu, rnd, sig)
             }
-            fn verify_mu(pk: &[u8], mu: &[u8; 64], sig: &[u8]) -> bool {
-                dsa::verify_mu::<Self, $k, $l>(pk, mu, sig)
+            fn verify_mu(e: Engine, pk: &[u8], mu: &[u8; 64], sig: &[u8]) -> bool {
+                dsa::verify_mu::<Self, $k, $l>(e, pk, mu, sig)
             }
         }
 

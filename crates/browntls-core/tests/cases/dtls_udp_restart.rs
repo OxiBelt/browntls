@@ -474,14 +474,28 @@ fn dtls12_session_ids_and_tickets_resume_over_the_udp_adapters() {
             kinds
         });
         let config = Arc::new(client_config(&chain));
+        // A resuming client sends the last flight (CCS and Finished), which
+        // goes out whole: the handshake returns at once rather than waiting
+        // for the retransmission timer, made long here so that waiting for
+        // it would show.
+        let settings = dtls::Settings::default()
+            .with_versions(dtls::Versions::V1_2)
+            .with_initial_retransmission_timeout(Duration::from_secs(30))
+            .unwrap();
         for expected in [HandshakeKind::Full, HandshakeKind::Resumed] {
-            let mut client = UdpClient::connect_with_versions(
+            let started = Instant::now();
+            let mut client = UdpClient::connect_with_settings(
                 config.clone(),
                 server_name(),
                 client_socket(remote),
-                dtls::Versions::V1_2,
+                settings.clone(),
             )
             .unwrap();
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "{expected:?} handshake took {:?}",
+                started.elapsed()
+            );
             client.set_read_timeout(Some(Duration::from_secs(10)));
             assert_eq!(client.connection().handshake_kind(), Some(expected));
             client.send(b"resumed").unwrap();

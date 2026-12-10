@@ -7,8 +7,8 @@
 //! input in the plain domain and the inverse NTT multiplies by `R^2 / 256` so
 //! that `invntt(ntt(a) * ntt(b))` with one Montgomery multiplication per
 //! coefficient yields the plain product. NTT-domain coefficients are in the
-//! FIPS 204 (bit-reversed) order, so a SIMD backend can be added behind the
-//! same functions later.
+//! FIPS 204 (bit-reversed) order; the SIMD backends ([`super::backend`])
+//! keep it and compute these functions bit for bit.
 //!
 //! Every function is branch-free and uses no data-dependent memory index;
 //! division and remainder never appear on coefficient values.
@@ -22,9 +22,9 @@ pub(crate) const Q: i32 = 8_380_417;
 /// Dropped bits of `t` (`d`).
 pub(crate) const D: u32 = 13;
 /// `q^-1 mod 2^32` (as a signed value).
-const QINV: i32 = 58_728_449;
+pub(crate) const QINV: i32 = 58_728_449;
 /// `R^2 / 256 mod q` with `R = 2^32`: final scaling of the inverse NTT.
-const INVNTT_F: i32 = 41_978;
+pub(crate) const INVNTT_F: i32 = 41_978;
 /// The primitive 512th root of unity `zeta` (FIPS 204 §7.5).
 const ZETA: u64 = 1753;
 

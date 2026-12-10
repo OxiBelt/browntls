@@ -1,6 +1,7 @@
 //! A small test-only DER builder for X.509 v3 certificates and v2 CRLs
 //! (RFC 5280 §4.1 and §5.1), for keys `rcgen` cannot certify (ML-DSA,
-//! RFC 9881) and for deliberately wrong encodings.
+//! RFC 9881; SLH-DSA, RFC 9909; composite ML-DSA, RFC 10073) and for
+//! deliberately wrong encodings.
 //!
 //! Every field is plain data, so a test can replace any part before
 //! signing (an algorithm identifier with parameters, a key of the wrong
@@ -11,11 +12,58 @@
 //! basicConstraints, keyUsage, extKeyUsage, subjectAltName (dNSName),
 //! subject and authority key identifiers, plus raw extensions.
 //!
-//! Include it together with `common/ml_dsa.rs` (as `crate::ml_dsa`).
+//! Include it together with `common/ml_dsa.rs` (as `crate::ml_dsa`). Any
+//! [`SignKey`] signs: the ML-DSA and P-256 [`Key`] of that module, and the
+//! SLH-DSA and composite keys of `common/slh_dsa.rs` and
+//! `common/composite.rs`.
 
 #![allow(dead_code, unreachable_pub, clippy::unwrap_used, clippy::expect_used)]
 
+use browntls_pki::AlgorithmIdentifier;
+
 use crate::ml_dsa::Key;
+
+/// A key that certificates name as subject key or issuer key.
+pub trait SignKey {
+    /// The `SubjectPublicKeyInfo` algorithm (identifier contents).
+    fn key_alg(&self) -> AlgorithmIdentifier;
+    /// The signature algorithm this key signs with (identifier contents).
+    fn sig_alg(&self) -> AlgorithmIdentifier;
+    /// The `subjectPublicKey` `BIT STRING` octets.
+    fn public_key(&self) -> Vec<u8>;
+    /// The signature `BIT STRING` octets over `msg`.
+    fn sign(&self, msg: &[u8]) -> Vec<u8>;
+}
+
+impl<T: SignKey + ?Sized> SignKey for &T {
+    fn key_alg(&self) -> AlgorithmIdentifier {
+        (**self).key_alg()
+    }
+    fn sig_alg(&self) -> AlgorithmIdentifier {
+        (**self).sig_alg()
+    }
+    fn public_key(&self) -> Vec<u8> {
+        (**self).public_key()
+    }
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        (**self).sign(msg)
+    }
+}
+
+impl SignKey for Key {
+    fn key_alg(&self) -> AlgorithmIdentifier {
+        Key::key_alg(self)
+    }
+    fn sig_alg(&self) -> AlgorithmIdentifier {
+        Key::sig_alg(self)
+    }
+    fn public_key(&self) -> Vec<u8> {
+        Key::public_key(self)
+    }
+    fn sign(&self, msg: &[u8]) -> Vec<u8> {
+        Key::sign(self, msg)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // DER primitives
@@ -101,7 +149,7 @@ pub fn spki(alg_contents: &[u8], key: &[u8]) -> Vec<u8> {
 }
 
 /// The `SubjectPublicKeyInfo` of `key`.
-pub fn spki_of(key: &Key) -> Vec<u8> {
+pub fn spki_of(key: &dyn SignKey) -> Vec<u8> {
     spki(key.key_alg().as_bytes(), &key.public_key())
 }
 
@@ -226,7 +274,7 @@ pub struct Signed {
 
 impl Signed {
     /// Signs `tbs` with `key` and labels it with `alg`.
-    pub fn new(tbs: Vec<u8>, alg: Vec<u8>, key: &Key) -> Self {
+    pub fn new(tbs: Vec<u8>, alg: Vec<u8>, key: &dyn SignKey) -> Self {
         let sig = key.sign(&tbs);
         Self {
             tbs,
@@ -285,7 +333,7 @@ pub struct CertSpec {
 impl CertSpec {
     /// A CA certificate: `basicConstraints` cA TRUE without a path length
     /// and `keyUsage` keyCertSign and cRLSign.
-    pub fn ca(subject: &str, issuer: &str, key: &Key) -> Self {
+    pub fn ca(subject: &str, issuer: &str, key: &dyn SignKey) -> Self {
         Self::bare(subject, issuer, key).with(vec![
             basic_constraints(true, None),
             key_usage(&[ku::KEY_CERT_SIGN, ku::CRL_SIGN]),
@@ -294,7 +342,7 @@ impl CertSpec {
 
     /// An end-entity certificate for `example.com`: `basicConstraints`
     /// cA FALSE, `keyUsage` digitalSignature, `serverAuth` and a dNSName.
-    pub fn ee(subject: &str, issuer: &str, key: &Key) -> Self {
+    pub fn ee(subject: &str, issuer: &str, key: &dyn SignKey) -> Self {
         Self::bare(subject, issuer, key).with(vec![
             basic_constraints(false, None),
             key_usage(&[ku::DIGITAL_SIGNATURE]),
@@ -304,7 +352,7 @@ impl CertSpec {
     }
 
     /// A certificate without extensions.
-    pub fn bare(subject: &str, issuer: &str, key: &Key) -> Self {
+    pub fn bare(subject: &str, issuer: &str, key: &dyn SignKey) -> Self {
         use sha2::Digest as _;
         let serial = sha2::Sha256::digest(subject.as_bytes())[..8].to_vec();
         Self {
@@ -339,7 +387,7 @@ impl CertSpec {
         self
     }
 
-    pub fn tbs(&self, issuer_key: &Key) -> Vec<u8> {
+    pub fn tbs(&self, issuer_key: &dyn SignKey) -> Vec<u8> {
         let inner = self
             .inner_alg
             .clone()
@@ -361,12 +409,12 @@ impl CertSpec {
     }
 
     /// Signs with `issuer_key`; the outer algorithm is the key's own.
-    pub fn signed(&self, issuer_key: &Key) -> Signed {
+    pub fn signed(&self, issuer_key: &dyn SignKey) -> Signed {
         let outer = issuer_key.sig_alg().as_bytes().to_vec();
         Signed::new(self.tbs(issuer_key), outer, issuer_key)
     }
 
-    pub fn sign(&self, issuer_key: &Key) -> Vec<u8> {
+    pub fn sign(&self, issuer_key: &dyn SignKey) -> Vec<u8> {
         self.signed(issuer_key).der()
     }
 }
@@ -401,7 +449,7 @@ impl CrlSpec {
         self
     }
 
-    pub fn tbs(&self, issuer_key: &Key) -> Vec<u8> {
+    pub fn tbs(&self, issuer_key: &dyn SignKey) -> Vec<u8> {
         let inner = self
             .inner_alg
             .clone()
@@ -427,12 +475,12 @@ impl CrlSpec {
         tlv(0x30, &contents)
     }
 
-    pub fn signed(&self, issuer_key: &Key) -> Signed {
+    pub fn signed(&self, issuer_key: &dyn SignKey) -> Signed {
         let outer = issuer_key.sig_alg().as_bytes().to_vec();
         Signed::new(self.tbs(issuer_key), outer, issuer_key)
     }
 
-    pub fn sign(&self, issuer_key: &Key) -> Vec<u8> {
+    pub fn sign(&self, issuer_key: &dyn SignKey) -> Vec<u8> {
         self.signed(issuer_key).der()
     }
 }

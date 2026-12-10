@@ -10,6 +10,7 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use browntls_core::client::danger::HandshakeSignatureValid;
@@ -248,6 +249,55 @@ impl browntls_core::server::ProducesTickets for LargeTickets {
     }
 }
 
+/// A client verifier whose root hints are empty until `grown` is set.
+#[derive(Debug)]
+struct GrowingHints {
+    inner: Arc<dyn ClientCertVerifier>,
+    hints: Vec<DistinguishedName>,
+    grown: AtomicBool,
+}
+
+impl ClientCertVerifier for GrowingHints {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        match self.grown.load(Ordering::Relaxed) {
+            true => &self.hints,
+            false => &[],
+        }
+    }
+
+    fn verify_client_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.inner
+            .verify_client_cert(end_entity, intermediates, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
 #[tokio::test]
 async fn the_event_server_reports_a_retained_output_failure_once() {
     timeout(DEADLINE, async {
@@ -256,13 +306,19 @@ async fn the_event_server_reports_a_retained_output_failure_once() {
         let address = socket.local_addr().unwrap();
         // Two 40 kB tickets await their ACK when the server asks for a
         // certificate with 60 kB of CA hints: 128 KiB cannot retain all
-        // three.
-        let verifier =
-            WebPkiClientVerifier::builder_with_provider(Arc::new(pki.roots()), provider())
-                .add_root_hint_subjects((0..60).map(|i| DistinguishedName::in_sequence(&[i; 1000])))
+        // three. The tickets leave room for the request the verifier
+        // would ask for when they are issued; its hints grow only
+        // afterwards.
+        let verifier = Arc::new(GrowingHints {
+            inner: WebPkiClientVerifier::builder_with_provider(Arc::new(pki.roots()), provider())
                 .build()
-                .unwrap();
-        let mut config = (*server_config_with(&pki, verifier)).clone();
+                .unwrap(),
+            hints: (0..60)
+                .map(|i| DistinguishedName::in_sequence(&[i; 1000]))
+                .collect(),
+            grown: AtomicBool::new(false),
+        });
+        let mut config = (*server_config_with(&pki, verifier.clone())).clone();
         config.ticketer = Arc::new(LargeTickets);
         config.send_tls13_tickets = 2;
         let settings = browntls_core::dtls::Settings::default()
@@ -276,6 +332,7 @@ async fn the_event_server_reports_a_retained_output_failure_once() {
         let peer = client.socket().local_addr().unwrap();
         assert!(matches!(event.unwrap(), ServerEvent::Connected(addr) if addr == peer));
 
+        verifier.grown.store(true, Ordering::Relaxed);
         let err = server.request_client_auth(peer).await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(

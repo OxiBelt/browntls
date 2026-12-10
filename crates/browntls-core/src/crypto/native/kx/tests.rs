@@ -2,13 +2,14 @@
 
 use super::*;
 
-fn all() -> [&'static dyn SupportedKxGroup; 10] {
+fn all() -> [&'static dyn SupportedKxGroup; 11] {
     [
         X25519,
         X448,
         SECP256R1,
         SECP384R1,
         SECP521R1,
+        MLKEM512,
         MLKEM768,
         MLKEM1024,
         X25519MLKEM768,
@@ -31,12 +32,13 @@ fn all_groups_agree() {
 
 #[test]
 fn share_and_secret_lengths() {
-    let cases: [(&dyn SupportedKxGroup, usize, usize, usize); 10] = [
+    let cases: [(&dyn SupportedKxGroup, usize, usize, usize); 11] = [
         (X25519, 32, 32, 32),
         (X448, 56, 56, 56),
         (SECP256R1, 65, 65, 32),
         (SECP384R1, 97, 97, 48),
         (SECP521R1, 133, 133, 66),
+        (MLKEM512, 800, 768, 32),
         (MLKEM768, 1184, 1088, 32),
         (MLKEM1024, 1568, 1568, 32),
         (X25519MLKEM768, 1216, 1120, 64),
@@ -69,6 +71,7 @@ fn version_restrictions() {
         assert!(group.usable_for_version(ProtocolVersion::TLSv1_3));
     }
     for group in [
+        MLKEM512,
         MLKEM768,
         MLKEM1024,
         X25519MLKEM768,
@@ -76,7 +79,9 @@ fn version_restrictions() {
         SECP384R1MLKEM1024,
     ] {
         assert!(!group.usable_for_version(ProtocolVersion::TLSv1_2));
+        assert!(!group.usable_for_version(ProtocolVersion::DTLSv1_2));
         assert!(group.usable_for_version(ProtocolVersion::TLSv1_3));
+        assert!(group.usable_for_version(ProtocolVersion::DTLSv1_3));
     }
 }
 
@@ -200,6 +205,7 @@ fn bad_peer_shares_are_rejected() {
 
     // ML-KEM: an encapsulation key with a coefficient >= q fails the
     // FIPS 203 §7.2 modulus check.
+    check_server(MLKEM512, &[0xff; 800]);
     check_server(MLKEM768, &[0xff; 1184]);
     check_server(MLKEM1024, &[0xff; 1568]);
     let mut share = SECP384R1MLKEM1024.start().unwrap().pub_key().to_vec();

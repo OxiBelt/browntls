@@ -28,6 +28,7 @@ pub mod seeds;
 mod service_identity_adapters;
 
 pub mod crypto_cipher;
+pub mod crypto_composite_mldsa;
 pub mod crypto_ecc;
 pub mod crypto_hash;
 pub mod crypto_hpke;
@@ -35,6 +36,7 @@ pub mod crypto_kem;
 pub mod crypto_mldsa;
 pub mod crypto_pwd;
 pub mod crypto_rsa;
+pub mod crypto_slhdsa;
 pub mod crypto_srp;
 pub mod crypto_util;
 pub mod pki_api;

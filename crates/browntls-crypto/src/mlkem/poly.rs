@@ -407,37 +407,67 @@ pub(crate) fn decompress(y: u16, d: u32) -> i16 {
     ((u32::from(y) * (Q as u32) + (1 << (d - 1))) >> d) as i16
 }
 
+/// Calls `$f::<D>($args)` for the run-time `d` (one of ML-KEM's 1, 4, 5,
+/// 10 and 11), so each width gets its own straight-line code.
+macro_rules! with_d {
+    ($d:expr, $f:ident($($arg:expr),*)) => {
+        match $d {
+            1 => $f::<1>($($arg),*),
+            4 => $f::<4>($($arg),*),
+            5 => $f::<5>($($arg),*),
+            10 => $f::<10>($($arg),*),
+            11 => $f::<11>($($arg),*),
+            _ => unreachable!("ML-KEM uses d in {{1, 4, 5, 10, 11}}"),
+        }
+    };
+}
 /// `ByteEncode_d(Compress_d(p))` into `32 d` bytes.
 pub(crate) fn compress_encode(p: &Poly, d: u32, out: &mut [u8]) {
-    let mut acc: u64 = 0;
-    let mut bits = 0u32;
-    let mut o = 0;
-    for &c in p.0.iter() {
-        acc |= u64::from(compress(canonical(c), d)) << bits;
-        bits += d;
-        while bits >= 8 {
-            out[o] = acc as u8;
-            o += 1;
-            acc >>= 8;
-            bits -= 8;
+    with_d!(d, compress_encode_d(p, out));
+}
+
+/// [`compress_encode`] for a fixed `D`: eight coefficients (`D` bytes) at a
+/// time, compressed in a straight-line loop the compiler vectorises, then
+/// packed through a 128-bit accumulator with fixed shifts.
+fn compress_encode_d<const D: u32>(p: &Poly, out: &mut [u8]) {
+    let out = &mut out[..32 * D as usize];
+    for (c, o) in
+        p.0.as_chunks::<8>()
+            .0
+            .iter()
+            .zip(out.chunks_exact_mut(D as usize))
+    {
+        let mut v = [0u16; 8];
+        for (vi, &ci) in v.iter_mut().zip(c) {
+            *vi = compress(canonical(ci), D);
         }
+        let mut acc = 0u128;
+        for (j, &vj) in v.iter().enumerate() {
+            acc |= u128::from(vj) << (D as usize * j);
+        }
+        o.copy_from_slice(&acc.to_le_bytes()[..D as usize]);
     }
 }
 
 /// `Decompress_d(ByteDecode_d(bytes))` from `32 d` bytes.
 pub(crate) fn decode_decompress(bytes: &[u8], d: u32, p: &mut Poly) {
-    let mask = (1u64 << d) - 1;
-    let mut acc: u64 = 0;
-    let mut bits = 0u32;
-    let mut it = bytes.iter();
-    for c in p.0.iter_mut() {
-        while bits < d {
-            acc |= u64::from(*it.next().unwrap_or(&0)) << bits;
-            bits += 8;
+    with_d!(d, decode_decompress_d(bytes, p));
+}
+
+/// [`decode_decompress`] for a fixed `D`, eight coefficients at a time.
+fn decode_decompress_d<const D: u32>(bytes: &[u8], p: &mut Poly) {
+    let bytes = &bytes[..32 * D as usize];
+    let mask = (1u128 << D) - 1;
+    for (b, c) in bytes
+        .chunks_exact(D as usize)
+        .zip(p.0.as_chunks_mut::<8>().0)
+    {
+        let mut w = [0u8; 16];
+        w[..D as usize].copy_from_slice(b);
+        let acc = u128::from_le_bytes(w);
+        for (j, cj) in c.iter_mut().enumerate() {
+            *cj = decompress(((acc >> (D as usize * j)) & mask) as u16, D);
         }
-        *c = decompress((acc & mask) as u16, d);
-        acc >>= d;
-        bits -= d;
     }
 }
 
@@ -449,11 +479,6 @@ pub(crate) fn from_msg(m: &[u8; 32], p: &mut Poly) {
             p.0[8 * i + j] = mask & ((Q + 1) / 2);
         }
     }
-}
-
-/// `ByteEncode_1(Compress_1(p))`.
-pub(crate) fn to_msg(p: &Poly, m: &mut [u8; 32]) {
-    compress_encode(p, 1, m);
 }
 
 #[cfg(test)]

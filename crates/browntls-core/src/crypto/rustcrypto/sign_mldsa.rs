@@ -23,7 +23,7 @@ use ml_dsa::{
 };
 use zeroize::Zeroizing;
 
-use super::verify_mldsa::ALL_VERIFICATION_ALGS_WITH_ML_DSA;
+use super::verify_defaults::DEFAULT_VERIFICATION_ALGS;
 use super::{RustCrypto, SUPPORTED_SIG_ALGS, sign, verify};
 use crate::crypto::signer::{NO_TLS12_SIGNATURE_ALGORITHM, Signer, SigningKey};
 use crate::crypto::verify_list::concat;
@@ -429,6 +429,16 @@ pub struct RustCryptoWithMlDsa;
 /// Loading an ML-DSA key needs a large stack on the calling thread (the
 /// one that calls `with_single_cert`, `with_client_auth_cert` or
 /// `CertifiedKey::from_der`): see [`any_ml_dsa_type`].
+///
+/// SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) private keys are
+/// not loaded, as in the native provider: no standardised TLS signature scheme
+/// exists for them, so such a key could not sign a handshake. A PKCS #8 key
+/// whose `privateKeyAlgorithm` names one of them (any of the eighteen
+/// composites, `id-MLDSA87-Ed448-SHAKE256` included) fails with an error
+/// that says so, without being parsed further. Certificates signed with
+/// these algorithms verify by default
+/// ([`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS),
+/// without Ed448).
 pub static KEY_PROVIDER_WITH_ML_DSA: &dyn KeyProvider = &RustCryptoWithMlDsa;
 
 impl KeyProvider for RustCryptoWithMlDsa {
@@ -444,8 +454,31 @@ impl KeyProvider for RustCryptoWithMlDsa {
             PrivateKeyDer::Pkcs8(pkcs8) if names_ml_dsa(pkcs8.secret_der()) => {
                 any_ml_dsa_type(pkcs8)
             }
+            PrivateKeyDer::Pkcs8(pkcs8) => match names_x509_only(pkcs8.secret_der()) {
+                Some(other) => Err(Error::General(alloc::format!(
+                    "{other} private keys cannot authenticate TLS handshakes: \
+                     no TLS signature scheme is defined for them"
+                ))),
+                None => Err(err),
+            },
             _ => Err(err),
         })
+    }
+}
+
+/// `"SLH-DSA"` or `"composite ML-DSA"` if the `privateKeyAlgorithm` of the
+/// PKCS #8 key `der` is an RFC 9909 or RFC 10073 object identifier (with
+/// any parameters): algorithms this provider verifies in certificates only
+/// (composite ML-DSA without Ed448). The same answer as the native
+/// provider's; only the choice of error message depends on it.
+fn names_x509_only(der: &[u8]) -> Option<&'static str> {
+    let algorithm = crate::x509::pkcs8_algorithm_identifier(der)?;
+    if super::verify_slhdsa::names_slh_dsa(algorithm) {
+        Some("SLH-DSA")
+    } else if super::verify_composite::names_composite(algorithm) {
+        Some("composite ML-DSA")
+    } else {
+        None
     }
 }
 
@@ -496,16 +529,31 @@ pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
 /// The provider's default verification table:
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) with ML-DSA for
 /// certificate paths (RFC 9881) and for TLS 1.3 handshake signatures
-/// (`draft-ietf-tls-mldsa-06`): `all` is
-/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`], `mapping` is
-/// [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
+/// (`draft-ietf-tls-mldsa-06`), and composite ML-DSA (RFC 10073, without
+/// Ed448) and SLH-DSA (RFC 9909) for certificate paths only: `all` is
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS),
+/// `mapping` is [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`].
+///
+/// Changed: `all` now also lists composite ML-DSA and SLH-DSA; it was
+/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
+/// For ML-DSA in TLS 1.3 and in certificates without composite ML-DSA or
+/// SLH-DSA, use `WebPkiSupportedAlgorithms { all:
+/// ALL_VERIFICATION_ALGS_WITH_ML_DSA, mapping:
+/// VERIFICATION_ALG_MAPPING_WITH_ML_DSA }` (see the
+/// [module documentation](super#turning-ml-dsa-off)). A received handshake
+/// message is limited to 65535 octets, which limits the SLH-DSA chains a
+/// peer can send (see
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)).
 ///
 /// The draft is approved by the IESG but not yet a published RFC, and its
 /// code points are registered with "Recommended: N";
-/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA off. On
-/// top of what
+/// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) turns ML-DSA, composite
+/// ML-DSA and SLH-DSA off. On top of what
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA)
-/// does for X.509 validation, a provider or verifier using this table:
+/// does for X.509 validation, a provider or verifier using this table
+/// accepts composite ML-DSA and SLH-DSA signatures on certificates, CRLs
+/// and OCSP responses (no TLS scheme exists for them, so it neither
+/// advertises nor accepts them in handshakes), and:
 ///
 /// * offers `mldsa44`, `mldsa65` and `mldsa87` after its other schemes in
 ///   the `signature_algorithms` of every ClientHello that offers TLS 1.3
@@ -526,7 +574,7 @@ pub static VERIFICATION_ALG_MAPPING_WITH_ML_DSA: &[(
 /// [`KEY_PROVIDER_WITH_ML_DSA`].
 pub static SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13: WebPkiSupportedAlgorithms =
     WebPkiSupportedAlgorithms {
-        all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+        all: DEFAULT_VERIFICATION_ALGS,
         mapping: VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
     };
 

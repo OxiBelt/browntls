@@ -496,6 +496,16 @@ impl<B: Backends> Route<B> {
         Self::fixed(self.backend)
     }
 
+    /// Reports that the call completed after doing `units` units of work,
+    /// for a call whose amount of work is known only at its end (the
+    /// iterations of a signing loop with aborts). The count must be public.
+    pub(crate) fn done_units(mut self, units: usize) {
+        if let Some(o) = self.observation.as_mut() {
+            o.units = units;
+        }
+        self.done();
+    }
+
     /// Reports that the call completed. A call that failed, or that did less
     /// work than its length implies, is simply not reported.
     pub(crate) fn done(self) {
@@ -600,7 +610,7 @@ pub struct StreamStatus {
     pub lane: usize,
     /// The kind of work, e.g. `"records"`.
     pub name: &'static str,
-    /// The unit of work costs refer to: `"byte"` or `"op"`.
+    /// The unit of work costs refer to: `"byte"`, `"op"` or `"iteration"`.
     pub unit: &'static str,
     /// What the stream is doing.
     pub phase: Phase,

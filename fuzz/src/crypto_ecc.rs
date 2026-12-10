@@ -1,12 +1,14 @@
 //! `browntls_crypto` elliptic curves: X25519 and Ed25519 (`curve25519`), X448
 //! and Ed448 (`curve448`), ECDH and ECDSA on P-256, P-384 and P-521
-//! (`nist`), and their field, scalar and point arithmetic (`nist_arith`,
-//! `nist_group`).
+//! (`nist`), their field, scalar and point arithmetic (`nist_arith`,
+//! `nist_group`), and ECDH and ECDSA on brainpoolP256r1 and brainpoolP384r1
+//! (`brainpool`).
 //!
 //! Every result is checked against an independent implementation:
-//! `x25519-dalek`, `ed25519-dalek`, `x448`, `ed448-goldilocks` and the
+//! `x25519-dalek`, `ed25519-dalek`, `x448`, `ed448-goldilocks`, the
 //! RustCrypto `p256`, `p384` and `p521` crates (num-bigint for NIST field
-//! elements, which RustCrypto keeps private). Beyond that: X25519 on every
+//! elements, which RustCrypto keeps private) and the RustCrypto `bp256` and
+//! `bp384` crates with `ecdsa`. Beyond that: X25519 on every
 //! backend, and with load-aware routing (`accel::load`) sending a fuzzed
 //! share of the calls to a fuzzed alternate backend; NIST public keys, ECDH,
 //! signing and verification also under the portable backend (acceleration
@@ -19,7 +21,7 @@
 //! order, non-canonical Ed25519 keys).
 //!
 //! The input is a program of up to [`MAX_OPS`] operations, each a selector
-//! byte (31 operations) followed by its arguments (fields have a 16-bit
+//! byte (41 operations) followed by its arguments (fields have a 16-bit
 //! length prefix, short fields an 8-bit one):
 //!
 //! | Op | Operation | Arguments |
@@ -35,9 +37,12 @@
 //! | 20–24 | P-521 | as 10–14 |
 //! | 25–27 | P-256, P-384, P-521 field and scalar arithmetic | see `crypto_ecc/nist_arith.rs` |
 //! | 28–30 | P-256, P-384, P-521 point arithmetic | see `crypto_ecc/nist_group.rs` |
+//! | 31–35 | brainpoolP256r1: keys, SEC 1 points, DER documents, signing, verification | see `crypto_ecc/brainpool.rs`; as 10–14 without the routing bytes |
+//! | 36–40 | brainpoolP384r1 | as 31–35 |
 //!
 //! Scalars and seeds come from the input, so every input replays exactly.
 
+mod brainpool;
 mod curve25519;
 mod curve448;
 mod nist;
@@ -51,7 +56,7 @@ pub const MAX_OPS: usize = 8;
 /// Longest message.
 const MAX_MSG: usize = 1024;
 /// Number of operations.
-const OPS: usize = 31;
+const OPS: usize = 41;
 
 /// Applies one fuzzed edit to `bytes` (none, flip, truncate, insert,
 /// delete); returns whether it changed anything.
@@ -128,7 +133,17 @@ pub fn run(data: &[u8]) {
             27 => nist_arith::p521::arith(input),
             28 => nist_group::p256::points(input),
             29 => nist_group::p384::points(input),
-            _ => nist_group::p521::points(input),
+            30 => nist_group::p521::points(input),
+            31 => brainpool::bp256::keys(input),
+            32 => brainpool::bp256::public(input),
+            33 => brainpool::bp256::der(input),
+            34 => brainpool::bp256::sign(input),
+            35 => brainpool::bp256::verify(input),
+            36 => brainpool::bp384::keys(input),
+            37 => brainpool::bp384::public(input),
+            38 => brainpool::bp384::der(input),
+            39 => brainpool::bp384::sign(input),
+            _ => brainpool::bp384::verify(input),
         }
     }
 }
@@ -611,6 +626,155 @@ pub fn seeds() -> Vec<Vec<u8>> {
                 .bytes(&[1, 0, 7, 0])
                 .bytes(&[1, 0, 9, 0x10])
                 .bytes(&[1]),
+        ]);
+    }
+    for (curve, fl) in [(0u8, 32usize), (1, 48)] {
+        let op = 31 + 5 * curve;
+        // The NIST seeds without the routing bytes (`crypto_ecc/brainpool.rs`
+        // has no routing); a valid scalar below both orders.
+        let mut d = vec![0x42u8; fl];
+        d[0] = 0;
+        let mut d2 = vec![0x24u8; fl];
+        d2[0] = 0;
+        let scalar = |d: &[u8]| [&[0u8][..], d].concat();
+        let hash = [curve + 1]; // SHA-256, SHA-384: the curve's TLS hash
+        seeds.extend([
+            // Keys: valid scalar with a peer and a full buffer; zero scalar
+            // then each byte source; a failing source; n - 1 with a short
+            // buffer.
+            Seed::op(op)
+                .bytes(&scalar(&d))
+                .bytes(&scalar(&d2))
+                .bytes(&[0xff]),
+            Seed::op(op)
+                .bytes(&[1, 0, 0])
+                .short(&[0x55; 96])
+                .bytes(&[1])
+                .bytes(&scalar(&d2))
+                .bytes(&[7]),
+            Seed::op(op)
+                .bytes(&[1, 0, 0])
+                .short(&[0x55; 96])
+                .bytes(&[0]),
+            Seed::op(op).bytes(&[1, 0, 0]).short(&[0x55; 8]).bytes(&[1]),
+            Seed::op(op).bytes(&[2, 0, 1]).bytes(&[3]).bytes(&[1, 0, 9]),
+            // Public keys: a valid point in both forms, random coordinates
+            // behind tags 2 and 4, raw bytes.
+            Seed::op(op + 1)
+                .bytes(&[1])
+                .bytes(&scalar(&d))
+                .bytes(&[1])
+                .bytes(&NONE)
+                .bytes(&[0xff])
+                .bytes(&scalar(&d2)),
+            Seed::op(op + 1)
+                .bytes(&[1])
+                .bytes(&scalar(&d))
+                .bytes(&[0])
+                .bytes(&NONE)
+                .bytes(&[0xff])
+                .bytes(&[1, 0, 5]),
+            Seed::op(op + 1).bytes(&[2, 2]).bytes(&d2),
+            Seed::op(op + 1).bytes(&[2, 4]).bytes(&d).bytes(&d2),
+            Seed::op(op + 1).bytes(&[0]).short(&[0]),
+            // DER: each document unedited (SEC 1 with and without the
+            // public key), one edited, raw.
+            Seed::op(op + 2)
+                .bytes(&[0, 0])
+                .bytes(&scalar(&d))
+                .bytes(&[1])
+                .bytes(&NONE),
+            Seed::op(op + 2)
+                .bytes(&[0, 0])
+                .bytes(&scalar(&d))
+                .bytes(&[0])
+                .bytes(&NONE),
+            Seed::op(op + 2)
+                .bytes(&[1, 0])
+                .bytes(&scalar(&d))
+                .bytes(&NONE),
+            Seed::op(op + 2)
+                .bytes(&[2, 0])
+                .bytes(&scalar(&d))
+                .bytes(&NONE),
+            Seed::op(op + 2)
+                .bytes(&[0, 0])
+                .bytes(&scalar(&d))
+                .bytes(&[1])
+                .bytes(&[1, 0, 6, 0x01]),
+            Seed::op(op + 2).bytes(&[2, 1]).field(&[0x30, 0x00]),
+            // Signing with the curve's hash and another; hedged with enough
+            // and too little randomness; wrong digest lengths.
+            Seed::op(op + 3)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[0, 3])
+                .short(&[0x5c; 32])
+                .bytes(&[4, 0, 0, 0]),
+            Seed::op(op + 3)
+                .bytes(&scalar(&d))
+                .bytes(&[3])
+                .field(msg)
+                .bytes(&[1, 0])
+                .short(&[0x5c; 8])
+                .bytes(&[3, 0, 1, 0]),
+            Seed::op(op + 3)
+                .bytes(&scalar(&d2))
+                .bytes(&[0])
+                .field(b"")
+                .bytes(&[0, 0])
+                .short(&[0; 40])
+                .bytes(&NONE),
+            // Verification: each signature source; a zero mask keeps the
+            // signature valid.
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[0])
+                .bytes(&vec![0x31; 2 * fl]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[1])
+                .short(&[0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x01]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[2])
+                .bytes(&NONE)
+                .bytes(&[0]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&[5])
+                .field(msg)
+                .bytes(&[2])
+                .bytes(&[0, 0, 1, 0, 3]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[3])
+                .bytes(&NONE),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[3])
+                .bytes(&[1, 0, 2, 0x80]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[4, 0]),
+            Seed::op(op + 4)
+                .bytes(&scalar(&d))
+                .bytes(&hash)
+                .field(msg)
+                .bytes(&[4, 1]),
         ]);
     }
     seeds.into_iter().map(|s| s.0).collect()

@@ -223,6 +223,116 @@ The portable P-256 path gained 1.6–2.0× and portable RSA signing 2.3–2.4×.
 Loading P-256's `p[3]` from an immediate instead of a static (so the crate
 links into shared objects) cost at most a few percent in A/B runs.
 
+## ML-DSA backends
+
+The SIMD backends of ML-DSA (`browntls_crypto::mldsa::Backend`: AVX2,
+AVX-512, NEON, RVV) and the four-way SHAKE sampling of `ExpandA`, `ExpandS`
+and `ExpandMask`, measured with
+`speed --ml-dsa-backend <B> --only ML-DSA-44,ML-DSA-65,ML-DSA-87` on the
+machine above (rustc 1.100.0, default target CPU, so the backends are
+chosen at run time), against the preceding revision (portable scalar
+code, one SHAKE instance at a time; same benchmark code). Medians of three
+interleaved runs of about 3 s per row; signing is hedged, so its rate
+averages the iterations of the rejection loop.
+
+| Row | Before | Portable after | AVX2 | AVX-512 | AVX2 / before |
+|---|---:|---:|---:|---:|---:|
+| ML-DSA-44 keygen | 13,095/s | 21,019/s | 30,772/s | 28,019/s | 2.35× |
+| ML-DSA-44 sign | 2,815/s | 3,094/s | 8,350/s | 8,902/s | 2.97× |
+| ML-DSA-44 verify | 13,390/s | 19,414/s | 36,585/s | 40,675/s | 2.73× |
+| ML-DSA-65 keygen | 7,651/s | 12,671/s | 20,175/s | 17,655/s | 2.64× |
+| ML-DSA-65 sign | 1,678/s | 1,920/s | 4,845/s | 5,187/s | 2.89× |
+| ML-DSA-65 verify | 8,003/s | 14,035/s | 24,670/s | 23,152/s | 3.08× |
+| ML-DSA-87 keygen | 4,641/s | 9,065/s | 13,127/s | 12,317/s | 2.83× |
+| ML-DSA-87 sign | 1,387/s | 1,740/s | 4,656/s | 4,403/s | 3.36× |
+| ML-DSA-87 verify | 4,842/s | 9,257/s | 16,182/s | 14,843/s | 3.34× |
+
+- The portable column gains from the batched SHAKE alone (1.1–1.25× for
+  signing, 1.45–1.95× elsewhere): key generation and verification spend
+  most of their time expanding the matrix `A`.
+- AVX-512 is not consistently faster than AVX2 on this CPU (the runs of
+  one row differed by up to 20% for AVX-512) and key generation is up to
+  15% slower. Inference, not profiled: the NTT is bound by 32-bit
+  multiplications, whose 512-bit form does not issue at twice the
+  per-instruction rate of the 256-bit one on this CPU.
+- On a second machine (AMD EPYC 4585PX, rustc 1.100.0, same benchmark,
+  medians of three interleaved runs of about 3 s; the first round ran
+  while the CPU was still warm from a test run and was lower for every
+  backend), AVX-512 is faster than AVX2 for every row:
+
+  | Row | Portable | AVX2 | AVX-512 | AVX-512 / AVX2 |
+  |---|---:|---:|---:|---:|
+  | ML-DSA-44 keygen | 36,225/s | 58,967/s | 62,064/s | 1.05× |
+  | ML-DSA-44 sign | 5,264/s | 17,668/s | 21,403/s | 1.21× |
+  | ML-DSA-44 verify | 34,548/s | 69,468/s | 78,547/s | 1.13× |
+  | ML-DSA-65 keygen | 23,833/s | 32,959/s | 39,528/s | 1.20× |
+  | ML-DSA-65 sign | 3,405/s | 9,822/s | 13,307/s | 1.35× |
+  | ML-DSA-65 verify | 18,119/s | 49,162/s | 53,680/s | 1.09× |
+  | ML-DSA-87 keygen | 16,258/s | 24,594/s | 26,757/s | 1.09× |
+  | ML-DSA-87 sign | 3,187/s | 9,869/s | 12,138/s | 1.23× |
+  | ML-DSA-87 verify | 16,481/s | 33,540/s | 35,572/s | 1.06× |
+
+  So `Backend::detect` prefers AVX-512 where both run; AVX2 is an
+  alternate for load-aware routing and selectable.
+- NEON and RVV were tested for correctness under QEMU only; no
+  performance figure exists for them.
+
+## Hybrid key-exchange groups
+
+The X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 groups spend
+most of their time in the elliptic-curve half (on the x86-64 machine above:
+X25519 derivation about 33 µs, P-256 ECDH about 62 µs, P-384 ECDH about
+250 µs, against 10 to 20 µs per ML-KEM-768 operation). Interleaved A/B runs
+of the `speed` example (medians of three runs of about 1 s per row, default
+policy) of the revision that added the four-lane X25519 ladders and the
+vector ML-KEM rejection sampling against the preceding revision; the x86-64
+builds target x86-64-v3, the others the default target:
+
+| Machine | Row | Before | After | Ratio |
+|---|---|---:|---:|---:|
+| Intel Xeon with AVX-512 IFMA (the machine above) | X25519 keygen | 79,946/s | 103,556/s | 1.30× |
+| | X25519 derive | 28,213/s | 48,114/s | 1.71× |
+| | ML-KEM-768 encaps | 90,438/s | 99,086/s | 1.10× |
+| | ML-KEM-768 decaps | 59,005/s | 73,967/s | 1.25× |
+| | ML-KEM-1024 encaps | 71,700/s | 78,103/s | 1.09× |
+| | ML-KEM-1024 decaps | 43,895/s | 54,129/s | 1.23× |
+| AMD EPYC 9V45 (Zen 5, GitHub `ubuntu-26.04`) | X25519 derive | 45,563/s | 61,881/s | 1.36× |
+| | ML-KEM-768 encaps | 110,606/s | 136,642/s | 1.24× |
+| | ML-KEM-768 decaps | 74,049/s | 97,356/s | 1.31× |
+| Arm Neoverse N2 (GitHub `ubuntu-26.04-arm`) | ML-KEM-768 keygen | 42,630/s | 49,953/s | 1.17× |
+| | ML-KEM-768 encaps | 48,569/s | 54,764/s | 1.13× |
+| | ML-KEM-768 decaps | 36,217/s | 41,698/s | 1.15× |
+| RV64GC without RVV (RISE `ubuntu-24.04-riscv`) | ML-KEM-768 encaps | 4,980/s | 5,534/s | 1.11× |
+| | ML-KEM-768 decaps | 3,810/s | 4,156/s | 1.09× |
+
+The other rows of those runs (P-256, P-384, ML-KEM key generation on
+x86-64, X25519 on Arm and RISC-V) stayed within 0.97–1.08×, which is noise
+on these machines; P-256 and P-384 code did not change. The X25519 gains
+come from the AVX-512 IFMA ladder (radix 2^51, the four field elements of a
+ladder step in the four lanes) and, for key generation, from the fixed-base
+comb with IFMA point additions; the ML-KEM gains on every machine come
+mostly from compression and packing specialised per bit width, and on Arm
+also from NEON rejection sampling. The RISC-V machine has no vector unit,
+so the RVV code paths were tested only under QEMU.
+
+Vector backends that were measured and not provided:
+
+| Backend | Machine | Vector | Scalar |
+|---|---|---:|---:|
+| X25519, AVX2 four-lane ladder (radix 2^25.5) | Intel Xeon above | 82 µs | 33 µs (BMI2/ADX), 36 µs (portable) |
+| | AMD EPYC 9V45 | 56 µs | 22 µs (BMI2/ADX), 28 µs (portable) |
+| X25519, NEON four-lane ladder (radix 2^25.5) | Neoverse N2 | 87 µs | 39 µs (portable) |
+| P-384 field multiplication, AVX-512 IFMA (one limb per lane) | Intel Xeon above | 110 ns | 32 ns (BMI2/ADX) |
+
+Inference from the implementations (not profiled): the radix-2^25.5 ladders
+need 100 32x32-bit limb products per field multiplication, against 25
+64x64-bit products in the scalar code, and AVX2 spills the ten-limb
+operands from its 16 registers; the NIST curve formulas offer
+too little four-way parallelism for the four-lane layout. The RVV four-lane
+X25519 ladder exists for explicit selection
+(`x25519::x25519_with_backend`), but no RVV 1.0 hardware was available to
+measure it, so the default policy never selects it.
+
 ## Load-aware backend routing
 
 `accel::load` (see [Architecture](Architecture.md#load-aware-backend-routing))
@@ -296,6 +406,6 @@ enabling it buys on a machine like this one.
   IFMA) is the remaining route to an accelerated backend; aarch64 and
   riscv64 kernels for the NIST curves (`umulh`/`adcs`, `mulhu`) would need
   measurements on real hardware.
-- X25519: the BMI2/ADX ladder shows no gain over the portable code here;
-  an AVX-512 IFMA field or a preference change would need measurements on
-  more CPUs.
+- X25519: a safegcd inversion (the final Fermat inversion is about 3.4 µs
+  of each operation); measurements of the RVV four-lane ladder on RVV 1.0
+  hardware before it can be preferred.

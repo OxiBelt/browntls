@@ -239,6 +239,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// once it has, until some plaintext was read or all queued TLS bytes
     /// were written. Returns `(bytes read, bytes written)`.
     ///
+    /// A call that completes the handshake also writes what the handshake
+    /// left queued (a client's last flight, a server's tickets) before it
+    /// returns.
+    ///
     /// Fails with `WriteZero` if `io` accepts no bytes while TLS bytes are
     /// queued.
     pub fn complete_io<T>(&mut self, io: &mut T) -> Result<(usize, usize), std::io::Error>
@@ -251,20 +255,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         let mut rdlen = 0;
 
         loop {
-            while self.wants_write() {
-                match self.write_tls(io)? {
-                    // A transport that accepts nothing would leave the loop
-                    // spinning; report it like `Write::write_all` does.
-                    0 => {
-                        return Err(std::io::Error::new(
-                            std::io::ErrorKind::WriteZero,
-                            "transport accepted no TLS bytes",
-                        ));
-                    }
-                    n => wrlen += n,
-                }
-            }
-            io.flush()?;
+            self.write_queued(io, &mut wrlen)?;
 
             if !until_handshaked && wrlen > 0 {
                 return Ok((rdlen, wrlen));
@@ -304,6 +295,20 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 ));
             }
 
+            // The handshake completed while records it produced are still
+            // queued (a client's Certificate, CertificateVerify and
+            // Finished, a server's tickets): write them before returning,
+            // or a caller that reads next would wait for a peer still
+            // waiting for those records.
+            // A transport that would block keeps them queued for the next
+            // call (or `write_tls`): the handshake itself is complete.
+            if until_handshaked && !self.is_handshaking() {
+                match self.write_queued(io, &mut wrlen) {
+                    Err(e) if e.kind() != std::io::ErrorKind::WouldBlock => return Err(e),
+                    _ => return Ok((rdlen, wrlen)),
+                }
+            }
+
             // After close_notify the connection stops wanting to read, so
             // the transport would never be read again: treat it like EOF.
             // Likewise, a handshake that wants neither to read nor to write
@@ -329,6 +334,30 @@ impl<Data: SideData> ConnectionCommon<Data> {
                 (false, true, true) => {}
             }
         }
+    }
+
+    /// Writes every queued TLS byte to `io` and flushes it, adding what
+    /// was written to `written` (also when a write fails).
+    ///
+    /// Fails with `WriteZero` if `io` accepts no bytes while TLS bytes are
+    /// queued: a transport that accepts nothing would leave the caller
+    /// spinning, so this reports it like `Write::write_all` does.
+    fn write_queued<T>(&mut self, io: &mut T, written: &mut usize) -> Result<(), std::io::Error>
+    where
+        T: std::io::Write,
+    {
+        while self.wants_write() {
+            match self.write_tls(io)? {
+                0 => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "transport accepted no TLS bytes",
+                    ));
+                }
+                n => *written += n,
+            }
+        }
+        io.flush()
     }
 }
 

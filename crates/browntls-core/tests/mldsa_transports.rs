@@ -37,6 +37,8 @@ mod identity;
 mod cross_provider;
 #[path = "mldsa_transports/dtls.rs"]
 mod dtls;
+#[path = "mldsa_transports/ech.rs"]
+mod ech;
 #[cfg(feature = "tls12")]
 #[path = "mldsa_transports/kernel.rs"]
 mod kernel;

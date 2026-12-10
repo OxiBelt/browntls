@@ -36,6 +36,42 @@ fn echo_over_tls13_by_default() {
 }
 
 #[test]
+fn group_selects_the_pure_ml_kem_groups() {
+    let tmp = TempDir::new("tls-groups");
+    let dir = tmp.dir();
+    pki(dir);
+    for group in ["MLKEM512", "MLKEM768", "MLKEM1024"] {
+        // The client offers X25519 first: the server, with the pure group
+        // alone, asks for it in a HelloRetryRequest.
+        let server = Server::start(dir, &format!("--group {}", group.to_lowercase()));
+        let line = format!(
+            "connect {} --server-name localhost --roots root.pem --group X25519,{group} \
+             --handshake-only --format json",
+            server.addr
+        );
+        let report = text(ok(dir, &line));
+        assert!(
+            report.contains(&format!("\"key_exchange\":\"{group}\"")),
+            "{report}"
+        );
+        let (code, log) = server.finish();
+        assert_eq!(code, Some(0), "{log}");
+    }
+    // Opt-in: a server on the defaults refuses a pure ML-KEM client.
+    let server = Server::start(dir, "");
+    let line = format!(
+        "connect {} --server-name localhost --roots root.pem --group MLKEM768 \
+         --handshake-only",
+        server.addr
+    );
+    let out = run_in(dir, &line, b"");
+    assert!(!out.status.success());
+    let (code, log) = server.finish();
+    assert_ne!(code, Some(0), "{log}");
+    assert!(log.contains("NoKxGroupsInCommon"), "{log}");
+}
+
+#[test]
 fn handshake_report_tls12_alpn_and_saved_chain() {
     let tmp = TempDir::new("tls-report");
     let dir = tmp.dir();
@@ -265,6 +301,14 @@ fn option_errors() {
         (
             "serve --cert server.pem --key server.key --idle-timeout 0",
             "--idle-timeout",
+        ),
+        (
+            "connect localhost --roots root.pem --group MLKEM2048",
+            "unknown key exchange group",
+        ),
+        (
+            "connect localhost --roots root.pem --group MLKEM768 --compat-groups",
+            "cannot be used with",
         ),
     ] {
         let out = run_in(dir, line, b"");

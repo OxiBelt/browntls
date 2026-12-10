@@ -197,8 +197,11 @@ pub(crate) fn sign<C: Curve<N>, const N: usize>(
     );
     let mut d_mont = Zeroizing(mont::to_mont(&d.0, &C::ORDER, C::ORDER_INV, &C::ORDER_R2));
     let mut t = Zeroizing([0u8; MAX_FIELD_LEN]);
-    // A nonce out of range or a zero r / s is a 2^-128 event; the bound keeps
-    // the loop finite without affecting conforming behaviour.
+    // A candidate nonce is rejected when out of range (per draw below 2^-32
+    // on the NIST curves, about 0.34 on brainpoolP256r1 and 0.45 on
+    // brainpoolP384r1) or when r or s is zero (negligible). 256 rejections in
+    // a row have probability below 2^-290; the bound keeps the loop finite
+    // without affecting conforming behaviour.
     for _ in 0..256 {
         drbg.generate(&mut t[..fl]);
         let mut k = Zeroizing(mont::from_be_bytes::<N>(&t[..fl]).unwrap_or([0; N]));

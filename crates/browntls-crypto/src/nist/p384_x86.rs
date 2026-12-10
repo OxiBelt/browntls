@@ -323,7 +323,9 @@ impl Curve<6> for P384Adx {
     const ORDER_ONE: [u64; 6] = P384::ORDER_ONE;
     const ORDER_R2: [u64; 6] = P384::ORDER_R2;
     const ORDER_MINUS_2: [u64; 6] = P384::ORDER_MINUS_2;
+    const A: Fe<6> = P384::A;
     const B: Fe<6> = P384::B;
+    const B3: Fe<6> = P384::B3;
     const G: Affine<6> = P384::G;
     const OID: &'static [u8] = P384::OID;
     const COMB_WIDTH: usize = P384::COMB_WIDTH;

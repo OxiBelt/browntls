@@ -184,7 +184,9 @@ fn on_curve_with<C: Curve<N>, const N: usize>(a: &Affine<N>) -> bool {
 }
 
 /// Validates coordinates: `y^2 = x^3 - 3x + b`. The check is constant time;
-/// its outcome is public.
+/// its outcome is public. The equation is that of the NIST curves, the only
+/// ones this module serves (the check itself, [`is_on_curve`], takes the
+/// curve's `a`).
 pub(crate) fn from_coordinates<A: Arith<N>, const N: usize>(
     x: &Fe<N>,
     y: &Fe<N>,

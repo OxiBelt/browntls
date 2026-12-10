@@ -318,6 +318,7 @@ sources = [
   "crates/browntls-crypto/src/curve25519/**",
   "crates/browntls-crypto/src/curve448/**",
   "crates/browntls-crypto/src/nist/**",
+  "crates/browntls-crypto/src/brainpool/**",
   "crates/browntls-crypto/src/hash/**",
   "crates/browntls-crypto/src/accel.rs",
   "crates/browntls-crypto/src/accel/**",

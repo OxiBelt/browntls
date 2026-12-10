@@ -94,24 +94,41 @@ pub(crate) mod generate {
         }
     }
 
-    /// Renders the generated source file for one curve.
-    pub(crate) fn render<C: Curve<N>, const N: usize>(curve_name: &str) -> std::string::String {
+    /// Renders the generated source file for one curve. `tests` is the
+    /// module (below the crate root) of its `regenerate_tables` and
+    /// `tables_match_generator` tests, and `affine` the path the file
+    /// imports `Affine` from.
+    pub(crate) fn render<C: Curve<N>, const N: usize>(
+        curve_name: &str,
+        tests: &str,
+        affine: &str,
+    ) -> std::string::String {
         use std::fmt::Write;
         let (w, s_) = (C::COMB_WIDTH, C::COMB_INTERLEAVE);
         let row_len = 1usize << (w - 1);
         let base = base_table::<C, N>(w, s_);
         let odd = odd_table::<C, N>();
+        let mut title = std::format!(
+            "//! Precomputed base-point multiples for {curve_name} (generated; do not edit)."
+        );
+        if title.len() > 80 {
+            // The line width limit of Rust comments.
+            title = std::format!(
+                "//! Precomputed base-point multiples for {curve_name}\n\
+                 //! (generated; do not edit)."
+            );
+        }
         let mut s = std::string::String::new();
         let _ = writeln!(
             s,
-            "//! Precomputed base-point multiples for {curve_name} (generated; do not edit).\n\
+            "{title}\n\
              //!\n\
              //! Regenerate with the ignored test \
-             `nist::table::tests::regenerate_tables`;\n\
-             //! `nist::table::tests::tables_match_generator` verifies every \
+             `{tests}::regenerate_tables`;\n\
+             //! `{tests}::tables_match_generator` verifies every \
              entry.\n\
              #![allow(clippy::unreadable_literal)]\n\n\
-             use super::super::curve::Affine;\n\n\
+             use {affine};\n\n\
              /// `[j][m - 1] = m * 2^({} j) * G`.\n\
              #[rustfmt::skip]\n\
              pub(in super::super) static BASE: [[Affine<{N}>; {row_len}]; {}] = [",
@@ -132,12 +149,13 @@ pub(crate) mod generate {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::curve::{Curve, is_on_curve};
     use super::super::params::{P256, P384, P521};
     use super::*;
 
-    fn check<C: Curve<N>, const N: usize>() {
+    /// Compares a curve's committed tables with the generator.
+    pub(crate) fn check<C: Curve<N>, const N: usize>() {
         let (w, s) = (C::COMB_WIDTH, C::COMB_INTERLEAVE);
         let base = generate::base_table::<C, N>(w, s);
         let row = 1usize << (w - 1);
@@ -173,8 +191,12 @@ mod tests {
     #[ignore = "rewrites generated source files"]
     fn regenerate_tables() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/nist/tables");
-        std::fs::write(dir.join("p256.rs"), generate::render::<P256, 4>("P-256")).unwrap();
-        std::fs::write(dir.join("p384.rs"), generate::render::<P384, 6>("P-384")).unwrap();
-        std::fs::write(dir.join("p521.rs"), generate::render::<P521, 9>("P-521")).unwrap();
+        let (t, a) = ("nist::table::tests", "super::super::curve::Affine");
+        let p256 = generate::render::<P256, 4>("P-256", t, a);
+        std::fs::write(dir.join("p256.rs"), p256).unwrap();
+        let p384 = generate::render::<P384, 6>("P-384", t, a);
+        std::fs::write(dir.join("p384.rs"), p384).unwrap();
+        let p521 = generate::render::<P521, 9>("P-521", t, a);
+        std::fs::write(dir.join("p521.rs"), p521).unwrap();
     }
 }

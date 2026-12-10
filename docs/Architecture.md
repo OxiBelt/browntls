@@ -6254,6 +6254,7 @@ reference for testing, plus accelerated backends selected at run time.
 | X25519 / Ed25519 | AVX-512 IFMA four-lane ladder and fixed-base comb (X25519 only), BMI2 + ADX field arithmetic (X25519 ladder only); Ed25519 portable | portable 64-bit | portable 64-bit (an RVV four-lane X25519 ladder exists for explicit selection only, unmeasured on hardware) |
 | X448 / Ed448 | portable 64-bit (Karatsuba field multiplication, precomputed fixed-base comb) | portable 64-bit | portable 64-bit |
 | P-256 / P-384 / P-521 | BMI2 + ADX field arithmetic (per-curve kernels; the same specialised reductions in portable code elsewhere) | portable 64-bit | portable 64-bit |
+| brainpoolP256r1 / brainpoolP384r1 | portable 64-bit (generic CIOS Montgomery; no SIMD or BMI2/ADX backend) | portable 64-bit | portable 64-bit |
 | RSA | BMI2 + ADX Montgomery kernel, AVX-512 IFMA exponentiation | portable 64-bit | portable 64-bit |
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
 | ML-KEM | AVX2 NTT and rejection sampling | NEON NTT and rejection sampling | RVV NTT and rejection sampling |
@@ -6451,6 +6452,31 @@ scalar arithmetic is the portable Montgomery code on every backend.
 encodings (which may encode a secret point) are `Copy` and implement
 `Zeroize` for callers that hold secret ones; `Debug` prints none of their
 values, encodings included (`Sec1Point::as_bytes` gives the bytes).
+
+`browntls_crypto::brainpool::{bp256, bp384}` provide ECDSA and ECDH on
+brainpoolP256r1 and brainpoolP384r1 (RFC 5639), the curves of the RFC 10073
+composite ML-DSA algorithms `id-MLDSA65-ECDSA-brainpoolP256r1-SHA512` and
+`id-MLDSA87-ECDSA-brainpoolP384r1-SHA512`, with the API of the NIST modules
+(same names and signatures; the arithmetic types are not offered). They are
+the NIST generic code instantiated with the Brainpool parameters: since
+their `a` is not `-3`, the curve trait carries `a` and selects at compile
+time the general-`a` complete formulas of Renes, Costello and Batina
+(algorithms 1–3) and the Jacobian doubling `alpha = 3 X^2 + a Z^4`, so the
+NIST curves run exactly the code they ran before. Field and scalar
+multiplication is the generic CIOS Montgomery code (the Brainpool primes
+have no special form), inversion is safegcd, fixed-base multiplication uses
+committed width-4, interleave-4 comb tables, and signing, key generation,
+public key derivation and ECDH are constant time as on the NIST curves;
+verification and point decoding are variable time on public inputs. Every
+curve module, NIST and Brainpool, writes RFC 5915 `ECPrivateKey`s with the
+`namedCurve` parameter and either with the public key (`to_sec1_der`) or
+without it (`to_sec1_der_without_public_key`, the RFC 10073 section 4 form).
+The tests are the RFC 7027 and RFC 6932 key exchange vectors, the
+Wycheproof ECDH and ECDSA (DER and P1363) files, byte-identical RFC 6979
+signatures and encodings against the RustCrypto `bp256` / `bp384` crates,
+a group-law test of the new formulas against an affine `num-bigint`
+reference, and the `crypto_ecc` fuzz target. The curves have no TLS groups
+or signature schemes (RFC 8734) and no load-aware routing.
 
 The table states the design target; [Status](#status) records what has been
 implemented and executed.

@@ -500,8 +500,9 @@ fn ambiguous_single_responses_are_rejected() {
         Ok(CertStatus::Revoked { .. })
     ));
 
-    // Two entries for the certificate, in either order, with conflicting
-    // or equal statuses, under one hash algorithm or under both.
+    // Two entries for the certificate, in either order: under one hash
+    // algorithm whatever their statuses, or under both with conflicting
+    // statuses.
     for singles in [
         vec![good(sha1), revoked_under(sha1)],
         vec![revoked_under(sha1), good(sha1)],
@@ -509,11 +510,27 @@ fn ambiguous_single_responses_are_rejected() {
         vec![good(sha1), revoked_under(sha256)],
         vec![revoked_under(sha256), good(sha1)],
         vec![good(sha256), revoked_under(sha1)],
-        vec![good(sha1), good(sha256)],
         vec![good(sha256), revoked_under(sha256)],
+        vec![good(sha1), good(sha256), good(sha256)],
     ] {
         for policy in [stapled(), fetched()] {
             assert_eq!(verify(singles.clone(), &policy), ambiguous);
+        }
+    }
+    // RFC 9919 section 3.2.1: a SHA-1 and a SHA-256 entry with the same
+    // status serve clients of either hash; the SHA-256 one is used.
+    for (singles, is_good) in [
+        (vec![good(sha1), good(sha256)], true),
+        (vec![good(sha256), good(sha1)], true),
+        (vec![revoked_under(sha1), revoked_under(sha256)], false),
+    ] {
+        let mut response = fx.response();
+        response.singles = singles;
+        let der = response.signed_by(fx.ca_key());
+        for policy in [stapled(), fetched()] {
+            let verified = fx.verify(&der, &policy).unwrap();
+            assert_eq!(verified.cert_id_hash, sha256);
+            assert_eq!(verified.status == CertStatus::Good, is_good);
         }
     }
     // Entries about other certificates between or around them do not help.
@@ -545,6 +562,61 @@ fn ambiguous_single_responses_are_rejected() {
             Err(OcspError::DigestUnavailable(sha256))
         );
     }
+    // A twin the client cannot check is harmless when it agrees with the
+    // entry that matched, under either missing digest.
+    for (missing, kept) in [(sha1, sha256), (sha256, sha1)] {
+        let mut policy = stapled();
+        if missing == sha1 {
+            policy.hashers.sha1 = None;
+        } else {
+            policy.hashers.sha256 = None;
+        }
+        for singles in [
+            vec![good(sha1), good(sha256)],
+            vec![good(sha256), good(sha1)],
+        ] {
+            assert_eq!(verify(singles, &policy), Ok(CertStatus::Good));
+        }
+        assert_eq!(
+            verify(vec![good(kept), revoked_under(missing)], &policy),
+            Err(OcspError::DigestUnavailable(missing))
+        );
+        assert_eq!(
+            verify(vec![good(missing)], &policy),
+            Err(OcspError::DigestUnavailable(missing))
+        );
+        // Several such entries: every one must agree with the match,
+        // whatever the order.
+        let unavailable = Err(OcspError::DigestUnavailable(missing));
+        for (singles, expected) in [
+            (
+                vec![good(kept), good(missing), good(missing)],
+                Ok(CertStatus::Good),
+            ),
+            (
+                vec![good(missing), good(kept), good(missing)],
+                Ok(CertStatus::Good),
+            ),
+            (
+                vec![good(kept), good(missing), revoked_under(missing)],
+                unavailable.clone(),
+            ),
+            (
+                vec![revoked_under(missing), good(missing), good(kept)],
+                unavailable.clone(),
+            ),
+            (
+                vec![good(kept), revoked_under(missing), revoked_under(missing)],
+                unavailable.clone(),
+            ),
+            (
+                vec![good(missing), revoked_under(missing)],
+                unavailable.clone(),
+            ),
+        ] {
+            assert_eq!(verify(singles, &policy), expected);
+        }
+    }
 
     // The certificate's serial under an unknown hash algorithm cannot be
     // told from another entry about it.
@@ -569,21 +641,25 @@ fn ambiguous_single_responses_are_rejected() {
 // ---------------------------------------------------------------------------
 
 #[test]
-fn fetched_responses_need_next_update() {
+fn responses_need_next_update() {
     let fx = Fixture::new();
     let mut response = fx.response();
     response.singles[0].next_update = None;
     let der = response.signed_by(fx.ca_key());
-    assert_eq!(
-        fx.verify(&der, &fetched()),
-        Err(OcspError::MissingNextUpdate)
-    );
+    // RFC 9919 section 5, for fetched and stapled responses alike.
+    for policy in [fetched(), stapled()] {
+        assert!(policy.require_next_update);
+        assert_eq!(fx.verify(&der, &policy), Err(OcspError::MissingNextUpdate));
+    }
 
-    // A staple without nextUpdate is usable for a day after thisUpdate.
-    let verified = fx.verify(&der, &stapled()).unwrap();
+    // Without the requirement, a response without nextUpdate is usable
+    // for a day after thisUpdate.
+    let mut lenient = stapled();
+    lenient.require_next_update = false;
+    let verified = fx.verify(&der, &lenient).unwrap();
     assert_eq!(verified.next_update, None);
     assert_eq!(verified.expires, secs(THIS_UPDATE + DAY));
-    let late = at_time(stapled(), THIS_UPDATE + DAY + HOUR);
+    let late = at_time(lenient, THIS_UPDATE + DAY + HOUR);
     let error = fx.verify(&der, &late).unwrap_err();
     assert_eq!(
         error,

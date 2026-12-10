@@ -212,26 +212,41 @@ applied.
 
 ## OCSP
 
-`ocsp request --cert C --issuer I` writes the RFC 5019 request for `C`
-(DER, no nonce; the certificate identifier uses SHA-1, as RFC 5019
-responders expect, or SHA-256 with `--id-hash sha256`). `ocsp respond`
-signs a response with the CA's own key, naming it by name, stating
-`--status good` (the default), `revoked` (with `--revoked-at` and
-`--reason`) or `unknown`, valid for `--days` (7) from now; it is verified
-with `browntls-pki` before it is written. It exists for tests and for
+The commands follow the lightweight OCSP profile of RFC 9919, which
+obsoletes RFC 5019. `ocsp request --cert C --issuer I` writes the request
+for `C` (DER, one certificate, no nonce or other extension; the
+certificate identifier uses SHA-256 as RFC 9919 requires, or SHA-1 with
+`--id-hash sha1` for a responder that only knows RFC 5019). `ocsp respond`
+signs a response with the CA's own key, naming it by key hash (`byKey`),
+stating `--status good` (the default), `revoked` (with `--revoked-at`,
+default thisUpdate, and `--reason`) or `unknown`, valid for `--days` (7)
+from now or from `--this-update`; it is verified with `browntls-pki`
+before it is written. It exists for tests and for
 stapling with `serve --ocsp-response`: the tool runs no responder.
 
 `ocsp check RESPONSE --cert C --issuer I` verifies a response with
 `browntls-pki` (`OcspResponse::verify`): signed by the issuer or by a
 responder certificate the issuer delegated to, about `C`, and fresh under
 the policy for a stapled response (at most ten days old), or with
-`--fetched` the policy for a fetched one (`nextUpdate` required); `--at`
-checks at another time. It reports the status and validity times and
-exits with 0 for a good certificate and 1 for a revoked or unknown one or
-a response that does not verify. `ocsp fetch` sends the request to `--url`
-or to the first `http://` responder the certificate names, as an HTTP/1.0
-`POST` with no redirects and a bounded answer, then verifies and reports
-the answer as `check --fetched` does; `--save` keeps it.
+`--fetched` the policy for a fetched one (until `nextUpdate`); both
+require `nextUpdate`, and a response may answer under SHA-1 and SHA-256
+at once if both agree. `--at` checks at another time. It reports the
+status and validity times and exits with 0 for a good certificate and 1
+for a revoked or unknown one or a response that does not verify.
+
+`ocsp fetch` first checks that the certificate's signature verifies with
+the issuer's key and that it has not expired, and refuses otherwise
+(RFC 9919 §4.2). It then sends the request to `--url` or to the first
+`http://` responder the certificate names over HTTP/1.0, with no
+redirects and a bounded answer: by `GET` with the request base64 and URL
+encoded in the path when the whole URL fits in 255 bytes, by `POST`
+otherwise (§6). A `GET` answer that is authentic but stale may come from
+a cache on the way, so it is asked once more with `Pragma: no-cache` and
+`Cache-Control: no-cache` (§7.2). The answer is verified and reported as
+`check --fetched` does; `--save` keeps it. With `--cache DIR`, verified
+responses are kept in `DIR` (one file per certificate identifier) and
+answer later fetches until their `nextUpdate` without a request (§7.1);
+the tool keeps no cache without it.
 
 `cert self-signed` and `cert issue` take `--ocsp-url URL` (the
 authority information access extension) and `--must-staple` (the TLS
@@ -386,7 +401,8 @@ certificate with Must-Staple needs a stapled response.
 `--ocsp-fetch`, a certificate without usable stapled evidence is checked
 by asking its `http://` responder during the handshake (at most 5
 seconds), through the `browntls::tokio` revocation fetcher and the HTTP
-client of `ocsp fetch`. The responder's address comes from the server's
+client of `ocsp fetch` (`GET` or `POST` as above, a SHA-256
+identifier). The responder's address comes from the server's
 certificate, so the server chooses where the tool connects; the option is
 off by default for that reason. The report adds "Revocation" (good or
 indeterminate). `--ocsp` is refused with a PSK, whose handshake has no
@@ -525,13 +541,16 @@ with a TLS 1.3 PSK to a server without a certificate (and fails with a
 wrong key or identity), with a SHA-384 PSK to a server that also has a
 certificate, and with a TLS 1.2 PSK suite, and checks the option errors.
 `tests/ocsp.rs` checks good, revoked and unknown responses, one about
-another certificate, an expired one and a tampered one; `ocsp fetch`
-against a responder on loopback (the request it receives is the one `ocsp
-request` writes); stapling in TLS 1.3 and 1.2, a stapled "revoked" in both
-modes, a missing staple in both modes, Must-Staple, and `connect
---ocsp-fetch` with good and revoked answers. Where `openssl` is installed
-it checks that `openssl ocsp` writes the same request and verifies the good
-and revoked responses.
+another certificate, an expired one and a tampered one; the request and
+response examples of RFC 9919 Appendix B (the request byte for byte, the
+response verified at a time in its validity); `ocsp fetch` against a
+responder on loopback (a `GET` carrying the request `ocsp request`
+writes, the cache, and the refusals before asking); stapling in TLS 1.3
+and 1.2, a stapled "revoked" in both modes, a missing staple in both
+modes, Must-Staple, and `connect --ocsp-fetch` with good and revoked
+answers. Where `openssl` is installed it checks that `openssl ocsp` writes
+the same SHA-256 and SHA-1 requests and verifies the good and revoked
+responses.
 `tests/slh_dsa_composite.rs` covers SLH-DSA and composite ML-DSA keys:
 every one of the 24 SLH-DSA and 18 composite algorithms through generate,
 public, inspect, sign and verify (with and without a context, and the

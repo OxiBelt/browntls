@@ -26,10 +26,13 @@ const MAX_LIVE_QUERIES: usize = 7;
 
 /// One-shot digest functions the policy needs from a cryptography provider.
 ///
-/// SHA-256 identifies issuers to the transport, CT logs and CRLite. SHA-1 is
-/// needed for the OCSP certificate identifiers of RFC 5019 responders, where
-/// it only names an issuer and is not relied on for collision resistance.
-/// Without it, responses that use SHA-1 identifiers are unusable.
+/// SHA-256 identifies issuers to the transport, CT logs and CRLite, and
+/// certificates in OCSP requests (RFC 9919 section 3.1.1). SHA-1 is needed
+/// for responses whose certificate identifiers still use it (RFC 5019
+/// responders), for responders identified by key hash, and for requests
+/// under [`RevocationPolicy::with_sha1_ocsp_cert_id`]; it only names an
+/// issuer and is not relied on for collision resistance. Without it,
+/// responses that need it are unusable.
 #[derive(Clone, Copy)]
 pub struct RevocationDigests {
     /// SHA-256 of the input.
@@ -81,6 +84,8 @@ pub struct RevocationPolicy {
     /// The clock for live OCSP responses; live queries are off without it.
     pub(crate) live_clock: Option<Arc<dyn TimeProvider>>,
     pub(crate) max_live_queries: usize,
+    /// Whether live OCSP requests identify certificates with SHA-1.
+    pub(crate) sha1_ocsp_cert_id: bool,
 }
 
 impl RevocationPolicy {
@@ -94,6 +99,7 @@ impl RevocationPolicy {
             data: None,
             live_clock: None,
             max_live_queries: DEFAULT_LIVE_QUERIES,
+            sha1_ocsp_cert_id: false,
         }
     }
 
@@ -136,6 +142,18 @@ impl RevocationPolicy {
     /// between 1 and 7. The default is 2.
     pub fn with_max_live_queries(mut self, max_queries: usize) -> Self {
         self.max_live_queries = max_queries.clamp(1, MAX_LIVE_QUERIES);
+        self
+    }
+
+    /// Identifies certificates in live OCSP requests with SHA-1, for
+    /// responders that only know the RFC 5019 profile, when
+    /// [`RevocationDigests::sha1`] is available.
+    ///
+    /// By default requests use SHA-256, as RFC 9919 section 3.1.1 requires
+    /// of lightweight-profile clients. Responses are accepted under either
+    /// hash whatever this setting.
+    pub fn with_sha1_ocsp_cert_id(mut self) -> Self {
+        self.sha1_ocsp_cert_id = true;
         self
     }
 }

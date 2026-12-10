@@ -234,3 +234,29 @@ fn an_invalid_intermediate_response_fails_the_handshake() {
         assert_eq!(sent, alert(AlertDescription::BadCertificateStatusResponse));
     }
 }
+
+/// RFC 9919 section 5: a staple without `nextUpdate` is no evidence. It is
+/// ignored like a stale one rather than failing the handshake as a bad
+/// response: a strict policy finds no status, a best-effort one lets the
+/// handshake through as indeterminate.
+#[test]
+fn a_staple_without_next_update_is_no_evidence() {
+    let pki = Pki::new();
+    let responses = [Some(pki.ocsp_with(0, false, false)), None];
+    let (result, sent, _) = verify_with(&pki, RevocationPolicy::new(digests()), &responses, true);
+    assert_eq!(
+        result,
+        Err(Error::InvalidCertificate(
+            CertificateError::UnknownRevocationStatus
+        ))
+    );
+    assert_eq!(sent, alert(AlertDescription::UnknownCA));
+
+    let policy = RevocationPolicy::new(digests()).best_effort();
+    let (result, _, c) = verify_with(&pki, policy, &responses, true);
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        c.peer_revocation_status(),
+        Some(browntls_core::revocation::RevocationStatus::Indeterminate)
+    );
+}

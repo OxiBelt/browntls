@@ -1,10 +1,11 @@
 //! Online Certificate Status Protocol (RFC 6960) in its lightweight profile
-//! (RFC 5019): request encoding, strict bounded response parsing and
-//! response validation.
+//! (RFC 9919, which obsoletes RFC 5019): request encoding, strict bounded
+//! response parsing and response validation.
 //!
 //! * [`CertId`] identifies a certificate to a responder and
 //!   [`encode_request`] encodes the single-certificate, unsigned
-//!   `OCSPRequest` of RFC 5019 section 2.1.1.
+//!   `OCSPRequest` of RFC 9919 section 3.1 (use [`CertIdHash::Sha256`],
+//!   which the profile requires of clients).
 //! * [`OcspResponse`] parses an `OCSPResponse`; nothing is trusted until
 //!   [`OcspResponse::verify`] (or [`verify_response`]) authenticates it for
 //!   one certificate under an [`OcspPolicy`].
@@ -102,8 +103,11 @@ pub mod oid {
 
 /// A `CertID` hash algorithm.
 ///
-/// RFC 5019 requires SHA-1 here, where it only names an issuer and is not
-/// relied on for collision resistance; RFC 6960 also allows SHA-256.
+/// RFC 9919 section 3.1.1 requires clients of the lightweight profile to
+/// use SHA-256. SHA-1, which its predecessor RFC 5019 required, remains for
+/// legacy responders and for responses that still use it; it only names an
+/// issuer and is not relied on for collision resistance (RFC 9919 section
+/// 8.7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum CertIdHash {
@@ -151,8 +155,9 @@ pub type Sha256Fn = fn(&[u8]) -> [u8; 32];
 
 /// One-shot digest functions supplied by a cryptography provider.
 ///
-/// SHA-1 is needed for `CertID`s that use it (all RFC 5019 responders) and
-/// to recognise a responder identified by key hash (`byKey`, always SHA-1).
+/// SHA-1 is needed for `CertID`s that use it (RFC 5019 responders) and to
+/// recognise a responder identified by key hash (`byKey`, always SHA-1 in
+/// RFC 6960, and required of RFC 9919 responders).
 /// A missing function makes the responses that need it fail with
 /// [`OcspError::DigestUnavailable`].
 #[derive(Clone, Copy, Debug, Default)]
@@ -245,10 +250,10 @@ pub enum OcspError {
     /// No single response is about the certificate.
     NoMatchingResponse,
     /// More than one single response is, or may be, about the certificate:
-    /// two entries name it (under the same or different hash algorithms),
-    /// or one does beside an entry with its serial number under a hash
-    /// algorithm this crate does not know. Rejected whatever the statuses,
-    /// so that the outcome cannot depend on the order of the entries.
+    /// two entries name it under the same hash algorithm, a SHA-1 and a
+    /// SHA-256 entry name it with different statuses, or one does beside an
+    /// entry with its serial number under a hash algorithm this crate does
+    /// not know. The outcome never depends on the order of the entries.
     AmbiguousResponse,
     /// The responder identifier names neither the issuer nor a carried
     /// certificate.

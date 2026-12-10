@@ -1,5 +1,5 @@
-//! OCSP response validation (RFC 6960 sections 3.2 and 4.2.2.2, RFC 5019
-//! sections 2.2 and 4).
+//! OCSP response validation (RFC 6960 sections 3.2 and 4.2.2.2, RFC 9919
+//! sections 3.2 and 5).
 
 use core::time::Duration;
 
@@ -110,14 +110,17 @@ pub struct OcspPolicy<'a> {
     /// (not to certificate or CRL validity). Five minutes by default.
     pub clock_skew: Duration,
     /// Whether a response without `nextUpdate` is rejected
-    /// ([`OcspError::MissingNextUpdate`]). RFC 5019 section 2.2.4 requires
-    /// the field.
+    /// ([`OcspError::MissingNextUpdate`]). True in both starting policies:
+    /// RFC 9919 section 5 requires clients to reject such a response.
+    /// Clearing it accepts RFC 6960 responses without the field, for
+    /// [`Self::validity_without_next_update`].
     pub require_next_update: bool,
     /// The longest acceptable time since `thisUpdate`, whatever
     /// `nextUpdate` says.
     pub max_age: Option<Duration>,
     /// How long after `thisUpdate` a response without `nextUpdate` stays
-    /// usable. One day by default.
+    /// usable when [`Self::require_next_update`] is cleared. One day by
+    /// default.
     pub validity_without_next_update: Duration,
     /// CRLs that may show a responder certificate without
     /// `id-pkix-ocsp-nocheck` to be unrevoked. Only CRLs issued and signed
@@ -129,14 +132,17 @@ pub struct OcspPolicy<'a> {
     /// rejected; one without a nonce is rejected only under
     /// [`Self::require_nonce`].
     pub expected_nonce: Option<&'a [u8]>,
-    /// Whether the response must echo [`Self::expected_nonce`]. RFC 5019
-    /// responders never do.
+    /// Whether the response must echo [`Self::expected_nonce`]. Off by
+    /// default: RFC 9919 section 5 has clients fall back to time-based
+    /// freshness, and lightweight responders never echo a nonce. Without
+    /// an expected nonce, a nonce in the response is ignored.
     pub require_nonce: bool,
 }
 
 impl<'a> OcspPolicy<'a> {
     /// The policy for a response stapled by a TLS peer: `nextUpdate` is
-    /// optional, and the response must not be older than ten days.
+    /// required (RFC 9919 section 5), and the response must not be older
+    /// than ten days.
     #[must_use]
     pub fn stapled(
         supported_sig_algs: &'a [&'a dyn SignatureVerificationAlgorithm],
@@ -148,7 +154,7 @@ impl<'a> OcspPolicy<'a> {
             hashers,
             time,
             clock_skew: DEFAULT_CLOCK_SKEW,
-            require_next_update: false,
+            require_next_update: true,
             max_age: Some(DEFAULT_STAPLE_MAX_AGE),
             validity_without_next_update: DEFAULT_VALIDITY_WITHOUT_NEXT_UPDATE,
             delegate_crls: &[],
@@ -158,7 +164,8 @@ impl<'a> OcspPolicy<'a> {
     }
 
     /// The policy for a response fetched from a responder: `nextUpdate` is
-    /// required and alone bounds the response's lifetime.
+    /// required (RFC 9919 section 5) and alone bounds the response's
+    /// lifetime.
     #[must_use]
     pub fn fetched(
         supported_sig_algs: &'a [&'a dyn SignatureVerificationAlgorithm],
@@ -166,7 +173,6 @@ impl<'a> OcspPolicy<'a> {
         time: UnixTime,
     ) -> Self {
         Self {
-            require_next_update: true,
             max_age: None,
             ..Self::stapled(supported_sig_algs, hashers, time)
         }
@@ -248,11 +254,14 @@ impl<'a> OcspResponse<'a> {
     /// Authenticates the response and returns the status it gives for
     /// `cert`, which `issuer` issued.
     ///
-    /// 1. The response must be successful and contain exactly one single
-    ///    response whose `CertID` (SHA-1 or SHA-256) names `cert`. A second
-    ///    one, or an entry with the certificate's serial number under an
-    ///    unknown hash algorithm beside it, is rejected as
-    ///    [`OcspError::AmbiguousResponse`] whatever the statuses.
+    /// 1. The response must be successful and contain one single response
+    ///    whose `CertID` (SHA-1 or SHA-256) names `cert`, or one under each
+    ///    algorithm with the same status, as RFC 9919 section 3.2.1 lets a
+    ///    responder send for clients of either hash; the SHA-256 entry is
+    ///    then used. Two entries under one algorithm, twins with different
+    ///    statuses, or an entry with the certificate's serial number under
+    ///    an unknown hash algorithm beside a match, are rejected as
+    ///    [`OcspError::AmbiguousResponse`].
     /// 2. The signer named by the responder identifier must be `issuer`,
     ///    or a certificate in the response that `issuer` issued and
     ///    signed, that is within its validity period, has an explicit
@@ -317,18 +326,22 @@ impl<'a> OcspResponse<'a> {
     }
 }
 
-/// Finds the one single response about `cert`.
+/// Finds the single response about `cert`.
 ///
 /// Every single response carrying the certificate's serial number is
 /// examined, so the answer never depends on the order of the entries:
 ///
-/// * two entries naming the certificate (under the same or under different
-///   hash algorithms, whatever their statuses) make the response ambiguous;
-/// * so does an entry under a hash algorithm this crate does not know
-///   beside a matching one, because it cannot be shown to be about another
-///   issuer's certificate;
+/// * two entries naming the certificate under the same hash algorithm make
+///   the response ambiguous, whatever their statuses;
+/// * a SHA-1 and a SHA-256 entry naming it (RFC 9919 section 3.2.1) are
+///   accepted when their statuses agree, and the SHA-256 one is returned;
+///   with different statuses the response is ambiguous;
+/// * an entry under a hash algorithm this crate does not know, beside a
+///   matching one, makes the response ambiguous too, because it cannot be
+///   shown to be about another issuer's certificate;
 /// * an entry that needs a missing digest function reports that function,
-///   for the same reason.
+///   for the same reason, unless another entry matches and both state the
+///   same status (a twin the client cannot check).
 fn matching_response<'a>(
     basic: &BasicResponse<'a>,
     cert: &Cert<'_>,
@@ -340,8 +353,13 @@ fn matching_response<'a>(
     let mut sha1 = None;
     let mut sha256 = None;
     let mut unavailable = None;
+    // The status of the first entry whose identifier cannot be computed,
+    // and whether every later one states the same.
+    let mut unverifiable = None;
+    let mut unverifiable_agree = true;
     let mut unknown_algorithm = false;
-    let mut found = None;
+    let mut found_sha1 = None;
+    let mut found_sha256 = None;
     for single in basic.responses() {
         if single.cert_id.serial != cert.serial {
             continue;
@@ -350,9 +368,9 @@ fn matching_response<'a>(
             unknown_algorithm = true;
             continue;
         };
-        let slot = match hash {
-            CertIdHash::Sha1 => &mut sha1,
-            CertIdHash::Sha256 => &mut sha256,
+        let (slot, found) = match hash {
+            CertIdHash::Sha1 => (&mut sha1, &mut found_sha1),
+            CertIdHash::Sha256 => (&mut sha256, &mut found_sha256),
         };
         if slot.is_none() {
             *slot = Some(CertId::compute(hash, hashers, cert, issuer_spki.key));
@@ -362,22 +380,37 @@ fn matching_response<'a>(
                 if found.is_some() {
                     return Err(OcspError::AmbiguousResponse);
                 }
-                found = Some(single);
+                *found = Some(single);
             }
             Some(Err(error)) => {
                 unavailable.get_or_insert_with(|| error.clone());
+                match unverifiable {
+                    None => unverifiable = Some(single.status),
+                    Some(first) => unverifiable_agree &= first == single.status,
+                }
             }
             _ => {}
         }
     }
-    if let Some(unavailable) = unavailable {
+    let found = match (found_sha1, found_sha256) {
+        (Some(sha1), Some(sha256)) if sha1.status != sha256.status => {
+            return Err(OcspError::AmbiguousResponse);
+        }
+        (_, Some(single)) | (Some(single), None) => single,
+        (None, None) => return Err(unavailable.unwrap_or(OcspError::NoMatchingResponse)),
+    };
+    if unknown_algorithm {
+        return Err(OcspError::AmbiguousResponse);
+    }
+    // An entry whose identifier cannot be computed here may be the twin
+    // of the matching one (RFC 9919 section 3.2.1): it is harmless when
+    // it states the same status, and otherwise the digest is reported.
+    if let Some(unavailable) = unavailable
+        && (!unverifiable_agree || unverifiable.is_some_and(|status| status != found.status))
+    {
         return Err(unavailable);
     }
-    match found {
-        Some(_) if unknown_algorithm => Err(OcspError::AmbiguousResponse),
-        Some(single) => Ok(single),
-        None => Err(OcspError::NoMatchingResponse),
-    }
+    Ok(found)
 }
 
 /// Identifies the authorized signer of `basic` and verifies the response

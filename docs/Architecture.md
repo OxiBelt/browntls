@@ -1142,13 +1142,15 @@ been tried: the Go peer of the end-to-end tests implements the schemes
 but its harness is limited to Encrypted Client Hello and reads only
 `seed` keys, and the GnuTLS, wolfSSL, BoringSSL and pion peers there are
 not built with ML-DSA authentication. The draft publishes no handshake
-test vectors. Not covered by any test: Encrypted Client Hello with an
-ML-DSA server, the Tokio DTLS adapter, a real kernel offload, a failing
-randomness source during a handshake, and fuzzing of server
-authentication with ML-DSA identities (the `tls_auth` target fuzzes ML-DSA
-client authentication, in and after the handshake). The
-support stays experimental until the draft is published and these gaps
-are closed.
+test vectors. Encrypted Client Hello with an ML-DSA server, the Tokio
+DTLS adapters and a real kernel offload (Linux 7.0) are covered by the
+cross-transport tests listed in the
+[integration report](RFC-Features-Integration.md#cross-phase-coverage).
+Not covered by any test: a failing randomness source during a handshake,
+and fuzzing of server authentication with ML-DSA identities (the
+`tls_auth` target fuzzes ML-DSA client authentication, in and after the
+handshake). The support stays experimental until the draft is published
+and these gaps are closed.
 
 ### Legacy RSA client authentication in TLS 1.3 (RFC 9963, opt-in)
 
@@ -1291,8 +1293,9 @@ wolfSSL were not examined. BoringSSL, a peer of the delegated credential
 harness only, implements `rsa_pkcs1_sha256_legacy` alone in its current
 sources; the revision that harness pins was not checked, and no handshake
 with it has been tried. The RFC publishes no test vectors. Not covered by
-any test: a key in a real token or key store, Encrypted Client Hello with
-a legacy client, and a real kernel offload.
+any test: a key in a real token or key store, and Encrypted Client Hello
+with a legacy client. A real kernel offload after legacy client
+authentication is tested (`browntls-ktls` `authenticated_handoff`).
 
 ### Post-quantum hybrid key agreement (RFC 10024)
 

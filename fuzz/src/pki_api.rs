@@ -60,7 +60,17 @@
 //!   `subject_public_keys_match` matches against that set's key only), and
 //!   never validate as end entities; signatures by the Appendix C.1 keys
 //!   verify through `RawPublicKeyEntity` and `SignedData` with that
-//!   algorithm only, never tampered or under another set's identifier.
+//!   algorithm only, never tampered or under another set's identifier;
+//! * the RFC 9909 Appendix C.3 SLH-DSA certificate, possibly corrupted,
+//!   verifies with its Appendix C.1 key exactly when the table (the native
+//!   default list, directly or through `default_provider`, the classical
+//!   one, the X.509-only ML-DSA one or a fuzzed subset of the composite
+//!   ML-DSA and SLH-DSA lists) has SLH-DSA-SHA2-128s, never with another
+//!   key, and never validates as an end entity; HashSLH-DSA and composite
+//!   ML-DSA signatures verify through `RawPublicKeyEntity` and
+//!   `SignedData` with their own algorithm only, never tampered, and never
+//!   with the same key bytes under another identifier (pure SLH-DSA,
+//!   another composite, plain ML-DSA).
 //!
 //! Keys, certificates and CRLs come from the `tls_config` fixtures,
 //! generated once per process, and from certificates `inspect` generates
@@ -73,6 +83,7 @@ mod chains;
 mod inspect;
 mod mldsa;
 mod names;
+mod pq;
 mod signed;
 mod values;
 mod x500;
@@ -97,6 +108,7 @@ const OPS: &[Op] = &[
     (signed::structure_op, 12),
     (signed::parts_op, 3),
     (mldsa::ml_dsa_op, 3),
+    (pq::pq_op, 10),
 ];
 
 /// Operation numbers, in [`OPS`] order.
@@ -116,6 +128,7 @@ mod op {
     pub const SIGNED: u8 = 12;
     pub const SIGNED_PARTS: u8 = 13;
     pub const ML_DSA: u8 = 14;
+    pub const PQ: u8 = 15;
 }
 
 /// The `pki_api` fuzz target.
@@ -484,6 +497,30 @@ pub fn seeds() -> Vec<Vec<u8>> {
         add(op::ML_DSA, &[&[set, 3, 0x03, 0x80, 0, 0, 1, 0, 0]]);
     }
     add(op::ML_DSA, &[&[0, 1, 1, 0, 2], &field(&[0x30, 0x00])]);
+
+    // SLH-DSA and composite ML-DSA: the C.3 certificate with its own key
+    // under each table, with another key, corrupted; each signer's
+    // signature under each table, then tampered; a fuzzed subset.
+    for table in 0..4u8 {
+        add(op::PQ, &[&[table, 0, 0, 0]]);
+        for signer in 1..4u8 {
+            add(op::PQ, &[&[table, signer, 0]]);
+        }
+    }
+    add(op::PQ, &[&[0, 0, 0, 1]]);
+    add(op::PQ, &[&[0, 0, 1, 0x80, 0, 3, 0]]);
+    add(op::PQ, &[&[0, 0, 0, 2], &field(&[0x30, 0x00])]);
+    for signer in 1..4u8 {
+        add(op::PQ, &[&[0, signer, 1, 0, 30, 5]]);
+        add(op::PQ, &[&[0, signer, 2, 0, 3, 1]]);
+        add(op::PQ, &[&[0, signer, 3, 0, 100]]);
+        // Every composite and SLH-DSA algorithm, then the composites only.
+        add(
+            op::PQ,
+            &[&[4, 0, 0, 0x03, 0xff, 0xff, 0xff, 0xff, 0xff, signer, 0]],
+        );
+        add(op::PQ, &[&[4, 0, 0, 0, 0, 0, 0x03, 0xff, 0xff, signer, 0]]);
+    }
 
     seeds
 }

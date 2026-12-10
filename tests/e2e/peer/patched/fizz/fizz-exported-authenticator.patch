@@ -1,5 +1,5 @@
 diff --git a/fizz/extensions/exportedauth/ExportedAuthenticator.cpp b/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
-index 555aa43..5bd0423 100644
+index 555aa43..339e98d 100644
 --- a/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
 +++ b/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
 @@ -9,10 +9,12 @@
@@ -15,17 +15,25 @@ index 555aa43..5bd0423 100644
 
  namespace fizz {
 
-@@ -20,7 +22,8 @@ Status ExportedAuthenticator::getAuthenticatorRequest(
+@@ -20,17 +22,40 @@ Status ExportedAuthenticator::getAuthenticatorRequest(
      Buf& ret,
      Error& err,
      Buf certificateRequestContext,
 -    std::vector<fizz::Extension> extensions) {
+-  if (!certificateRequestContext || certificateRequestContext->empty()) {
 +    std::vector<fizz::Extension> extensions,
 +    Direction dir) {
-   if (!certificateRequestContext || certificateRequestContext->empty()) {
++  // RFC 9261 sections 4 and 7.1: the context has 0 to 255 octets.
++  if (!certificateRequestContext) {
++    certificateRequestContext = folly::IOBuf::create(0);
++  }
++  if (certificateRequestContext->computeChainDataLength() > 255) {
      return err.error(
-         "certificate request context must not be empty",
-@@ -30,7 +33,25 @@ Status ExportedAuthenticator::getAuthenticatorRequest(
+-        "certificate request context must not be empty",
++        "certificate request context longer than 255 octets",
+         AlertDescription::illegal_parameter);
+   }
+
    CertificateRequest cr;
    cr.certificate_request_context = std::move(certificateRequestContext);
    cr.extensions = std::move(extensions);
@@ -52,7 +60,7 @@ index 555aa43..5bd0423 100644
    return Status::Success;
  }
 
-@@ -53,6 +74,29 @@ Status ExportedAuthenticator::getAuthenticator(
+@@ -53,6 +78,29 @@ Status ExportedAuthenticator::getAuthenticator(
    FIZZ_DCHECK_NE(makeHasher, nullptr);
 
    auto supportedSchemes = transport.getSupportedSigSchemes();
@@ -82,7 +90,7 @@ index 555aa43..5bd0423 100644
    Buf handshakeContext;
    Buf finishedMacKey;
    if (dir == Direction::UPSTREAM) {
-@@ -152,13 +196,26 @@ Status ExportedAuthenticator::makeAuthenticator(
+@@ -152,13 +200,26 @@ Status ExportedAuthenticator::makeAuthenticator(
    FIZZ_RETURN_ON_ERROR(
        detail::decodeAuthRequest(
            certificateRequestContext, extensions, err, authenticatorRequest));
@@ -110,7 +118,7 @@ index 555aa43..5bd0423 100644
      FIZZ_RETURN_ON_ERROR(
          detail::getEmptyAuthenticator(
              ret,
-@@ -343,9 +400,30 @@ Status decodeAuthRequest(
+@@ -343,9 +404,30 @@ Status decodeAuthRequest(
      const Buf& authRequest) {
    if (authRequest && !(authRequest->empty())) {
      folly::io::Cursor cursor(authRequest.get());
@@ -141,7 +149,7 @@ index 555aa43..5bd0423 100644
      certRequestContext =
          std::move(decodedCertRequest.certificate_request_context);
      extensions = std::move(decodedCertRequest.extensions);
-@@ -454,7 +532,8 @@ Status getSignatureScheme(
+@@ -454,7 +536,8 @@ Status getSignatureScheme(
      Error& err,
      const std::vector<SignatureScheme>& supportedSchemes,
      const SelfCert& cert,
@@ -151,7 +159,7 @@ index 555aa43..5bd0423 100644
    folly::Optional<SignatureScheme> selectedScheme;
    const auto certSchemes = cert.getSigSchemes();
    folly::Optional<std::vector<SignatureScheme>> requestedSchemes;
-@@ -473,8 +552,9 @@ Status getSignatureScheme(
+@@ -473,8 +556,9 @@ Status getSignatureScheme(
      }
    }
 

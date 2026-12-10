@@ -339,6 +339,11 @@ impl Connection<'_> {
             Some(request) if request.context != context => {
                 return Err(PeerMisbehaved::IllegalCertificateRequestContext.into());
             }
+            // RFC 9261 §5.2.1: without a request the context MUST be
+            // unique and unpredictable to the peer. An empty one is
+            // certainly predictable, so it is refused; other fixed values
+            // cannot be told apart from random ones. (A request's context
+            // may be empty, §4.)
             None if context.is_empty() => {
                 return Err(PeerMisbehaved::IllegalCertificateRequestContext.into());
             }

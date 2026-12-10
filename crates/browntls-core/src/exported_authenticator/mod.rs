@@ -52,9 +52,12 @@
 //!
 //! TLS 1.3 connections, and TLS 1.2 connections with the extended master
 //! secret (without it the exporter is refused, RFC 7627 §5.4), are
-//! supported. Each `certificate_request_context` is used at most once per
-//! connection: a second request, authenticator or validation with a context
-//! already used fails. `validate_authenticator` accepts only a request this
+//! supported. A `certificate_request_context` has 0 to 255 bytes in a
+//! request (§4; a spontaneous authenticator's must be nonempty) and is used
+//! at most once per connection: a second request, authenticator or
+//! validation with a context already used fails, also across the two
+//! directions (a context of one side's requests cannot appear in the
+//! other's, §4). `validate_authenticator` accepts only a request this
 //! connection made (recognised by a digest of its bytes) and not yet
 //! answered. Each side keeps three lists of at most 256 entries: requests
 //! it made, authenticators it made and spontaneous authenticators it
@@ -164,6 +167,14 @@ impl AuthenticatorState {
                 "certificate_request_context already used in a request on this connection".into(),
             ));
         }
+        // RFC 9261 §4: a context of a ClientCertificateRequest is not used
+        // in a CertificateRequest on the same connection, and vice versa;
+        // `made` holds the contexts of the peer's requests we answered.
+        if self.made.iter().any(|c| c == context) {
+            return Err(Error::General(
+                "certificate_request_context already used in a request of the peer".into(),
+            ));
+        }
         if self.requested.len() >= MAX_CONTEXTS {
             return Err(Error::General(
                 "too many exported authenticator requests on this connection".into(),
@@ -182,7 +193,11 @@ impl AuthenticatorState {
 
     /// Before making an authenticator with `context`.
     fn check_make(&self, context: &[u8]) -> Result<(), Error> {
-        if self.made.iter().any(|c| c == context) {
+        // A context we requested may not come back in the peer's request
+        // (RFC 9261 §4, across the two request types).
+        if self.made.iter().any(|c| c == context)
+            || self.requested.iter().any(|r| r.context == context)
+        {
             return Err(PeerMisbehaved::ReusedAuthenticatorContext.into());
         }
         if self.made.len() >= MAX_CONTEXTS {

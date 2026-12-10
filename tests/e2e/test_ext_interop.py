@@ -284,12 +284,23 @@ class ExtInteropTest(unittest.TestCase):
                 self.assertIn("exported_authenticator_error", dict(sc.record))
             # fizz-peer checks the context and the scheme of each browntls
             # authenticator it validates, beyond Fizz's validation.
+            # An empty request context (RFC 9261 §4) is named by the side
+            # that answers it, and checked by the side that requested it.
+            fizz_empty = "--ea-empty-context" in sc.command
+            browntls_empty = "--ea-empty-context" in sc.browntls
+            self.assertFalse(fizz_empty and fizz_mode != "request", sc.name)
+            self.assertFalse(browntls_empty and browntls_mode != "request", sc.name)
             if fizz_mode == "request":
-                self.assertTrue(sc.marker.endswith(f", {ext_interop.FIZZ_EA_REQUESTED}"),
-                                sc.name)
+                expected = (ext_interop.FIZZ_EA_REQUESTED_EMPTY if fizz_empty
+                            else ext_interop.FIZZ_EA_REQUESTED)
+                self.assertTrue(sc.marker.endswith(f", {expected}"), sc.name)
             elif fizz_mode == "receive":
                 self.assertTrue(sc.marker.endswith(f", {ext_interop.FIZZ_EA_SPONTANEOUS}"),
                                 sc.name)
+            elif browntls_empty:
+                self.assertEqual(fizz_mode, "answer", sc.name)
+                self.assertTrue(sc.marker.endswith(", empty context"), sc.name)
+                self.assertEqual(result, "validated", sc.name)
             else:
                 self.assertNotIn("context", sc.marker, sc.name)
         for role in ("client", "server"):
@@ -298,6 +309,9 @@ class ExtInteropTest(unittest.TestCase):
             self.assertIn((role, "request", "answer"), modes)
             self.assertIn((role, "answer", "request"), modes)
             self.assertIn((role, "decline", "request-empty"), modes)
+            for kind in ("requests", "answers"):
+                self.assertIn(
+                    f"exported-authenticator-browntls-{role}-{kind}-empty-context", cases)
             self.assertIn((role, "request", "decline"), modes)
             self.assertIn((role, "request", "corrupt"), modes, peer)
         self.assertIn(("server", "spontaneous", "receive"), modes)

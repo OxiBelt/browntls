@@ -804,6 +804,12 @@ corrects them in the image:
   offered (§5.2.2); Fizz sent an empty context and chose among its own
   schemes.
 
+The patch also lifts a limit of Fizz's API (§7 APIs are informative):
+upstream refuses to make a request with an empty context, which §4 and
+§7.1 allow (0 to 255 octets), so the
+`-browntls-{client,server}-answers-empty-context` scenarios could not
+send one.
+
 Two more departures stay in Fizz: its validation checks neither that the
 Certificate's context is the request's (§5.2.1) nor that the
 CertificateVerify scheme was requested (§5.2.2), and the signature and
@@ -833,6 +839,12 @@ and the context and scheme as above, and names what it validated or sent.
   validated by the requester (a browntls server needs its client
   verifier, so Fizz also presents a client certificate in the
   handshake).
+- `-browntls-{client,server}-requests-empty-context` and
+  `-answers-empty-context`: the same with an empty
+  `certificate_request_context`, which §4 allows; the answering side
+  names it (`empty context`) and Fizz checks it against its request. A
+  browntls build from before RFC 9261's 0-octet contexts were accepted
+  refuses Fizz's empty request (`IllegalCertificateRequestContext`).
 - `-browntls-server-spontaneous` and `-fizz-server-spontaneous`: a
   server's authenticator without a request, validated by the client.
 - `-browntls-*-declines` and `-fizz-*-declines`: empty authenticators,

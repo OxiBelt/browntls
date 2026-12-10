@@ -341,7 +341,8 @@ fn malformed_requests_are_rejected() {
         &[17, 0, 0][..],
         // Empty body.
         &[17, 0, 0, 0][..],
-        // Empty context, empty extensions.
+        // Empty context (valid), empty extensions (refused: no
+        // signature_algorithms).
         &[17, 0, 0, 3, 0, 0, 0][..],
         // Context "x", no signature_algorithms.
         &[17, 0, 0, 4, 1, b'x', 0, 0][..],
@@ -357,14 +358,143 @@ fn malformed_requests_are_rejected() {
     }
     assert!(
         s.client
-            .request_authenticator(b"", &AuthenticatorRequestExtensions::default())
-            .is_err()
-    );
-    assert!(
-        s.client
             .request_authenticator(&[0; 256], &AuthenticatorRequestExtensions::default())
             .is_err()
     );
+}
+
+/// RFC 9261 §4 and §7.1 allow a `certificate_request_context` of 0 to 255
+/// octets: an empty one is requested, answered, declined and validated like
+/// any other, and is used once per connection. Only a spontaneous server
+/// authenticator needs a nonempty context (§5.2.1: unpredictable).
+#[test]
+fn empty_request_context() {
+    for versions in versions() {
+        // Client request, server answer.
+        let mut s = setup(versions);
+        let request = s
+            .client
+            .request_authenticator(b"", &AuthenticatorRequestExtensions::default())
+            .unwrap();
+        // Type 17, a 3-octet length, then the empty context's length octet.
+        assert_eq!(request[0], 17);
+        assert_eq!(request[4], 0);
+        let auth = s
+            .server
+            .authenticator(Some(&request), Some(&key(&s.server_chain)))
+            .unwrap();
+        assert_eq!(authenticator_context(&auth).unwrap(), b"");
+        // Not a spontaneous authenticator: its context is empty.
+        assert_eq!(
+            s.client.validate_authenticator(None, &auth),
+            Err(Error::PeerMisbehaved(
+                PeerMisbehaved::IllegalCertificateRequestContext
+            ))
+        );
+        let chain = s
+            .client
+            .validate_authenticator(Some(&request), &auth)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chain, s.server_chain.cert_chain(), "{versions:?}");
+        // The empty context is used once per connection, on each side.
+        assert!(
+            s.client
+                .request_authenticator(b"", &AuthenticatorRequestExtensions::default())
+                .is_err()
+        );
+        assert_eq!(
+            s.server
+                .authenticator(Some(&request), Some(&key(&s.server_chain))),
+            Err(Error::PeerMisbehaved(
+                PeerMisbehaved::ReusedAuthenticatorContext
+            ))
+        );
+
+        // Server request, client answer, then a declined one.
+        let mut s = setup(versions);
+        let request = s
+            .server
+            .request_authenticator(b"", &AuthenticatorRequestExtensions::default())
+            .unwrap();
+        assert_eq!(request[0], 13);
+        let auth = s
+            .client
+            .authenticator(&request, Some(&key(&s.client_chain)))
+            .unwrap();
+        let chain = s
+            .server
+            .validate_authenticator(&request, &auth)
+            .unwrap()
+            .unwrap();
+        assert_eq!(chain, s.client_chain.cert_chain(), "{versions:?}");
+
+        let mut s = setup(versions);
+        let request = s
+            .server
+            .request_authenticator(b"", &AuthenticatorRequestExtensions::default())
+            .unwrap();
+        let auth = s.client.authenticator(&request, None).unwrap();
+        assert_eq!(auth[0], 20);
+        assert_eq!(s.server.validate_authenticator(&request, &auth), Ok(None));
+    }
+}
+
+/// RFC 9261 §4: a context of a ClientCertificateRequest is not used in a
+/// CertificateRequest on the same connection, and vice versa. A side
+/// refuses to request a context it answered, and to answer a context it
+/// requested; other contexts still work both ways.
+#[test]
+fn request_contexts_differ_across_directions() {
+    let none = AuthenticatorRequestExtensions::default();
+    for context in [&b""[..], b"shared"] {
+        let mut s = tls13();
+        // The client asks, the server answers.
+        let request = s.client.request_authenticator(context, &none).unwrap();
+        let auth = s
+            .server
+            .authenticator(Some(&request), Some(&key(&s.server_chain)))
+            .unwrap();
+        assert!(
+            s.client
+                .validate_authenticator(Some(&request), &auth)
+                .unwrap()
+                .is_some()
+        );
+        // The server may not ask with the context it answered.
+        assert!(
+            s.server.request_authenticator(context, &none).is_err(),
+            "{context:?}"
+        );
+        // With another context, the server asks and the client answers.
+        let request = s.server.request_authenticator(b"other", &none).unwrap();
+        let auth = s
+            .client
+            .authenticator(&request, Some(&key(&s.client_chain)))
+            .unwrap();
+        assert!(
+            s.server
+                .validate_authenticator(&request, &auth)
+                .unwrap()
+                .is_some()
+        );
+
+        // A server request reusing a context the client requested (built
+        // by another connection, as a misbehaving server would) is not
+        // answered.
+        let mut s = tls13();
+        s.client.request_authenticator(context, &none).unwrap();
+        let mut other = tls13();
+        let request = other.server.request_authenticator(context, &none).unwrap();
+        assert_eq!(
+            s.client
+                .authenticator(&request, Some(&key(&s.client_chain))),
+            Err(Error::PeerMisbehaved(
+                PeerMisbehaved::ReusedAuthenticatorContext
+            )),
+            "{context:?}"
+        );
+    }
 }
 
 /// RFC 9261 §5.1 calls the exporter with a zero-length context, which in

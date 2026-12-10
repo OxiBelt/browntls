@@ -30,8 +30,20 @@ pub(super) struct Ea {
     /// Contexts of requests each side made.
     client_requests: Vec<Vec<u8>>,
     server_requests: Vec<Vec<u8>>,
+    /// Contexts of the peer's requests each side answered (also declined
+    /// and fuzzed ones): RFC 9261 §4 keeps them out of its own requests,
+    /// and none is answered twice.
+    client_answered: Vec<Vec<u8>>,
+    server_answered: Vec<Vec<u8>>,
     /// Unanswered requests the client made, for fuzzed answers.
     pending: Vec<Vec<u8>>,
+}
+
+/// The context of a request that was answered, so well formed: after the
+/// handshake header, one length octet and the context (RFC 9261 §4).
+fn request_context(request: &[u8]) -> Vec<u8> {
+    let len = usize::from(request[4]);
+    request[5..5 + len].to_vec()
 }
 
 /// A connected pair over `versions`; each end uses the unbuffered API when
@@ -78,6 +90,8 @@ fn connect_ea(
         server,
         client_requests: Vec::new(),
         server_requests: Vec::new(),
+        client_answered: Vec::new(),
+        server_answered: Vec::new(),
         pending: Vec::new(),
     }
 }
@@ -182,7 +196,10 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                 let (index, identity) = pick_identity(input);
                 let tamper = input.bool();
                 let request = ea.client.request_authenticator(&context, &extensions);
-                let fresh = !context.is_empty() && !ea.client_requests.contains(&context);
+                // RFC 9261 §4: 0 to 255 bytes, so only a repeat is refused,
+                // also of a context the client answered.
+                let fresh = !ea.client_requests.contains(&context)
+                    && !ea.client_answered.contains(&context);
                 let Ok(request) = request else {
                     assert!(!fresh || schemes.is_empty(), "request refused");
                     break 'exchange;
@@ -190,10 +207,14 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                 assert!(fresh && !schemes.is_empty(), "request made");
                 assert_eq!(request[0], 17, "a ClientCertificateRequest");
                 ea.client_requests.push(context.clone());
-                let auth = ea
-                    .server
-                    .authenticator(Some(&request), identity)
-                    .expect("the server answers");
+                let auth = ea.server.authenticator(Some(&request), identity);
+                // The server answered this context, or asked with it.
+                if ea.server_answered.contains(&context) || ea.server_requests.contains(&context) {
+                    assert!(auth.is_err(), "a reused context answered");
+                    break 'exchange;
+                }
+                let auth = auth.expect("the server answers");
+                ea.server_answered.push(context.clone());
                 let signs = identity_scheme(index).is_some_and(|s| schemes.contains(&s));
                 assert_eq!(
                     authenticator_context(&auth).ok(),
@@ -235,7 +256,8 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                 let (index, identity) = pick_identity(input);
                 let tamper = input.bool();
                 let request = ea.server.request_authenticator(&context, &extensions);
-                let fresh = !context.is_empty() && !ea.server_requests.contains(&context);
+                let fresh = !ea.server_requests.contains(&context)
+                    && !ea.server_answered.contains(&context);
                 let Ok(request) = request else {
                     assert!(!fresh || schemes.is_empty(), "request refused");
                     break 'exchange;
@@ -243,10 +265,14 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                 assert!(fresh && !schemes.is_empty(), "request made");
                 assert_eq!(request[0], 13, "a CertificateRequest");
                 ea.server_requests.push(context.clone());
-                let auth = ea
-                    .client
-                    .authenticator(&request, identity)
-                    .expect("the client answers");
+                let auth = ea.client.authenticator(&request, identity);
+                // The client answered this context, or asked with it.
+                if ea.client_answered.contains(&context) || ea.client_requests.contains(&context) {
+                    assert!(auth.is_err(), "a reused context answered");
+                    break 'exchange;
+                }
+                let auth = auth.expect("the client answers");
+                ea.client_answered.push(context.clone());
                 let signs = identity_scheme(index).is_some_and(|s| schemes.contains(&s));
                 if tamper {
                     let bad = tampered(input, &auth);
@@ -324,6 +350,7 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                 let request = input.field();
                 let (_, identity) = pick_identity(input);
                 if let Ok(auth) = ea.server.authenticator(Some(request), identity) {
+                    ea.server_answered.push(request_context(request));
                     assert!(
                         ea.client
                             .validate_authenticator(Some(request), &auth)
@@ -332,6 +359,7 @@ pub(super) fn exported(input: &mut Input, state: &mut State) {
                     assert!(ea.client.validate_authenticator(None, &auth).is_err());
                 }
                 if let Ok(auth) = ea.client.authenticator(request, identity) {
+                    ea.client_answered.push(request_context(request));
                     assert!(ea.server.validate_authenticator(request, &auth).is_err());
                 }
             }

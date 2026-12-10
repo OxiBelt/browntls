@@ -50,7 +50,8 @@
 //!         --accept-user-mapping, both --authz-provide FORMAT:VALUE and
 //!         --authz-accept FORMAT (see `supplemental.rs`)
 //! RFC 9261: --ea MODE [--ea-cert FILE --ea-key FILE] [--ea-scheme NAME]...
-//!         (blocking client and server; see `exported_auth.rs`)
+//!         [--ea-empty-context] (blocking client and server; see
+//!         `exported_auth.rs`)
 //! RFC 8844: --external-id-hash HEX|empty, --external-session-id TEXT,
 //!         --peer-external-id-hash HEX|empty, --peer-external-session-id
 //!         TEXT, --external-binding-required (see `external_binding.rs`)

@@ -142,8 +142,10 @@ pub(crate) struct Options {
     pub(crate) openpgp_user_id: Option<String>,
     pub(crate) openpgp_send_fingerprint: bool,
     /// RFC 9261 exported authenticators (`--ea MODE`, `--ea-cert`,
-    /// `--ea-key`, `--ea-scheme`); see `exported_auth.rs`.
+    /// `--ea-key`, `--ea-scheme`, `--ea-empty-context`); see
+    /// `exported_auth.rs`.
     pub(crate) ea: Option<String>,
+    pub(crate) ea_empty_context: bool,
     pub(crate) ea_cert: Option<String>,
     pub(crate) ea_key: Option<String>,
     pub(crate) ea_schemes: Vec<browntls::SignatureScheme>,
@@ -218,6 +220,9 @@ impl Options {
                 }
                 "--refuse-early-data" if command == "quic-server" => Some(&mut o.refuse_early_data),
                 "--heartbeat" if matches!(command, "client" | "server") => Some(&mut o.heartbeat),
+                "--ea-empty-context" if matches!(command, "client" | "server") => {
+                    Some(&mut o.ea_empty_context)
+                }
                 "--zstd-cert-compression" => Some(&mut o.zstd_cert_compression),
                 "--key-log" => Some(&mut o.key_log),
                 "--status-request-v2" => Some(&mut o.status_request_v2),

@@ -79,9 +79,8 @@ pub(super) fn parse_request(bytes: &[u8], expected_type: u8) -> Result<Request<'
     let Some(schemes) = req.extensions.signature_algorithms else {
         return Err(PeerIncompatible::SignatureAlgorithmsExtensionRequired.into());
     };
-    if req.context.0.is_empty() {
-        return Err(PeerMisbehaved::IllegalCertificateRequestContext.into());
-    }
+    // RFC 9261 §4: `certificate_request_context<0..2^8-1>`, so an empty
+    // context is a valid request; the codec bounds the length.
     Ok(Request {
         bytes,
         context: req.context.0,
@@ -108,9 +107,10 @@ pub(super) fn make_request(
     extensions: &AuthenticatorRequestExtensions,
     default_schemes: Vec<SignatureScheme>,
 ) -> Result<Vec<u8>, Error> {
-    if context.is_empty() || context.len() > 255 {
+    // RFC 9261 §4 and §7.1: 0 to 255 octets.
+    if context.len() > 255 {
         return Err(Error::General(
-            "certificate_request_context must be 1 to 255 bytes".into(),
+            "certificate_request_context must be 0 to 255 bytes".into(),
         ));
     }
     let schemes = tls13_schemes(

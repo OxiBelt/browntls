@@ -7,14 +7,17 @@
 //! --ea-scheme NAME               (repeatable: our request's
 //!                                 signature_algorithms, browntls `Debug`
 //!                                 names; the verifier's otherwise)
+//! --ea-empty-context             (our request's context is empty, which
+//!                                 RFC 9261 §4 allows; random otherwise)
 //! ```
 //!
 //! Each message travels as one line of lowercase hex over the TLS
 //! connection:
 //!
 //! - `request`: send a request (a client's `ClientCertificateRequest`, a
-//!   server's `CertificateRequest`) with a fresh random context, read the
-//!   peer's authenticator and validate it;
+//!   server's `CertificateRequest`) with a fresh random context (empty
+//!   with `--ea-empty-context`), read the peer's authenticator and validate
+//!   it;
 //! - `answer`: read the peer's request and answer it with `--ea-cert`;
 //! - `decline`: answer the peer's request with an empty authenticator;
 //! - `spontaneous` (server): send an authenticator without a request;
@@ -70,8 +73,8 @@ pub(crate) fn parse_scheme(name: &str) -> Result<SignatureScheme> {
 /// Checks the `--ea` options of `command` and the streams they need.
 pub(crate) fn check(o: &Options, command: &str) -> Result<()> {
     let Some(mode) = o.ea.as_deref() else {
-        if o.ea_cert.is_some() || !o.ea_schemes.is_empty() {
-            return Err("--ea-cert and --ea-scheme need --ea".into());
+        if o.ea_cert.is_some() || !o.ea_schemes.is_empty() || o.ea_empty_context {
+            return Err("--ea-cert, --ea-scheme and --ea-empty-context need --ea".into());
         }
         return Ok(());
     };
@@ -89,8 +92,8 @@ pub(crate) fn check(o: &Options, command: &str) -> Result<()> {
     if o.ea_cert.is_some() != o.ea_key.is_some() {
         return Err("--ea-cert and --ea-key go together".into());
     }
-    if !o.ea_schemes.is_empty() && mode != "request" {
-        return Err("--ea-scheme goes with --ea request".into());
+    if (!o.ea_schemes.is_empty() || o.ea_empty_context) && mode != "request" {
+        return Err("--ea-scheme and --ea-empty-context go with --ea request".into());
     }
     if o.async_io || o.unbuffered_io {
         return Err("--ea needs the blocking streams".into());
@@ -107,6 +110,9 @@ fn identity(o: &Options) -> Result<CertifiedKey> {
 }
 
 fn context(o: &Options) -> Result<Vec<u8>> {
+    if o.ea_empty_context {
+        return Ok(Vec::new());
+    }
     let mut context = vec![0u8; CONTEXT_LEN];
     o.provider()
         .secure_random

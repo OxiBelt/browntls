@@ -330,6 +330,11 @@ impl KeyUsage {
 ///
 /// Unknown critical extensions are ignored, and v1 certificates (which have
 /// no extensions) are accepted, since trust-store roots of both kinds exist.
+/// So are unsigned certificates (RFC 9925), which take the place of
+/// self-signed ones as trust anchors; [`Cert::is_unsigned`] tells them
+/// apart. Their issuer, the subject or a placeholder, plays no part.
+///
+/// [`Cert::is_unsigned`]: crate::Cert::is_unsigned
 ///
 /// # Errors
 ///

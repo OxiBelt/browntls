@@ -47,6 +47,7 @@ output.
 | `csr create`, `csr inspect` | PKCS #10 requests with a subject and subject alternative names; inspection checks the signature |
 | `cert self-signed` | A root CA (`--ca`, `--path-len`) or a self-signed leaf |
 | `cert issue` | A certificate for a request, signed by a CA certificate and key |
+| `cert unsigned` | An unsigned certificate (RFC 9925) for a key, such as a trust anchor; `--placeholder-issuer` |
 | `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
 | `cert verify` | Path validation to `--roots` with `browntls-pki` (the verifier of TLS connections): signatures, validity at now or `--at`, constraints, purpose, `--hostname`, and revocation with `--crl` |
 | `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature and the cRLSign key usage of `--ca-cert` |
@@ -175,6 +176,14 @@ inspect`, signature included.
   for `key sign` (`--hash`, `--rsa-padding`). The same keys sign requests,
   CRLs and OCSP responses, and any of them can be a CA key or a subject
   key.
+- `cert unsigned` makes an unsigned certificate (RFC 9925): signature
+  algorithm `id-alg-unsigned`, an empty signature, and no authority key
+  identifier. `--key` may be a public key, since nothing is signed. The
+  issuer repeats the subject, or with `--placeholder-issuer` (or an empty
+  subject) is the placeholder name `1.3.6.1.5.5.7.25.1=#0C00`. Such a
+  certificate serves as a `--roots` trust anchor (its key can issue with
+  `cert issue`), but `cert verify` refuses it anywhere else in a path;
+  `cert inspect` shows `Unsigned: yes`.
 
 ## Validation and revocation
 
@@ -520,7 +529,9 @@ and chains with `openssl verify` (ML-DSA only with an OpenSSL that knows
 it), and has OpenSSL make a request that browntls issues. `tests/verify.rs`
 validates a root, intermediate and leaf chain (host names, purposes,
 validity time), a chain for every signature algorithm, and revocation with
-CRLs at both depths, with unknown status, and against `openssl crl`.
+CRLs at both depths, with unknown status, and against `openssl crl`,
+and unsigned trust anchors (with and without the placeholder issuer) and
+the refusal of an unsigned certificate in a path.
 `tests/tls.rs` runs `connect` against `serve --once` over loopback: echo
 with the defaults, a TLS 1.2 handshake report with ALPN and a saved chain,
 required and optional client authentication with the HTTP reply, refused

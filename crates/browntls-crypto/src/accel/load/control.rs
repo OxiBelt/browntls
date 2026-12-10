@@ -382,6 +382,15 @@ impl Stream {
         Self::new(name, "op", 0, 1)
     }
 
+    /// A stream of calls that repeat one step a number of times known only
+    /// at their end (an ML-DSA signature's rejection loop). Every call is
+    /// timed and its cost divided by its iterations; a call's fixed setup
+    /// is spread over them, so the cost per iteration falls somewhat as
+    /// the count rises, alike on every backend.
+    pub(crate) const fn iterations(name: &'static str) -> Self {
+        Self::new(name, "iteration", 0, 1)
+    }
+
     pub(crate) fn name(&self) -> &'static str {
         self.name
     }

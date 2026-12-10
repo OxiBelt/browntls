@@ -397,6 +397,27 @@ impl<Data: SideData> ConnectionCommon<Data> {
         self.core.common_state.has_received_close_notify
     }
 
+    /// Whether part of this endpoint's final flight of the handshake was
+    /// never sent: a DTLS 1.3 client's flight, ending with its Finished, or
+    /// in DTLS 1.2 the last Finished sender's (the server in a full
+    /// handshake, the client when resuming).
+    ///
+    /// The handshake is complete for this endpoint once that flight is
+    /// queued, but a flight of more than ten records leaves in parts (RFC
+    /// 9147 §5.8.3), the rest only on the peer's ACK or the retransmission
+    /// timer: a caller must keep reading datagrams and handling timeouts
+    /// until this turns false, or the peer's handshake cannot complete. A
+    /// client certificate chain makes such flights: one ML-DSA-87
+    /// certificate takes about six records at the default MTU. Only the
+    /// first transmission counts: once every part went out, parts due for
+    /// retransmission (a lost ACK) leave this false. False once either side
+    /// closed: that flight is then sent on other terms. The UDP adapters
+    /// report a client's handshake complete once this is false (the Tokio
+    /// ones also when data or the peer's close arrives first).
+    pub fn final_flight_unsent(&self) -> bool {
+        self.dtls().final_flight_unsent()
+    }
+
     /// Whether [`Self::write_datagram`] has something to send at `now`: not
     /// what the ten-record limit of a transmission holds back until the
     /// next ACK or timer.

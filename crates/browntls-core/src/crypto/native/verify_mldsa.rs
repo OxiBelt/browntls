@@ -118,7 +118,10 @@ static WITH_ML_DSA: [&dyn SignatureVerificationAlgorithm;
     concat(ALL_VERIFICATION_ALGS, ML_DSA_VERIFICATION_ALGS);
 
 /// [`ALL_VERIFICATION_ALGS`] followed by [`ML_DSA_VERIFICATION_ALGS`]: the
-/// certificate path algorithms of [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`].
+/// certificate path algorithms of [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`], and
+/// the beginning of the provider's default list
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS), which
+/// adds composite ML-DSA and SLH-DSA.
 ///
 /// The list is computed from the two lists at compile time, so it always
 /// holds every default algorithm, in the same order, ahead of the ML-DSA
@@ -166,7 +169,10 @@ pub static ALL_VERIFICATION_ALGS_WITH_ML_DSA: &[&dyn SignatureVerificationAlgori
 /// default,
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
 /// also enables TLS 1.3 authentication with ML-DSA keys
-/// (`draft-ietf-tls-mldsa-06`). This table's `mapping` is and will stay
+/// (`draft-ietf-tls-mldsa-06`) and composite ML-DSA and SLH-DSA
+/// certificate paths
+/// ([`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)), which
+/// this table does not verify. This table's `mapping` is and will stay
 /// the classical TLS scheme mapping. Because the TLS scheme mapping is
 /// unchanged, the `signature_algorithms` lists this library sends with
 /// this table, in a ClientHello and in a CertificateRequest, do not name

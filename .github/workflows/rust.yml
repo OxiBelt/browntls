@@ -29,7 +29,7 @@ jobs:
         # Test-only dependencies (ring via rcgen) compile C code, which the
         # cross-target Clippy runs need.
         run: |
-          sudo apt-get update -qq
+          sudo scripts/ci/apt-update.sh
           sudo apt-get install -y -qq --no-install-recommends \
             gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu \
             libc6-dev-arm64-cross libc6-dev-riscv64-cross
@@ -231,7 +231,7 @@ jobs:
 
       - name: Install QEMU
         run: |
-          sudo apt-get update -qq
+          sudo scripts/ci/apt-update.sh
           # Statically linked user-mode QEMU where the release still packages
           # it, the dynamically linked one otherwise (scripts/cross-test.sh
           # accepts either).

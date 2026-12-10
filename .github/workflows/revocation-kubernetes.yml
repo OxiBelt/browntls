@@ -24,7 +24,7 @@ jobs:
 
       - name: Install test tooling
         run: |
-          sudo apt-get update
+          sudo scripts/ci/apt-update.sh
           sudo apt-get install --no-install-recommends -y musl-tools openssl
           work_dir="$(mktemp -d)"
           trap 'rm -rf "${work_dir}"' EXIT

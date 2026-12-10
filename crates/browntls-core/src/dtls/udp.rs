@@ -257,7 +257,13 @@ impl UdpClient {
         }
     }
 
-    /// Blocks until the handshake is complete.
+    /// Blocks until the handshake is complete and its final flight sent.
+    ///
+    /// A final flight of more than ten records (a large client certificate
+    /// chain) leaves in parts, as the server acknowledges them (see
+    /// [`ConnectionCommon::final_flight_unsent`]): this waits for the last
+    /// part, so that a client that only sends afterwards does not stall the
+    /// server's handshake.
     ///
     /// Fails with [`io::ErrorKind::TimedOut`] when the read timeout passes
     /// first; calling it again continues the handshake.
@@ -268,7 +274,7 @@ impl UdpClient {
 
     fn handshake_until(&mut self, deadline: Option<Duration>) -> io::Result<()> {
         let mut late = 0;
-        while self.conn.is_handshaking() {
+        while self.handshake_pending() {
             if self.conn.peer_has_closed() {
                 return Err(io::Error::new(
                     io::ErrorKind::ConnectionAborted,
@@ -281,16 +287,28 @@ impl UdpClient {
                     "live OCSP checks are not supported by UdpClient",
                 ));
             }
+            // Sending what is queued may complete the final flight (all of
+            // a small one): then there is nothing to wait for.
+            self.flush()?;
+            if !self.handshake_pending() {
+                break;
+            }
             let expired = self.expired(deadline);
             let read = self.wait(deadline)?;
             if expired {
                 late += 1;
-                if (!read || late >= LAST_LOOKS) && self.conn.is_handshaking() {
+                if (!read || late >= LAST_LOOKS) && self.handshake_pending() {
                     return Err(timed_out());
                 }
             }
         }
         self.flush()
+    }
+
+    /// Whether the handshake is incomplete, or its final flight is not
+    /// all sent yet.
+    fn handshake_pending(&self) -> bool {
+        self.conn.is_handshaking() || self.conn.final_flight_unsent()
     }
 
     /// Sends `data` as one datagram of application data, completing the
@@ -320,7 +338,11 @@ impl UdpClient {
     /// the datagram, which stays queued for a larger buffer.
     pub fn recv(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let deadline = self.deadline();
-        self.handshake_until(deadline)?;
+        // Data that already arrived is returned at once, also while the
+        // final flight is still going out: the next call goes on with it.
+        if self.received.is_empty() {
+            self.handshake_until(deadline)?;
+        }
         let mut late = 0;
         loop {
             if let Some(data) = self.received.front() {

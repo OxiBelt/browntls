@@ -18,10 +18,19 @@
 
 mod edwards;
 mod field;
+#[cfg(any(
+    all(target_arch = "x86_64", target_feature = "sse2"),
+    target_arch = "riscv64"
+))]
+mod ladder4;
+#[cfg(target_arch = "riscv64")]
+mod riscv64_rvv;
 mod scalar;
 mod table;
 #[cfg(target_arch = "x86_64")]
 mod x86_adx;
+#[cfg(all(target_arch = "x86_64", target_feature = "sse2"))]
+mod x86_ifma;
 
 pub mod ed25519;
 pub mod x25519;

@@ -190,8 +190,15 @@ const MLKEM768_CT_LEN: usize = 1088;
 const MLKEM1024_EK_LEN: usize = 1568;
 const MLKEM1024_CT_LEN: usize = 1568;
 
-/// ML-KEM-768 key exchange (TLS 1.3 only).
+/// ML-KEM-512 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
+pub static MLKEM512: &dyn SupportedKxGroup = &MLKEM512_GROUP;
+/// ML-KEM-768 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
 pub static MLKEM768: &dyn SupportedKxGroup = &MLKEM768_GROUP;
+/// ML-KEM-1024 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
+pub static MLKEM1024: &dyn SupportedKxGroup = &MLKEM1024_GROUP;
 
 macro_rules! mlkem_group {
     ($group:ident, $static_name:ident, $params:ident, $name:ident) => {
@@ -241,8 +248,12 @@ macro_rules! mlkem_group {
                 NamedGroup::$name
             }
 
+            // draft-ietf-tls-mlkem: DTLS-OK.
             fn usable_for_version(&self, version: ProtocolVersion) -> bool {
-                version == ProtocolVersion::TLSv1_3
+                matches!(
+                    version,
+                    ProtocolVersion::TLSv1_3 | ProtocolVersion::DTLSv1_3
+                )
             }
         }
 
@@ -254,6 +265,7 @@ macro_rules! mlkem_group {
     };
 }
 
+mlkem_group!(MlKem512Group, MLKEM512_GROUP, ml_kem_512, MLKEM512);
 mlkem_group!(MlKem768Group, MLKEM768_GROUP, ml_kem_768, MLKEM768);
 mlkem_group!(MlKem1024Group, MLKEM1024_GROUP, ml_kem_1024, MLKEM1024);
 
@@ -486,9 +498,12 @@ mod tests {
             SECP256R1,
             SECP384R1,
             SECP521R1,
+            MLKEM512,
             MLKEM768,
+            MLKEM1024,
             X25519MLKEM768,
             SECP256R1MLKEM768,
+            SECP384R1MLKEM1024,
         ] {
             exchange(group);
         }
@@ -500,7 +515,9 @@ mod tests {
         assert_eq!(SECP256R1.start().unwrap().pub_key().len(), 65);
         assert_eq!(SECP384R1.start().unwrap().pub_key().len(), 97);
         assert_eq!(SECP521R1.start().unwrap().pub_key().len(), 133);
+        assert_eq!(MLKEM512.start().unwrap().pub_key().len(), 800);
         assert_eq!(MLKEM768.start().unwrap().pub_key().len(), 1184);
+        assert_eq!(MLKEM1024.start().unwrap().pub_key().len(), 1568);
         let hybrid = X25519MLKEM768.start().unwrap();
         assert_eq!(hybrid.pub_key().len(), 1184 + 32);
         let (group, classical) = hybrid.hybrid_component().unwrap();

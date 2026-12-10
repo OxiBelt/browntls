@@ -47,6 +47,10 @@ browntls-tokio = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time"] }
 # Certificates generated at test run time (no committed private keys).
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
+# RSA key generation for the RFC 9963 legacy client key of
+# `tests/authenticated_handoff.rs`: rcgen with ring cannot generate RSA keys,
+# and no generated private key is committed.
+browntls-crypto = { workspace = true }
 
 [lints]
 workspace = true

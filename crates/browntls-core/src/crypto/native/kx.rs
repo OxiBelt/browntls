@@ -254,11 +254,20 @@ nist_group!(
 // ---------------------------------------------------------------------------
 // ML-KEM
 
-/// ML-KEM-768 used alone (TLS 1.3 only).
+/// ML-KEM-512 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
+pub static MLKEM512: &dyn SupportedKxGroup = &MLKEM512_GROUP;
+/// ML-KEM-768 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
 pub static MLKEM768: &dyn SupportedKxGroup = &MLKEM768_GROUP;
-/// ML-KEM-1024 used alone (TLS 1.3 only).
+/// ML-KEM-1024 used alone (draft-ietf-tls-mlkem; TLS 1.3 and DTLS 1.3).
+/// Opt-in: in `ALL_KX_GROUPS`, never in the default lists.
 pub static MLKEM1024: &dyn SupportedKxGroup = &MLKEM1024_GROUP;
 
+pub(crate) static MLKEM512_GROUP: MlKemGroup<mlkem::MlKem512> = MlKemGroup {
+    name: NamedGroup::MLKEM512,
+    _params: PhantomData,
+};
 pub(crate) static MLKEM768_GROUP: MlKemGroup<mlkem::MlKem768> = MlKemGroup {
     name: NamedGroup::MLKEM768,
     _params: PhantomData,
@@ -315,8 +324,12 @@ where
         self.name
     }
 
+    // draft-ietf-tls-mlkem: DTLS-OK.
     fn usable_for_version(&self, version: ProtocolVersion) -> bool {
-        version == ProtocolVersion::TLSv1_3
+        matches!(
+            version,
+            ProtocolVersion::TLSv1_3 | ProtocolVersion::DTLSv1_3
+        )
     }
 }
 

@@ -499,7 +499,8 @@ fn authenticate_delegate(
     if !ocsp_signer {
         return Err(OcspError::DelegateNotOcspSigner);
     }
-    // RFC 9881 §5 further restricts the key usage of an ML-DSA key.
+    // RFC 9881 §5, RFC 9909 §6 and RFC 10073 §5.2 further restrict the key
+    // usage of ML-DSA, SLH-DSA and composite ML-DSA keys.
     if !delegate.key_usage_permits(KU_DIGITAL_SIGNATURE)
         || delegate.key_usage_allowed_for_public_key().is_err()
     {

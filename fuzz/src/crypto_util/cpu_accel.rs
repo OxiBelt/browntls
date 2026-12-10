@@ -361,7 +361,7 @@ fn check_load() {
             assert_eq!((s.algorithm, s.lane), (alg, lane));
             assert_eq!(s.primary, selected.backend, "{s}");
             assert!(!s.name.is_empty(), "{s}");
-            assert!(matches!(s.unit, "byte" | "op"), "{s}");
+            assert!(matches!(s.unit, "byte" | "op" | "iteration"), "{s}");
             assert!(s.to_string().contains(s.phase.name()), "{s}");
             assert!(s.shifted_percent <= 100, "{s}");
             if s.phase == Phase::Steady {

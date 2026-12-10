@@ -301,7 +301,7 @@ pub(crate) fn mul_double_vartime<C: Curve<N>, const N: usize>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::curve::to_affine;
     use super::super::params::{P256, P384, P521};
     use super::*;
@@ -387,7 +387,7 @@ mod tests {
 
     /// Fixed-base, variable-base and double-scalar multiplication must agree,
     /// including on edge scalars.
-    fn agree<C: Curve<N>, const N: usize>() {
+    pub(crate) fn agree<C: Curve<N>, const N: usize>() {
         let mut seed = 0x1234_5678_9abc_def0;
         let mut scalars = std::vec::Vec::new();
         let mut one = [0u64; N];

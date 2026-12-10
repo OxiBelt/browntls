@@ -266,9 +266,10 @@ pub enum OcspError {
     /// extended key usage.
     DelegateNotOcspSigner,
     /// The responder certificate's key usage forbids signatures: a present
-    /// `KeyUsage` lacks digitalSignature or, for an ML-DSA key, asserts a
-    /// bit RFC 9881 §5 forbids (keyEncipherment, dataEncipherment,
-    /// keyAgreement, encipherOnly or decipherOnly).
+    /// `KeyUsage` lacks digitalSignature or, for an ML-DSA, SLH-DSA,
+    /// HashSLH-DSA or composite ML-DSA key, asserts a bit RFC 9881 §5,
+    /// RFC 9909 §6 and RFC 10073 §5.2 forbid (keyEncipherment,
+    /// dataEncipherment, keyAgreement, encipherOnly or decipherOnly).
     DelegateKeyUsage,
     /// The responder certificate is listed in a CRL of the issuer.
     DelegateRevoked,

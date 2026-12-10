@@ -1,8 +1,9 @@
 //! ML-DSA (RFC 9881): the Appendix C.3 certificates and signatures by the
 //! Appendix C.1 keys, verified with the native provider's X.509 ML-DSA
-//! table (`native::SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list the
-//! default table shares), the classical tables and fuzzed subsets of the
-//! ML-DSA table.
+//! table (`native::SUPPORTED_SIG_ALGS_WITH_ML_DSA`, whose `all` list begins
+//! the default list; `pq.rs` covers the composite ML-DSA and SLH-DSA
+//! algorithms the default list adds), the classical tables and fuzzed
+//! subsets of the ML-DSA table.
 
 use std::sync::OnceLock;
 

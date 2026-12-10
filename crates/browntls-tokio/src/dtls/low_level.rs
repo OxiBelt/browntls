@@ -330,12 +330,15 @@ where
     C: DerefMut<Target = ConnectionCommon<D>>,
     D: SideData,
 {
-    /// Completes the handshake and sends what it queued. Calling again
-    /// after cancellation or a timeout continues it. Closing before the
-    /// handshake completes makes it fail with `ConnectionAborted`, and so
-    /// does the peer's `close_notify`. A connection that would wait for a
-    /// live OCSP lookup fails with `Unsupported`, and so does one that
-    /// negotiated return routability checks, once its last flight is sent.
+    /// Completes the handshake and sends what it queued, all of its final
+    /// flight included (see
+    /// `browntls_core::dtls::ConnectionCommon::final_flight_unsent`).
+    /// Calling again after cancellation or a timeout continues it. Closing
+    /// before the handshake completes makes it fail with
+    /// `ConnectionAborted`, and so does the peer's `close_notify`. A
+    /// connection that would wait for a live OCSP lookup fails with
+    /// `Unsupported`, and so does one that negotiated return routability
+    /// checks, once its last flight is sent.
     pub async fn complete_handshake(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
         self.handshake_until(&mut wait).await

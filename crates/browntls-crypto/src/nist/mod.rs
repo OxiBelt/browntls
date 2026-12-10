@@ -34,7 +34,10 @@
 //!   order is generic word-by-word CIOS Montgomery multiplication with a
 //!   masked final subtraction (`mont`).
 //! * Group law: complete projective formulas (Renes–Costello–Batina 2016,
-//!   `a = -3`), so no secret-dependent special cases (`curve`).
+//!   `a = -3`), so no secret-dependent special cases (`curve`). The same
+//!   generic code serves the Brainpool curves ([`crate::brainpool`]), whose
+//!   `a` is not `-3`, with the general-`a` formulas of that paper
+//!   (`general_a`), chosen at compile time per curve.
 //! * Secret scalars: fixed-window Booth recoding with masked table scans;
 //!   fixed-base multiplication uses committed, test-validated comb tables
 //!   (`scalar_mul`, `table`; width 6 without doublings for P-256). Between
@@ -68,23 +71,24 @@
 //! curve's acceleration policy selects at the time of the call, and scalar
 //! arithmetic is portable code on every backend.
 
-mod api;
+pub(crate) mod api;
 pub(crate) mod arith;
 pub(crate) mod curve;
 pub(crate) mod dragonfly;
-mod ecdsa;
-mod jacobian;
-mod keys;
+pub(crate) mod ecdsa;
+mod general_a;
+pub(crate) mod jacobian;
+pub(crate) mod keys;
 pub(crate) mod mont;
 mod p256_field;
 mod p384_field;
 mod p521_field;
-mod params;
-mod safegcd;
-mod scalar_mul;
-mod table;
+pub(crate) mod params;
+pub(crate) mod safegcd;
+pub(crate) mod scalar_mul;
+pub(crate) mod table;
 mod tables;
-mod wide;
+pub(crate) mod wide;
 
 #[cfg(target_arch = "x86_64")]
 mod p256_x86;

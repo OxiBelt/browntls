@@ -136,11 +136,17 @@ pub(crate) struct PinnedRawKeys {
 }
 
 impl PinnedRawKeys {
-    /// The keys in `paths`.
+    /// The keys in `paths`, each one usable in TLS: a pinned SLH-DSA or
+    /// composite ML-DSA key could never authenticate a peer, so it is
+    /// refused here rather than failing every handshake.
     fn load(paths: &[PathBuf], algorithms: WebPkiSupportedAlgorithms) -> Result<Arc<Self>> {
         let keys = paths
             .iter()
-            .map(|path| load_public_key(path)?.to_spki_der())
+            .map(|path| {
+                let key = load_public_key(path)?;
+                key.check_tls_usable(path)?;
+                key.to_spki_der()
+            })
             .collect::<Result<_>>()?;
         Ok(Arc::new(Self { keys, algorithms }))
     }
@@ -255,6 +261,7 @@ impl RawKey {
     /// The key at `path`, loaded into `provider`.
     fn load(path: &Path, provider: &CryptoProvider) -> Result<Arc<Self>> {
         let private = load_private_key(path)?;
+        private.check_tls_usable(path)?;
         let spki = private.public_key().to_spki_der()?;
         let mut pkcs8 = private.to_pkcs8_der()?;
         // Moved, not copied: the loaded key wipes it.

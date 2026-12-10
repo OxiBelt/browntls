@@ -117,10 +117,8 @@ the pull requests are the authoritative full check.
 - Not tested: ECH with an ML-DSA server, ECH with an RFC 9963 legacy
   client, ML-DSA over the Tokio DTLS adapter, and a real kernel offload
   after either kind of authentication.
-- A post-handshake CertificateRequest larger than the 8 KiB reserve can
-  still fail a DTLS connection at the output limit, and the RFC 9149
-  count a server reports is not lowered when the byte budget stops its
-  tickets early.
+- The RFC 9149 count a DTLS server reports is not lowered when the
+  byte budget stops its tickets early.
 - The Tokio adapters' write-time alert path has no test: no public API
   fills the retained output while writing.
 - The DTLS `Acceptor` writes ECH key-log records for each accepted first

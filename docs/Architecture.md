@@ -5505,9 +5505,12 @@ record and handshake details describe DTLS 1.3.
   of the budget free for later messages (`send_tls13_tickets`); the
   RFC 9149 `ticket_request` count it reports is capped at 56 but not
   lowered when the byte budget stops tickets earlier. The reserve fits
-  a KeyUpdate and a NewConnectionId, not a post-handshake
-  CertificateRequest larger than 8 KiB, which can still meet the
-  ceiling. Partial
+  a KeyUpdate and a NewConnectionId. When the client offered
+  post-handshake authentication, the tickets also leave room for the
+  CertificateRequest the server would send (its exact size, which the
+  verifier's root hints can make larger than 8 KiB), so a request made
+  before the client acknowledged the tickets does not meet the ceiling.
+  Partial
   ACKs and retransmission keep the full body charged until every
   fragment is acknowledged or the flight is abandoned. This bounds
   retained flight output per connection, not total process memory or

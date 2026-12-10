@@ -10,6 +10,13 @@
 # `apt-get update`, retrying the whole update when the mirror serves an
 # inconsistent index (for example "Mirror sync in progress?").
 #
+# The same broken instances carry a packages.microsoft.com source for the
+# release that the server refuses (403, "is no longer signed"), which fails
+# the whole update. The CI jobs install only Ubuntu packages, so after a
+# failed update every source on a host outside ubuntu.com is disabled
+# (renamed to *.disabled, or commented out in sources.list) before the next
+# attempt. A runner whose update succeeds keeps all its sources.
+#
 # Run as root (`sudo scripts/ci/apt-update.sh`).
 set -euo pipefail
 
@@ -54,11 +61,41 @@ Signed-By: ${keyring}
 EOF
 fi
 
+# Print the hosts outside ubuntu.com that the uncommented lines of source
+# file $1 name.
+foreign_hosts() {
+  { grep -Ev '^[[:space:]]*#' "$1" || true; } \
+    | { grep -Eo '[a-z+]+://[^/[:space:]]+' || true; } \
+    | { grep -Ev '://([a-z0-9-]+\.)*ubuntu\.com$' || true; }
+}
+
+disable_foreign_sources() {
+  local file
+  for file in /etc/apt/sources.list.d/*.list \
+    /etc/apt/sources.list.d/*.sources; do
+    [[ -f "${file}" ]] || continue
+    if [[ -n "$(foreign_hosts "${file}")" ]]; then
+      echo "apt-update.sh: disabling non-Ubuntu source ${file}" >&2
+      mv "${file}" "${file}.disabled"
+    fi
+  done
+  file=/etc/apt/sources.list
+  if [[ -f "${file}" && -n "$(foreign_hosts "${file}")" ]]; then
+    echo "apt-update.sh: commenting out non-Ubuntu lines of ${file}" >&2
+    sed -E -i \
+      '/^[[:space:]]*deb/{/:\/\/([a-z0-9-]+\.)*ubuntu\.com\//!s/^/# /}' \
+      "${file}"
+  fi
+}
+
 for attempt in 1 2 3; do
   if apt-get -qq -o Acquire::Retries=3 update; then
     exit 0
   fi
   echo "apt-update.sh: apt-get update failed (attempt ${attempt} of 3)" >&2
+  if [[ "${attempt}" == 1 ]]; then
+    disable_foreign_sources
+  fi
   sleep $((attempt * 15))
 done
 exit 1

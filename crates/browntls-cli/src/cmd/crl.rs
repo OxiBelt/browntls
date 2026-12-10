@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use browntls::pki_types::extensions::KeyUsageBit;
 use browntls::pki_types::{
-    BorrowedCertRevocationList, CertRevocationList, CertificateDer, SignedData, UnixTime,
+    BorrowedCertRevocationList, Cert, CertRevocationList, CertificateDer, SignedData, UnixTime,
     subject_public_keys_match,
 };
 use clap::{Args, Subcommand};
@@ -107,6 +107,14 @@ fn parse_serial(text: &str) -> Result<Vec<u8>> {
     }
 }
 
+/// Whether relying parties accept CRLs signed with `cert`'s key: its key
+/// usage extension must be present and assert cRLSign (RFC 5280 §6.3.3 (f)
+/// as amended by RFC 10007; every certificate parsed here is v3).
+fn may_sign_crls(cert: &Cert<'_>) -> bool {
+    cert.key_usage()
+        .is_some_and(|ku| ku.contains(KeyUsageBit::CrlSign))
+}
+
 fn create(args: &CreateArgs) -> Result<()> {
     let ca_key = load_private_key(&args.ca_key)?;
     let ca_certs = certinfo::load_certs(&args.ca_cert)?;
@@ -117,11 +125,10 @@ fn create(args: &CreateArgs) -> Result<()> {
     {
         return Err(Error::new("--ca-key is not the key of --ca-cert"));
     }
-    if ca
-        .key_usage()
-        .is_some_and(|ku| !ku.contains(KeyUsageBit::CrlSign))
-    {
-        return Err(Error::new("--ca-cert's key usage does not include cRLSign"));
+    if !may_sign_crls(&ca) {
+        return Err(Error::new(
+            "--ca-cert has no key usage extension with cRLSign (RFC 10007)",
+        ));
     }
     if args.days == 0 {
         return Err(Error::new("--days must be at least 1"));
@@ -239,6 +246,11 @@ fn inspect(args: &InspectArgs) -> Result<()> {
         if !valid {
             return Err(Error::negative(
                 "the CRL's signature does not verify with --ca-cert",
+            ));
+        }
+        if !may_sign_crls(&ca) {
+            return Err(Error::negative(
+                "--ca-cert has no key usage extension with cRLSign (RFC 10007)",
             ));
         }
         report = report.str("Signature", "valid");

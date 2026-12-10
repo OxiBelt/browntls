@@ -49,7 +49,7 @@ output.
 | `cert issue` | A certificate for a request, signed by a CA certificate and key |
 | `cert inspect` | Names, validity, key, extensions and fingerprint of one certificate or, with `--all`, of every one in a file |
 | `cert verify` | Path validation to `--roots` with `browntls-pki` (the verifier of TLS connections): signatures, validity at now or `--at`, constraints, purpose, `--hostname`, and revocation with `--crl` |
-| `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature against `--ca-cert` |
+| `crl create`, `crl inspect` | Version 2 CRLs signed by a CA; inspection checks the signature and the cRLSign key usage of `--ca-cert` |
 | `ocsp request`, `ocsp respond` | The OCSP request for a certificate, and a response about it signed by its CA (good, revoked or unknown), both DER |
 | `ocsp check`, `ocsp fetch` | Verify an OCSP response for a certificate (signature, signer, freshness) and show its status, from a file or from the certificate's responder over HTTP |
 | `ech generate` | A server's Encrypted Client Hello key and configuration (X25519, P-256, P-384, P-521 or X448 KEM) as an RFC 9934 PEM file |
@@ -200,7 +200,10 @@ given. These are the library's revocation options.
 `cRLNumber` extensions (the number defaults to the current Unix time, so it
 increases), revocation entries without reason codes, and a `nextUpdate`
 `--days` ahead (default 7). It checks that `--ca-key` belongs to
-`--ca-cert`, that the CA's key usage (if any) includes cRLSign, and that
+`--ca-cert`, that the CA has a key usage extension including cRLSign
+(RFC 10007 requires it of CRL issuers; `browntls-pki` still lets a trust
+anchor without one sign CRLs, since an anchor carries no key usage, but
+the tool does not tell a root apart from another CA), and that
 certificates given with `--revoke-cert` were issued by it (their serial
 numbers are copied exactly as encoded, since relying parties compare the
 octets); the result is parsed back and its signature verified before it

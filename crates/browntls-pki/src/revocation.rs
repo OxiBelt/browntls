@@ -14,11 +14,13 @@ impl RevocationOptions<'_> {
     /// `issuer_spki`.
     ///
     /// Every applicable CRL (issuer match and scope) is consulted: its
-    /// signature must verify, the issuer must be allowed to sign CRLs, and a
-    /// listed serial means the certificate is revoked. Under
-    /// [`ExpirationPolicy::Enforce`] an expired CRL is set aside; it only
-    /// decides the outcome ([`Error::CrlExpired`]) when no current CRL
-    /// confirms the status. With no applicable CRL, the status policy decides.
+    /// signature must verify, the issuer must be allowed to sign CRLs (an
+    /// issuer certificate only with a `KeyUsage` extension asserting
+    /// cRLSign, RFC 10007), and a listed serial means the certificate is
+    /// revoked. Under [`ExpirationPolicy::Enforce`] an expired CRL is set
+    /// aside; it only decides the outcome ([`Error::CrlExpired`]) when no
+    /// current CRL confirms the status. With no applicable CRL, the status
+    /// policy decides.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn check(
         &self,

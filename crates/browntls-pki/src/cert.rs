@@ -341,6 +341,19 @@ impl<'a> Cert<'a> {
         self.key_usage.is_none_or(|ku| ku.bit_set(bit))
     }
 
+    /// Whether the key may sign CRLs: `KeyUsage` must be present and assert
+    /// cRLSign.
+    ///
+    /// RFC 10007 §4 amends RFC 5280 §6.3.3 (f): for a v3 CRL issuer
+    /// certificate the key usage extension must be present, so an absent
+    /// extension does not permit CRL signing as it permits other usages
+    /// ([`Self::key_usage_permits`]). Every certificate this type parses is
+    /// v3; the v1 and v2 exemption of the RFC applies to trust anchors,
+    /// which carry no key usage and are handled by the callers.
+    pub(crate) fn may_sign_crls(&self) -> bool {
+        self.key_usage.is_some_and(|ku| ku.bit_set(KU_CRL_SIGN))
+    }
+
     /// Whether the `KeyUsage` extension, when present, is one the subject
     /// public key's algorithm allows. Only signature-only keys are
     /// restricted: ML-DSA, SLH-DSA, HashSLH-DSA and composite ML-DSA (the

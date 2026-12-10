@@ -172,7 +172,11 @@ fn delegate_authorization() {
     );
 }
 
-fn crl(issuer: &Issuer<'_, KeyPair>, revoked: &[&[u8]], next_update: u64) -> Vec<u8> {
+fn crl(
+    issuer: &Issuer<'_, impl rcgen::SigningKey>,
+    revoked: &[&[u8]],
+    next_update: u64,
+) -> Vec<u8> {
     CertificateRevocationListParams {
         this_update: at(THIS_UPDATE),
         next_update: at(next_update),
@@ -280,6 +284,57 @@ fn delegate_without_nocheck_needs_a_fresh_crl() {
     let mut policy = stapled();
     policy.delegate_crls = &crls;
     assert!(fx.verify(&der, &policy).is_ok());
+}
+
+/// RFC 10007: the issuer's CRLs clear a delegate only if the issuer's
+/// certificate has a `KeyUsage` extension asserting cRLSign; an issuer given
+/// without a certificate is still trusted to sign CRLs.
+#[test]
+fn delegate_crl_needs_issuer_crl_sign_key_usage() {
+    for (usages, crl_sign) in [
+        (vec![], false),
+        (vec![KeyUsagePurpose::KeyCertSign], false),
+        (
+            vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign],
+            true,
+        ),
+    ] {
+        let mut ca = ca_params("issuing ca");
+        ca.key_usages = usages;
+        // rcgen refuses to sign a CRL for an issuer without cRLSign.
+        let mut declared = ca.clone();
+        declared.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        let mut ee = ee_params(&["example.com"]);
+        ee.serial_number = Some(SerialNumber::from_slice(EE_SERIAL));
+        let chain = Chain::build(alg(), ca_params("root"), vec![ca], &ee);
+        let fx = Fixture {
+            ee_der: chain.ee_der(),
+            ca_der: chain.intermediates[0].der().to_vec().into(),
+            chain,
+        };
+        let delegate = fx.delegate(|params| params.custom_extensions = Vec::new());
+        let der = delegated(&fx, &delegate, false);
+        let signer = Issuer::new(declared, fx.ca_key());
+        let clean = crl(&signer, &[OTHER_SERIAL], NOW_SECS + DAY);
+        let clean = borrowed(&clean);
+        let crls = [&clean];
+        let mut policy = stapled();
+        policy.delegate_crls = &crls;
+
+        let by_cert = fx.verify(&der, &policy).map(|v| v.signer);
+        if crl_sign {
+            assert!(by_cert.is_ok(), "{by_cert:?}");
+        } else {
+            assert_eq!(
+                by_cert,
+                Err(OcspError::DelegateCrl(Error::IssuerNotCrlSigner))
+            );
+        }
+        let (ee, ca) = (fx.ee(), fx.ca());
+        let ca_spki = ca.subject_public_key_info();
+        let issuer = OcspIssuer::new(ca.subject(), ca_spki.as_ref());
+        assert!(verify_response(&der, &ee, &issuer, &policy).is_ok());
+    }
 }
 
 // ---------------------------------------------------------------------------

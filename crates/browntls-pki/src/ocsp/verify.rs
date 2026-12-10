@@ -8,7 +8,7 @@ use super::cert_id::CertId;
 use super::response::{BasicResponse, CertStatus, OcspResponse, ResponderId, SingleResponse};
 use super::{CertIdHash, CertIdHashers, OcspError, oid};
 use crate::UnixTime;
-use crate::cert::{Cert, KU_CRL_SIGN, KU_DIGITAL_SIGNATURE};
+use crate::cert::{Cert, KU_DIGITAL_SIGNATURE};
 use crate::crl::CertRevocationList;
 use crate::error::Error;
 use crate::path::{Budget, Role};
@@ -39,18 +39,22 @@ pub struct OcspIssuer<'a> {
     subject: &'a [u8],
     /// `SubjectPublicKeyInfo`, complete or its contents.
     spki: &'a [u8],
-    /// Whether the issuer's key usage allows it to sign CRLs.
+    /// Whether the issuer may sign CRLs: its key usage must assert cRLSign
+    /// (RFC 10007), unless it was given without a certificate.
     may_sign_crls: bool,
 }
 
 impl<'a> OcspIssuer<'a> {
-    /// The issuer described by its certificate.
+    /// The issuer described by its certificate. CRLs it signs (see
+    /// [`OcspPolicy::delegate_crls`]) count only if the certificate has a
+    /// `KeyUsage` extension asserting cRLSign (RFC 5280 §6.3.3 (f) as
+    /// amended by RFC 10007).
     #[must_use]
     pub fn from_cert(cert: &Cert<'a>) -> Self {
         Self {
             subject: cert.subject,
             spki: cert.spki,
-            may_sign_crls: cert.key_usage_permits(KU_CRL_SIGN),
+            may_sign_crls: cert.may_sign_crls(),
         }
     }
 

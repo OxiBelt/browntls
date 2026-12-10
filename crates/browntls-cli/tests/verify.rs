@@ -197,6 +197,9 @@ fn revocation() {
         2,
     );
     assert!(err.contains("not issued by"), "{err}");
+    // A key whose certificate does not assert cRLSign (RFC 10007).
+    let err = fails(dir, "crl create --ca-cert leaf.pem --ca-key leaf.key", 2);
+    assert!(err.contains("cRLSign"), "{err}");
 
     // OpenSSL agrees, where it is installed.
     let openssl = |args: &[&str]| {

@@ -70,6 +70,29 @@ provider's algorithms, which in the built-in providers means the native
 provider's opt-in table (see
 [ML-DSA certificate verification][ml-dsa-verification]).
 
+SLH-DSA (RFC 9909) and composite ML-DSA (RFC 10073) follow the same
+pattern. `browntls-pki` has the twelve pure SLH-DSA identifiers
+(`alg_id::SLH_DSA_*`), the twelve HashSLH-DSA ones
+(`alg_id::HASH_SLH_DSA_*`) and the eighteen composite ones
+(`alg_id::MLDSA44_RSA2048_PSS_SHA256` to `alg_id::MLDSA87_ECDSA_P521_SHA512`),
+each naming both the key and the signature algorithm with parameters
+absent and matched byte for byte. Exact matching keeps a key labelled pure
+SLH-DSA from verifying a HashSLH-DSA signature and the reverse (RFC 9909
+§8), and a composite key from verifying another composite's or plain
+ML-DSA's signature. The key usage rule above applies unchanged to these
+keys (RFC 9909 §6, RFC 10073 §5.2), whatever parameters follow the OID,
+with the same errors. The `alg_id` module documentation states what a
+verification algorithm for each family must check: pure SLH-DSA or
+HashSLH-DSA with the named pre-hash and the empty context over the DER
+`tbs`, raw FIPS 205 keys and signatures; and the RFC 10073 §3.3
+verification with the empty context (`M' = Prefix || Label || 0x00 ||
+PH(tbs)`, the ML-DSA component verified with the label as its context, both
+components required), over the raw concatenated keys and signatures. No
+provider has these verification algorithms yet, so such signatures are
+unsupported in the built-in providers; the tests use RustCrypto-based test
+verifiers, the RFC 9909 Appendix C certificate and the RFC 10073 Appendix E
+vectors (`crates/browntls-pki/tests/data/rfc10073/testvectors.json`).
+
 ### Facade crate (`browntls`)
 
 `browntls` is the one dependency of an application. It exists as a separate

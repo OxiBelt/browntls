@@ -446,7 +446,9 @@ dependencies = [
  "rcgen",
  "rsa",
  "rustls-pki-types",
+ "serde_json",
  "sha2",
+ "slh-dsa",
  "time",
 ]
 

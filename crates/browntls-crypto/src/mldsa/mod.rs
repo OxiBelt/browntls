@@ -233,6 +233,8 @@ pub use backend::Backend;
 use backend::{Engine, Op};
 pub use params::{ByteArray, MlDsa44, MlDsa65, MlDsa87, ParameterSet};
 pub use pkcs8::PrivateKeyFormat;
+// Shared with the SLH-DSA PKCS #8 parser.
+pub(crate) use pkcs8::check_attributes;
 
 use crate::Error;
 use crate::accel::load::{self, Route};

@@ -277,6 +277,62 @@ averages the iterations of the rejection loop.
 - NEON and RVV were tested for correctness under QEMU only; no
   performance figure exists for them.
 
+## Hybrid key-exchange groups
+
+The X25519MLKEM768, SecP256r1MLKEM768 and SecP384r1MLKEM1024 groups spend
+most of their time in the elliptic-curve half (on the x86-64 machine above:
+X25519 derivation about 33 µs, P-256 ECDH about 62 µs, P-384 ECDH about
+250 µs, against 10 to 20 µs per ML-KEM-768 operation). Interleaved A/B runs
+of the `speed` example (medians of three runs of about 1 s per row, default
+policy) of the revision that added the four-lane X25519 ladders and the
+vector ML-KEM rejection sampling against the preceding revision; the x86-64
+builds target x86-64-v3, the others the default target:
+
+| Machine | Row | Before | After | Ratio |
+|---|---|---:|---:|---:|
+| Intel Xeon with AVX-512 IFMA (the machine above) | X25519 keygen | 79,946/s | 103,556/s | 1.30× |
+| | X25519 derive | 28,213/s | 48,114/s | 1.71× |
+| | ML-KEM-768 encaps | 90,438/s | 99,086/s | 1.10× |
+| | ML-KEM-768 decaps | 59,005/s | 73,967/s | 1.25× |
+| | ML-KEM-1024 encaps | 71,700/s | 78,103/s | 1.09× |
+| | ML-KEM-1024 decaps | 43,895/s | 54,129/s | 1.23× |
+| AMD EPYC 9V45 (Zen 5, GitHub `ubuntu-26.04`) | X25519 derive | 45,563/s | 61,881/s | 1.36× |
+| | ML-KEM-768 encaps | 110,606/s | 136,642/s | 1.24× |
+| | ML-KEM-768 decaps | 74,049/s | 97,356/s | 1.31× |
+| Arm Neoverse N2 (GitHub `ubuntu-26.04-arm`) | ML-KEM-768 keygen | 42,630/s | 49,953/s | 1.17× |
+| | ML-KEM-768 encaps | 48,569/s | 54,764/s | 1.13× |
+| | ML-KEM-768 decaps | 36,217/s | 41,698/s | 1.15× |
+| RV64GC without RVV (RISE `ubuntu-24.04-riscv`) | ML-KEM-768 encaps | 4,980/s | 5,534/s | 1.11× |
+| | ML-KEM-768 decaps | 3,810/s | 4,156/s | 1.09× |
+
+The other rows of those runs (P-256, P-384, ML-KEM key generation on
+x86-64, X25519 on Arm and RISC-V) stayed within 0.97–1.08×, which is noise
+on these machines; P-256 and P-384 code did not change. The X25519 gains
+come from the AVX-512 IFMA ladder (radix 2^51, the four field elements of a
+ladder step in the four lanes) and, for key generation, from the fixed-base
+comb with IFMA point additions; the ML-KEM gains on every machine come
+mostly from compression and packing specialised per bit width, and on Arm
+also from NEON rejection sampling. The RISC-V machine has no vector unit,
+so the RVV code paths were tested only under QEMU.
+
+Vector backends that were measured and not provided:
+
+| Backend | Machine | Vector | Scalar |
+|---|---|---:|---:|
+| X25519, AVX2 four-lane ladder (radix 2^25.5) | Intel Xeon above | 82 µs | 33 µs (BMI2/ADX), 36 µs (portable) |
+| | AMD EPYC 9V45 | 56 µs | 22 µs (BMI2/ADX), 28 µs (portable) |
+| X25519, NEON four-lane ladder (radix 2^25.5) | Neoverse N2 | 87 µs | 39 µs (portable) |
+| P-384 field multiplication, AVX-512 IFMA (one limb per lane) | Intel Xeon above | 110 ns | 32 ns (BMI2/ADX) |
+
+Inference from the implementations (not profiled): the radix-2^25.5 ladders
+need 100 32x32-bit limb products per field multiplication, against 25
+64x64-bit products in the scalar code, and AVX2 spills the ten-limb
+operands from its 16 registers; the NIST curve formulas offer
+too little four-way parallelism for the four-lane layout. The RVV four-lane
+X25519 ladder exists for explicit selection
+(`x25519::x25519_with_backend`), but no RVV 1.0 hardware was available to
+measure it, so the default policy never selects it.
+
 ## Load-aware backend routing
 
 `accel::load` (see [Architecture](Architecture.md#load-aware-backend-routing))
@@ -350,6 +406,6 @@ enabling it buys on a machine like this one.
   IFMA) is the remaining route to an accelerated backend; aarch64 and
   riscv64 kernels for the NIST curves (`umulh`/`adcs`, `mulhu`) would need
   measurements on real hardware.
-- X25519: the BMI2/ADX ladder shows no gain over the portable code here;
-  an AVX-512 IFMA field or a preference change would need measurements on
-  more CPUs.
+- X25519: a safegcd inversion (the final Fermat inversion is about 3.4 µs
+  of each operation); measurements of the RVV four-lane ladder on RVV 1.0
+  hardware before it can be preferred.

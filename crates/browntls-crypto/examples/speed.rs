@@ -42,7 +42,7 @@ use browntls_crypto::curve25519::{ed25519, x25519};
 use browntls_crypto::gcm::{Aes128Gcm, Aes256Gcm};
 use browntls_crypto::hash::{HashAlgorithm, HashFunction, Sha3_256, Sha256, Sha512};
 use browntls_crypto::mldsa::{self, MlDsa44, MlDsa65, MlDsa87};
-use browntls_crypto::mlkem::{DecapsulationKey, MlKem768};
+use browntls_crypto::mlkem::{DecapsulationKey, MlKem768, MlKem1024, ParameterSet};
 use browntls_crypto::nist::{p256, p384, p521};
 use browntls_crypto::rand::OsRng;
 use browntls_crypto::rsa::RsaPrivateKey;
@@ -131,6 +131,37 @@ fn wanted(name: &str) -> bool {
         .is_none_or(|only| only.iter().any(|o| o.eq_ignore_ascii_case(name)))
 }
 
+/// ML-KEM key generation, encapsulation and decapsulation (no OpenSSL 3.0
+/// counterpart).
+fn mlkem<P: ParameterSet>(name: &str, budget: Duration) {
+    if !wanted(name) {
+        return;
+    }
+    ops_line(
+        name,
+        "keygen",
+        rate(budget, || {
+            black_box(DecapsulationKey::<P>::generate(&OsRng).unwrap());
+        }),
+    );
+    let (dk, ek) = DecapsulationKey::<P>::generate(&OsRng).unwrap();
+    let (ct, _) = ek.encapsulate(&OsRng).unwrap();
+    ops_line(
+        name,
+        "encaps",
+        rate(budget, || {
+            black_box(ek.encapsulate(&OsRng).unwrap());
+        }),
+    );
+    ops_line(
+        name,
+        "decaps",
+        rate(budget, || {
+            black_box(dk.decapsulate(ct.as_ref()).unwrap());
+        }),
+    );
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let mut policy = Policy::PREFERRED;
@@ -197,6 +228,13 @@ fn main() {
         // X25519: one Diffie-Hellman derivation (as
         // `openssl speed ecdhx25519`).
         let peer = x25519::x25519_base(&[9; 32]);
+        ops_line(
+            "X25519",
+            "keygen",
+            rate(budget, || {
+                black_box(x25519::x25519_base(black_box(&[7; 32])));
+            }),
+        );
         ops_line(
             "X25519",
             "derive",
@@ -295,6 +333,16 @@ fn main() {
                 let other = $m::SecretKey::from_bytes(&scalar::<{ $m::FIELD_LEN }>(8)).unwrap();
                 ops_line(
                     $name,
+                    "keygen",
+                    rate(budget, || {
+                        black_box(
+                            $m::SecretKey::from_bytes(black_box(&scalar::<{ $m::FIELD_LEN }>(8)))
+                                .unwrap(),
+                        );
+                    }),
+                );
+                ops_line(
+                    $name,
                     "ecdh",
                     rate(budget, || {
                         black_box(other.diffie_hellman(&pk).unwrap());
@@ -341,32 +389,8 @@ fn main() {
         );
     }
 
-    if wanted("ML-KEM-768") {
-        // ML-KEM-768 (no OpenSSL 3.0 counterpart).
-        ops_line(
-            "ML-KEM-768",
-            "keygen",
-            rate(budget, || {
-                black_box(DecapsulationKey::<MlKem768>::generate(&OsRng).unwrap());
-            }),
-        );
-        let (dk, ek) = DecapsulationKey::<MlKem768>::generate(&OsRng).unwrap();
-        let (ct, _) = ek.encapsulate(&OsRng).unwrap();
-        ops_line(
-            "ML-KEM-768",
-            "encaps",
-            rate(budget, || {
-                black_box(ek.encapsulate(&OsRng).unwrap());
-            }),
-        );
-        ops_line(
-            "ML-KEM-768",
-            "decaps",
-            rate(budget, || {
-                black_box(dk.decapsulate(ct.as_ref()).unwrap());
-            }),
-        );
-    }
+    mlkem::<MlKem768>("ML-KEM-768", budget);
+    mlkem::<MlKem1024>("ML-KEM-1024", budget);
 
     if wanted("ML-DSA-44") {
         ml_dsa::<MlDsa44>("ML-DSA-44", budget);

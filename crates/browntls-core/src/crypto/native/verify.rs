@@ -6,18 +6,32 @@
 //! of the `subjectPublicKey` BIT STRING: an uncompressed SEC 1 point for ECDSA,
 //! 32 bytes for Ed25519, 57 bytes for Ed448, a PKCS #1 `RSAPublicKey` for
 //! RSA (with either the `rsaEncryption` or the `id-RSASSA-PSS` algorithm,
-//! RFC 4055 §1.2) and the FIPS 204 encoding for ML-DSA (1312, 1952 or 2592
-//! bytes). Every failure, including a malformed key, is reported as
-//! [`InvalidSignature`].
+//! RFC 4055 §1.2), the FIPS 204 encoding for ML-DSA (1312, 1952 or 2592
+//! bytes), the raw FIPS 205 `PK.seed || PK.root` for SLH-DSA and the
+//! concatenated component keys for composite ML-DSA. Every failure,
+//! including a malformed key, is reported as [`InvalidSignature`].
 //!
 //! # ML-DSA
 //!
 //! [`ML_DSA_44`], [`ML_DSA_65`] and [`ML_DSA_87`] ([`MlDsaVerify`]) verify
 //! pure ML-DSA signatures with the empty context, for certificates and CRLs
-//! (RFC 9881). They are not part of
-//! [`ALL_VERIFICATION_ALGS`](super::ALL_VERIFICATION_ALGS) and map to no
-//! TLS signature scheme; opt in with
-//! [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA).
+//! (RFC 9881) and, through the default scheme mapping, TLS 1.3 handshakes.
+//! They are not part of
+//! [`ALL_VERIFICATION_ALGS`](super::ALL_VERIFICATION_ALGS); the provider's
+//! default lists include them.
+//!
+//! # SLH-DSA and composite ML-DSA
+//!
+//! The 24 [`SlhDsaVerify`] algorithms ([`SLH_DSA_SHA2_128S`] to
+//! [`HASH_SLH_DSA_SHAKE_256F_SHAKE256`]) verify pure SLH-DSA and
+//! HashSLH-DSA (RFC 9909), the 18 [`CompositeMlDsaVerify`] algorithms
+//! ([`MLDSA44_RSA2048_PSS_SHA256`] to [`MLDSA87_ECDSA_P521_SHA512`])
+//! composite ML-DSA (RFC 10073), each with the empty context and one
+//! identifier for key and signature. They verify certificate, CRL and OCSP
+//! signatures only (no standardised TLS signature scheme exists for them), are
+//! not part of [`ALL_VERIFICATION_ALGS`](super::ALL_VERIFICATION_ALGS), and are
+//! in the provider's default list
+//! [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS).
 //!
 //! # RSASSA-PSS public keys
 //!
@@ -56,7 +70,26 @@ use browntls_crypto::nist::{p256, p384, p521};
 use browntls_crypto::rsa::{self, RsaPublicKey};
 use browntls_pki::{AlgorithmIdentifier, InvalidSignature, SignatureVerificationAlgorithm, alg_id};
 
+pub use super::verify_composite::{
+    CompositeMlDsaVerify, MLDSA44_ECDSA_P256_SHA256, MLDSA44_ED25519_SHA512,
+    MLDSA44_RSA2048_PKCS15_SHA256, MLDSA44_RSA2048_PSS_SHA256,
+    MLDSA65_ECDSA_BRAINPOOLP256R1_SHA512, MLDSA65_ECDSA_P256_SHA512, MLDSA65_ECDSA_P384_SHA512,
+    MLDSA65_ED25519_SHA512, MLDSA65_RSA3072_PKCS15_SHA512, MLDSA65_RSA3072_PSS_SHA512,
+    MLDSA65_RSA4096_PKCS15_SHA512, MLDSA65_RSA4096_PSS_SHA512,
+    MLDSA87_ECDSA_BRAINPOOLP384R1_SHA512, MLDSA87_ECDSA_P384_SHA512, MLDSA87_ECDSA_P521_SHA512,
+    MLDSA87_ED448_SHAKE256, MLDSA87_RSA3072_PSS_SHA512, MLDSA87_RSA4096_PSS_SHA512,
+};
 pub use super::verify_mldsa::{ML_DSA_44, ML_DSA_65, ML_DSA_87, MlDsaVerify};
+pub use super::verify_slhdsa::{
+    HASH_SLH_DSA_SHA2_128F_SHA256, HASH_SLH_DSA_SHA2_128S_SHA256, HASH_SLH_DSA_SHA2_192F_SHA512,
+    HASH_SLH_DSA_SHA2_192S_SHA512, HASH_SLH_DSA_SHA2_256F_SHA512, HASH_SLH_DSA_SHA2_256S_SHA512,
+    HASH_SLH_DSA_SHAKE_128F_SHAKE128, HASH_SLH_DSA_SHAKE_128S_SHAKE128,
+    HASH_SLH_DSA_SHAKE_192F_SHAKE256, HASH_SLH_DSA_SHAKE_192S_SHAKE256,
+    HASH_SLH_DSA_SHAKE_256F_SHAKE256, HASH_SLH_DSA_SHAKE_256S_SHAKE256, SLH_DSA_SHA2_128F,
+    SLH_DSA_SHA2_128S, SLH_DSA_SHA2_192F, SLH_DSA_SHA2_192S, SLH_DSA_SHA2_256F, SLH_DSA_SHA2_256S,
+    SLH_DSA_SHAKE_128F, SLH_DSA_SHAKE_128S, SLH_DSA_SHAKE_192F, SLH_DSA_SHAKE_192S,
+    SLH_DSA_SHAKE_256F, SLH_DSA_SHAKE_256S, SlhDsaVerify,
+};
 
 /// The curves ECDSA verification supports.
 #[derive(Clone, Copy, Debug)]

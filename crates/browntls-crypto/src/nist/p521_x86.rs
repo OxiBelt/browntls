@@ -239,7 +239,9 @@ impl Curve<9> for P521Adx {
     const ORDER_ONE: [u64; 9] = P521::ORDER_ONE;
     const ORDER_R2: [u64; 9] = P521::ORDER_R2;
     const ORDER_MINUS_2: [u64; 9] = P521::ORDER_MINUS_2;
+    const A: Fe<9> = P521::A;
     const B: Fe<9> = P521::B;
+    const B3: Fe<9> = P521::B3;
     const G: Affine<9> = P521::G;
     const OID: &'static [u8] = P521::OID;
     const COMB_WIDTH: usize = P521::COMB_WIDTH;

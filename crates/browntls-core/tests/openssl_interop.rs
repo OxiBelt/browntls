@@ -10,8 +10,9 @@
 //! The tests are skipped, with a message, when no OpenSSL 3 (or later) binary
 //! is found.
 //! Set `BROWNTLS_OPENSSL_INTEROP=require` to make that a failure, and
-//! `BROWNTLS_OPENSSL` to choose the binary. The ML-DSA cases (`mldsa`) also
-//! need OpenSSL 3.5 or later and have their own skip rule.
+//! `BROWNTLS_OPENSSL` to choose the binary. The ML-DSA cases (`mldsa`) and
+//! the SLH-DSA cases (`slhdsa`, `slhdsa_tls`) also need OpenSSL 3.5 or later
+//! and have their own skip rules.
 
 #![cfg(feature = "native")]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -26,10 +27,21 @@ mod ocsp;
 mod psk;
 #[path = "openssl_interop/server_grease.rs"]
 mod server_grease;
+#[path = "openssl_interop/slhdsa.rs"]
+mod slhdsa;
+#[path = "openssl_interop/slhdsa_tls.rs"]
+mod slhdsa_tls;
 #[path = "openssl_interop/tls13_optional.rs"]
 mod tls13_optional;
 #[path = "openssl_interop/version_policy.rs"]
 mod version_policy;
+
+// The certificate builder of the `browntls-pki` tests, for certificates
+// and requests browntls signs with SLH-DSA (`slhdsa`).
+#[path = "../../browntls-pki/tests/common/ml_dsa.rs"]
+mod ml_dsa;
+#[path = "../../browntls-pki/tests/common/x509_builder.rs"]
+mod x509;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};

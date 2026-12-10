@@ -7,12 +7,16 @@
 //! The group law uses the complete formulas of Renes, Costello and Batina
 //! ("Complete addition formulas for prime order elliptic curves", EUROCRYPT
 //! 2016), algorithms 4 (addition), 5 (mixed addition) and 6 (doubling) for
-//! `a = -3`. They are exception-free, so the constant-time scalar
-//! multiplications never need to special-case the identity, doubling or
-//! inverses. Field arithmetic goes through [`Curve`] methods (`mul`, `sqr`,
-//! `add`, `sub`, `invert`), which a backend (such as the x86-64 BMI2/ADX
-//! kernel for P-256) can override.
+//! `a = -3` (the NIST curves), and algorithms 1, 2 and 3 for any other `a`
+//! (the Brainpool curves, `general_a`). The choice is the compile-time
+//! constant [`a_is_minus_3`], so each curve runs one set and pays nothing
+//! for the other. The formulas are exception-free, so the
+//! constant-time scalar multiplications never need to special-case the
+//! identity, doubling or inverses. Field arithmetic goes through [`Curve`]
+//! methods (`mul`, `sqr`, `add`, `sub`, `invert`), which a backend (such as
+//! the x86-64 BMI2/ADX kernel for P-256) can override.
 
+use super::general_a;
 use super::mont;
 
 /// A field element: `N` little-endian limbs in Montgomery form.
@@ -81,8 +85,46 @@ impl<const N: usize> Projective<N> {
     }
 }
 
-/// A short Weierstrass curve `y^2 = x^3 - 3x + b` over `GF(p)` with prime order
-/// `n`, with all constants in Montgomery form where applicable.
+/// Three in Montgomery form (`3 R mod p`), from `one = R mod p`.
+const fn three_mont<const N: usize>(one: &Fe<N>, p: &[u64; N]) -> Fe<N> {
+    mont::add_mod_const(&mont::add_mod_const(one, one, p), one, p)
+}
+
+/// Minus three in Montgomery form, from `one = R mod p`.
+const fn minus_three_mont<const N: usize>(one: &Fe<N>, p: &[u64; N]) -> Fe<N> {
+    mont::sub(p, &three_mont(one, p)).0
+}
+
+/// Whether `a = -3` on `C`, which selects the cheaper complete formulas
+/// (and Jacobian doubling). Derived from [`Curve::A`] alone, so it cannot
+/// disagree with it; call it in a `const` block to have it folded at
+/// compile time.
+pub(crate) const fn a_is_minus_3<C: Curve<N>, const N: usize>() -> bool {
+    mont::eq(&C::A, &minus_three_mont(&C::ONE, &C::P)) != 0
+}
+
+/// Whether two implementations of one curve (a backend and the portable
+/// type it shares its constants with) agree on the constants the
+/// arithmetic reads: `p`, `n`, `R mod p`, `a`, `b`, `3 b` and the base
+/// point. For compile-time assertions.
+pub(crate) const fn same_constants<C: Curve<N>, D: Curve<N>, const N: usize>() -> bool {
+    mont::eq(&C::P, &D::P) != 0
+        && mont::eq(&C::ORDER, &D::ORDER) != 0
+        && mont::eq(&C::ONE, &D::ONE) != 0
+        && mont::eq(&C::A, &D::A) != 0
+        && mont::eq(&C::B, &D::B) != 0
+        && mont::eq(&C::B3, &D::B3) != 0
+        && mont::eq(&C::G.x, &D::G.x) != 0
+        && mont::eq(&C::G.y, &D::G.y) != 0
+        && a_is_minus_3::<C, N>() == a_is_minus_3::<D, N>()
+}
+
+/// A short Weierstrass curve `y^2 = x^3 + a x + b` over `GF(p)` with prime
+/// order `n`, with all constants in Montgomery form where applicable. The
+/// NIST curves have `a = -3` (the default of [`Curve::A`]). A backend type
+/// that shares a portable type's constants must forward every constant,
+/// including the defaulted [`Curve::A`] and [`Curve::B3`]; the routed curve
+/// modules assert this with [`same_constants`].
 ///
 /// `N` is the limb count of both the field and the scalar representation.
 pub(crate) trait Curve<const N: usize>: Copy + 'static {
@@ -110,8 +152,17 @@ pub(crate) trait Curve<const N: usize>: Copy + 'static {
     const ORDER_R2: [u64; N];
     /// `n - 2`.
     const ORDER_MINUS_2: [u64; N];
+    /// The coefficient `a` in Montgomery form; `-3` unless overridden
+    /// (see [`a_is_minus_3`]).
+    const A: Fe<N> = minus_three_mont(&Self::ONE, &Self::P);
     /// The coefficient `b` in Montgomery form.
     const B: Fe<N>;
+    /// `3 b` in Montgomery form (the formulas for general `a`).
+    const B3: Fe<N> = mont::add_mod_const(
+        &mont::add_mod_const(&Self::B, &Self::B, &Self::P),
+        &Self::B,
+        &Self::P,
+    );
     /// The base point in Montgomery form (run-time use is in the table
     /// generator tests; the tables carry its multiples).
     #[allow(dead_code)]
@@ -251,11 +302,15 @@ pub(crate) fn fe_pow_pubexp<C: Curve<N>, const N: usize>(a: &Fe<N>, exp: &[u64; 
     acc
 }
 
-/// Complete projective addition (RCB algorithm 4, `a = -3`).
+/// Complete projective addition (RCB algorithm 4 for `a = -3`, otherwise
+/// algorithm 1).
 pub(crate) fn add<C: Curve<N>, const N: usize>(
     p: &Projective<N>,
     q: &Projective<N>,
 ) -> Projective<N> {
+    if !const { a_is_minus_3::<C, N>() } {
+        return general_a::add::<C, N>(p, q);
+    }
     let t0 = C::mul(&p.x, &q.x);
     let t1 = C::mul(&p.y, &q.y);
     let t2 = C::mul(&p.z, &q.z);
@@ -306,11 +361,15 @@ pub(crate) fn add<C: Curve<N>, const N: usize>(
     }
 }
 
-/// Complete mixed addition with an affine `q` (RCB algorithm 5, `a = -3`).
+/// Complete mixed addition with an affine `q` (RCB algorithm 5 for
+/// `a = -3`, otherwise algorithm 2).
 pub(crate) fn add_mixed<C: Curve<N>, const N: usize>(
     p: &Projective<N>,
     q: &Affine<N>,
 ) -> Projective<N> {
+    if !const { a_is_minus_3::<C, N>() } {
+        return general_a::add_mixed::<C, N>(p, q);
+    }
     let t0 = C::mul(&p.x, &q.x);
     let t1 = C::mul(&p.y, &q.y);
     let t3 = fe_add::<C, N>(&q.x, &q.y);
@@ -354,8 +413,11 @@ pub(crate) fn add_mixed<C: Curve<N>, const N: usize>(
     }
 }
 
-/// Complete doubling (RCB algorithm 6, `a = -3`).
+/// Complete doubling (RCB algorithm 6 for `a = -3`, otherwise algorithm 3).
 pub(crate) fn double<C: Curve<N>, const N: usize>(p: &Projective<N>) -> Projective<N> {
+    if !const { a_is_minus_3::<C, N>() } {
+        return general_a::double::<C, N>(p);
+    }
     let t0 = C::sqr(&p.x);
     let t1 = C::sqr(&p.y);
     let t2 = C::sqr(&p.z);
@@ -412,12 +474,20 @@ pub(crate) fn to_affine<C: Curve<N>, const N: usize>(p: &Projective<N>) -> Optio
     }
 }
 
-/// `y^2 == x^3 - 3x + b` for an affine point in Montgomery form.
+/// The right-hand side `x^3 + a x + b` of the curve equation, in Montgomery
+/// form (`x^3 - 3x + b` without a multiplication when `a = -3`).
+pub(crate) fn curve_rhs<C: Curve<N>, const N: usize>(x: &Fe<N>) -> Fe<N> {
+    let x3 = C::mul(&C::sqr(x), x);
+    let x3_ax = if const { a_is_minus_3::<C, N>() } {
+        let three_x = fe_add::<C, N>(&fe_add::<C, N>(x, x), x);
+        fe_sub::<C, N>(&x3, &three_x)
+    } else {
+        fe_add::<C, N>(&x3, &C::mul(&C::A, x))
+    };
+    fe_add::<C, N>(&x3_ax, &C::B)
+}
+
+/// `y^2 == x^3 + a x + b` for an affine point in Montgomery form.
 pub(crate) fn is_on_curve<C: Curve<N>, const N: usize>(a: &Affine<N>) -> bool {
-    let y2 = C::sqr(&a.y);
-    let x2 = C::sqr(&a.x);
-    let x3 = C::mul(&x2, &a.x);
-    let three_x = fe_add::<C, N>(&fe_add::<C, N>(&a.x, &a.x), &a.x);
-    let rhs = fe_add::<C, N>(&fe_sub::<C, N>(&x3, &three_x), &C::B);
-    mont::eq(&y2, &rhs) == u64::MAX
+    mont::eq(&C::sqr(&a.y), &curve_rhs::<C, N>(&a.x)) == u64::MAX
 }

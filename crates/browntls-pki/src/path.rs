@@ -2,7 +2,8 @@
 //!
 //! The search is depth-first from the end entity towards the trust anchors.
 //! At each step the head of the partial path is checked on its own (validity,
-//! basic constraints, key usage including the RFC 9881 §5 restrictions on
+//! basic constraints, key usage including the restrictions RFC 9881 §5,
+//! RFC 9909 §6 and RFC 10073 §5.2 place on ML-DSA, SLH-DSA and composite
 //! ML-DSA keys, extended key usage), then every trust anchor whose subject
 //! is the head's issuer is tried (signatures, revocation, name
 //! constraints, certificate policies, the caller's path check), then every
@@ -377,7 +378,8 @@ fn check_issuer_independent(
 ) -> Result<(), Error> {
     check_validity(cert, time)?;
     check_basic_constraints(cert, role, sub_ca_count)?;
-    // RFC 9881 §5: a KeyUsage on an ML-DSA certificate may only assert
+    // RFC 9881 §5, RFC 9909 §6 and RFC 10073 §5.2: a KeyUsage on an
+    // ML-DSA, SLH-DSA or composite ML-DSA certificate may only assert
     // signature usages. Checked for the end entity and every intermediate
     // (trust anchors carry no key usage), before the issuer rule below.
     cert.key_usage_allowed_for_public_key()?;

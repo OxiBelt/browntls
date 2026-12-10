@@ -71,6 +71,16 @@ pub const TARGETS: &[Target] = &[
         crate::crypto_mldsa::seeds,
     ),
     (
+        "crypto_slhdsa",
+        crate::crypto_slhdsa::run,
+        crate::crypto_slhdsa::seeds,
+    ),
+    (
+        "crypto_composite_mldsa",
+        crate::crypto_composite_mldsa::run,
+        crate::crypto_composite_mldsa::seeds,
+    ),
+    (
         "crypto_hpke",
         crate::crypto_hpke::run,
         crate::crypto_hpke::seeds,
@@ -337,8 +347,40 @@ fn pki_cert() -> Vec<Vec<u8>> {
         field(&mut seed, b"localhost");
         seeds.push(seed);
     }
+    // RFC 9909 Appendix C.3: a self-signed SLH-DSA-SHA2-128s CA
+    // certificate as end entity and trust anchor; the Appendix C.1 public
+    // key as a raw public key.
+    for flags in [0u8, 2, 4] {
+        let mut seed = vec![flags];
+        field(&mut seed, SLH_DSA_CERT);
+        field(&mut seed, &[]);
+        field(&mut seed, &[]);
+        field(&mut seed, SLH_DSA_CERT);
+        field(&mut seed, &[]);
+        field(&mut seed, b"localhost");
+        seed.extend_from_slice(&[0x5a; 64]);
+        seeds.push(seed);
+    }
+    let mut seed = vec![0];
+    field(&mut seed, SLH_DSA_SPKI);
+    for _ in 0..4 {
+        field(&mut seed, &[]);
+    }
+    field(&mut seed, b"localhost");
+    seeds.push(seed);
     seeds
 }
+
+/// The RFC 9909 Appendix C.3 certificate and C.1 public key
+/// (`id-slh-dsa-sha2-128s`).
+const SLH_DSA_CERT: &[u8] = include_bytes!(concat!(
+    "../../crates/browntls-pki/tests/data/rfc9909/",
+    "slh-dsa-sha2-128s-certificate.der"
+));
+const SLH_DSA_SPKI: &[u8] = include_bytes!(concat!(
+    "../../crates/browntls-pki/tests/data/rfc9909/",
+    "slh-dsa-sha2-128s-public-key.der"
+));
 
 macro_rules! rfc9881 {
     ($file:literal) => {

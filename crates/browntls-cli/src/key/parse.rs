@@ -2,12 +2,14 @@
 //! (`RSA PRIVATE KEY`) and SEC 1 (`EC PRIVATE KEY`), in PEM or DER.
 
 use browntls::pki_types::pem::{self, SectionKind};
+use browntls_crypto::composite_mldsa;
 use browntls_crypto::curve448::ed448;
 use browntls_crypto::curve25519::ed25519;
 use browntls_crypto::der::Reader;
 use browntls_crypto::mldsa::{self, MlDsa44, MlDsa65, MlDsa87, ParameterSet};
 use browntls_crypto::nist::{p256, p384, p521};
 use browntls_crypto::rsa::{RsaKeyAlgorithm, RsaPrivateKey};
+use browntls_crypto::slhdsa;
 use browntls_crypto::zeroize::Zeroizing;
 
 use super::{OID_EC_PUBLIC_KEY, PrivateKey};
@@ -157,6 +159,11 @@ fn pkcs8_key(
         PrivateKey::MlDsa65(mldsa_key(der)?)
     } else if oid == MlDsa87::OID {
         PrivateKey::MlDsa87(mldsa_key(der)?)
+    } else if slhdsa::Algorithm::from_oid(oid).is_some() {
+        // The loader checks the identifier, its parameters and the key.
+        PrivateKey::SlhDsa(Box::new(slhdsa::SigningKey::from_pkcs8_der(der)?))
+    } else if composite_mldsa::Algorithm::from_oid(oid).is_some() {
+        PrivateKey::Composite(Box::new(composite_mldsa::SigningKey::from_pkcs8_der(der)?))
     } else {
         return Err(browntls_crypto::Error::Unsupported);
     })

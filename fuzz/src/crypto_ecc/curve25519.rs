@@ -28,11 +28,16 @@ pub fn x25519_function(input: &mut Input<'_>) {
             None => assert!(!backend.is_available()),
         }
     }
-    // The fixed-base comb agrees with the ladder on the base point.
-    assert_eq!(
-        x25519::x25519_base(&k),
-        x25519::x25519(&k, &x25519::BASEPOINT)
-    );
+    // The fixed-base comb agrees with the ladder on the base point, on
+    // every backend.
+    let base = x25519::x25519(&k, &x25519::BASEPOINT);
+    assert_eq!(x25519::x25519_base(&k), base);
+    for backend in Backend::ALL {
+        match x25519::x25519_base_with_backend(backend, &k) {
+            Some(out) => assert_eq!(out, base, "X25519 base {backend:?}"),
+            None => assert!(!backend.is_available()),
+        }
+    }
     // `best` follows the acceleration policy.
     assert!(Backend::best().is_available());
     if input.bool() {

@@ -3,6 +3,7 @@
 //! client authentication.
 
 use alloc::boxed::Box;
+use alloc::vec;
 use alloc::vec::Vec;
 
 use super::client_auth::{
@@ -75,8 +76,21 @@ impl State<ServerConnectionData> for ExpectFinished {
 
         // A ticket would let the client resume its certificate identity
         // without a fresh revocation evaluation.
+        let request_body_len = match st.send_tickets > 0 && cx.common.is_dtls() {
+            true => {
+                post_handshake_request_body_len(&st.config, cx.data.post_handshake_auth_offered)
+            }
+            false => 0,
+        };
         for _ in 0..st.send_tickets {
-            if !emit_ticket(&st.transcript, st.suite, cx, &key_schedule, &st.config)? {
+            if !emit_ticket(
+                &st.transcript,
+                st.suite,
+                cx,
+                &key_schedule,
+                &st.config,
+                request_body_len,
+            )? {
                 break;
             }
         }
@@ -155,6 +169,37 @@ struct ProvenClient {
 /// request counter, which makes it unique on the connection, then random
 /// bytes, which make it unpredictable (RFC 9846 §4.4.2).
 const POST_HANDSHAKE_CONTEXT_RANDOM_LEN: usize = 24;
+
+/// The body length of the post-handshake CertificateRequest that
+/// [`PostHandshakeAuth::request`] would send on a connection whose client
+/// offered `post_handshake_auth` if `offered`, or zero when no request can
+/// be sent. The context has a fixed length and GREASE values a fixed size,
+/// so the length is exact for the verifier's current schemes and root
+/// hints. A DTLS server's tickets leave this much room for the request
+/// (RFC 9147 §5.8.4, §7.1): unlike the fixed reserve, the
+/// `certificate_authorities` list has no size bound of its own.
+fn post_handshake_request_body_len(config: &ServerConfig, offered: bool) -> usize {
+    if !offered || !config.verifier.offer_client_auth() {
+        return 0;
+    }
+    let context = vec![0; 8 + POST_HANDSHAKE_CONTEXT_RANDOM_LEN];
+    match certificate_request_message(config, context) {
+        Ok((
+            Message {
+                payload: MessagePayload::Handshake { encoded, .. },
+                ..
+            },
+            _,
+            // Without the type and the 24-bit length.
+        )) => encoded
+            .bytes()
+            .len()
+            .saturating_sub(crate::dtls::wire::TLS_HANDSHAKE_HEADER_LEN),
+        // A request that cannot be built is refused before anything is
+        // queued.
+        _ => 0,
+    }
+}
 
 impl PostHandshakeAuth {
     fn request(&mut self, common: &mut CommonState) -> Result<(), Error> {

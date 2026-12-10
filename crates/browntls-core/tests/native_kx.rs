@@ -1,6 +1,6 @@
 //! Differential tests of the native provider's key exchange groups against
-//! the RustCrypto provider (and, for ML-KEM-1024, the `ml-kem` crate), plus
-//! rejection of invalid peer key shares.
+//! the RustCrypto provider (and, for ML-KEM-1024, the `ml-kem` crate
+//! directly), plus rejection of invalid peer key shares.
 
 #![cfg(all(feature = "native", feature = "rustcrypto"))]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -31,7 +31,7 @@ fn common_groups() -> Vec<(&'static dyn SupportedKxGroup, &'static dyn Supported
             (*n, *r)
         })
         .collect();
-    assert_eq!(pairs.len(), 8);
+    assert_eq!(pairs.len(), 10);
     pairs
 }
 
@@ -213,8 +213,8 @@ fn hybrid_classical_components_interoperate() {
     assert_eq!(secret.secret_bytes(), server.secret.secret_bytes());
 }
 
-// ML-KEM-1024 is not offered by the RustCrypto provider; use the `ml-kem`
-// crate directly as the oracle.
+// ML-KEM-1024 also against the `ml-kem` crate directly, outside either
+// provider's group code.
 
 type Dk1024 = ml_kem::ml_kem_1024::DecapsulationKey;
 type Ek1024 = ml_kem::ml_kem_1024::EncapsulationKey;
@@ -360,7 +360,10 @@ fn malformed_shares_are_rejected_by_both_providers() {
         // An all-0xff ML-KEM encapsulation key fails the modulus check; for
         // the ECDH groups it is not a valid point. For pure ML-KEM an all-zero
         // key is valid, so only use it where an ECDH part is present.
-        if n.name() == NamedGroup::MLKEM768 {
+        if matches!(
+            n.name(),
+            NamedGroup::MLKEM512 | NamedGroup::MLKEM768 | NamedGroup::MLKEM1024
+        ) {
             client_cases.retain(|c| c.iter().any(|b| *b != 0) || c.is_empty());
         }
         // For X25519 every 32-byte string is a valid u-coordinate (all 0xff
@@ -449,26 +452,56 @@ fn nist_point_validation_matches() {
 
 #[test]
 fn mlkem_ciphertext_handling_matches() {
-    let n = native::kx_group::MLKEM768;
-    let r = rustcrypto::kx_group::MLKEM768;
-    // A tampered ciphertext of the right length gives the implicit-rejection
-    // secret in both implementations (identical, since it depends only on
-    // the decapsulation key and the ciphertext): check the native client
-    // disagrees with the server's secret.
-    let kx = n.start().unwrap();
-    let completed = r.start_and_complete(kx.pub_key()).unwrap();
-    let mut ct = completed.pub_key.clone();
-    ct[100] ^= 0x40;
-    let secret = kx.complete(&ct).unwrap();
-    assert_ne!(secret.secret_bytes(), completed.secret.secret_bytes());
+    for (n, r, ct_len) in [
+        (
+            native::kx_group::MLKEM512,
+            rustcrypto::kx_group::MLKEM512,
+            768,
+        ),
+        (
+            native::kx_group::MLKEM768,
+            rustcrypto::kx_group::MLKEM768,
+            1088,
+        ),
+        (
+            native::kx_group::MLKEM1024,
+            rustcrypto::kx_group::MLKEM1024,
+            1568,
+        ),
+    ] {
+        // A tampered ciphertext of the right length gives the
+        // implicit-rejection secret in both implementations (identical,
+        // since it depends only on the decapsulation key and the
+        // ciphertext): check each client disagrees with the server's secret.
+        for (client, server) in [(n, r), (r, n)] {
+            let kx = client.start().unwrap();
+            let completed = server.start_and_complete(kx.pub_key()).unwrap();
+            assert_eq!(completed.pub_key.len(), ct_len);
+            let mut ct = completed.pub_key.clone();
+            ct[100] ^= 0x40;
+            let secret = kx.complete(&ct).unwrap();
+            assert_ne!(secret.secret_bytes(), completed.secret.secret_bytes());
 
-    // Encapsulation keys with an unreduced coefficient (>= q) are rejected by
-    // both servers.
-    let mut ek = n.start().unwrap().pub_key().to_vec();
-    ek[0] = 0xff;
-    ek[1] |= 0x0f;
-    for group in [n, r] {
-        assert_eq!(group.start_and_complete(&ek).unwrap_err(), invalid());
+            // A ciphertext of the wrong length is invalid peer input
+            // (draft-ietf-tls-mlkem: illegal_parameter), in both clients.
+            for bad in [
+                &completed.pub_key[..ct_len - 1],
+                &[&completed.pub_key[..], &[0]].concat()[..],
+                &[][..],
+            ] {
+                let kx = client.start().unwrap();
+                assert_eq!(kx.complete(bad).unwrap_err(), invalid(), "{client:?}");
+            }
+        }
+
+        // Encapsulation keys with one unreduced coefficient (>= q) are
+        // rejected by both servers (FIPS 203 §7.2).
+        let mut ek = n.start().unwrap().pub_key().to_vec();
+        ek[0] = 0xff;
+        ek[1] |= 0x0f;
+        for group in [n, r] {
+            assert_eq!(group.start_and_complete(&ek).unwrap_err(), invalid());
+        }
     }
 }
 
@@ -485,5 +518,5 @@ fn default_and_all_groups() {
     assert!(pos(NamedGroup::X25519MLKEM768) < pos(NamedGroup::X448));
     assert!(pos(NamedGroup::X25519) < pos(NamedGroup::X448));
     assert!(pos(NamedGroup::X448) < pos(NamedGroup::FFDHE2048));
-    assert_eq!(native::ALL_KX_GROUPS.len(), 15);
+    assert_eq!(native::ALL_KX_GROUPS.len(), 16);
 }

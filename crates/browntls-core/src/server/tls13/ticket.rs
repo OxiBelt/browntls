@@ -61,13 +61,16 @@ pub(super) fn ticket_version(common: &crate::common_state::CommonState) -> Proto
 }
 
 /// Issues one NewSessionTicket. Returns `false` when a DTLS connection has
-/// no room left to retain it, and so for further tickets.
+/// no room left to retain it, and so for further tickets, with
+/// `request_body_len` bytes kept free for a later CertificateRequest
+/// ([`crate::dtls::Dtls::has_room_for_ticket`]).
 pub(super) fn emit_ticket(
     transcript: &HandshakeHash,
     suite: &'static Tls13CipherSuite,
     cx: &mut ServerContext<'_>,
     key_schedule: &KeyScheduleTraffic,
     config: &ServerConfig,
+    request_body_len: usize,
 ) -> Result<bool, Error> {
     // RFC 9846 §4.7.1: a zero lifetime tells the client to discard the
     // ticket at once, so such a ticket is not worth sending.
@@ -180,7 +183,7 @@ pub(super) fn emit_ticket(
     // that does not fit is not issued, rather than failing the connection.
     if let (Some(dtls), MessagePayload::Handshake { encoded, .. }) =
         (cx.common.dtls.as_deref(), &m.payload)
-        && !dtls.has_room_for_ticket(encoded.bytes())
+        && !dtls.has_room_for_ticket(encoded.bytes(), request_body_len)
     {
         trace!("DTLS: no room to retain another ticket");
         return Ok(false);

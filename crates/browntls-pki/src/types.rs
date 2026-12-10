@@ -305,8 +305,11 @@ impl core::error::Error for InvalidSignature {}
 pub trait SignatureVerificationAlgorithm: Send + Sync + fmt::Debug {
     /// Verifies `signature` over `message` with `public_key`, which is the
     /// content of the `subjectPublicKey` BIT STRING (e.g. an uncompressed EC
-    /// point, a PKCS #1 `RSAPublicKey` or a raw FIPS 204 ML-DSA public key;
-    /// see [`alg_id`](crate::alg_id#rfc-9881-and-ml-dsa) for ML-DSA).
+    /// point, a PKCS #1 `RSAPublicKey`, a raw FIPS 204 ML-DSA or FIPS 205
+    /// SLH-DSA public key, or a composite ML-DSA key; see the `alg_id`
+    /// sections on [ML-DSA](crate::alg_id#rfc-9881-and-ml-dsa),
+    /// [SLH-DSA](crate::alg_id#rfc-9909-and-slh-dsa) and
+    /// [composite ML-DSA](crate::alg_id#rfc-10073-and-composite-ml-dsa)).
     ///
     /// # Errors
     ///

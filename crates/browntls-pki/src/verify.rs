@@ -51,8 +51,9 @@ impl<'a> EndEntityCert<'a> {
     /// `trust_anchors`, using `intermediate_certs` as candidate issuers.
     ///
     /// Checks signatures with `supported_sig_algs`, validity at `time`, basic
-    /// constraints, path length, issuer key usage, the key usage RFC 9881 §5
-    /// allows for ML-DSA keys (end entity and intermediates), name
+    /// constraints, path length, issuer key usage, the key usage RFC 9881 §5,
+    /// RFC 9909 §6 and RFC 10073 §5.2 allow for ML-DSA, SLH-DSA and
+    /// composite ML-DSA keys (end entity and intermediates), name
     /// constraints, certificate policies with the default
     /// [`PolicyOptions`] (see [`policy`](crate::policy)), the required
     /// `usage`, and revocation when `revocation` is supplied. Only
@@ -145,9 +146,10 @@ impl<'a> EndEntityCert<'a> {
     ///
     /// The `KeyUsage` extension is not consulted here. Path validation
     /// ([`Self::verify_for_usage`]) applies only the issuer rules and the
-    /// RFC 9881 §5 rule for ML-DSA keys; neither checks the end entity's
-    /// digitalSignature bit. A protocol that requires it checks
-    /// [`Self::has_digital_signature_key_usage`].
+    /// rule for signature-only keys (ML-DSA, SLH-DSA, composite ML-DSA; see
+    /// [`alg_id`](crate::alg_id#key-usage-of-signature-only-keys)); neither
+    /// checks the end entity's digitalSignature bit. A protocol that requires
+    /// it checks [`Self::has_digital_signature_key_usage`].
     ///
     /// # Errors
     ///

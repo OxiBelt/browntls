@@ -44,3 +44,4 @@ include!("tls13/early_data.rs");
 include!("tls13/conformance.rs");
 
 include!("tls13/rfc10024.rs");
+include!("tls13/mlkem.rs");

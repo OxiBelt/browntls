@@ -35,7 +35,7 @@ macro_rules! affine_point {
             };
 
             /// The point `(x, y)` if it is on the curve
-            /// (`y^2 = x^3 - 3x + b`).
+            /// (`y^2 = x^3 - 3x + b`: this API serves the NIST curves only).
             ///
             /// # Errors
             ///

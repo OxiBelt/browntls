@@ -238,6 +238,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
+name = "bp256"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "46f98c2d9e8e0796b24f84b7ae14159b91ae6ae4b85f74f7655a678a56ad5e1e"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primefield",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
+name = "bp384"
+version = "0.14.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc61f3a96b44a33fbb971e9917b81f4207d6dae9a6b0715845c785a48e73d9c2"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primefield",
+ "primeorder",
+ "sha2",
+]
+
+[[package]]
 name = "brotli"
 version = "8.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -308,10 +334,13 @@ version = "0.1.0-dev"
 dependencies = [
  "aes",
  "aes-gcm",
+ "bp256",
+ "bp384",
  "brotli 9.1.5",
  "browntls-crypto",
  "browntls-pki",
  "chacha20poly1305",
+ "ecdsa",
  "ed25519-dalek",
  "env_logger",
  "getrandom 0.4.4",
@@ -335,6 +364,7 @@ dependencies = [
  "sha2",
  "shake",
  "signature",
+ "slh-dsa",
  "twox-hash",
  "x25519-dalek",
  "zeroize",
@@ -346,9 +376,12 @@ version = "0.1.0-dev"
 dependencies = [
  "aes",
  "aes-gcm",
+ "bp256",
+ "bp384",
  "cbc",
  "ccm",
  "chacha20poly1305",
+ "ecdsa",
  "ed25519-dalek",
  "ed448-goldilocks",
  "getrandom 0.4.4",
@@ -368,6 +401,7 @@ dependencies = [
  "sha2",
  "sha3",
  "shake",
+ "slh-dsa",
  "x25519-dalek",
  "x448",
 ]
@@ -394,6 +428,7 @@ name = "browntls-ktls"
 version = "0.1.0-dev"
 dependencies = [
  "browntls-core",
+ "browntls-crypto",
  "browntls-tokio",
  "libc",
  "rcgen",
@@ -415,7 +450,9 @@ dependencies = [
  "rcgen",
  "rsa",
  "rustls-pki-types",
+ "serde_json",
  "sha2",
+ "slh-dsa",
  "time",
 ]
 
@@ -741,9 +778,9 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der",
  "digest",
@@ -1365,9 +1402,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct",
  "ecdsa",
@@ -1844,6 +1881,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "slh-dsa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+dependencies = [
+ "const-oid",
+ "digest",
+ "hmac",
+ "hybrid-array",
+ "pkcs8",
+ "rand_core",
+ "sha2",
+ "shake",
+ "signature",
+ "typenum",
+ "zerocopy",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2288,6 +2344,26 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure 0.14.0",
+]
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+dependencies = [
+ "zerocopy-derive",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

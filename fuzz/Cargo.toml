@@ -45,8 +45,12 @@ ed25519-dalek = "3"
 p256 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 p384 = { version = "0.14", features = ["ecdh", "ecdsa"] }
 p521 = { version = "0.14", features = ["ecdh", "ecdsa"] }
+bp256 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha256"] }
+bp384 = { version = "0.14", features = ["arithmetic", "ecdsa", "sha384"] }
+ecdsa = { version = "0.17", features = ["algorithm", "der"] }
 ml-kem = "0.3"
 ml-dsa = { version = "0.1", default-features = false }
+slh-dsa = "0.2"
 hpke = { version = "0.15.1", default-features = false, features = ["alloc", "aes", "chacha", "x25519", "nistp"] }
 num-bigint = "0.5"
 ed448-goldilocks = "0.14.0-pre.15"
@@ -185,6 +189,20 @@ bench = false
 [[bin]]
 name = "crypto_mldsa"
 path = "fuzz_targets/crypto_mldsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_slhdsa"
+path = "fuzz_targets/crypto_slhdsa.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "crypto_composite_mldsa"
+path = "fuzz_targets/crypto_composite_mldsa.rs"
 test = false
 doc = false
 bench = false

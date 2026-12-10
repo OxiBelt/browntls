@@ -2,7 +2,8 @@
 //! inputs only).
 //!
 //! A point `(X : Y : Z)` stands for `(X / Z^2, Y / Z^3)`; `Z = 0` is the
-//! identity. The formulas are the classic `a = -3` doubling (4M + 4S) and the
+//! identity. The formulas are the classic `a = -3` doubling (4M + 4S; for
+//! another `a`, `alpha = 3 X^2 + a Z^4` makes it 4M + 6S) and the
 //! addition with `H = U2 - U1`, `R = S2 - S1` (mixed: 8M + 3S, general:
 //! 12M + 4S). They are not complete, so the exceptional cases are handled
 //! explicitly with branches on public data: either operand the identity,
@@ -15,7 +16,7 @@
 //! branch-free and also serve the constant-time variable-base ladder, where
 //! they run between complete additions.
 
-use super::curve::{Affine, Curve, Fe, Projective};
+use super::curve::{Affine, Curve, Fe, Projective, a_is_minus_3};
 use super::mont;
 
 /// A Jacobian point.
@@ -84,15 +85,22 @@ fn is_zero<const N: usize>(a: &Fe<N>) -> bool {
     mont::is_zero(a) != 0
 }
 
-/// `2P` (`a = -3`), branch free. The identity `(X : Y : 0)` stays at `Z = 0`
-/// and `(1 : 1 : 0)` maps to itself.
+/// `2P`, branch free. The identity `(X : Y : 0)` stays at `Z = 0` and
+/// `(1 : 1 : 0)` maps to itself (`alpha = 3 X^2` there for every `a`).
 pub(crate) fn double<C: Curve<N>, const N: usize>(p: &Jacobian<N>) -> Jacobian<N> {
     let delta = C::sqr(&p.z);
     let gamma = C::sqr(&p.y);
     let beta = C::mul(&p.x, &gamma);
-    // alpha = 3 (X - delta)(X + delta)
-    let t = C::mul(&C::sub(&p.x, &delta), &C::add(&p.x, &delta));
-    let alpha = C::add(&C::add(&t, &t), &t);
+    let alpha = if const { a_is_minus_3::<C, N>() } {
+        // alpha = 3 X^2 - 3 Z^4 = 3 (X - delta)(X + delta)
+        let t = C::mul(&C::sub(&p.x, &delta), &C::add(&p.x, &delta));
+        C::add(&C::add(&t, &t), &t)
+    } else {
+        // alpha = 3 X^2 + a Z^4
+        let xx = C::sqr(&p.x);
+        let xx3 = C::add(&C::add(&xx, &xx), &xx);
+        C::add(&xx3, &C::mul(&C::A, &C::sqr(&delta)))
+    };
     let beta2 = C::add(&beta, &beta);
     let beta4 = C::add(&beta2, &beta2);
     let beta8 = C::add(&beta4, &beta4);
@@ -190,7 +198,7 @@ pub(crate) fn x_equals<C: Curve<N>, const N: usize>(p: &Jacobian<N>, x: &Fe<N>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::super::curve::{self, Projective, to_affine};
     use super::super::params::{P256, P384, P521};
     use super::*;
@@ -219,7 +227,7 @@ mod tests {
 
     /// The Jacobian formulas agree with the complete projective ones,
     /// including every exceptional case.
-    fn check<C: Curve<N>, const N: usize>() {
+    pub(crate) fn check<C: Curve<N>, const N: usize>() {
         let g = C::G;
         let gp = Projective::from_affine::<C>(&g);
         let neg_g = Affine {

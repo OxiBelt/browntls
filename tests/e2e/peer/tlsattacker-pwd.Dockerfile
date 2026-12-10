@@ -10,7 +10,8 @@
 # TLS-Attacker 7.14.0a departs from RFC 8492 in four places, which make it
 # fail against any implementation that follows the RFC (about every second
 # handshake through the first, every secp521r1 one through the second, and
-# every pwd_protect one through the third). tlsattacker-pwd.patch corrects
+# every pwd_protect one through the third). patched/tls-attacker/
+# tlsattacker-pwd.patch (licence notice beside it) corrects
 # them in the two classes concerned, compiled from tls-core's own sources
 # jar (pinned below) and placed ahead of the jar on the class path:
 # - the password element's y: lsb(y) == lsb(save) keeps (x, y), where
@@ -45,7 +46,7 @@ RUN for attempt in 1 2 3; do \
     && (cd lib && sha256sum -c --quiet ../tlsattacker-pwd.sha256) \
     && test "$(ls lib | sort)" = "$(awk '{print $2}' tlsattacker-pwd.sha256 | sort)" \
     && echo "$SOURCES_SHA256  sources/tls-core-7.14.0a-sources.jar" | sha256sum -c --quiet
-COPY tlsattacker-pwd.patch TlsAttackerPwd.java ./
+COPY patched/tls-attacker/tlsattacker-pwd.patch TlsAttackerPwd.java ./
 RUN mkdir src && cd src \
     && jar xf ../sources/tls-core-7.14.0a-sources.jar \
         de/rub/nds/tlsattacker/core/protocol/message/computations/PWDComputations.java \

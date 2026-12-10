@@ -253,6 +253,26 @@ short-lived containers per run, all labelled
 when the run ends, including on failure. It uses no bind mounts, so it also
 works with a remote Docker daemon.
 
+## Third-party code and licences
+
+Everything in this directory is test tooling. It lies outside every crate
+directory, so no package that `cargo package` or `cargo publish` builds
+carries it: the published crates contain none of the harnesses, peer
+programs, patches or images described here.
+
+Most peers are upstream releases built or installed unchanged, and the peer
+programs under `peer/` that drive them are browntls's own code, under its
+licence. Where a peer's upstream code is changed, the change lives in a
+directory of its own under `peer/patched/`, one per upstream project, beside a
+copy of the upstream licence text and a `NOTICE.md` naming the upstream
+project, the pinned release or revision the change applies to, the licence and
+the copyright holders. Images apply the patches to the pinned upstream sources
+at build time; the upstream sources themselves are not copied into the
+repository.
+[`check_peer_notices.py`](../scripts/check_peer_notices.py), run by the CI
+job `Documentation and workflows`, refuses a `.patch` or `.diff` file
+anywhere else and a patched directory without both files.
+
 ## ECH PEM interoperability with OpenSSL 4.1.1
 
 Run the standalone [ECH PEM harness](ech_pem.py) from the repository root.
@@ -591,7 +611,8 @@ Maven Central with each file pinned; it is the one implementation of the
 TLS-PWD suites (RFC 8492) the project found. It computes the password
 element, the commits and the username protection itself, with fixed
 private values from its configuration. 7.14.0a departs from RFC 8492 in
-four places, which [`peer/tlsattacker-pwd.patch`](peer/tlsattacker-pwd.patch)
+four places, which
+[`peer/patched/tls-attacker/tlsattacker-pwd.patch`](peer/patched/tls-attacker/tlsattacker-pwd.patch)
 corrects in the image (without them, against any peer that follows the
 RFC, about every second handshake fails, every secp521r1 one and every
 `pwd_protect` one):

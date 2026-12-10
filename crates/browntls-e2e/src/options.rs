@@ -168,6 +168,9 @@ pub(crate) struct Options {
     pub(crate) ct_min_scts: Option<usize>,
     pub(crate) ct_require_inclusion: bool,
     pub(crate) transparency_info: Option<String>,
+    /// RFC 9963: each side's opt-in to the legacy RSASSA-PKCS1-v1_5
+    /// client schemes (`--rsa-pkcs1-legacy`); see `rsa_pkcs1_legacy.rs`.
+    pub(crate) rsa_pkcs1_legacy: bool,
 }
 
 impl Options {
@@ -235,6 +238,9 @@ impl Options {
                 }
                 "--ct-require-inclusion" if command == "client" => {
                     Some(&mut o.ct_require_inclusion)
+                }
+                "--rsa-pkcs1-legacy" if matches!(command, "client" | "server") => {
+                    Some(&mut o.rsa_pkcs1_legacy)
                 }
                 _ => None,
             };
@@ -412,6 +418,7 @@ impl Options {
         }
         o.validate_ech_options(command)?;
         crate::exported_auth::check(&o, command)?;
+        crate::rsa_pkcs1_legacy::check(&o, command)?;
         if o.zstd_cert_compression && !cfg!(feature = "zstd") {
             return Err("--zstd-cert-compression requires a build with the zstd feature".into());
         }

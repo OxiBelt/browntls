@@ -535,7 +535,10 @@ Castle name the CertificateURL message only to refuse it) or RFC 8844
 `transparency_info`, which Go 1.27.4 lacks. RFC 9261 exported
 authenticators and RFC 9345 §4.1.2 client delegated credentials, which
 none of them has either, run against Meta's Fizz ([below](#fizz-peer)),
-patched where it departs from RFC 9261.
+patched where it departs from RFC 9261. RFC 9963 legacy RSA client
+signatures run against BoringSSL unpatched
+([below](#boringssl-rfc9963-peer)), which has the SHA-256 one of the
+three schemes.
 
 - TLS-PWD username protection sent by a browntls client (RFC 8492
   §4.3): the one peer, TLS-Attacker, keeps the NULL padding RFC 8492
@@ -555,14 +558,21 @@ patched where it departs from RFC 9261.
 - ECH split mode over QUIC: the Go client runs through the browntls
   client-facing server on the test transport
   ([above](#quic-tls-interoperability)); the Initial packet work of a
-  real QUIC proxy has no test, as browntls has no QUIC transport.
+  real QUIC proxy has no test, as it needs a QUIC transport, which
+  browntls deliberately lacks (RFC 9000 is out of scope, see
+  [Roadmap](../../docs/Roadmap.md)).
 - Certificate Transparency 2.0 logs (RFC 9162): no public log serves the
   RFC 9162 formats (the logs in service use RFC 6962), so SCTs, tree heads
   and proofs come from independent Python and OpenSSL artifacts; the
   `transparency_info` extension runs against a patched Go
   ([above](#extension-interoperability)).
 - OpenPGP certificates (RFC 6091) beyond version 4 RSA keys: the GnuTLS
-  3.5 peer reads version 4 RSA and DSA keys only.
+  3.5 peer reads version 4 RSA and DSA keys only, and the owner decided in
+  December 2026 not to patch it for later key versions: GnuTLS 3.5 has no
+  EdDSA, which typical version 6 keys use. browntls-core's unit tests
+  (`crates/browntls-core/src/openpgp/tests.rs`) check version 6 parsing
+  with the RFC 9580 Appendix A.3 certificate instead: its fingerprint, key
+  IDs, Ed25519 direct key signature and subkey binding signature.
 
 ## Extension interoperability
 
@@ -921,6 +931,51 @@ checks what it received itself; its success line names it:
   that list from a browntls server with `bad_certificate`, which tests the
   Go verifier only (a browntls server sends the list it is given). No
   public log is involved.
+
+<a id="boringssl-rfc9963-peer"></a>
+The BoringSSL peer ([image](peer/boringssl-rfc9963.Dockerfile), program in
+[`peer/boringssl-rfc9963.c`](peer/boringssl-rfc9963.c)) is BoringSSL at the
+commit the delegated credential harness pins, unpatched, built on Ubuntu
+26.04. It implements one of the three legacy RSASSA-PKCS1-v1_5 schemes of
+RFC 9963, `rsa_pkcs1_sha256_legacy` (0x0420,
+`SSL_SIGN_RSA_PKCS1_SHA256_LEGACY`), off by default and for TLS 1.3 client
+certificates only; it has neither 0x0520 nor 0x0620. Each side opts in on
+its own: the BoringSSL client with signing preferences of 0x0420 alone, as
+for a key that cannot sign with RSASSA-PSS; the BoringSSL server with its
+default verify preferences (without SHA-1) and 0x0420; browntls with
+`--rsa-pkcs1-legacy`
+([`rsa_pkcs1_legacy.rs`](../../crates/browntls-e2e/src/rsa_pkcs1_legacy.rs)):
+a server's client verifier uses `SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`,
+and a client loads its key with `any_rsa_pkcs1_legacy_type`. The clients
+present the RSA chain, the servers the ECDSA one; TLS 1.3 with
+`TLS_AES_128_GCM_SHA256` on X25519. browntls reports the scheme of the
+client's CertificateVerify (`client_signature_scheme`) as its verifier
+checked it or its key chose it; the BoringSSL server reports
+`SSL_get_peer_signature_algorithm`, and the BoringSSL client whether the
+CertificateRequest listed 0x0420 and the scheme of the CertificateVerify it
+sent (seen by its message callback):
+
+- `rsa-pkcs1-legacy-browntls-server`: the BoringSSL client signs with
+  0x0420 and the opted-in browntls server, whose request lists 0x0620,
+  0x0520 and 0x0420, verifies it.
+- `rsa-pkcs1-legacy-browntls-client`: BoringSSL's request lists 0x0420
+  as the one legacy scheme, and the browntls client's legacy-only key
+  signs with it; the BoringSSL server verifies and reports 0x0420.
+- The controls `-browntls-server-pss-client` and
+  `-browntls-client-pss-key`: a key that can sign with RSASSA-PSS keeps
+  doing so when the request lists 0x0420 too (RFC 9963 §3): the BoringSSL
+  client with its default preferences signs with `rsa_pss_rsae_sha256`,
+  the browntls client with its ordinary RSA key with
+  `rsa_pss_rsae_sha512`.
+- Refusals: with a browntls server not opted in, the BoringSSL client finds
+  no scheme in common with its request
+  (`NO_COMMON_SIGNATURE_ALGORITHMS`) and aborts with `handshake_failure`,
+  which browntls reports
+  (`-browntls-server-not-opted-in-refused`); with a BoringSSL server not
+  opted in, the browntls client's legacy-only key has nothing to sign
+  with and the client sends no certificate, which the BoringSSL server
+  refuses (`PEER_DID_NOT_RETURN_A_CERTIFICATE`) with
+  `certificate_required` (`-browntls-client-not-opted-in-refused`).
 
 ## DTLS interoperability
 

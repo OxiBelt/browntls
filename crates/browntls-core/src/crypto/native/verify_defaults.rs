@@ -43,8 +43,8 @@ static DEFAULT: [&dyn SignatureVerificationAlgorithm;
 /// and OCSP responders are therefore accepted by default. Certificate
 /// Transparency logs cannot have these keys, for the reasons given there.
 ///
-/// No TLS signature scheme exists for composite ML-DSA or SLH-DSA, and
-/// none is added: the TLS scheme mappings do not name these algorithms, so
+/// No standardised TLS signature scheme exists for composite ML-DSA or SLH-DSA,
+/// and none is added: the TLS scheme mappings do not name these algorithms, so
 /// an end-entity certificate with such a key validates as a path but cannot
 /// authenticate a TLS handshake (no scheme can verify its
 /// `CertificateVerify` or `ServerKeyExchange`), and the provider's key

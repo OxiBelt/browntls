@@ -227,8 +227,8 @@ provider:
   certificates, CRLs and OCSP responses verify by default in the native
   provider (`native::DEFAULT_VERIFICATION_ALGS`, the certificate list of
   `native::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`), so CAs and OCSP
-  responders may use them. No TLS signature scheme exists for them: an end
-  entity with such a key cannot authenticate a handshake, and its private
+  responders may use them. No standardised TLS signature scheme exists for them:
+  an end entity with such a key cannot authenticate a handshake, and its private
   key does not load. `native::SUPPORTED_SIG_ALGS` turns them off with
   ML-DSA. The `rustcrypto` provider verifies them by default too
   (`rustcrypto::DEFAULT_VERIFICATION_ALGS`), except the Ed448 composite

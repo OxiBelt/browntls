@@ -29,9 +29,9 @@ use browntls_pki::{AlgorithmIdentifier, InvalidSignature, SignatureVerificationA
 /// parameter set never verifies a signature of another. The provider's
 /// defaults include these algorithms, the classical table
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) does not: see
-/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS). No TLS
-/// signature scheme exists for SLH-DSA, so these algorithms verify
-/// certificate, CRL and OCSP signatures only.
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS). No
+/// standardised TLS signature scheme exists for SLH-DSA, so these algorithms
+/// verify certificate, CRL and OCSP signatures only.
 pub struct SlhDsaVerify {
     alg: Algorithm,
     id: AlgorithmIdentifier,

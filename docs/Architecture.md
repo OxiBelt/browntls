@@ -999,8 +999,8 @@ certificates without them, set the provider's table to
 mapping: VERIFICATION_ALG_MAPPING_WITH_ML_DSA }`, the default table
 before this change.
 
-No TLS signature scheme exists for either family and none is added: the
-TLS scheme mappings are unchanged, so nothing on the wire (ClientHello,
+No standardised TLS signature scheme exists for either family and none is added:
+the TLS scheme mappings are unchanged, so nothing on the wire (ClientHello,
 CertificateRequest) tells a peer that such chains are accepted. A CA,
 intermediate, CRL issuer or OCSP responder may hold such a key; an end
 entity certificate with one validates as a path but cannot authenticate a
@@ -1048,6 +1048,53 @@ CRLs, stapled OCSP responses and `ServerStapleResolver`, TLS 1.3 handshakes
 (server and client authentication), the off switches, pure and HashSLH-DSA
 confusion, relabelled and stripped composite signatures and corrupted
 signatures.
+
+Interoperability with another implementation. OpenSSL 3.5 and later
+implement pure SLH-DSA at all twelve sets, with the RFC 9909 key and
+X.509 encodings, but no HashSLH-DSA (OpenSSL's object table names the
+HashSLH-DSA identifiers, its providers implement none). The `slhdsa` and
+`slhdsa_tls` modules of `crates/browntls-core/tests/openssl_interop.rs`
+and `crates/browntls-cli/tests/slh_dsa_openssl.rs` check against it:
+
+* keys and signatures at every set: browntls loads the PKCS #8 keys
+  `openssl genpkey` writes and re-encodes them byte for byte, the public
+  keys and a deterministic signature with a context string are identical
+  in both, each verifies the other's hedged signatures, and OpenSSL loads
+  the keys browntls generates;
+* certificates: OpenSSL SLH-DSA roots and intermediates (SHA2 and SHAKE,
+  `s` and `f`) over ECDSA and ML-DSA end entities validate in the default
+  server and client verifiers of both providers and fail with the
+  classical table or a corrupted signature; `openssl verify` accepts
+  certificates browntls signs at every set (and with a key OpenSSL
+  generated) and rejects a corrupted one; `openssl req -verify` accepts
+  browntls requests, and OpenSSL issues certificates for them that
+  browntls validates;
+* TLS 1.3 with `openssl s_server` and `openssl s_client`, with and without
+  client authentication, over P-256 and ML-DSA end entities an SLH-DSA CA
+  issued. OpenSSL sends the root too when it was given `-CAfile`; with
+  "192f" or "256f" roots that `Certificate` message exceeds the 65535-octet
+  limit above and browntls refuses it, so the cases use smaller sets.
+
+The cases are skipped without an OpenSSL that lists SLH-DSA, and fail with
+`BROWNTLS_OPENSSL_INTEROP=require` when a 3.5 or later binary does not.
+The CI test jobs run them with the OpenSSL 3.5 of their Ubuntu 26.04
+runners; they also passed with OpenSSL 3.5.5 (Ubuntu 26.04) and with a
+local build of OpenSSL 4.1.1, which additionally lists `slhdsa_*` TLS 1.3
+signature schemes that browntls does not implement.
+
+No OpenSSL release up to 4.1.1, nor the master branch as of December
+2026, implements RFC 10073: its object table (`crypto/objects/objects.txt`)
+has no `id-alg` arcs 37 to 54 and its providers no composite ML-DSA
+algorithm. The composite evidence from outside this project is therefore
+the RFC 10073 Appendix E vectors, which `generate_test_vectors.py` of
+`lamps-wg/draft-composite-sigs` produced with pyca/cryptography and
+dilithium-py (see `crates/browntls-pki/tests/data/README.md`), and a manual
+check against Bouncy Castle 1.87, which is not in CI: for each of the 18
+algorithms the `browntls` command validated a Bouncy Castle CA and end
+entity, rejected the end entity with one flipped signature bit and loaded
+the Bouncy Castle private key, and Bouncy Castle verified a `browntls` CA
+and end entity and signed, with the `browntls` private key, a message that
+verified under the `browntls` CA's public key.
 
 ### ML-DSA certificate verification (RustCrypto provider)
 
@@ -7135,7 +7182,7 @@ entropy from the optional `getrandom` crate feature.
 | Primitives | RFC/NIST known-answer tests, Wycheproof vectors, differential tests against RustCrypto, and every available backend compared with the portable one |
 | Platforms | Native x86-64 and aarch64 on GitHub-hosted Ubuntu 26.04 runners (each with dispatch and portable-only builds; the Arm runner implements every Armv8 extension the backends use) and riscv64 on the RISE runner, plus QEMU user-mode profiles for the x86-64 SHA-NI/VAES tier and every RISC-V tier (static musl binaries, since the Ubuntu 26.04 riscv64 glibc requires RVA23) (scalar, Zk, RVV with VLEN 128 with and without vector crypto, and VLEN 256 and 1024 with vector crypto) |
 | PKI | Run-time generated certificate chains, curated public test certificates, malformed-input robustness |
-| TLS | Codec round trips and rejection tests, in-memory handshakes across suites, groups, signature schemes and versions (Encrypted Client Hello: accepted, after a HelloRetryRequest, with resumption, rejected with retry configurations, GREASE, and tampered second ClientHellos, `crates/browntls-core/tests/ech_native.rs`), DTLS 1.3 handshakes between browntls endpoints over a simulated lossy, reordering and corrupting network (`crates/browntls-core/tests/cases/dtls.rs` and the Docker wolfSSL peer), interoperability with rustls in both directions (TLS and QUIC-TLS; asynchronous streams against tokio-rustls over loopback TCP, `crates/browntls-tokio/tests/interop.rs`), RFC 9001 Appendix A packet protection vectors, and with the OpenSSL 3 command-line tool over loopback TCP in both directions, with and without client authentication, plus `s_client` answering post-handshake authentication and following a stateless HelloRetryRequest onto a fresh connection (`crates/browntls-core/tests/openssl_interop.rs`, required in the native x86-64 and aarch64 CI jobs) |
+| TLS | Codec round trips and rejection tests, in-memory handshakes across suites, groups, signature schemes and versions (Encrypted Client Hello: accepted, after a HelloRetryRequest, with resumption, rejected with retry configurations, GREASE, and tampered second ClientHellos, `crates/browntls-core/tests/ech_native.rs`), DTLS 1.3 handshakes between browntls endpoints over a simulated lossy, reordering and corrupting network (`crates/browntls-core/tests/cases/dtls.rs` and the Docker wolfSSL peer), interoperability with rustls in both directions (TLS and QUIC-TLS; asynchronous streams against tokio-rustls over loopback TCP, `crates/browntls-tokio/tests/interop.rs`), RFC 9001 Appendix A packet protection vectors, and with the OpenSSL 3 command-line tool over loopback TCP in both directions, with and without client authentication, plus `s_client` answering post-handshake authentication and following a stateless HelloRetryRequest onto a fresh connection, and, with OpenSSL 3.5 or later, ML-DSA authentication and SLH-DSA keys, signatures, certificates and SLH-DSA-issued chains (`crates/browntls-core/tests/openssl_interop.rs`, required in the native x86-64 and aarch64 CI jobs) |
 | Entropy | Millions of samples per public generator (OS entropy and both providers' `secure_random`, every key-generation function, HPKE, key-exchange groups, ticket keys and nonces, and full TLS 1.3 and 1.2 handshakes for randoms, session IDs, key shares and traffic secrets), each checked for duplicates, bit and byte bias with per-byte min-entropy and Shannon floors, window collision entropy, repeated blocks and serial correlation at a 10^-9 false-alarm level, on x86-64, and at smoke size on aarch64 and riscv64 ([`crates/browntls-entropy/`](../crates/browntls-entropy/README.md)); detects visible low entropy only, not a well-hashed small seed |
 | Fuzzing | cargo-fuzz targets for the message codecs, deframer, certificate decompression, PKI parsers and path validation, both connection state machines, and API-sequence targets grouped by topic that together reach every public function of `browntls-crypto`, `browntls-pki`, `browntls-core` and `browntls-tokio` (`browntls-ktls` is not fuzzed; `browntls` defines no function of its own) ([`fuzz/`](../fuzz/README.md)); CI runs generated seeds on the stable toolchain, checks public API coverage, and fuzzes the targets as a GitHub Actions matrix on one x86-64 runner on pull requests and weekly |
 | Facade | `browntls` adds paths and features, no behaviour: a handshake through each of its three paths (the root, `browntls::tokio`, and `browntls::ktls` against the running kernel), probes that the forwarded features reach the crates behind it, the feature sets an application picks in their own CI job, and a manifest check of the feature tables (`crates/browntls/tests/`, `tests/scripts/check_facade_features.py`; see [Facade crate](#facade-tests)) |

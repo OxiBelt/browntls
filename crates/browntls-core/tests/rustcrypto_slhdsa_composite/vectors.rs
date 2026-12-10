@@ -266,7 +266,7 @@ fn rfc10073_vectors_verify_with_the_default_provider() {
 
 /// The default key loader loads the ML-DSA vectors' private keys and
 /// refuses the composite ones, Ed448 included, with an error that names
-/// composite ML-DSA: no TLS signature scheme exists for them.
+/// composite ML-DSA: no standardised TLS signature scheme exists for them.
 #[test]
 fn rfc10073_private_keys_and_the_default_key_loader() {
     let key_provider = rustcrypto::default_provider().key_provider;

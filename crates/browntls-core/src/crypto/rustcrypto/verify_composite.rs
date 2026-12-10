@@ -168,9 +168,9 @@ enum Traditional {
 /// or of its traditional component alone. The provider's defaults include
 /// these algorithms, the classical table
 /// [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) does not: see
-/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS). No TLS
-/// signature scheme exists for composite ML-DSA, so these algorithms verify
-/// certificate, CRL and OCSP signatures only.
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS). No
+/// standardised TLS signature scheme exists for composite ML-DSA, so these
+/// algorithms verify certificate, CRL and OCSP signatures only.
 pub struct CompositeMlDsaVerify {
     level: Level,
     pre_hash: Hash,

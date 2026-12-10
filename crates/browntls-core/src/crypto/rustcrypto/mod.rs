@@ -60,9 +60,9 @@
 //! HashSLH-DSA (RFC 9909, [`SLH_DSA_VERIFICATION_ALGS`]) signatures on
 //! certificates, CRLs and OCSP responses, with the RustCrypto `ml-dsa`,
 //! `rsa`, `p256`, `p384`, `p521`, `bp256`, `bp384`, `ed25519-dalek` and
-//! `slh-dsa` crates. No TLS signature scheme exists for them and none is
-//! advertised: a CA, intermediate, CRL issuer or OCSP responder may hold
-//! such a key, an end entity whose key it is cannot authenticate a
+//! `slh-dsa` crates. No standardised TLS signature scheme exists for them and
+//! none is advertised: a CA, intermediate, CRL issuer or OCSP responder may
+//! hold such a key, an end entity whose key it is cannot authenticate a
 //! handshake, and [`KEY_PROVIDER_WITH_ML_DSA`] refuses such private keys.
 //! Changed: [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] and
 //! [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`] now also accept them (their

@@ -2,11 +2,12 @@
 """Interoperability of TLS extensions and suites that the peers of the main
 matrix do not implement, each against the one external peer that does.
 
-Every scenario is one TLS connection with browntls in one role and the peer
-in the other, over the run's own Docker network, with the PKI of
-peer/gen-pki.sh. browntls must report the scenario's fields and the data
-exchange (request one way, the reversed request back); the peer must print
-the scenario's success line, which names what it verified itself.
+Every scenario is one TLS connection (or the few its `connections` names)
+with browntls in one role and the peer in the other, over the run's own
+Docker network, with the PKI of peer/gen-pki.sh. browntls must report the
+scenario's fields and the data exchange (request one way, the reversed
+request back) on the last connection; the peer must print the scenario's
+success line, which names what it verified itself.
 
 tests/e2e/README.md describes the peers and what each scenario shows.
 """
@@ -66,6 +67,9 @@ class Scenario:
     # an unrelated browntls failure does not pass for the refusal.
     browntls_error: str | None = None
     version: str = "TLSv1_2"  # the version browntls must report
+    # Connections in the run (browntls `--connections` or `--accept`):
+    # browntls must report each, and `record` applies to the last.
+    connections: int = 1
 
 
 # Peer images: the Dockerfile under peer/ and what it is.
@@ -83,6 +87,8 @@ PEERS = {
                              "tlsattacker-pwd", frozenset()),
     "fizz": Suite("fizz", "Fizz v2026.12.07.00 exported authenticators and delegated credentials",
                   "fizz", "fizz", frozenset()),
+    "go-ext": Suite("go-ext", "Go 1.27.4 crypto/tls patched (RFC 8844, 7924, 6066 §5, 9162)",
+                    "go", "go-ext", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -288,12 +294,68 @@ FIZZ_DC_ECDSA = "ecdsa_secp256r1_sha256"
 DC_ECDSA = f"{DC_PKI}/ecdsa-p256"
 
 
+def go_ext(role: str, mode: str, tls: str, *args: str) -> tuple[str, ...]:
+    return ("go-ext", role, SERVER_NAME, str(PORT), mode, "-tls", tls, *args)
+
+
+# RFC 8844: each side's identity assertion hash (SHA-256 of a synthetic
+# assertion) and SDP tls-id (20 to 255 octets).
+BROWNTLS_ID_HASH = hashlib.sha256(b"browntls identity assertion").hexdigest()
+GO_ID_HASH = hashlib.sha256(b"go identity assertion").hexdigest()
+BROWNTLS_TLS_ID = "browntls-tls-id-0123456789"
+GO_TLS_ID = "go-peer-tls-id-0123456789"
+
+
+def browntls_binding(peer_hash: str = GO_ID_HASH,
+                     peer_id: str = GO_TLS_ID) -> tuple[str, ...]:
+    return ("--external-id-hash", BROWNTLS_ID_HASH, "--external-session-id", BROWNTLS_TLS_ID,
+            "--peer-external-id-hash", peer_hash, "--peer-external-session-id", peer_id,
+            "--external-binding-required")
+
+
+def go_binding(own_hash: str = GO_ID_HASH, peer_id: str = BROWNTLS_TLS_ID) -> tuple[str, ...]:
+    return ("-id-hash", own_hash, "-session-id", GO_TLS_ID, "-peer-id-hash", BROWNTLS_ID_HASH,
+            "-peer-session-id", peer_id, "-require")
+
+
+def binding_marker(tls: str, received_hash: str = BROWNTLS_ID_HASH,
+                   sent_hash: str = GO_ID_HASH) -> str:
+    return (f"verified TLSv{tls}, received external_id_hash {received_hash} and "
+            f"external_session_id {BROWNTLS_TLS_ID} as expected, sent external_id_hash "
+            f"{sent_hash} and external_session_id {GO_TLS_ID}")
+
+
+# RFC 7924: a chain the Go and browntls servers do not present (they
+# present the ECDSA one), as a stale cache entry.
+STALE_CHAIN = f"{RSA}/server.pem"
+# RFC 6066 §5: the peer serves /pki over HTTP on port 8080 (go-ext's
+# certurl.go); a browntls client names its chain on the Go server's host.
+CERT_URL_BASE = f"http://{SERVER_NAME}:8080/ecdsa-p256"
+# RFC 9162: the logs of peer/go-ext/ct-logs.py, made by ct_logs(). A
+# browntls client trusts both and needs two SCTs (CT_KEYS), with proven
+# inclusion (CT_LOGS).
+CT = "/pki/ct"
+CT_KEYS = ("--ct-log", f"{CT}/p256-id.bin,{CT}/p256-spki.der",
+           "--ct-log", f"{CT}/ed25519-id.bin,{CT}/ed25519-spki.der",
+           "--ct-min-scts", "2")
+CT_LOGS = (*CT_KEYS, "--ct-require-inclusion")
+
+
+def ct_logs(run: Run) -> None:
+    """Two logs' SCTs, inclusion proofs and tree heads for the ECDSA
+    server certificate."""
+    docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint", "python3",
+           run.peer, "-I", f"{SHARE}/ct-logs.py", f"{ECDSA}/server.pem", f"{ECDSA}/ca.pem", CT,
+           timeout=300)
+
+
 # Per-peer steps after the PKI.
 PEER_SETUP: dict[str, Callable[[Run], None]] = {
     "gnutls-openpgp": openpgp_keys,
     "tlslite-dc": dc_pki,
     "tlsattacker-pwd": pwd_keys,
     "fizz": fizz_setup,
+    "go-ext": ct_logs,
 }
 
 
@@ -717,6 +779,209 @@ SCENARIOS: tuple[Scenario, ...] = (
         f"{FIZZ_VERIFIED}, client certificate sent",
         pki=DC_ECDSA, version="TLSv1_3",
     ),
+    # RFC 8844: browntls and the patched Go each send their identity
+    # assertion hash and tls-id and check the other's.
+    *(
+        Scenario(
+            f"external-binding-tls{tls.replace('.', '')}-{role}", "go-ext", role,
+            ("--tls", tls, *browntls_binding()),
+            go_ext(other(role), "binding", tls, *go_binding()),
+            (("peer_external_id_hash", GO_ID_HASH), ("peer_external_session_id", GO_TLS_ID)),
+            binding_marker(tls), pki=ECDSA if role == "server" else None,
+            version=f"TLSv1_{tls[-1]}",
+        )
+        for tls in ("1.3", "1.2")
+        for role in ("client", "server")
+    ),
+    # A Go client without an identity assertion sends an empty
+    # external_id_hash (support only).
+    Scenario(
+        "external-binding-empty-hash-server", "go-ext", "server",
+        ("--tls", "1.3", "--external-id-hash", BROWNTLS_ID_HASH, "--external-session-id",
+         BROWNTLS_TLS_ID, "--peer-external-session-id", GO_TLS_ID),
+        go_ext("client", "binding", "1.3", "-id-hash", "empty", "-session-id", GO_TLS_ID,
+               "-peer-id-hash", BROWNTLS_ID_HASH, "-peer-session-id", BROWNTLS_TLS_ID,
+               "-require"),
+        (("peer_external_id_hash", "empty"), ("peer_external_session_id", GO_TLS_ID)),
+        binding_marker("1.3", sent_hash="empty"), version="TLSv1_3",
+    ),
+    # Refusals: a binding that differs (illegal_parameter) and a hash of
+    # the wrong length (decode_error), each side detecting one.
+    Scenario(
+        "external-binding-id-hash-mismatch-client-refused", "go-ext", "client",
+        ("--tls", "1.3", *browntls_binding(peer_hash=hashlib.sha256(b"other").hexdigest())),
+        go_ext("server", "binding", "1.3", *go_binding()),
+        (), "", pki=None, peer_error="remote error: tls: illegal parameter",
+        browntls_error="ExternalIdHashMismatch",
+    ),
+    Scenario(
+        "external-binding-session-id-mismatch-server-refused", "go-ext", "server",
+        ("--tls", "1.3", *browntls_binding()),
+        go_ext("client", "binding", "1.3", *go_binding(peer_id="another-tls-id-0123456789")),
+        (), "", peer_error="does not match the expected tls-id",
+        browntls_error="received fatal alert: IllegalParameter",
+    ),
+    Scenario(
+        "external-binding-short-hash-client-refused", "go-ext", "client",
+        ("--tls", "1.2", *browntls_binding()),
+        go_ext("server", "binding", "1.2", *go_binding(own_hash="00" * 16)),
+        (), "", pki=None, peer_error="remote error: tls: error decoding message",
+        browntls_error="InvalidExternalIdHash",
+    ),
+    # RFC 7924, TLS 1.2: the second connection's Certificate (and
+    # CertificateRequest) travel as fingerprints of what the client cached
+    # on the first.
+    Scenario(
+        "cached-info-cert-client", "go-ext", "client",
+        ("--tls", "1.2", "--cached-info-store"),
+        go_ext("server", "cached-info", "1.2", "-types", "cert", "-connections", "2",
+               "-expect", "cert"),
+        (("cached_info_replaced", "cert"),),
+        "verified TLSv1.2, connection 2 of 2: cert sent as fingerprints (before: none)",
+        pki=None, connections=2,
+    ),
+    Scenario(
+        "cached-info-cert-req-client", "go-ext", "client",
+        ("--tls", "1.2", "--cached-info-store"),
+        go_ext("server", "cached-info", "1.2", "-types", "cert,cert_req", "-client-auth",
+               "-connections", "2", "-expect", "cert,cert_req"),
+        (("cached_info_replaced", "cert,cert_req"),),
+        "verified TLSv1.2, connection 2 of 2: cert,cert_req sent as fingerprints (before: none)",
+        connections=2,
+    ),
+    Scenario(
+        "cached-info-cert-req-server", "go-ext", "server",
+        ("--tls", "1.2", "--cached-info", "cert,cert_req", "--client-ca", f"{ECDSA}/ca.pem"),
+        go_ext("client", "cached-info", "1.2", "-client-auth", "-connections", "2",
+               "-expect", "cert,cert_req"),
+        (("cached_info_replaced", "cert,cert_req"),),
+        "verified TLSv1.2, connection 2 of 2: cert,cert_req restored from the cache and "
+        "verified (before: none)",
+        connections=2,
+    ),
+    # A stale cache entry (another chain): the server sends the full
+    # message, which the client verifies.
+    Scenario(
+        "cached-info-stale-client", "go-ext", "client",
+        ("--tls", "1.2", "--cached-info-seed", STALE_CHAIN),
+        go_ext("server", "cached-info", "1.2", "-types", "cert", "-expect", "none"),
+        (("cached_info_replaced", "none"),),
+        "verified TLSv1.2, connection 1 of 1: offered cert (stale), nothing replaced, "
+        "full messages", pki=None,
+    ),
+    Scenario(
+        "cached-info-stale-server", "go-ext", "server",
+        ("--tls", "1.2", "--cached-info", "cert"),
+        go_ext("client", "cached-info", "1.2", "-seed", STALE_CHAIN, "-expect", "none"),
+        (("cached_info_replaced", "none"),),
+        "verified TLSv1.2, connection 1 of 1: nothing replaced, full messages verified",
+    ),
+    # Refusal: a server that answers a stale fingerprint as if it matched.
+    Scenario(
+        "cached-info-stale-replaced-client-refused", "go-ext", "client",
+        ("--tls", "1.2", "--cached-info-seed", STALE_CHAIN),
+        go_ext("server", "cached-info", "1.2", "-types", "cert", "-replace-stale"),
+        (), "", pki=None, peer_error="remote error: tls: illegal parameter",
+        browntls_error="UnofferedCachedInfoFingerprint",
+    ),
+    # RFC 6066 §5, TLS 1.2: the client sends URLs of its chain in place of
+    # the Certificate message; the server fetches them over HTTP and checks
+    # their SHA-1 hashes, the chain and CertificateVerify.
+    Scenario(
+        "certificate-url-individual-client", "go-ext", "client",
+        ("--tls", "1.2", "--certificate-url", f"{CERT_URL_BASE}/client.der={ECDSA}/client.pem",
+         "--certificate-url", f"{CERT_URL_BASE}/ca.der={ECDSA}/ca.pem"),
+        go_ext("server", "cert-url", "1.2"), (),
+        "verified TLSv1.2, CertificateURL individual_certs received, client.der ca.der fetched "
+        f"from {SERVER_NAME} with matching SHA-1 hashes, client chain and CertificateVerify "
+        "verified",
+    ),
+    Scenario(
+        "certificate-url-pkipath-client", "go-ext", "client",
+        ("--tls", "1.2", "--certificate-url-pkipath",
+         f"{CERT_URL_BASE}/client.pkipath={ECDSA}/client.pem,{ECDSA}/ca.pem"),
+        go_ext("server", "cert-url", "1.2"), (),
+        "verified TLSv1.2, CertificateURL pkipath received, client.pkipath fetched "
+        f"from {SERVER_NAME} with matching SHA-1 hashes, client chain and CertificateVerify "
+        "verified",
+    ),
+    *(
+        Scenario(
+            f"certificate-url-{kind}-server", "go-ext", "server",
+            ("--tls", "1.2", "--client-ca", f"{ECDSA}/ca.pem", "--accept-certificate-url"),
+            go_ext("client", "cert-url", "1.2", "-type", kind),
+            (("client_certificate_url", field),),
+            f"verified TLSv1.2, CertificateURL {name} sent in place of the Certificate "
+            f"message ({urls}), handshake completed",
+        )
+        for kind, field, name, urls in (
+            ("individual", "individual_certs:2", "individual_certs", "client.der ca.der"),
+            ("pkipath", "pkipath:1", "pkipath", "client.pkipath"),
+        )
+    ),
+    # Refusals: an object whose SHA-1 hash differs from the one sent
+    # (bad_certificate_hash_value), each side detecting one.
+    Scenario(
+        "certificate-url-bad-hash-client-refused", "go-ext", "client",
+        ("--tls", "1.2", "--certificate-url", f"{CERT_URL_BASE}/ca.der={ECDSA}/client.pem"),
+        go_ext("server", "cert-url", "1.2"), (), "",
+        peer_error="does not have the SHA-1 hash the client sent",
+        browntls_error="received fatal alert: BadCertificateHashValue",
+    ),
+    Scenario(
+        "certificate-url-bad-hash-server-refused", "go-ext", "server",
+        ("--tls", "1.2", "--client-ca", f"{ECDSA}/ca.pem", "--accept-certificate-url"),
+        go_ext("client", "cert-url", "1.2", "-bad-hash"), (), "",
+        peer_error="remote error: tls: bad certificate hash value",
+        browntls_error="a fetched object does not have the hash the client sent",
+    ),
+    # RFC 9162: two logs' SCTs, inclusion proofs and signed tree heads for
+    # the server certificate (ct_logs), sent in transparency_info and
+    # verified by the other side against the logs' keys.
+    *(
+        Scenario(
+            f"transparency-info-tls{tls.replace('.', '')}-{role}", "go-ext", role,
+            (("--tls", tls, *CT_LOGS) if role == "client"
+             else ("--tls", tls, "--transparency-info", f"{CT}/tls-list.bin")),
+            (go_ext("server", "ct", tls, "-list", f"{CT}/tls-list.bin") if role == "client"
+             else go_ext("client", "ct", tls)),
+            (("transparency", "scts=2,logs=2,inclusion=2"),) if role == "client" else (),
+            (f"verified TLSv{tls}, transparency_info sent (tls-list.bin)" if role == "client"
+             else f"verified TLSv{tls}, transparency_info: 2 SCTs from 2 logs verified over "
+                  "the leaf, inclusion proven for 2 against 2 verified signed tree heads"),
+            pki=ECDSA if role == "server" else None, version=f"TLSv1_{tls[-1]}",
+        )
+        for tls in ("1.3", "1.2")
+        for role in ("client", "server")
+    ),
+    # Without inclusion, a list of the two SCTs alone counts both: the
+    # control of the refusal below, which differs only in the timestamps.
+    Scenario(
+        "transparency-info-scts-only-client", "go-ext", "client",
+        ("--tls", "1.3", *CT_KEYS),
+        go_ext("server", "ct", "1.3", "-list", f"{CT}/scts-list.bin"),
+        (("transparency", "scts=2,logs=2,inclusion=0"),),
+        "verified TLSv1.3, transparency_info sent (scts-list.bin)", pki=None,
+        version="TLSv1_3",
+    ),
+    # Refusals: SCTs whose timestamps were changed after signing, so only
+    # their signatures fail. RFC 9162 names no alert for a client that
+    # refuses the server's SCTs; browntls sends certificate_unknown.
+    Scenario(
+        "transparency-info-tampered-client-refused", "go-ext", "client",
+        ("--tls", "1.3", *CT_KEYS),
+        go_ext("server", "ct", "1.3", "-list", f"{CT}/tampered-list.bin"),
+        (), "", pki=None, peer_error="remote error: tls: unknown certificate",
+        browntls_error="InsufficientTransparency { counted_scts: 0, distinct_logs: 0 }",
+        version="TLSv1_3",
+    ),
+    Scenario(
+        "transparency-info-tampered-server-refused", "go-ext", "server",
+        ("--tls", "1.3", "--transparency-info", f"{CT}/tampered-list.bin"),
+        go_ext("client", "ct", "1.3"), (), "",
+        peer_error="SCT signature of log", browntls_error="received fatal alert: BadCertificate",
+        version="TLSv1_3",
+    ),
 )
 
 
@@ -725,6 +990,8 @@ def browntls_command(sc: Scenario) -> list[str]:
         cmd = ["server", "--listen", f"0.0.0.0:{PORT}"]
         if sc.pki:
             cmd += ["--cert", f"{sc.pki}/server.pem", "--key", f"{sc.pki}/server.key"]
+        if sc.connections > 1:
+            cmd += ["--accept", str(sc.connections)]
         return cmd + list(sc.browntls)
     # The ECDSA root: the wolfSSL servers present the ECDSA chain (a PSK
     # server none).
@@ -732,6 +999,8 @@ def browntls_command(sc: Scenario) -> list[str]:
            "--ca", f"{ECDSA}/ca.pem", "--message", REQUEST]
     if sc.pki:
         cmd += ["--cert", f"{sc.pki}/client.pem", "--key", f"{sc.pki}/client.key"]
+    if sc.connections > 1:
+        cmd += ["--connections", str(sc.connections)]
     return cmd + list(sc.browntls)
 
 
@@ -750,9 +1019,9 @@ def problems(sc: Scenario, brown_out: str, peer_out: str, peer_err: str = "",
                 for e in events(brown_out) if e.get("event") == "error"):
             found.append(f"browntls did not fail with {sc.browntls_error!r}")
         return found
-    if len(records) != 1:
-        return [f"browntls reported {len(records)} connections"]
-    r = records[0]
+    if len(records) != sc.connections:
+        return [f"browntls reported {len(records)} connections, expected {sc.connections}"]
+    r = records[-1]
     sent, received = (REQUEST, REPLY) if sc.role == "client" else (REPLY, REQUEST)
     expected = (("role", sc.role), ("version", sc.version), ("sent", sent),
                 ("received", received), *sc.record)

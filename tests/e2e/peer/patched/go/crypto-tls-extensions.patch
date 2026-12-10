@@ -1,0 +1,133 @@
+diff --git a/src/crypto/tls/handshake_messages.go b/src/crypto/tls/handshake_messages.go
+index 511e073..420757e 100644
+--- a/src/crypto/tls/handshake_messages.go
++++ b/src/crypto/tls/handshake_messages.go
+@@ -100,6 +100,43 @@ type clientHelloMsg struct {
+ 	encryptedClientHello             []byte
+ 	// extensions are only populated on the server-side of a handshake
+ 	extensions []uint16
++	// extraExtensions are extensions this package does not parse itself:
++	// those it sends for Config features (RFC 6066, 7924, 8844, 9162) and,
++	// when received, every extension of a type the switch below ignores.
++	extraExtensions []rawExtension
++}
++
++// findExtension returns the extension_data of the extension of type id
++// in exts (see rawExtension in ech.go), and whether there is one.
++func findExtension(exts []rawExtension, id uint16) ([]byte, bool) {
++	for _, e := range exts {
++		if e.extType == id {
++			return e.data, true
++		}
++	}
++	return nil, false
++}
++
++// addRawExtensions appends exts to an extensions block.
++func addRawExtensions(b *cryptobyte.Builder, exts []rawExtension) {
++	for _, e := range exts {
++		b.AddUint16(e.extType)
++		b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
++			b.AddBytes(e.data)
++		})
++	}
++}
++
++// cloneRawExtensions returns a deep copy of exts.
++func cloneRawExtensions(exts []rawExtension) []rawExtension {
++	if exts == nil {
++		return nil
++	}
++	out := make([]rawExtension, len(exts))
++	for i, e := range exts {
++		out[i] = rawExtension{e.extType, slices.Clone(e.data)}
++	}
++	return out
+ }
+
+ func (m *clientHelloMsg) marshalMsg(echInner bool) ([]byte, error) {
+@@ -308,6 +345,9 @@ func (m *clientHelloMsg) marshalMsg(echInner bool) ([]byte, error) {
+ 			})
+ 		}
+ 	}
++	// Extensions of Config features this message does not interpret. They
++	// are never compressed into the outer ClientHello of ECH.
++	addRawExtensions(&exts, m.extraExtensions)
+ 	if len(echOuterExts) > 0 && echInner {
+ 		exts.AddUint16(extensionECHOuterExtensions)
+ 		exts.AddUint16LengthPrefixed(func(exts *cryptobyte.Builder) {
+@@ -669,7 +709,10 @@ func (m *clientHelloMsg) unmarshal(data []byte) bool {
+ 				return false
+ 			}
+ 		default:
+-			// Ignore unknown extensions.
++			// Keep unknown extensions for the Config features that
++			// interpret them; the handshake ignores the others.
++			m.extraExtensions = append(m.extraExtensions,
++				rawExtension{extension, []byte(extData)})
+ 			continue
+ 		}
+
+@@ -715,6 +758,7 @@ func (m *clientHelloMsg) clone() *clientHelloMsg {
+ 		pskBinders:                       slices.Clone(m.pskBinders),
+ 		quicTransportParameters:          slices.Clone(m.quicTransportParameters),
+ 		encryptedClientHello:             slices.Clone(m.encryptedClientHello),
++		extraExtensions:                  cloneRawExtensions(m.extraExtensions),
+ 	}
+ }
+
+@@ -739,6 +783,8 @@ type serverHelloMsg struct {
+ 	supportedPoints              []uint8
+ 	encryptedClientHello         []byte
+ 	serverNameAck                bool
++	// extraExtensions: see clientHelloMsg.
++	extraExtensions []rawExtension
+
+ 	// HelloRetryRequest extensions
+ 	cookie        []byte
+@@ -843,6 +889,7 @@ func (m *serverHelloMsg) marshal() ([]byte, error) {
+ 		exts.AddUint16(extensionServerName)
+ 		exts.AddUint16(0)
+ 	}
++	addRawExtensions(&exts, m.extraExtensions)
+
+ 	extBytes, err := exts.Bytes()
+ 	if err != nil {
+@@ -986,7 +1033,9 @@ func (m *serverHelloMsg) unmarshal(data []byte) bool {
+ 			}
+ 			m.serverNameAck = true
+ 		default:
+-			// Ignore unknown extensions.
++			// Keep unknown extensions: see clientHelloMsg.
++			m.extraExtensions = append(m.extraExtensions,
++				rawExtension{extension, []byte(extData)})
+ 			continue
+ 		}
+
+@@ -1008,6 +1057,8 @@ type encryptedExtensionsMsg struct {
+ 	earlyData               bool
+ 	echRetryConfigs         []byte
+ 	serverNameAck           bool
++	// extraExtensions: see clientHelloMsg.
++	extraExtensions []rawExtension
+ }
+
+ func (m *encryptedExtensionsMsg) marshal() ([]byte, error) {
+@@ -1047,6 +1098,7 @@ func (m *encryptedExtensionsMsg) marshal() ([]byte, error) {
+ 				b.AddUint16(extensionServerName)
+ 				b.AddUint16(0) // empty extension_data
+ 			}
++			addRawExtensions(b, m.extraExtensions)
+ 		})
+ 	})
+
+@@ -1108,6 +1160,8 @@ func (m *encryptedExtensionsMsg) unmarshal(data []byte) bool {
+ 			}
+ 			m.serverNameAck = true
+ 		default:
+-			// Ignore unknown extensions.
++			// Keep unknown extensions: see clientHelloMsg.
++			m.extraExtensions = append(m.extraExtensions,
++				rawExtension{extension, []byte(extData)})
+ 			continue
+ 		}

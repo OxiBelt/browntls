@@ -27,7 +27,9 @@ class ExtInteropTest(unittest.TestCase):
         runner.wait_for_log = mock.Mock(return_value=ready)
         runner.run_client = mock.Mock()
         runner.finish_server = mock.Mock()
-        brown = Container("brown", brown_exit, record(sc) if brown_out is None else brown_out, "")
+        if brown_out is None:
+            brown_out = record(sc) * sc.connections
+        brown = Container("brown", brown_exit, brown_out, "")
         peer = Container("peer", peer_exit, sc.marker + "\n" if peer_out is None else peer_out,
                          peer_err)
         server = sc.role == "server"
@@ -51,14 +53,19 @@ class ExtInteropTest(unittest.TestCase):
                 self.assertEqual(tuple(peer), sc.command)
                 self.assertEqual(runner.start_server.call_args.kwargs["alias"],
                                  ext_interop.SERVER_NAME)
-                # Each reported field counts, and so do the data and version.
+                # Each reported field counts, and so do the data and version
+                # (of the last connection).
+                earlier = record(sc) * (sc.connections - 1)
                 for key, _ in (*sc.record, ("version", None), ("sent", None)):
                     self.assertFalse(self.run_scenario(
-                        sc, brown_out=record(sc, **{key: "wrong"}))[0], key)
+                        sc, brown_out=earlier + record(sc, **{key: "wrong"}))[0], key)
                 self.assertFalse(self.run_scenario(sc, peer_out="")[0])
                 self.assertFalse(self.run_scenario(sc, peer_exit=1)[0])
                 self.assertFalse(self.run_scenario(sc, brown_exit=1)[0])
-                self.assertFalse(self.run_scenario(sc, brown_out=record(sc) * 2)[0])
+                self.assertFalse(self.run_scenario(
+                    sc, brown_out=record(sc) * (sc.connections + 1))[0])
+                if sc.connections > 1:
+                    self.assertFalse(self.run_scenario(sc, brown_out=record(sc))[0])
                 self.assertFalse(self.run_scenario(sc, ready=False)[0])
 
     def test_refusals_need_the_peer_error_and_no_browntls_connection(self):
@@ -342,6 +349,107 @@ class ExtInteropTest(unittest.TestCase):
         self.assertIn(f"{ext_interop.ECDSA}/ca.pem {ext_interop.RSA}/ca.pem", script)
         self.assertIn(f"> {ext_interop.EA_ROOTS}", script)
         self.assertIs(ext_interop.PEER_SETUP["fizz"], ext_interop.fizz_setup)
+    def test_go_ext_covers_each_rfc_in_both_roles_with_refusals(self):
+        cases = [sc for sc in ext_interop.SCENARIOS if sc.peer == "go-ext"]
+        for prefix, versions in (("external-binding-", {"1.2", "1.3"}),
+                                 ("cached-info-", {"1.2"}),
+                                 ("certificate-url-", {"1.2"}),
+                                 ("transparency-info-", {"1.2", "1.3"})):
+            with self.subTest(rfc=prefix):
+                rfc = [sc for sc in cases if sc.name.startswith(prefix)]
+                passing = [sc for sc in rfc if sc.peer_error is None]
+                self.assertEqual({sc.role for sc in passing}, {"client", "server"})
+                self.assertTrue(any(sc.peer_error is not None for sc in rfc))
+                # Each refusal names browntls's own failure too.
+                for sc in rfc:
+                    self.assertEqual(sc.peer_error is None, sc.browntls_error is None)
+                for sc in rfc:
+                    tls = sc.command[sc.command.index("-tls") + 1]
+                    self.assertIn(tls, versions)
+                    self.assertEqual(sc.browntls[:2], ("--tls", tls))
+                    if sc.peer_error is None:
+                        self.assertEqual(sc.version, f"TLSv1_{tls[-1]}")
+                        self.assertTrue(sc.marker.startswith(f"verified TLSv{tls}, "))
+                    self.assertEqual(sc.command[:4], ("go-ext", ext_interop.other(sc.role),
+                                                      ext_interop.SERVER_NAME,
+                                                      str(ext_interop.PORT)))
+                for both in versions:
+                    for role in ("client", "server"):
+                        if prefix in ("external-binding-", "transparency-info-"):
+                            self.assertIn(f"{prefix}tls{both.replace('.', '')}-{role}",
+                                          [sc.name for sc in passing])
+
+    def test_go_ext_connections_reach_both_sides(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "go-ext"}
+        for name, flag in (("cached-info-cert-client", "--connections"),
+                           ("cached-info-cert-req-server", "--accept")):
+            sc = cases[name]
+            self.assertEqual(sc.connections, 2)
+            cmd = ext_interop.browntls_command(sc)
+            self.assertEqual(cmd[cmd.index(flag) + 1], "2")
+            self.assertEqual(sc.command[sc.command.index("-connections") + 1], "2")
+            self.assertIn("connection 2 of 2", sc.marker)
+        single = ext_interop.browntls_command(cases["cached-info-stale-client"])
+        self.assertNotIn("--connections", single)
+        self.assertNotIn("--accept", single)
+
+    def test_go_ext_tampered_scts_refused_only_by_their_signatures(self):
+        # The refusal and its control share the browntls options, which do
+        # not require inclusion (the tampered list holds SCTs alone), and
+        # the refusal must count no SCT.
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "go-ext"}
+        refused = cases["transparency-info-tampered-client-refused"]
+        control = cases["transparency-info-scts-only-client"]
+        self.assertEqual(refused.browntls, control.browntls)
+        self.assertNotIn("--ct-require-inclusion", refused.browntls)
+        self.assertEqual(refused.browntls[refused.browntls.index("--ct-min-scts") + 1], "2")
+        self.assertIn("counted_scts: 0", refused.browntls_error)
+        self.assertIn(("transparency", "scts=2,logs=2,inclusion=0"), control.record)
+        lists = [sc.command[sc.command.index("-list") + 1] for sc in (refused, control)]
+        self.assertEqual(lists, [f"{ext_interop.CT}/tampered-list.bin",
+                                 f"{ext_interop.CT}/scts-list.bin"])
+        self.assertEqual(refused.command[:-1], control.command[:-1])
+
+    def test_go_ext_stale_cached_info_offer_is_reported(self):
+        # The Go server must have seen the browntls client's fingerprint,
+        # not only that nothing was replaced.
+        sc = next(sc for sc in ext_interop.SCENARIOS if sc.name == "cached-info-stale-client")
+        self.assertIn("offered cert (stale)", sc.marker)
+        self.assertIn("--cached-info-seed", sc.browntls)
+
+    def test_go_ext_bindings_cross(self):
+        # browntls expects what the Go peer sends and the reverse.
+        own = ext_interop.browntls_binding()
+        go = ext_interop.go_binding()
+        self.assertEqual(own[own.index("--external-id-hash") + 1],
+                         go[go.index("-peer-id-hash") + 1])
+        self.assertEqual(own[own.index("--peer-external-id-hash") + 1],
+                         go[go.index("-id-hash") + 1])
+        self.assertEqual(own[own.index("--peer-external-session-id") + 1],
+                         go[go.index("-session-id") + 1])
+        self.assertEqual(own[own.index("--external-session-id") + 1],
+                         go[go.index("-peer-session-id") + 1])
+        self.assertNotEqual(ext_interop.BROWNTLS_ID_HASH, ext_interop.GO_ID_HASH)
+        for tls_id in (ext_interop.BROWNTLS_TLS_ID, ext_interop.GO_TLS_ID):
+            self.assertTrue(20 <= len(tls_id) <= 255)
+
+    def test_go_ext_ct_logs_setup(self):
+        self.assertIs(ext_interop.PEER_SETUP["go-ext"], ext_interop.ct_logs)
+        run = mock.Mock(volume="vol", peer="peer")
+        run.label.return_value = ()
+        with mock.patch.object(ext_interop, "docker") as docker:
+            ext_interop.ct_logs(run)
+        args = docker.call_args.args
+        self.assertEqual(args[-4:], (f"{ext_interop.SHARE}/ct-logs.py",
+                                     f"{ext_interop.ECDSA}/server.pem",
+                                     f"{ext_interop.ECDSA}/ca.pem", ext_interop.CT))
+        self.assertIn("vol:/pki", args)
+        # Every log the browntls client trusts is one ct-logs.py writes.
+        logs = ext_interop.CT_LOGS
+        files = [logs[i + 1] for i, flag in enumerate(logs) if flag == "--ct-log"]
+        self.assertEqual(files, [f"{ext_interop.CT}/p256-id.bin,{ext_interop.CT}/p256-spki.der",
+                                 f"{ext_interop.CT}/ed25519-id.bin,"
+                                 f"{ext_interop.CT}/ed25519-spki.der"])
 
     def test_peer_setup_runs_after_the_pki(self):
         sc = next(sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp")

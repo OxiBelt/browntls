@@ -31,7 +31,10 @@ pub(super) fn client(o: &Options) -> Result<()> {
     let builder = ClientConfig::builder_with_provider(o.provider())
         .with_protocol_versions(o.versions())
         .map_err(|e| e.to_string())?;
-    let builder = if o.revocation_full_chain {
+    let builder = if super::transparency::enabled(o) {
+        let ca = required(o.ca.as_ref(), "--ca")?;
+        builder.with_webpki_verifier(super::transparency::verifier(o, ca)?)
+    } else if o.revocation_full_chain {
         let ca = required(o.ca.as_ref(), "--ca")?;
         builder.with_webpki_verifier(o.revocation_verifier(ca)?)
     } else {
@@ -50,6 +53,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
                 certified,
             )))
         }
+        Some((chain, key)) if super::certificate_url::enabled(o) => builder
+            .with_client_cert_resolver(super::certificate_url::client_resolver(o, chain, key)?),
         Some((chain, key)) => builder
             .with_client_auth_cert(chain, key)
             .map_err(|e| e.to_string())?,
@@ -85,6 +90,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
     super::trusted_ca::client(o, &mut config)?;
     super::supplemental::client(o, &mut config)?;
     super::openpgp::client(o, &mut config)?;
+    super::external_binding::client(o, &mut config)?;
+    super::cached_info::client(o, &mut config, name)?;
+    config.enable_client_certificate_url = super::certificate_url::enabled(o);
     config.tls13_ticket_request = o.ticket_request;
     if let Some(n) = o.padding {
         config.client_hello_padding = ClientHelloPadding::AtLeast(n);
@@ -193,6 +201,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
         fields.extend(super::supplemental::client_fields(o, &tls.conn));
         fields.extend(super::openpgp::fields(o, &tls.conn));
         fields.extend(exported_authenticator);
+        fields.extend(super::external_binding::fields(o, &tls.conn));
+        fields.extend(super::cached_info::fields(o, &tls.conn));
+        fields.extend(super::transparency::fields(o, &tls.conn));
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));
         fields.push((

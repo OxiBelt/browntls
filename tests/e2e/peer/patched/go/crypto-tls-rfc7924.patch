@@ -1,0 +1,700 @@
+diff --git a/src/crypto/tls/cached_info.go b/src/crypto/tls/cached_info.go
+new file mode 100644
+index 0000000..588d850
+--- /dev/null
++++ b/src/crypto/tls/cached_info.go
+@@ -0,0 +1,357 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 7924 and is distributed under the
++// BSD-style licence of the package it extends (see the LICENSE file).
++
++package tls
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"errors"
++	"slices"
++	"sync"
++
++	"golang.org/x/crypto/cryptobyte"
++)
++
++// RFC 7924, Section 3.
++const extensionCachedInfo uint16 = 25
++
++// Cached information types (RFC 7924, Section 3).
++const (
++	CachedInfoCert    uint8 = 1 // the server's Certificate message
++	CachedInfoCertReq uint8 = 2 // the server's CertificateRequest message
++)
++
++// CachedInfo configures the cached_info extension of RFC 7924 in TLS 1.2.
++// A nil Config.CachedInfo turns it off.
++//
++// A client with a Store offers, in a ClientHello that offers TLS 1.2, the
++// fingerprint (the SHA-256 hash of the complete handshake message, its
++// four-byte header included, RFC 7924 Section 5) of every message the store
++// holds for Config.ServerName. When the server acknowledges a type in its
++// ServerHello, the message of that type is replaced by its fingerprint and
++// the client processes the cached message instead, exactly as if it had
++// been received. Messages received in full are stored once the handshake
++// completed.
++//
++// A server with ServerCert or ServerCertReq set replaces its Certificate or
++// CertificateRequest message by its fingerprint when the client offered
++// exactly that fingerprint, and sends the message in full otherwise.
++//
++// The handshake transcript covers each message as sent, in its short form
++// when replaced.
++type CachedInfo struct {
++	// Store holds a client's cached messages.
++	Store CachedInfoStore
++
++	// ServerCert and ServerCertReq are the types a server answers.
++	ServerCert    bool
++	ServerCertReq bool
++
++	// TestingReplaceStale makes a server replace a message whenever the
++	// client offered a fingerprint of its type, even one that differs from
++	// the message's own. This violates RFC 7924 Section 4 and only exists
++	// to test that clients refuse it.
++	TestingReplaceStale bool
++}
++
++// CachedInfoStore holds the handshake messages a TLS 1.2 client caches
++// for RFC 7924. Messages are complete, their four-byte header included.
++type CachedInfoStore interface {
++	// Get returns the messages of type typ cached for serverName.
++	Get(serverName string, typ uint8) [][]byte
++	// Put caches a message of type typ received in full from serverName.
++	Put(serverName string, typ uint8, message []byte)
++}
++
++// NewCachedInfoMemoryStore returns a CachedInfoStore in memory, which keeps
++// the last message of each type for each server name.
++func NewCachedInfoMemoryStore() CachedInfoStore {
++	return &cachedInfoMemoryStore{m: make(map[string][]byte)}
++}
++
++type cachedInfoMemoryStore struct {
++	mu sync.Mutex
++	m  map[string][]byte
++}
++
++func (s *cachedInfoMemoryStore) key(serverName string, typ uint8) string {
++	return string([]byte{typ}) + serverName
++}
++
++func (s *cachedInfoMemoryStore) Get(serverName string, typ uint8) [][]byte {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	if m, ok := s.m[s.key(serverName, typ)]; ok {
++		return [][]byte{slices.Clone(m)}
++	}
++	return nil
++}
++
++func (s *cachedInfoMemoryStore) Put(serverName string, typ uint8, message []byte) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	s.m[s.key(serverName, typ)] = slices.Clone(message)
++}
++
++// cachedInfoFingerprint is the fingerprint of a complete handshake message
++// (RFC 7924, Section 5).
++func cachedInfoFingerprint(message []byte) []byte {
++	h := sha256.Sum256(message)
++	return h[:]
++}
++
++func cachedInfoMessageType(typ uint8) uint8 {
++	if typ == CachedInfoCertReq {
++		return typeCertificateRequest
++	}
++	return typeCertificate
++}
++
++// cachedInfoHashMsg is a Certificate or CertificateRequest message replaced
++// by its fingerprint (RFC 7924, Figures 1 and 2): opaque hash_value<1..255>.
++type cachedInfoHashMsg struct {
++	msgType uint8
++	hash    []byte
++}
++
++func (m *cachedInfoHashMsg) marshal() ([]byte, error) {
++	var b cryptobyte.Builder
++	b.AddUint8(m.msgType)
++	b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
++		b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) {
++			b.AddBytes(m.hash)
++		})
++	})
++	return b.Bytes()
++}
++
++func (m *cachedInfoHashMsg) unmarshal(data []byte) bool {
++	s := cryptobyte.String(data)
++	var msgType uint8
++	var body cryptobyte.String
++	if !s.ReadUint8(&msgType) || !s.ReadUint24LengthPrefixed(&body) || !s.Empty() ||
++		!readUint8LengthPrefixed(&body, &m.hash) || len(m.hash) == 0 || !body.Empty() {
++		return false
++	}
++	m.msgType = msgType
++	return true
++}
++
++// cachedInfoClientState is what a client offered and received.
++type cachedInfoClientState struct {
++	offered  map[uint8][][]byte // complete messages, by type
++	hashForm uint8              // bit (1 << type): acknowledged types
++	received map[uint8][]byte   // messages received in full
++}
++
++func cachedInfoBit(typ uint8) uint8 { return 1 << typ }
++
++// cachedInfoClientHello adds a client's offer to hello.
++func (c *Conn) cachedInfoClientHello(hello *clientHelloMsg, minVersion uint16) {
++	c.cachedInfoClient = nil
++	ci := c.config.CachedInfo
++	if ci == nil || ci.Store == nil || minVersion > VersionTLS12 ||
++		c.config.EncryptedClientHelloConfigList != nil || c.quic != nil {
++		return
++	}
++	state := &cachedInfoClientState{
++		offered:  make(map[uint8][][]byte),
++		received: make(map[uint8][]byte),
++	}
++	c.cachedInfoClient = state
++	var b cryptobyte.Builder
++	b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
++		for _, typ := range []uint8{CachedInfoCert, CachedInfoCertReq} {
++			for _, m := range ci.Store.Get(c.config.ServerName, typ) {
++				if len(m) < 4 || m[0] != cachedInfoMessageType(typ) {
++					continue
++				}
++				state.offered[typ] = append(state.offered[typ], m)
++				b.AddUint8(typ)
++				b.AddUint8LengthPrefixed(func(b *cryptobyte.Builder) {
++					b.AddBytes(cachedInfoFingerprint(m))
++				})
++			}
++		}
++	})
++	if len(state.offered) == 0 {
++		// CachedInformation holds at least one object: nothing to offer.
++		return
++	}
++	hello.extraExtensions = append(hello.extraExtensions,
++		rawExtension{extensionCachedInfo, b.BytesOrPanic()})
++}
++
++// processCachedInfoServerHello reads a TLS 1.2 server's acknowledgement.
++func (c *Conn) processCachedInfoServerHello(hello *serverHelloMsg, resumed bool) error {
++	data, ok := findExtension(hello.extraExtensions, extensionCachedInfo)
++	if !ok {
++		return nil
++	}
++	state := c.cachedInfoClient
++	if state == nil || len(state.offered) == 0 {
++		c.sendAlert(alertUnsupportedExtension)
++		return errors.New("tls: server sent an unsolicited cached_info extension")
++	}
++	s := cryptobyte.String(data)
++	var list cryptobyte.String
++	if !s.ReadUint16LengthPrefixed(&list) || !s.Empty() || list.Empty() {
++		c.sendAlert(alertDecodeError)
++		return errors.New("tls: invalid cached_info extension")
++	}
++	for !list.Empty() {
++		var typ uint8
++		if !list.ReadUint8(&typ) {
++			c.sendAlert(alertDecodeError)
++			return errors.New("tls: invalid cached_info extension")
++		}
++		if len(state.offered[typ]) == 0 {
++			// RFC 7924, Section 4: only types the client supports.
++			c.sendAlert(alertIllegalParameter)
++			return errors.New("tls: server acknowledged a cached_info type the client did not offer")
++		}
++		state.hashForm |= cachedInfoBit(typ)
++	}
++	if resumed {
++		c.sendAlert(alertIllegalParameter)
++		return errors.New("tls: server acknowledged cached_info in a resumed handshake")
++	}
++	return nil
++}
++
++// cachedInfoMessage is the handshake message to decode data into on a
++// client, nil for the usual one.
++func (c *Conn) cachedInfoMessage(data []byte) handshakeMessage {
++	state := c.cachedInfoClient
++	if state == nil || !c.isClient || c.vers >= VersionTLS13 {
++		return nil
++	}
++	for _, typ := range []uint8{CachedInfoCert, CachedInfoCertReq} {
++		if data[0] != cachedInfoMessageType(typ) {
++			continue
++		}
++		if state.hashForm&cachedInfoBit(typ) != 0 {
++			return &cachedInfoHashMsg{}
++		}
++		if _, ok := state.received[typ]; !ok {
++			state.received[typ] = slices.Clone(data)
++		}
++	}
++	return nil
++}
++
++// restoreCachedInfo replaces a message received as a fingerprint by the
++// cached message the fingerprint names, decoded. Other messages are
++// returned as they are.
++func (c *Conn) restoreCachedInfo(msg any) (any, error) {
++	hm, ok := msg.(*cachedInfoHashMsg)
++	if !ok {
++		return msg, nil
++	}
++	typ := CachedInfoCert
++	if hm.msgType == typeCertificateRequest {
++		typ = CachedInfoCertReq
++	}
++	for _, m := range c.cachedInfoClient.offered[typ] {
++		if !bytes.Equal(cachedInfoFingerprint(m), hm.hash) {
++			continue
++		}
++		var restored handshakeMessage
++		if typ == CachedInfoCert {
++			restored = new(certificateMsg)
++		} else {
++			restored = &certificateRequestMsg{hasSignatureAlgorithm: c.vers >= VersionTLS12}
++		}
++		if !restored.unmarshal(slices.Clone(m)) {
++			c.sendAlert(alertInternalError)
++			return nil, errors.New("tls: cached handshake message does not decode")
++		}
++		c.cachedInfoReplaced = append(c.cachedInfoReplaced, typ)
++		return restored, nil
++	}
++	c.sendAlert(alertIllegalParameter)
++	return nil, errors.New("tls: server sent a cached_info fingerprint the client did not offer")
++}
++
++// storeCachedInfo stores, after a full handshake completed, the messages
++// received in full.
++func (c *Conn) storeCachedInfo() {
++	state := c.cachedInfoClient
++	if state == nil {
++		return
++	}
++	for typ, m := range state.received {
++		if state.hashForm&cachedInfoBit(typ) == 0 {
++			c.config.CachedInfo.Store.Put(c.config.ServerName, typ, m)
++		}
++	}
++}
++
++// cachedInfoServerAnswer decides, for a TLS 1.2 full handshake, which of
++// the messages a server is about to send (certReq nil when it requests no
++// certificate) travel as fingerprints, and adds the acknowledgement to its
++// ServerHello. The result maps a type to the fingerprint to send in place
++// of its message.
++func (c *Conn) cachedInfoServerAnswer(hs *serverHandshakeState, certMsg *certificateMsg, certReq *certificateRequestMsg) (map[uint8][]byte, error) {
++	ci := c.config.CachedInfo
++	data, ok := findExtension(hs.clientHello.extraExtensions, extensionCachedInfo)
++	if ci == nil || !ok {
++		return nil, nil
++	}
++	cert, err := certMsg.marshal()
++	if err != nil {
++		return nil, err
++	}
++	var req []byte
++	if certReq != nil {
++		if req, err = certReq.marshal(); err != nil {
++			return nil, err
++		}
++	}
++	s := cryptobyte.String(data)
++	var list cryptobyte.String
++	if !s.ReadUint16LengthPrefixed(&list) || !s.Empty() || list.Empty() {
++		c.sendAlert(alertDecodeError)
++		return nil, errors.New("tls: invalid cached_info extension")
++	}
++	own := map[uint8][]byte{}
++	if ci.ServerCert {
++		own[CachedInfoCert] = cachedInfoFingerprint(cert)
++	}
++	if ci.ServerCertReq && req != nil {
++		own[CachedInfoCertReq] = cachedInfoFingerprint(req)
++	}
++	replace := map[uint8][]byte{}
++	for !list.Empty() {
++		var typ uint8
++		var hash []byte
++		if !list.ReadUint8(&typ) || !readUint8LengthPrefixed(&list, &hash) || len(hash) == 0 {
++			c.sendAlert(alertDecodeError)
++			return nil, errors.New("tls: invalid cached_info extension")
++		}
++		if !slices.Contains(c.cachedInfoOffered, typ) {
++			c.cachedInfoOffered = append(c.cachedInfoOffered, typ)
++		}
++		fp, ok := own[typ]
++		if ok && (bytes.Equal(fp, hash) || ci.TestingReplaceStale) {
++			replace[typ] = fp
++		}
++	}
++	if len(replace) == 0 {
++		return nil, nil
++	}
++	var b cryptobyte.Builder
++	b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
++		for _, typ := range []uint8{CachedInfoCert, CachedInfoCertReq} {
++			if _, ok := replace[typ]; ok {
++				b.AddUint8(typ)
++				c.cachedInfoReplaced = append(c.cachedInfoReplaced, typ)
++			}
++		}
++	})
++	hs.hello.extraExtensions = append(hs.hello.extraExtensions,
++		rawExtension{extensionCachedInfo, b.BytesOrPanic()})
++	return replace, nil
++}
+diff --git a/src/crypto/tls/cached_info_test.go b/src/crypto/tls/cached_info_test.go
+new file mode 100644
+index 0000000..52dd57d
+--- /dev/null
++++ b/src/crypto/tls/cached_info_test.go
+@@ -0,0 +1,73 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 7924 and is distributed under the
++// BSD-style licence of the package it extends (see the LICENSE file).
++
++package tls
++
++import (
++	"slices"
++	"strings"
++	"testing"
++)
++
++func TestCachedInfo(t *testing.T) {
++	store := NewCachedInfoMemoryStore()
++	client := testConfigClient.Clone()
++	client.MaxVersion = VersionTLS12
++	client.CachedInfo = &CachedInfo{Store: store}
++	server := testConfigServer.Clone()
++	server.MaxVersion = VersionTLS12
++	server.SessionTicketsDisabled = true
++	server.ClientAuth = RequireAndVerifyClientCert
++	server.CachedInfo = &CachedInfo{ServerCert: true, ServerCertReq: true}
++
++	// The first connection fills the store, the second uses it.
++	both := []uint8{CachedInfoCert, CachedInfoCertReq}
++	for i, want := range [][]uint8{nil, both} {
++		ss, cs, err := testHandshake(t, client, server)
++		if err != nil {
++			t.Fatalf("connection %d: %v", i, err)
++		}
++		if !slices.Equal(cs.CachedInfoReplaced, want) || !slices.Equal(ss.CachedInfoReplaced, want) {
++			t.Errorf("connection %d: client %v, server %v", i, cs.CachedInfoReplaced, ss.CachedInfoReplaced)
++		}
++		if !slices.Equal(ss.CachedInfoOffered, want) {
++			t.Errorf("connection %d: server saw offers %v", i, ss.CachedInfoOffered)
++		}
++		if len(cs.PeerCertificates) == 0 || len(ss.PeerCertificates) == 0 {
++			t.Errorf("connection %d: no peer certificates", i)
++		}
++	}
++
++	// A stale fingerprint gets the message in full.
++	stale := func() *CachedInfo {
++		s := NewCachedInfoMemoryStore()
++		s.Put(client.ServerName, CachedInfoCert, (&certificateMsg{certificates: [][]byte{{1, 2, 3}}}).mustMarshal())
++		return &CachedInfo{Store: s}
++	}
++	client.CachedInfo = stale()
++	server.ClientAuth = NoClientCert
++	ss, cs, err := testHandshake(t, client, server)
++	if err != nil || len(cs.CachedInfoReplaced) != 0 || len(ss.CachedInfoReplaced) != 0 {
++		t.Errorf("stale fingerprint: %v, %v", err, cs.CachedInfoReplaced)
++	}
++	if !slices.Equal(ss.CachedInfoOffered, []uint8{CachedInfoCert}) {
++		t.Errorf("stale fingerprint: server saw offers %v", ss.CachedInfoOffered)
++	}
++
++	// A server that replaces it anyway is refused.
++	server.CachedInfo.TestingReplaceStale = true
++	client.CachedInfo = stale()
++	if _, _, err := testHandshake(t, client, server); err == nil ||
++		!strings.Contains(err.Error(), "illegal parameter") {
++		t.Errorf("replaced stale fingerprint: %v", err)
++	}
++}
++
++func (m *certificateMsg) mustMarshal() []byte {
++	b, err := m.marshal()
++	if err != nil {
++		panic(err)
++	}
++	return b
++}
+diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
+index 451d79d..9ad5ffa 100644
+--- a/src/crypto/tls/common.go
++++ b/src/crypto/tls/common.go
+@@ -339,6 +339,17 @@ type ConnectionState struct {
+ 	// or nil. Only set with Config.ExternalBinding.
+ 	PeerExternalSessionID []byte
+
++	// CachedInfoReplaced lists the RFC 7924 cached information types
++	// (CachedInfoCert, CachedInfoCertReq) whose message travelled as its
++	// fingerprint in this handshake.
++	CachedInfoReplaced []uint8
++
++	// CachedInfoOffered lists, on a server, the RFC 7924 cached
++	// information types of which the client's cached_info extension
++	// offered at least one fingerprint, matching or not, in this
++	// handshake.
++	CachedInfoOffered []uint8
++
+ 	// ekm is a closure exposed via ExportKeyingMaterial.
+ 	ekm func(label string, context []byte, length int) ([]byte, error)
+
+@@ -921,6 +932,10 @@ type Config struct {
+ 	// external_session_id extensions of RFC 8844. See ExternalBinding.
+ 	ExternalBinding *ExternalBinding
+
++	// CachedInfo, if not nil, enables the cached_info extension of RFC 7924
++	// in TLS 1.2. See CachedInfo.
++	CachedInfo *CachedInfo
++
+ 	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
+ 	mutex sync.RWMutex
+ 	// sessionTicketKeys contains zero or more ticket keys. If set, it means
+@@ -1059,6 +1074,7 @@ func (c *Config) Clone() *Config {
+ 		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
+ 		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
+ 		ExternalBinding:                     c.ExternalBinding,
++		CachedInfo:                          c.CachedInfo,
+ 		sessionTicketKeys:                   c.sessionTicketKeys,
+ 		autoSessionTicketKeys:               c.autoSessionTicketKeys,
+ 	}
+diff --git a/src/crypto/tls/conn.go b/src/crypto/tls/conn.go
+index d7e6577..6d5c12e 100644
+--- a/src/crypto/tls/conn.go
++++ b/src/crypto/tls/conn.go
+@@ -102,6 +102,11 @@ type Conn struct {
+ 	peerExternalIDHash    []byte
+ 	peerExternalSessionID []byte
+
++	// RFC 7924 state (cached_info.go).
++	cachedInfoClient   *cachedInfoClientState
++	cachedInfoReplaced []uint8
++	cachedInfoOffered  []uint8
++
+ 	// input/output
+ 	in, out   halfConn
+ 	rawInput  bytes.Buffer // raw input, starting with a record header
+@@ -1175,6 +1180,9 @@ func (c *Conn) unmarshalHandshakeMessage(data []byte, transcript transcriptHash)
+ 	default:
+ 		return nil, c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
+ 	}
++	if cm := c.cachedInfoMessage(data); cm != nil {
++		m = cm
++	}
+
+ 	// The handshake message unmarshalers
+ 	// expect to be able to keep references to data,
+@@ -1654,6 +1662,8 @@ func (c *Conn) connectionStateLocked() ConnectionState {
+ 	state.ECHAccepted = c.echAccepted
+ 	state.PeerExternalIDHash = c.peerExternalIDHash
+ 	state.PeerExternalSessionID = c.peerExternalSessionID
++	state.CachedInfoReplaced = c.cachedInfoReplaced
++	state.CachedInfoOffered = c.cachedInfoOffered
+ 	return state
+ }
+
+diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
+index 1dce799..baa154f 100644
+--- a/src/crypto/tls/handshake_client.go
++++ b/src/crypto/tls/handshake_client.go
+@@ -207,6 +207,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+ 	if err := c.externalBindingClientHello(hello); err != nil {
+ 		return nil, nil, nil, err
+ 	}
++	c.cachedInfoClientHello(hello, minVersion)
+
+ 	return hello, keyShareKeys, ech, nil
+ }
+@@ -626,6 +627,10 @@ func (hs *clientHandshakeState) handshake() error {
+ 		return err
+ 	}
+
++	if !isResume {
++		c.storeCachedInfo()
++	}
++
+ 	c.ekm = ekmFromMasterSecret(c.vers, hs.suite, hs.masterSecret, hs.hello.random, hs.serverHello.random)
+ 	c.isHandshakeComplete.Store(true)
+
+@@ -646,6 +651,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+ 	c := hs.c
+
+ 	msg, err := c.readHandshake(&hs.finishedHash)
++	if err == nil {
++		msg, err = c.restoreCachedInfo(msg)
++	}
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -677,6 +685,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+ 		c.ocspResponse = cs.response
+
+ 		msg, err = c.readHandshake(&hs.finishedHash)
++		if err == nil {
++			msg, err = c.restoreCachedInfo(msg)
++		}
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -716,6 +727,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+ 		}
+
+ 		msg, err = c.readHandshake(&hs.finishedHash)
++		if err == nil {
++			msg, err = c.restoreCachedInfo(msg)
++		}
+ 		if err != nil {
+ 			return err
+ 		}
+@@ -934,6 +948,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+ 	if err := c.processExternalBinding(hs.serverHello.extraExtensions); err != nil {
+ 		return false, err
+ 	}
++	if err := c.processCachedInfoServerHello(hs.serverHello, hs.serverResumedSession()); err != nil {
++		return false, err
++	}
+
+ 	c.scts = hs.serverHello.scts
+
+diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
+index e9a09d1..71f65bf 100644
+--- a/src/crypto/tls/handshake_server.go
++++ b/src/crypto/tls/handshake_server.go
+@@ -614,6 +614,19 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 		// certificates won't be used.
+ 		hs.finishedHash.discardHandshakeBuffer()
+ 	}
++	certMsg := new(certificateMsg)
++	certMsg.certificates = hs.cert.Certificate
++	var certReq *certificateRequestMsg
++	if c.config.ClientAuth >= RequestClientCert {
++		certReq = c.tls12CertificateRequest()
++	}
++	// RFC 7924: the messages to send as fingerprints, acknowledged in the
++	// ServerHello.
++	cachedInfo, err := c.cachedInfoServerAnswer(hs, certMsg, certReq)
++	if err != nil {
++		return err
++	}
++
+ 	if err := transcriptMsg(hs.clientHello, &hs.finishedHash); err != nil {
+ 		return err
+ 	}
+@@ -621,13 +634,15 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 		return err
+ 	}
+
+-	certMsg := new(certificateMsg)
+-	certMsg.certificates = hs.cert.Certificate
+ 	// Set localCertificate here, rather than at certificate selection time, so
+ 	// that it is only populated when a certificate is actually presented to the
+ 	// peer, and not on resumed connections.
+ 	c.localCertificate = hs.cert.Certificate
+-	if _, err := hs.c.writeHandshakeRecord(certMsg, &hs.finishedHash); err != nil {
++	if fp, ok := cachedInfo[CachedInfoCert]; ok {
++		if _, err := hs.c.writeHandshakeRecord(&cachedInfoHashMsg{typeCertificate, fp}, &hs.finishedHash); err != nil {
++			return err
++		}
++	} else if _, err := hs.c.writeHandshakeRecord(certMsg, &hs.finishedHash); err != nil {
+ 		return err
+ 	}
+
+@@ -655,27 +670,11 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 		}
+ 	}
+
+-	var certReq *certificateRequestMsg
+-	if c.config.ClientAuth >= RequestClientCert {
+-		// Request a client certificate
+-		certReq = new(certificateRequestMsg)
+-		certReq.certificateTypes = []byte{
+-			byte(certTypeRSASign),
+-			byte(certTypeECDSASign),
+-		}
+-		if c.vers >= VersionTLS12 {
+-			certReq.hasSignatureAlgorithm = true
+-			certReq.supportedSignatureAlgorithms = supportedSignatureAlgorithms(c.vers, c.vers)
+-		}
+-
+-		// An empty list of certificateAuthorities signals to
+-		// the client that it may send any certificate in response
+-		// to our request. When we know the CAs we trust, then
+-		// we can send them down, so that the client can choose
+-		// an appropriate certificate to give to us.
+-		if c.config.ClientCAs != nil {
+-			certReq.certificateAuthorities = c.config.ClientCAs.Subjects()
++	if fp, ok := cachedInfo[CachedInfoCertReq]; ok {
++		if _, err := hs.c.writeHandshakeRecord(&cachedInfoHashMsg{typeCertificateRequest, fp}, &hs.finishedHash); err != nil {
++			return err
+ 		}
++	} else if certReq != nil {
+ 		if _, err := hs.c.writeHandshakeRecord(certReq, &hs.finishedHash); err != nil {
+ 			return err
+ 		}
+@@ -827,6 +826,30 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 	return nil
+ }
+
++// tls12CertificateRequest is the CertificateRequest message of a server
++// that requests a client certificate.
++func (c *Conn) tls12CertificateRequest() *certificateRequestMsg {
++	certReq := new(certificateRequestMsg)
++	certReq.certificateTypes = []byte{
++		byte(certTypeRSASign),
++		byte(certTypeECDSASign),
++	}
++	if c.vers >= VersionTLS12 {
++		certReq.hasSignatureAlgorithm = true
++		certReq.supportedSignatureAlgorithms = supportedSignatureAlgorithms(c.vers, c.vers)
++	}
++
++	// An empty list of certificateAuthorities signals to
++	// the client that it may send any certificate in response
++	// to our request. When we know the CAs we trust, then
++	// we can send them down, so that the client can choose
++	// an appropriate certificate to give to us.
++	if c.config.ClientCAs != nil {
++		certReq.certificateAuthorities = c.config.ClientCAs.Subjects()
++	}
++	return certReq
++}
++
+ func (hs *serverHandshakeState) establishKeys() error {
+ 	c := hs.c
+
+diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
+index cc8d2d7..ead20b4 100644
+--- a/src/crypto/tls/tls_test.go
++++ b/src/crypto/tls/tls_test.go
+@@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {
+ 			f.Set(reflect.ValueOf([]EncryptedClientHelloKey{
+ 				{Config: []byte{1}, PrivateKey: []byte{1}},
+ 			}))
++		case "CachedInfo":
++			f.Set(reflect.ValueOf(&CachedInfo{ServerCert: true}))
+ 		case "ExternalBinding":
+ 			f.Set(reflect.ValueOf(&ExternalBinding{IDHash: []byte{}}))
+ 		case "mutex", "autoSessionTicketKeys", "sessionTicketKeys":

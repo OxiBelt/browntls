@@ -3392,8 +3392,10 @@ Security analysis:
   kernel TLS handoff happens after the handshake and sees nothing of it.
 
 Testing limits: no other implementation the project tests against (OpenSSL,
-GnuTLS, Go crypto/tls, rustls) implements RFC 7924, so there is no
-third-party interoperability test, and the wire format is checked only
+GnuTLS, Go crypto/tls, rustls) implements RFC 7924. The one third-party
+interoperability test is against Go crypto/tls with a patch written from
+the RFC for it ([extension interoperability][ext-interop-7924]: both
+roles, both types, a stale cache); otherwise the wire format is checked
 against the RFC text and its Appendix A vector (whose printed message
 header carries a spurious `00 02`: the vector's hash is that of the
 560-byte certificate under the header `0b 00 02 36 00 02 33 00 02 30`).
@@ -3404,6 +3406,8 @@ malformed server answers above (forged by rewriting the server's flight)
 and TLS 1.3; `browntls-tokio` has a test through both stream families
 (`tests/cached_info.rs`); the `tls_conn` and `tls_unbuffered` fuzz targets
 offer and answer the extension when the client's resumption is disabled.
+
+[ext-interop-7924]: ../tests/e2e/README.md#extension-interoperability
 
 ### Heartbeats (RFC 6520)
 

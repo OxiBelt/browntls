@@ -18,7 +18,7 @@ use browntls::srp::{
 };
 use browntls::{RootCertStore, SupportedCipherSuite, SupportedProtocolVersion, version};
 
-use crate::{Result, ech_options};
+use crate::{Result, ech_options, external_binding, transparency};
 
 #[derive(Debug, Default)]
 pub(crate) struct Options {
@@ -147,6 +147,27 @@ pub(crate) struct Options {
     pub(crate) ea_cert: Option<String>,
     pub(crate) ea_key: Option<String>,
     pub(crate) ea_schemes: Vec<browntls::SignatureScheme>,
+    /// RFC 8844 values; see `external_binding.rs`.
+    pub(crate) external_binding: external_binding::BindingOptions,
+    /// RFC 7924: a client's memory cache (`--cached-info-store`) and its
+    /// first Certificate message (`--cached-info-seed`), a server's types
+    /// (`--cached-info`); see `cached_info.rs`.
+    pub(crate) cached_info_store: bool,
+    pub(crate) cached_info_seed: Option<String>,
+    pub(crate) cached_info: Option<String>,
+    /// RFC 6066 §5: a client's URLs (`--certificate-url`,
+    /// `--certificate-url-pkipath`) and a server's switch
+    /// (`--accept-certificate-url`); see `certificate_url.rs`.
+    pub(crate) certificate_urls: Vec<String>,
+    pub(crate) certificate_url_pkipath: Option<String>,
+    pub(crate) accept_certificate_url: bool,
+    /// RFC 9162: a client's logs and requirements (`--ct-log`,
+    /// `--ct-min-scts`, `--ct-require-inclusion`) and a server's list
+    /// (`--transparency-info`); see `transparency.rs`.
+    pub(crate) ct_logs: Vec<String>,
+    pub(crate) ct_min_scts: Option<usize>,
+    pub(crate) ct_require_inclusion: bool,
+    pub(crate) transparency_info: Option<String>,
 }
 
 impl Options {
@@ -204,6 +225,16 @@ impl Options {
                 }
                 "--openpgp-send-fingerprint" if matches!(command, "client" | "server") => {
                     Some(&mut o.openpgp_send_fingerprint)
+                }
+                "--external-binding-required" if matches!(command, "client" | "server") => {
+                    Some(&mut o.external_binding.required)
+                }
+                "--cached-info-store" if command == "client" => Some(&mut o.cached_info_store),
+                "--accept-certificate-url" if command == "server" => {
+                    Some(&mut o.accept_certificate_url)
+                }
+                "--ct-require-inclusion" if command == "client" => {
+                    Some(&mut o.ct_require_inclusion)
                 }
                 _ => None,
             };
@@ -327,6 +358,23 @@ impl Options {
                     o.ea_schemes
                         .push(crate::exported_auth::parse_scheme(&value)?);
                 }
+                "--external-id-hash" => o.external_binding.id_hash = Some(value),
+                "--external-session-id" => o.external_binding.session_id = Some(value),
+                "--peer-external-id-hash" => o.external_binding.peer_id_hash = Some(value),
+                "--peer-external-session-id" => {
+                    o.external_binding.peer_session_id = Some(value);
+                }
+                "--cached-info-seed" if command == "client" => o.cached_info_seed = Some(value),
+                "--cached-info" if command == "server" => o.cached_info = Some(value),
+                "--certificate-url" if command == "client" => o.certificate_urls.push(value),
+                "--certificate-url-pkipath" if command == "client" => {
+                    o.certificate_url_pkipath = Some(value);
+                }
+                "--ct-log" if command == "client" => o.ct_logs.push(value),
+                "--ct-min-scts" if command == "client" => {
+                    o.ct_min_scts = Some(parse_count(flag, &value)?);
+                }
+                "--transparency-info" if command == "server" => o.transparency_info = Some(value),
                 "--srp-user" => o.srp_user = Some(value),
                 "--pwd-user" => o.pwd_user = Some(value),
                 "--pwd-password" => o.pwd_password = Some(value),
@@ -441,7 +489,8 @@ impl Options {
         }
     }
 
-    /// The server credential with the `--ocsp-staple` responses.
+    /// The server credential with the `--ocsp-staple` responses and the
+    /// `--transparency-info` list.
     pub(crate) fn stapled_key(
         &self,
         chain: Vec<CertificateDer<'static>>,
@@ -455,6 +504,7 @@ impl Options {
                 .set_ocsp_for(index, Some(read_file(path)?))
                 .map_err(|e| format!("{path}: {e}"))?;
         }
+        transparency::set_list(self, &mut certified)?;
         Ok(Arc::new(certified))
     }
 

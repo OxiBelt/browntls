@@ -3,6 +3,7 @@
 //! before the known-answer tests run.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use super::backend::{Backend, Engine};
 use super::dsa::{encode_key_from_parts, keygen, sign_mu_z_bound, verify_mu, verify_mu_z_bound};
 use super::encode::sig_layout;
 use super::encode::{hint_pack, hint_unpack, pack_bits, pack_offset, unpack_bits, unpack_offset};
@@ -17,6 +18,10 @@ use super::rounding::{
 use super::sample::{expand_mask_poly, rej_bounded_poly, rej_ntt_poly, sample_in_ball};
 use super::{MlDsa44, MlDsa65, MlDsa87, ParameterSet, SigningKey};
 use crate::Error;
+
+fn portable() -> Engine {
+    Engine::new(Backend::Portable).unwrap()
+}
 
 /// xorshift64* (test data only).
 struct Rng(u64);
@@ -337,7 +342,7 @@ fn samplers_respect_their_ranges() {
     let rho = [9u8; 32];
     let rho64 = [7u8; 64];
     let mut p = Poly::ZERO;
-    rej_ntt_poly(&rho, 1, 2, &mut p);
+    rej_ntt_poly(portable(), &rho, 1, 2, &mut p);
     assert!(p.0.iter().all(|c| (0..Q).contains(c)));
     for eta in [2, 4] {
         rej_bounded_poly(&rho64, 3, eta, &mut p);
@@ -380,7 +385,7 @@ fn out_of_range_secrets_rejected<P: ParameterSet, const K: usize, const L: usize
     );
 
     // Control: the same construction with in-range vectors is accepted.
-    encode_key_from_parts::<P, K, L>(&rho, &key, &s1, &s2, pk, sk);
+    encode_key_from_parts::<P, K, L>(portable(), &rho, &key, &s1, &s2, pk, sk);
     let good = SigningKey::<P>::from_expanded_bytes(sk).unwrap();
     assert_eq!(good.verifying_key().as_bytes(), &pk[..]);
 
@@ -391,13 +396,13 @@ fn out_of_range_secrets_rejected<P: ParameterSet, const K: usize, const L: usize
         let at = (code as usize * 37) % N;
         let mut bad1 = s1;
         bad1[code as usize % L].0[at] = value;
-        encode_key_from_parts::<P, K, L>(&rho, &key, &bad1, &s2, pk, sk);
+        encode_key_from_parts::<P, K, L>(portable(), &rho, &key, &bad1, &s2, pk, sk);
         let r = SigningKey::<P>::from_expanded_bytes(sk);
         assert!(r.err() == Some(Error::InvalidKey), "{} s1 {value}", P::NAME);
 
         let mut bad2 = s2;
         bad2[code as usize % K].0[at] = value;
-        encode_key_from_parts::<P, K, L>(&rho, &key, &s1, &bad2, pk, sk);
+        encode_key_from_parts::<P, K, L>(portable(), &rho, &key, &s1, &bad2, pk, sk);
         let r = SigningKey::<P>::from_expanded_bytes(sk);
         assert!(r.err() == Some(Error::InvalidKey), "{} s2 {value}", P::NAME);
     }
@@ -445,7 +450,7 @@ fn z_norm_boundary<P: ParameterSet, const K: usize, const L: usize>() {
         &mut sk[..P::SIGNING_KEY_LEN],
     );
     let sig = &mut sig[..P::SIGNATURE_LEN];
-    keygen::<P, K, L>(&[0x33; 32], pk, sk);
+    keygen::<P, K, L>(portable(), &[0x33; 32], pk, sk);
     let mut rng = Rng(0xb0_0d ^ P::K as u64);
     let (mut at_bound, mut below) = (false, false);
     for _ in 0..5000 {
@@ -456,15 +461,29 @@ fn z_norm_boundary<P: ParameterSet, const K: usize, const L: usize>() {
         for c in mu.chunks_mut(8) {
             c.copy_from_slice(&rng.next().to_le_bytes());
         }
-        sign_mu_z_bound::<P, K, L>(sk, &mu, &[0; 32], sig, bound + 1).unwrap();
-        assert!(verify_mu_z_bound::<P, K, L>(pk, &mu, sig, bound + 1));
+        sign_mu_z_bound::<P, K, L>(portable(), sk, &mu, &[0; 32], sig, bound + 1).unwrap();
+        assert!(verify_mu_z_bound::<P, K, L>(
+            portable(),
+            pk,
+            &mu,
+            sig,
+            bound + 1
+        ));
         let norm = z_norm::<P>(sig);
         if norm == bound {
             at_bound = true;
-            assert!(!verify_mu::<P, K, L>(pk, &mu, sig), "{}", P::NAME);
+            assert!(
+                !verify_mu::<P, K, L>(portable(), pk, &mu, sig),
+                "{}",
+                P::NAME
+            );
         } else if norm == bound - 1 {
             below = true;
-            assert!(verify_mu::<P, K, L>(pk, &mu, sig), "{}", P::NAME);
+            assert!(
+                verify_mu::<P, K, L>(portable(), pk, &mu, sig),
+                "{}",
+                P::NAME
+            );
         }
     }
     assert!(at_bound && below, "{}: boundary not reached", P::NAME);

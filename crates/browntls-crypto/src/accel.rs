@@ -370,11 +370,13 @@ pub enum Algorithm {
     P384,
     /// P-521 field arithmetic.
     P521,
+    /// ML-DSA polynomial arithmetic.
+    MlDsa,
 }
 
 impl Algorithm {
     /// Every algorithm family, in reporting order.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Sha1,
         Self::Sha256,
         Self::Sha512,
@@ -390,6 +392,7 @@ impl Algorithm {
         Self::MlKem,
         Self::P384,
         Self::P521,
+        Self::MlDsa,
     ];
 
     const fn index(self) -> usize {
@@ -409,6 +412,7 @@ impl Algorithm {
             Self::MlKem => 12,
             Self::P384 => 13,
             Self::P521 => 14,
+            Self::MlDsa => 15,
         }
     }
 
@@ -431,6 +435,7 @@ impl Algorithm {
             Self::MlKem => "ML-KEM",
             Self::P384 => "P-384",
             Self::P521 => "P-521",
+            Self::MlDsa => "ML-DSA",
         }
     }
 }
@@ -522,6 +527,7 @@ macro_rules! for_family {
             Algorithm::MlKem => $f::<crate::mlkem::Backend>($($arg),*),
             Algorithm::P384 => $f::<crate::nist::P384Backend>($($arg),*),
             Algorithm::P521 => $f::<crate::nist::P521Backend>($($arg),*),
+            Algorithm::MlDsa => $f::<crate::mldsa::Backend>($($arg),*),
         }
     };
 }

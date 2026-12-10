@@ -6258,6 +6258,7 @@ reference for testing, plus accelerated backends selected at run time.
 | FFDHE (RFC 7919) | RSA BMI2 + ADX Montgomery kernel | portable 64-bit | portable 64-bit |
 | ML-KEM | AVX2 NTT and rejection sampling | NEON NTT and rejection sampling | RVV NTT and rejection sampling |
 | ML-DSA (FIPS 204) | portable (scalar NTT; no SIMD backend) | portable | portable |
+| SLH-DSA (FIPS 205) | the SHA-2 backends (one compression per `F`, `H`, `PRF`); SHAKE four-way | as SHA-2; SHAKE four-way | as SHA-2; SHAKE four-way |
 
 ML-DSA (`browntls_crypto::mldsa`: ML-DSA-44, -65 and -87, key generation,
 hedged and deterministic signing with a context string, verification and the
@@ -6284,6 +6285,38 @@ by `KEY_PROVIDER_WITH_ML_DSA` (see
 does not use this module (it uses the RustCrypto `ml-dsa` crate). HashML-DSA is
 not implemented. Its module documentation states which operations are constant
 time, the stack use and the key sizes.
+
+SLH-DSA (`browntls_crypto::slhdsa`, FIPS 205) covers the twelve parameter
+sets (SHA2 and SHAKE, 128, 192 and 256 bits, small `s` and fast `f`): key
+generation, pure SLH-DSA and HashSLH-DSA signing (hedged by default,
+deterministic on request) and verification with a context string, and the
+internal Algorithms 18 to 20 for known-answer tests. Keys carry their
+`Algorithm` (parameter set and, for HashSLH-DSA, the pre-hash function), so
+a key identified as pure is never used for HashSLH-DSA and the reverse (RFC
+9909 §8). `Algorithm::hash_with` accepts every FIPS 205 pre-hash
+function with every set, also those below the `8 n` bits of collision
+resistance §10.2.2 asks for (the ACVP vectors use such pairs);
+`PreHash::is_adequate_for` tells them apart, and the RFC 9909 pairs of
+`Algorithm::hash` are all adequate. The RFC 9909 encodings use the same
+API as ML-DSA: `VerifyingKey::{from_spki_der, to_spki_der}` (§5) and
+`SigningKey::{from_pkcs8_der, to_pkcs8_der}` (§7) for the 24 OIDs, with
+absent parameters; loading a private key recomputes `PK.root` and compares
+it in constant time, which costs one top-layer tree (as much as key
+generation). The tree code is generic over the hash family and takes the
+parameter set at run time. The SHA2 sets precompute the chaining value of
+the `PK.seed` block, so `F`, `H` and `PRF` cost one compression each on the
+SHA-2 backends; the SHAKE sets run four independent calls at a time on the
+four-way Keccak backends, with the one-call path kept and tested against it.
+Nothing allocates (`sign_into` writes into a caller buffer; `sign` returns a
+`Vec` with `alloc`). Tests: trimmed NIST ACVP vectors
+(`crates/browntls-crypto/tests/data/acvp-slhdsa/`), the RFC 9909 Appendix C
+key and certificate, and differential tests against the RustCrypto
+`slh-dsa` crate in both directions; the `crypto_slhdsa` fuzz target checks
+the primitive and the decoders against that crate
+([fuzz targets](../fuzz/README.md)). No provider, `browntls-pki` or TLS
+code uses SLH-DSA yet. The module documentation states the security notes
+(the 2^64 signature limit, fault and side-channel attacks), the
+constant-time and zeroisation scope, the stack use and timings.
 
 [certificate-policies]: #certificate-policies-rfc-5280-61-rfc-9618
 [ml-dsa-verification]: #ml-dsa-certificate-verification-native-provider

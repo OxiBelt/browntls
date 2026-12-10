@@ -20,6 +20,7 @@
 //! | SRP-6a ([`srp`], RFC 5054) | 64-bit Montgomery, BMI2/ADX (RSA kernels) | 64-bit Montgomery | 64-bit Montgomery |
 //! | ML-KEM | AVX2 NTT | NEON NTT | RVV NTT |
 //! | ML-DSA | portable scalar | portable scalar | portable scalar |
+//! | SLH-DSA | on SHA-2 above; SHAKE 4-way | on SHA-2 above; SHAKE 4-way | on SHA-2 above; SHAKE 4-way |
 //!
 //! [`tls_cbc`] implements the TLS 1.2 CBC record transform (MAC-then-encrypt
 //! with a Lucky Thirteen-resistant constant-time check, and encrypt-then-MAC)
@@ -27,6 +28,10 @@
 //!
 //! [`mldsa`] implements ML-DSA signatures (FIPS 204, pure variant) in
 //! portable scalar code; it has no SIMD backend yet.
+//!
+//! [`slhdsa`] implements SLH-DSA signatures (FIPS 205, pure and
+//! HashSLH-DSA, all twelve parameter sets) with the RFC 9909 key encodings,
+//! on the SHA-2 backends and the four-way Keccak backends.
 //!
 //! [`hpke`] implements Hybrid Public Key Encryption (RFC 9180, base mode)
 //! from the primitives above.
@@ -36,11 +41,12 @@
 //! protection with AES-SIV ([`siv`], RFC 5297, on the AES backends).
 //!
 //! The crate is `no_std`, and allocation-free without its default features;
-//! `alloc` adds the allocating APIs (HPKE `seal`/`open`) and `std` (the
-//! default) adds runtime feature detection on aarch64 and load-aware
-//! routing, which allocates per-backend key copies. Unsafe code is denied
-//! crate-wide and allowed only in architecture backend modules, CPU detection
-//! and the system-call trampoline, each with documented safety invariants.
+//! `alloc` adds the allocating APIs (HPKE `seal`/`open`, SLH-DSA `sign`) and
+//! `std` (the default) adds runtime feature detection on aarch64 and
+//! load-aware routing, which allocates per-backend key copies. Unsafe code is
+//! denied crate-wide and allowed only in architecture backend modules, CPU
+//! detection and the system-call trampoline, each with documented safety
+//! invariants.
 #![no_std]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![deny(unsafe_op_in_unsafe_fn)]
@@ -92,6 +98,7 @@ pub mod nist;
 pub mod pwd;
 pub mod rsa;
 pub mod siv;
+pub mod slhdsa;
 pub mod srp;
 
 pub use error::Error;

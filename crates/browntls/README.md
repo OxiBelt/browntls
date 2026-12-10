@@ -230,7 +230,10 @@ provider:
   responders may use them. No TLS signature scheme exists for them: an end
   entity with such a key cannot authenticate a handshake, and its private
   key does not load. `native::SUPPORTED_SIG_ALGS` turns them off with
-  ML-DSA. The `rustcrypto` provider does not verify them yet.
+  ML-DSA. The `rustcrypto` provider verifies them by default too
+  (`rustcrypto::DEFAULT_VERIFICATION_ALGS`), except the Ed448 composite
+  (`id-MLDSA87-Ed448-SHAKE256`), which it refuses as an unsupported
+  algorithm ([RustCrypto details][pq-certs-rc]).
 - The RFC 9963 legacy RSA PKCS #1 schemes are off unless a server opts in.
   They are for a TLS 1.3 client's `CertificateVerify` only, for keys that
   cannot make RSA-PSS signatures. A server that accepts them sets
@@ -289,6 +292,7 @@ authenticators. See [ML-DSA authentication][mldsa-tls],
 
 [mldsa-tls]: ../../docs/Architecture.md#ml-dsa-tls-13-authentication-default
 [pq-certs]: ../../docs/Architecture.md#slh-dsa-and-composite-ml-dsa-certificate-verification-native-provider
+[pq-certs-rc]: ../../docs/Architecture.md#slh-dsa-and-composite-ml-dsa-certificate-verification-rustcrypto-provider
 [legacy-rsa]: ../../docs/Architecture.md#legacy-rsa-client-authentication-in-tls-13-rfc-9963-opt-in
 
 ## Tokio

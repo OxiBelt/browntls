@@ -52,13 +52,55 @@
 //! would with any unsupported key type; nothing falls back to another
 //! algorithm unless the application configures another certified key.
 //!
+//! # Composite ML-DSA and SLH-DSA certificates (default)
+//!
+//! As in the native provider, the default table's certificate path list,
+//! [`DEFAULT_VERIFICATION_ALGS`], also verifies composite ML-DSA
+//! (RFC 10073, [`COMPOSITE_ML_DSA_VERIFICATION_ALGS`]) and SLH-DSA and
+//! HashSLH-DSA (RFC 9909, [`SLH_DSA_VERIFICATION_ALGS`]) signatures on
+//! certificates, CRLs and OCSP responses, with the RustCrypto `ml-dsa`,
+//! `rsa`, `p256`, `p384`, `p521`, `bp256`, `bp384`, `ed25519-dalek` and
+//! `slh-dsa` crates. No TLS signature scheme exists for them and none is
+//! advertised: a CA, intermediate, CRL issuer or OCSP responder may hold
+//! such a key, an end entity whose key it is cannot authenticate a
+//! handshake, and [`KEY_PROVIDER_WITH_ML_DSA`] refuses such private keys.
+//! Changed: [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] and
+//! [`SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY`] now also accept them (their
+//! `all` list was [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`]). A received TLS
+//! handshake message is limited to 65535 octets, so a chain whose SLH-DSA
+//! signatures add up to more than about 64,000 octets cannot be sent to a
+//! browntls peer (see [`DEFAULT_VERIFICATION_ALGS`]).
+//!
+//! The provider has no Ed448, so it verifies seventeen of the eighteen
+//! composites: a signature by `id-MLDSA87-Ed448-SHAKE256`, which the
+//! native provider verifies, is refused here as an unsupported algorithm.
+//!
 //! ## Turning ML-DSA off
 //!
-//! [`SUPPORTED_SIG_ALGS`] verifies and advertises no ML-DSA, and
-//! [`RustCrypto`] as `key_provider` loads no ML-DSA key.
-//! [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] verifies ML-DSA certificate paths but
-//! adds no TLS signature scheme; [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`]
-//! lists exactly which signatures the ML-DSA tables cover.
+//! [`SUPPORTED_SIG_ALGS`] verifies and advertises no ML-DSA, composite
+//! ML-DSA or SLH-DSA, and [`RustCrypto`] as `key_provider` loads no ML-DSA
+//! key. [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`] verifies ML-DSA certificate
+//! paths, not composite or SLH-DSA ones, and adds no TLS signature scheme;
+//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] lists exactly which signatures the
+//! ML-DSA tables cover.
+//!
+//! To keep ML-DSA in TLS 1.3 and in certificates but refuse composite
+//! ML-DSA and SLH-DSA (the default table before they joined it), pair
+//! [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] with the default mapping,
+//! [`VERIFICATION_ALG_MAPPING_WITH_ML_DSA`]:
+//!
+//! ```
+//! use browntls_core::crypto::{WebPkiSupportedAlgorithms, rustcrypto};
+//!
+//! let mut provider = rustcrypto::default_provider();
+//! provider.signature_verification_algorithms = WebPkiSupportedAlgorithms {
+//!     all: rustcrypto::ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+//!     mapping: rustcrypto::VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
+//! };
+//! # let _ = provider;
+//! ```
+//!
+//! To turn all of them off:
 //!
 //! ```
 //! use std::sync::Arc;
@@ -66,6 +108,8 @@
 //! use browntls_core::crypto::rustcrypto;
 //!
 //! let mut provider = rustcrypto::default_provider();
+//! // Neither offer nor accept ML-DSA handshake signatures, and refuse
+//! // certificates signed with ML-DSA, composite ML-DSA or SLH-DSA.
 //! provider.signature_verification_algorithms = rustcrypto::SUPPORTED_SIG_ALGS;
 //! provider.key_provider = &rustcrypto::RustCrypto;
 //! let provider = Arc::new(provider);
@@ -142,7 +186,10 @@ pub(crate) mod tls12;
 mod tls12_psk;
 pub(crate) mod tls13;
 pub mod verify;
+mod verify_composite;
+mod verify_defaults;
 mod verify_mldsa;
+mod verify_slhdsa;
 
 mod rsa_pkcs1_legacy;
 mod sign_mldsa;
@@ -154,14 +201,20 @@ pub use sign_mldsa::{
     KEY_PROVIDER_WITH_ML_DSA, ML_DSA_VERIFICATION_ALG_MAPPING, RustCryptoWithMlDsa,
     SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13, VERIFICATION_ALG_MAPPING_WITH_ML_DSA,
 };
+pub use verify_composite::COMPOSITE_ML_DSA_VERIFICATION_ALGS;
+pub use verify_defaults::DEFAULT_VERIFICATION_ALGS;
 pub use verify_mldsa::{
     ALL_VERIFICATION_ALGS_WITH_ML_DSA, ML_DSA_VERIFICATION_ALGS, SUPPORTED_SIG_ALGS_WITH_ML_DSA,
 };
+pub use verify_slhdsa::SLH_DSA_VERIFICATION_ALGS;
 
 /// The provider with [`DEFAULT_CIPHER_SUITES`], [`DEFAULT_KX_GROUPS`],
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`] and [`KEY_PROVIDER_WITH_ML_DSA`]:
 /// ML-DSA certificates and TLS 1.3 ML-DSA authentication are enabled (see
-/// the [module documentation](self#ml-dsa-in-tls-13-default)).
+/// the [module documentation](self#ml-dsa-in-tls-13-default)), and so are
+/// composite ML-DSA (without Ed448) and SLH-DSA certificates, CRLs and
+/// OCSP responses ([`DEFAULT_VERIFICATION_ALGS`]), without TLS signature
+/// schemes.
 pub fn default_provider() -> CryptoProvider {
     CryptoProvider {
         cipher_suites: DEFAULT_CIPHER_SUITES.to_vec(),
@@ -329,9 +382,10 @@ pub static ALL_KX_GROUPS: &[&dyn SupportedKxGroup] = &[
 ];
 
 /// The classical signature verification algorithms and their TLS scheme
-/// mapping, without ML-DSA: the table that turns ML-DSA off.
-/// [`default_provider`] uses [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`],
-/// which is this table followed by the three ML-DSA schemes.
+/// mapping, without ML-DSA, composite ML-DSA or SLH-DSA: the table that
+/// turns them off. [`default_provider`] uses
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`], which is this table followed
+/// by the three ML-DSA schemes, with [`DEFAULT_VERIFICATION_ALGS`].
 pub static SUPPORTED_SIG_ALGS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[
         &verify::ECDSA_P256_SHA256,

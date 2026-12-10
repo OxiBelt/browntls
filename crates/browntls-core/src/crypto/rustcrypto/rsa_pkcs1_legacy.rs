@@ -8,7 +8,7 @@
 
 use browntls_pki::SignatureVerificationAlgorithm;
 
-use super::{ALL_VERIFICATION_ALGS_WITH_ML_DSA, VERIFICATION_ALG_MAPPING_WITH_ML_DSA, verify};
+use super::{DEFAULT_VERIFICATION_ALGS, VERIFICATION_ALG_MAPPING_WITH_ML_DSA, verify};
 use crate::crypto::verify_list::concat;
 use crate::enums::SignatureScheme;
 use crate::webpki::WebPkiSupportedAlgorithms;
@@ -63,10 +63,17 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
 /// The default table,
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
 /// with the legacy RSASSA-PKCS1-v1_5 schemes of RFC 9963 for TLS 1.3
-/// client authentication: `all` is [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`],
-/// `mapping` is [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`]. Opting
-/// in to the legacy schemes keeps ML-DSA as the defaults have it; there is
-/// no table of the legacy schemes with ML-DSA turned off.
+/// client authentication: `all` is [`DEFAULT_VERIFICATION_ALGS`], `mapping`
+/// is [`VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY`]. Opting in to the
+/// legacy schemes keeps ML-DSA, composite ML-DSA and SLH-DSA as the
+/// defaults have them.
+///
+/// Changed: `all` now also lists composite ML-DSA (without Ed448) and
+/// SLH-DSA, for certificates, CRLs and OCSP responses; it was
+/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
+/// There is no named table of the legacy schemes without them: build one
+/// as `WebPkiSupportedAlgorithms { all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+/// mapping: VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY }`.
 ///
 /// This is an explicit opt-in, for a server whose clients hold RSA keys
 /// that cannot make RSASSA-PSS signatures; RFC 9963 §3 says to leave the
@@ -95,7 +102,7 @@ pub static VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY: &[(
 /// algorithms are the default ones.
 pub static SUPPORTED_SIG_ALGS_WITH_RSA_PKCS1_LEGACY: WebPkiSupportedAlgorithms =
     WebPkiSupportedAlgorithms {
-        all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
+        all: DEFAULT_VERIFICATION_ALGS,
         mapping: VERIFICATION_ALG_MAPPING_WITH_RSA_PKCS1_LEGACY,
     };
 

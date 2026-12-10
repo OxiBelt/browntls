@@ -47,7 +47,8 @@ enum Set {
 /// absent parameters ([`alg_id::ML_DSA_44`] and so on), matched byte for
 /// byte. The provider's defaults include these algorithms, the classical
 /// table [`SUPPORTED_SIG_ALGS`](super::SUPPORTED_SIG_ALGS) does not: see
-/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA).
+/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`](super::ALL_VERIFICATION_ALGS_WITH_ML_DSA)
+/// and [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS).
 pub struct MlDsaVerify {
     set: Set,
 }
@@ -138,7 +139,10 @@ static WITH_ML_DSA: [&dyn SignatureVerificationAlgorithm;
 
 /// The `all` list of [`SUPPORTED_SIG_ALGS`] followed by
 /// [`ML_DSA_VERIFICATION_ALGS`]: the certificate path algorithms of
-/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`].
+/// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA`], and the beginning of the provider's
+/// default list
+/// [`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS), which
+/// adds composite ML-DSA and SLH-DSA.
 ///
 /// The list is computed from the two lists at compile time, so it always
 /// holds every default algorithm, in the same order, ahead of the ML-DSA
@@ -189,8 +193,11 @@ pub static ALL_VERIFICATION_ALGS_WITH_ML_DSA: &[&dyn SignatureVerificationAlgori
 /// accepted; the provider's default,
 /// [`SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13`](super::SUPPORTED_SIG_ALGS_WITH_ML_DSA_TLS13),
 /// also enables TLS 1.3 authentication with ML-DSA keys
-/// (`draft-ietf-tls-mldsa`). See [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] for
-/// every signature the table applies to.
+/// (`draft-ietf-tls-mldsa`) and composite ML-DSA and SLH-DSA certificate
+/// paths ([`DEFAULT_VERIFICATION_ALGS`](super::DEFAULT_VERIFICATION_ALGS)),
+/// which this table does not verify. See
+/// [`ALL_VERIFICATION_ALGS_WITH_ML_DSA`] for every signature the table
+/// applies to.
 pub static SUPPORTED_SIG_ALGS_WITH_ML_DSA: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: ALL_VERIFICATION_ALGS_WITH_ML_DSA,
     mapping: SUPPORTED_SIG_ALGS.mapping,
@@ -252,7 +259,10 @@ mod tests {
         // The default provider has ML-DSA, for X.509 and TLS 1.3.
         let p = super::super::default_provider();
         let algs = p.signature_verification_algorithms;
-        assert_eq!(algs.all.len(), ALL_VERIFICATION_ALGS_WITH_ML_DSA.len());
+        assert_eq!(
+            algs.all.len(),
+            super::super::DEFAULT_VERIFICATION_ALGS.len()
+        );
         assert_eq!(algs.all.iter().filter(|a| is_ml_dsa(**a)).count(), 3);
         assert_eq!(
             algs.supported_schemes(),

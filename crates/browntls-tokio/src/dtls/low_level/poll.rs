@@ -222,7 +222,17 @@ where
             }
             let handshaking = self.conn.is_handshaking();
             let done = match goal {
-                Goal::Handshake => !handshaking,
+                // Once the final flight is all sent: a flight of more than
+                // ten records leaves in parts as the peer acknowledges
+                // them, and a caller that only sends afterwards would
+                // stall the peer's handshake. Data that arrives meanwhile
+                // ends the wait, for `recv` to take.
+                Goal::Handshake => {
+                    !handshaking
+                        && (!self.conn.final_flight_unsent()
+                            || !self.received.is_empty()
+                            || self.conn.peer_has_closed())
+                }
                 Goal::Receive => {
                     !self.received.is_empty() || (!handshaking && self.conn.peer_has_closed())
                 }

@@ -5475,7 +5475,16 @@ record and handshake details describe DTLS 1.3.
   close_notify must follow are not limited. Compatibility: a sans-I/O caller
   must therefore read the peer's datagrams and call `handle_timeout` on an
   advancing clock for a flight of more than ten records to complete; looping
-  over `write_datagram` alone at a fixed time stops after the first ten. From
+  over `write_datagram` alone at a fixed time stops after the first ten.
+  This holds after the handshake too: a client's handshake is complete once
+  its final flight is queued, and a large client certificate chain (two
+  ML-DSA-87 certificates and a signature take about eighteen records) leaves
+  the rest of that flight to the server's ACK. `final_flight_unsent` reports
+  it until every part went out once (parts due for retransmission do not
+  count); the blocking and Tokio clients and the low-level driver return
+  from their handshake calls once it is false (the Tokio ones also when
+  data or the server's close arrives first), so that a client that only
+  sends afterwards does not stall the server's handshake. From
   the third retransmission of a flight on, each one backs off to a smaller
   datagram (RFC 9147 §4.4, RFC 6347 §4.1.1.1): 1200 bytes, then 548 (the
   576-byte IPv4 datagram less its headers), then 256, never below what a

@@ -1,0 +1,118 @@
+name: Publish crates
+
+# Publishing a GitHub release of a version tag uploads the crates
+# (release_contract.py CRATES, in dependency order) to crates.io with a
+# short-lived token from crates.io Trusted Publishing (OIDC): no registry
+# secret is stored in the repository. Each crate's Trusted Publishing
+# settings on crates.io name this file and the `crates-io` environment. See
+# the release process in CONTRIBUTING.md.
+
+on:
+  release:
+    types: [published]
+
+concurrency:
+  group: crate-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    uses: ./.github/workflows/release-preflight.yml
+    permissions:
+      actions: read
+      contents: read
+    with:
+      version: ${{ github.event.release.tag_name }}
+      revision: ${{ github.sha }}
+
+  publish:
+    name: Publish to crates.io
+    needs: preflight
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out the exact release revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The event's commit, not the tag, which could have moved since;
+          # the full fetch brings the tags, which the release scripts check
+          # against this commit.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the release event and the immutable published release
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VERSION: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ needs.preflight.outputs.prerelease }}
+          RELEASE_NOTES: ${{ needs.preflight.outputs.notes }}
+        with:
+          script: |
+            const release = (await github.rest.repos.getRelease({ ...context.repo, release_id: context.payload.release.id })).data
+            const normalize = value => (value || '').replace(/\r\n/g, '\n').replace(/\n$/, '')
+            const body = Buffer.from(process.env.RELEASE_NOTES, 'base64').toString('utf8')
+            if (!body || !release || release.draft || release.immutable !== true ||
+                release.tag_name !== process.env.VERSION || release.name !== process.env.VERSION ||
+                release.prerelease !== (process.env.PRERELEASE === 'true') ||
+                normalize(release.body) !== normalize(body)) {
+              core.setFailed('the published GitHub release does not match the validated tag and changelog')
+            }
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh
+
+      # The preflight built every crate from its archive; this job repeats
+      # only the packaging and must arrive at the same bytes before it asks
+      # crates.io for a token.
+      - name: Reproduce the preflight's crate archives
+        env:
+          VERSION: ${{ github.event.release.tag_name }}
+          REVISION: ${{ github.sha }}
+          EXPECTED_DIGESTS: ${{ needs.preflight.outputs.digests }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release/release_contract.py stage "$VERSION" "$REVISION" --no-verify \
+            --stage-dir "$RUNNER_TEMP/release-stage" \
+            --target-dir "$RUNNER_TEMP/crate-target" \
+            --notes-output "$RUNNER_TEMP/release-notes.md" \
+            --digest-output "$RUNNER_TEMP/crates.sha256"
+          base64 -d <<< "$EXPECTED_DIGESTS" > "$RUNNER_TEMP/expected.sha256"
+          cmp "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/crates.sha256"
+
+      - name: Check crates.io for versions already uploaded
+        id: registry
+        run: python3 -B scripts/release/release_registry.py check "$RUNNER_TEMP/crates.sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Exchange the GitHub identity for a crates.io token
+        if: steps.registry.outputs.publish != ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+
+      # `cargo publish` uploads the crates in dependency order and waits for
+      # each to reach the index before the next one.
+      - name: Publish the missing crates
+        if: steps.registry.outputs.publish != ''
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          CRATES: ${{ steps.registry.outputs.publish }}
+        run: |
+          set -euo pipefail
+          args=()
+          for crate in $CRATES; do
+            [[ "$crate" =~ ^browntls(-[a-z]+)?$ ]]
+            args+=(--package "$crate")
+          done
+          cd "$RUNNER_TEMP/release-stage"
+          cargo publish --locked --allow-dirty --no-verify --registry crates-io \
+            --target-dir "$RUNNER_TEMP/crate-target" "${args[@]}"
+
+      - name: Verify the published checksums
+        run: python3 -B scripts/release/release_registry.py verify "$RUNNER_TEMP/crates.sha256"

@@ -4,9 +4,12 @@
 
 browntls has a Cargo workspace (`browntls-crypto`, `browntls-pki`,
 `browntls-core`, `browntls-tokio`, `browntls-ktls`, the facade `browntls` that
-re-exports the last three, the unpublished command-line tool `browntls-cli`
-and the unpublished test tools `browntls-e2e` and `browntls-entropy`)
-described in [Architecture](Architecture.md), with no published releases.
+re-exports the last three and ships the `browntls` command-line tool behind
+its `cli` feature, and the unpublished test tools `browntls-e2e` and
+`browntls-entropy`) described in [Architecture](Architecture.md), with no
+published releases yet. The six library crates are published to crates.io
+together by the release workflows (see
+[release prerequisites](#release-prerequisites)).
 The [contributor guide](../CONTRIBUTING.md) owns workflow and commit rules;
 the [security policy](../SECURITY.md) owns disclosure and support.
 
@@ -93,7 +96,8 @@ enabled, and run under the length limits described in
 
 ### Command-line tool dependencies
 
-`browntls-cli` parses its command line with `clap` (with `clap_builder`,
+The `browntls` binary (the `cli` feature of the `browntls` package) parses
+its command line with `clap` (with `clap_builder`,
 `clap_lex`, `strsim` for suggestions, the `anstream`/`anstyle` family and
 `colorchoice` for coloured help, `is_terminal_polyfill`, `utf8parse`,
 `once_cell_polyfill`, and `anstyle-wincon` on Windows), derives the parser
@@ -102,11 +106,14 @@ with the `clap_derive` procedural macro (`heck`, and the `proc-macro2`,
 scripts with `clap_complete`. All are MIT or Apache-2.0 (`strsim` MIT
 only), from crates.io, and on the allow list; the `wrap_help` feature is
 left off so that `terminal_size` and its system-call layer are not pulled
-in. They are dependencies of the unpublished binary only: no library crate
-depends on them, and they handle the tool's own arguments, not peer or file
-data. The `browntls` binary reads keys and other inputs with the workspace's
-own parsers (`browntls-crypto`, `browntls-pki`). None has a `cargo vet`
-audit yet.
+in. They are optional dependencies that only the `cli` feature turns on,
+which is not a default: the library does not use them, an application that
+depends on `browntls` does not build them, and they handle the tool's own
+arguments, not peer or file data. They reach users of
+`cargo install browntls --features cli` as runtime dependencies of the tool
+(`safe-to-deploy` for the binary). The `browntls` binary reads keys and
+other inputs with the workspace's own parsers (`browntls-crypto`,
+`browntls-pki`). None has a `cargo vet` audit yet.
 
 `browntls connect` and `browntls serve` add `tokio` (with `rt`, `net`,
 `io-util`, `io-std`, `time`, `macros` and `sync`) and the facade's `tokio`
@@ -286,14 +293,16 @@ default features) for its kernel TLS system calls (`src/sys.rs`), a runtime
 dependency whatever its features, also without a `cargo vet` audit yet.
 Each of the two crates' manifests carries the
 metadata a crates.io release needs (description, documentation, readme,
-keywords, categories, an `include` list and the licence file), but they
-stay `publish = false` with the rest of the workspace until the release
-prerequisites below are met.
+keywords, categories, an `include` list and the licence file). Like the
+rest of the workspace they keep `publish = false` in Git; the release
+workflows publish them from a staged copy (below).
 
 ### Facade crate
 
-`browntls` (`crates/browntls`) is the crate applications depend on. It has
-no code of its own and no dependency outside the workspace: it re-exports
+`browntls` (`crates/browntls`) is the crate applications depend on. Its
+library has no code of its own and, without the `cli` feature of the
+command-line tool ([above](#command-line-tool-dependencies)), no
+dependency outside the workspace: it re-exports
 `browntls-core` and, by feature, `browntls-tokio` and `browntls-ktls`
 ([Architecture](Architecture.md#facade-crate-browntls)), so its dependency
 graph is theirs and it adds no crate to the dependency review. With the
@@ -313,10 +322,11 @@ are ones other workspace crates already use (`safe-to-run`).
   `browntls` resolves to exactly one version of each crate behind it, and a
   fix in one of those crates reaches applications only through a new
   version of `browntls`. The six library crates are versioned together.
-- Its manifest carries the same crates.io metadata as the two crates above
-  and it stays `publish = false` with them. The manifests of
-  `browntls-core`, `browntls-crypto` and `browntls-pki` do not carry that
-  metadata yet (see the [roadmap](Roadmap.md#governance-gaps)).
+- Its manifest carries the same crates.io metadata as the two crates above,
+  and so do those of `browntls-core`, `browntls-crypto` and `browntls-pki`.
+  The `include` lists keep tests and test vectors out of the packages: with
+  them `browntls-crypto` came to 15 MB, over the 10 MB crates.io upload
+  limit.
 
 ### Fuzzing
 
@@ -387,9 +397,18 @@ directory.
 
 ## Release prerequisites
 
-Publishing is unavailable until release automation and an initial support policy
-are established and reviewed. Do not infer permission to publish from permission
-to commit or push source.
+Publishing needs an explicit decision to release and a maintainer who can
+push a version tag and publish a GitHub release. Do not infer permission to
+publish from permission to commit or push source. The release automation
+(`scripts/release/`, `release-preflight.yml`, `prepare-release-draft.yml`,
+`publish-crates.yml`; see the
+[release process](../CONTRIBUTING.md#cratesio-releases)) encodes the
+checks below that a program can make: the dependency order, the signed
+annotated tag at a commit of `main` whose CI passed, the changelog section,
+packages built from their archives with their provenance and SHA-256
+checked before and after the upload, and a publish job that alone holds
+`id-token: write` and gets a 30-minute crates.io token through Trusted
+Publishing. The rest stays a maintainer's review.
 
 Before the first release:
 
@@ -412,8 +431,11 @@ Before the first release:
    the actual artifacts. Obtain explicit authorization to publish and verify the
    resulting registry/release artifacts after publication.
 
-Release automation must encode these checks before it is enabled. There is no
-beta/stable soak interval or promotion automation in this initial baseline.
+The support policy in [SECURITY.md](../SECURITY.md) (supported versions and
+end of support) must be set before the first release. There is no
+beta/stable soak interval or promotion automation in this initial baseline;
+pre-release versions (`-alpha.N`, `-beta.N`, `-rc.N`) are published as
+pre-releases on GitHub and crates.io.
 
 ## Private security evidence
 

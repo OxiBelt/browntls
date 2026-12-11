@@ -2,10 +2,11 @@
 //! provider, optional asynchronous streams for Tokio and optional Linux
 //! kernel TLS offload.
 //!
-//! This is the crate an application depends on. It has no code of its own:
-//! its root is `browntls-core` (the protocol, the provider mount point and
-//! the built-in providers), and two features add the project's other library
-//! crates as modules.
+//! This is the crate an application depends on. The library has no code of
+//! its own (the package's `cli` feature builds the `browntls` command-line
+//! tool, a separate binary): its root is `browntls-core` (the protocol, the
+//! provider mount point and the built-in providers), and two features add
+//! the project's other library crates as modules.
 //!
 //! | Feature | Module | Crate | What it adds |
 //! |---|---|---|---|

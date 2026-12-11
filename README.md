@@ -21,10 +21,10 @@ browntls is in initial development. The workspace contains:
   ([README](crates/browntls-tokio/README.md)).
 - `crates/browntls-ktls`: Linux kernel TLS offload of browntls connections
   ([README](crates/browntls-ktls/README.md)).
-- `crates/browntls-cli`: the `browntls` command-line tool for keys,
-  certificates, OCSP, ECH keys, digests, random bytes and TLS and DTLS test
-  connections
-  ([README](crates/browntls-cli/README.md)).
+- The `browntls` command-line tool for keys, certificates, OCSP, ECH keys,
+  digests, random bytes and TLS and DTLS test connections, a binary of the
+  `browntls` package behind its `cli` feature
+  ([CLI.md](crates/browntls/CLI.md)).
 - `crates/browntls-e2e` and `crates/browntls-entropy`: unpublished test tools
   (the [Docker end-to-end](tests/e2e/README.md) peer and the
   [entropy checks](crates/browntls-entropy/README.md)).
@@ -32,8 +32,11 @@ browntls is in initial development. The workspace contains:
 See [Architecture](docs/Architecture.md) for the design and
 [Roadmap](docs/Roadmap.md) for implementation status and gaps. The code has not
 been independently reviewed or audited. There are no published releases or
-production-readiness claims. Kernel integration starts with Linux kernel TLS
-offload; other kernel mechanisms remain to be designed.
+production-readiness claims; releases go to crates.io from a signed tag
+through Trusted Publishing (see the
+[release process](CONTRIBUTING.md#cratesio-releases)). Kernel integration
+starts with Linux kernel TLS offload; other kernel mechanisms remain to be
+designed.
 
 Rust 1.100.0 is required (pinned in `rust-toolchain.toml`).
 

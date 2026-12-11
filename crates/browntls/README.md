@@ -7,7 +7,7 @@ asynchronous Tokio streams and its Linux kernel TLS offload behind features.
 > **Status.** browntls is in initial development, has not been independently
 > reviewed or audited, and has no published release.
 
-The crate has no code of its own. Its root is
+The library has no code of its own. Its root is
 `browntls-core` (the protocol, DTLS 1.3 in `browntls::dtls` as a low-level
 datagram API and blocking `UdpClient` and `UdpServer` over
 `std::net::UdpSocket`, the crypto provider mount point and the built-in
@@ -406,6 +406,7 @@ this one that have it. The default set is `browntls-core`'s plus `coop`.
 | `coop` | yes | With `tokio`: take part in Tokio's cooperative scheduling. Without `tokio` it does nothing |
 | `ocsp` | no | `browntls::tokio::revocation`; enables `tokio` |
 | `ktls` | no | `browntls::ktls`; enables `std`. Linux only: elsewhere the module holds the kernel-independent types alone |
+| `cli` | no | Builds the `browntls` command-line tool (below); enables `std`, `native`, `tls12`, `tokio`, `key-log`, `ocsp` and `dtls`, and the tool's own dependencies, which the library does not use |
 
 `browntls-core`'s `fuzzing` feature (unstable entry points for the fuzz
 targets) is deliberately not offered here. Cargo builds one `browntls-core`
@@ -413,6 +414,23 @@ for a whole dependency graph, so its items appear at this crate's root as
 well if another package enables that feature.
 
 Without `std` the crate is `#![no_std]` with `alloc`, as `browntls-core` is.
+
+## Command-line tool
+
+The package also holds `browntls`, a command-line tool for keys,
+certification requests, certificates, CRLs, OCSP, ECH keys, digests,
+random bytes, and TLS and DTLS test connections, built on this library and
+`browntls-crypto`. It needs the `cli` feature, which is not a default, so a
+library dependency on `browntls` builds none of the tool's dependencies:
+
+```sh
+cargo install --locked browntls --features cli
+browntls key generate --algorithm p256 -o key.pem
+browntls connect example.com --handshake-only
+```
+
+[CLI.md](CLI.md) describes the commands, the key formats and the exit
+statuses.
 
 ## License
 

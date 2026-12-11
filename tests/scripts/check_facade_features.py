@@ -1,10 +1,15 @@
 #!/usr/bin/env python3
 """Keep the feature table of the `browntls` facade crate in step.
 
-`crates/browntls` holds no code: it re-exports `browntls-core` and, behind
-optional dependencies, `browntls-tokio` and `browntls-ktls`. Its features must
-therefore mirror theirs, and a feature added to one of those crates is easy
-to forget here. This check reads the manifests and fails unless:
+The `browntls` library holds no code: it re-exports `browntls-core` and,
+behind optional dependencies, `browntls-tokio` and `browntls-ktls`. Its
+features must therefore mirror theirs, and a feature added to one of those
+crates is easy to forget here. The package's command-line tool has a feature
+of its own, `cli` (`TOOL_FEATURE`); the optional dependencies that only that
+feature enables and that `TOOL_DEPENDENCIES` lists are the tool's, not
+crates behind the facade, and are left out of the rules below except the
+one on default features. This check reads
+the manifests and fails unless:
 
 - every feature of the core crate, except the ones in `NOT_OFFERED`, exists
   in the facade under the same name and turns the core feature on;
@@ -45,6 +50,12 @@ from pathlib import Path
 
 FACADE = "browntls"
 CORE = "browntls-core"
+# The feature of the command-line tool, which is not a feature of a crate
+# behind the facade, and the optional dependencies only it may enable. A
+# library crate of the workspace enabled through `cli` alone is still
+# checked as a crate behind the facade.
+TOOL_FEATURE = "cli"
+TOOL_DEPENDENCIES = {"browntls-crypto", "tokio", "clap", "clap_complete"}
 # Core features the facade deliberately does not offer, with the reason.
 NOT_OFFERED = {
     "fuzzing": "unstable entry points for the fuzz targets, not a supported API",
@@ -134,9 +145,21 @@ def check(repo_root: Path) -> list[Diagnostic]:
         for name, entry in dependencies.items()
         if isinstance(entry, dict) and entry.get("optional") is True
     )
+    tool = {
+        name
+        for name in optional
+        if name in TOOL_DEPENDENCIES
+        and f"dep:{name}" in features.get(TOOL_FEATURE, [])
+        and not any(
+            f"dep:{name}" in items
+            for feature, items in features.items()
+            if feature != TOOL_FEATURE
+        )
+    }
     behind = {
         name: _features(_load(crates / name / "Cargo.toml"), f"crates/{name}/Cargo.toml")
         for name in [CORE, *optional]
+        if name not in tool
     }
 
     for name in behind:
@@ -157,6 +180,8 @@ def check(repo_root: Path) -> list[Diagnostic]:
             report(f"feature `{feature}` is offered although `NOT_OFFERED` names it")
 
     for crate in optional:
+        if crate in tool:
+            continue
         if not any(f"dep:{crate}" in items for items in features.values()):
             report(f"no feature enables the optional dependency `{crate}` (`dep:{crate}`)")
         for feature in sorted(behind[crate]):

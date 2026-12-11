@@ -1,0 +1,21 @@
+# Changelog
+
+Changes to the published crates (`browntls-crypto`, `browntls-pki`,
+`browntls-core`, `browntls-tokio`, `browntls-ktls` and `browntls`), which
+are versioned together. Each release has one `## X.Y.Z` section, whose text
+becomes the notes of its GitHub release; see the
+[release process](CONTRIBUTING.md#cratesio-releases).
+
+## Unreleased
+
+- crates.io release automation with Trusted Publishing (OpenID Connect):
+  the release workflows stage a signed version tag, build every crate from
+  its archive, and upload the crates in dependency order without a stored
+  registry token.
+- The `browntls` command-line tool moved from the unpublished
+  `browntls-cli` crate into the `browntls` package, behind the non-default
+  `cli` feature: `cargo install browntls --features cli` installs it. The
+  tool is now built with the facade's default features as well (adding
+  `logging`, `prefer-post-quantum` and `coop` to the ones it used); its
+  behaviour does not change, since it installs no logger and X25519MLKEM768
+  is already the only default group.

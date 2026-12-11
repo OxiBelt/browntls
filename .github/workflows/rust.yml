@@ -365,6 +365,40 @@ jobs:
           cargo test -p browntls --features openpgp --locked --test openpgp
           cargo test -p browntls --no-default-features --features std,native --locked
 
+  # The release contract (scripts/release/release_contract.py): Git keeps
+  # the X.Y.Z-dev version and `publish = false` in every commit, and the
+  # published crates can still be staged, packaged and built from their
+  # archives the way a release tag does it (CONTRIBUTING.md, releases).
+  packages:
+    name: Release contract and crate packages
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check the development version of the pull request's commits
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B scripts/release/release_contract.py check-dev "$HEAD" --base "$BASE"
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh
+
+      - name: Stage, package and build the published crates
+        run: |
+          python3 -B scripts/release/release_contract.py package-check \
+            --stage-dir "$RUNNER_TEMP/release-stage" \
+            --target-dir "$RUNNER_TEMP/crate-target" \
+            --digest-output "$RUNNER_TEMP/crates.sha256"
+
   # The fuzz targets need a nightly toolchain to be instrumented, which only
   # the Fuzz workflow (fuzz.yml) installs. This job keeps them building on the pinned toolchain
   # and runs each harness over its generated seeds (fuzz/README.md).

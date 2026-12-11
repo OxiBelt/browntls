@@ -1,0 +1,131 @@
+name: Release preflight
+
+# Shared by prepare-release-draft.yml and publish-crates.yml: checks that a
+# version tag may be released and stages its crates
+# (scripts/release/release_contract.py). See the release process in
+# CONTRIBUTING.md.
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+    outputs:
+      digests:
+        description: The sha256sum listing of the staged crate archives, base64-encoded
+        value: ${{ jobs.preflight.outputs.digests }}
+      prerelease:
+        value: ${{ jobs.preflight.outputs.prerelease }}
+      notes:
+        description: The version's CHANGELOG.md section, base64-encoded
+        value: ${{ jobs.preflight.outputs.notes }}
+
+permissions:
+  contents: read
+
+jobs:
+  preflight:
+    name: Check the tag and stage its crates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      digests: ${{ steps.package.outputs.digests }}
+      prerelease: ${{ steps.package.outputs.prerelease }}
+      notes: ${{ steps.package.outputs.notes }}
+    steps:
+      - name: Check out the exact tag commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The event's commit, not the tag, which could have moved since;
+          # the full fetch brings the tags, which the release scripts check
+          # against this commit.
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Require a signed annotated tag and successful main CI
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          VERSION: ${{ inputs.version }}
+        with:
+          script: |
+            const { execFileSync } = require('node:child_process')
+            const sha = execFileSync('git', ['rev-parse', 'HEAD'], {encoding: 'utf8'}).trim()
+            const repo = `${context.repo.owner}/${context.repo.repo}`
+            const version = process.env.VERSION
+            if (context.ref !== `refs/tags/${version}`) {
+              core.setFailed(`ref ${context.ref} is not the tag ${version}`)
+              return
+            }
+            const ref = (await github.rest.git.getRef({ ...context.repo, ref: `tags/${version}` })).data
+            if (ref.object.type !== 'tag') {
+              core.setFailed(`${version} is not an annotated tag`)
+              return
+            }
+            const tag = (await github.rest.git.getTag({ ...context.repo, tag_sha: ref.object.sha })).data
+            if (tag.tag !== version || tag.object.type !== 'commit' || tag.object.sha !== sha ||
+                tag.verification?.verified !== true) {
+              core.setFailed(`${version} must be a verified signed tag of ${sha}`)
+              return
+            }
+            // Every workflow that runs on pushes to main, for this commit.
+            const workflows = [
+              '.github/workflows/check.yml',
+              '.github/workflows/rust.yml',
+              '.github/workflows/e2e.yml',
+              '.github/workflows/revocation-kubernetes.yml',
+            ]
+            for (const path of workflows) {
+              const runs = await github.paginate(github.rest.actions.listWorkflowRuns, {
+                ...context.repo, workflow_id: path.split('/').pop(), branch: 'main',
+                event: 'push', head_sha: sha, per_page: 100,
+              })
+              const canonical = runs.filter(run =>
+                run.path === path && run.event === 'push' && run.head_branch === 'main' &&
+                run.head_sha === sha && run.repository?.full_name === repo &&
+                run.head_repository?.full_name === repo
+              ).sort((a, b) => b.run_number - a.run_number)
+              const run = canonical[0]
+              if (!run || run.status !== 'completed' || run.conclusion !== 'success') {
+                core.setFailed(`the newest ${path} push run on main is missing or failed for ${sha}`)
+                return
+              }
+            }
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh
+
+      # Builds every crate from its archive with all features
+      # (`cargo package` without `--no-verify`).
+      - name: Stage and package the tagged crates
+        id: package
+        env:
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          set -euo pipefail
+          python3 -B scripts/release/release_contract.py stage "$VERSION" "$REVISION" \
+            --stage-dir "$RUNNER_TEMP/release-stage" \
+            --target-dir "$RUNNER_TEMP/crate-target" \
+            --notes-output "$RUNNER_TEMP/release-notes.md" \
+            --digest-output "$RUNNER_TEMP/crates.sha256"
+          prerelease=false
+          [[ "$VERSION" != *-* ]] || prerelease=true
+          {
+            printf 'digests=%s\n' "$(base64 -w0 "$RUNNER_TEMP/crates.sha256")"
+            printf 'notes=%s\n' "$(base64 -w0 "$RUNNER_TEMP/release-notes.md")"
+            printf 'prerelease=%s\n' "$prerelease"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo '### Staged crates'
+            echo '```'
+            cat "$RUNNER_TEMP/crates.sha256"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

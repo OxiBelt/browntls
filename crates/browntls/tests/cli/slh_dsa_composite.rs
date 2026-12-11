@@ -124,7 +124,7 @@ const COMPOSITE: [(&str, &str); 18] = [
 /// `browntls-core` tests (see `browntls-pki/tests/data/README.md` for
 /// their provenance).
 const RFC10073_VECTORS: &str =
-    include_str!("../../browntls-pki/tests/data/rfc10073/testvectors.json");
+    include_str!("../../../browntls-pki/tests/data/rfc10073/testvectors.json");
 
 /// The SHA-256 of [`RFC10073_VECTORS`] that `browntls-pki` records.
 const RFC10073_SHA256: &str = "a60f697f9fd94c3cd5e4501a40c4396d9a9ffc7cf0f8a1ddd87dedbb46a7abf0";

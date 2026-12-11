@@ -21,7 +21,7 @@ or intentionally unsupported.
 |---|---|---|
 | Workspace, toolchain pin (1.100.0), lockfile, CI matrix | done | Native Linux x86-64, aarch64 and riscv64 jobs plus QEMU profiles; native Windows x86-64 and arm64 and macOS arm64 jobs (see [Supported platforms](Platforms.md)) |
 | CPU feature detection (x86-64, aarch64, riscv64) | done | `riscv_hwprobe` via the libc-free system-call trampoline |
-| x86-64-v3 baseline | done | Hosted x86-64 builds without the v3 target features stop with a `compile_error!` in `browntls-crypto` and `browntls-pki`; `.cargo/config.toml`, CI and docs.rs set `-C target-cpu=x86-64-v3`; bare metal exempt (see [Supported platforms](Platforms.md#x86-64-v3-baseline)) |
+| x86-64-v3 baseline | done | Hosted x86-64 builds without the v3 target features stop with a `compile_error!` in `browntls-crypto` and `browntls-pki`; `.cargo/config.toml`, CI and docs.rs set `-C target-cpu=x86-64-v3`; soft-float targets (`x86_64-unknown-none`, `x86_64-unknown-uefi`) exempt (see [Supported platforms](Platforms.md#x86-64-v3-baseline)) |
 | OS entropy without libc (Linux) | done | `getrandom(2)` |
 | OS entropy on Windows and macOS | done | The `getrandom` crate (`ProcessPrng`, `CCRandomGenerateBytes`), a default dependency on Unix and Windows targets other than Linux x86-64/aarch64/riscv64 |
 | Portable SHA-2, SHA-3/SHAKE, HMAC, HKDF, TLS 1.2 PRF | done | Known-answer tests |

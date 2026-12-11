@@ -15,7 +15,7 @@ accelerated backend uses are in
 | Windows 11 / Server 2025, x86-64 | `x86_64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-2025` |
 | Windows 11, arm64 | `aarch64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-11-arm` |
 | macOS 27, Apple silicon | `aarch64-apple-darwin` | Supported | Native Clippy and tests on `xcode-27` |
-| Bare metal (`no_std`) | `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf` | `browntls-crypto` and `browntls-pki` only | Build |
+| Bare metal (`no_std`) | `x86_64-unknown-none`, `x86_64-unknown-uefi`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf` | `browntls-crypto` and `browntls-pki` only | Build |
 
 Other hosted targets (Linux on further architectures, the BSDs, other Apple
 platforms) are expected to build, because nothing outside the Linux-only
@@ -74,19 +74,23 @@ Any of these satisfies it:
 
 This repository's `.cargo/config.toml` sets the level for every hosted x86-64
 target, so `cargo build` and `cargo test` in a checkout need no flags. Cargo
-ignores that file once `RUSTFLAGS` is set, so a `RUSTFLAGS` must name the
-level itself, as the CI variants, the QEMU and fuzzing scripts do.
+ignores the `rustflags` of its configuration files once `RUSTFLAGS` is set,
+so a `RUSTFLAGS` must name the level itself, as the CI variants, the QEMU and
+fuzzing scripts do; and a matching `target` entry such as this one makes
+Cargo ignore `build.rustflags`.
 The documentation on docs.rs is built with the flag
 (`package.metadata.docs.rs.rustc-args`).
 
-Exempt are bare-metal targets (`x86_64-unknown-none`, whose soft-float ABI
-excludes the vector registers, for kernels and firmware), which keep run-time
-detection, and rustdoc's own documentation and doctest passes. Extensions
-above v3 (AES-NI, PCLMULQDQ, SHA, VAES, VPCLMULQDQ, GFNI, ADX, AVX-512) are
-still detected at run time, so one v3 binary uses them where the processor
-has them; `--cfg browntls_force_soft` still selects the portable code (on a
-v3 build). aarch64 and riscv64 have no such floor beyond their targets'
-defaults.
+Exempt are soft-float targets without SSE2 (`x86_64-unknown-none` and
+`x86_64-unknown-uefi`, for kernels and firmware, whose ABI excludes the
+vector registers), which keep run-time detection, and rustdoc's own
+documentation and doctest passes. The backends themselves are still chosen at
+run time with `CPUID` and `XGETBV`, the v3 ones included; what v3 changes is
+the code the compiler generates everywhere else. Extensions above v3
+(AES-NI, PCLMULQDQ, SHA, VAES, VPCLMULQDQ, GFNI, ADX, AVX-512) are used where
+the processor has them, so one v3 binary serves every v3 processor;
+`--cfg browntls_force_soft` still selects the portable code (on a v3 build).
+aarch64 and riscv64 have no such floor beyond their targets' defaults.
 
 ## Operating-system entropy
 
@@ -115,7 +119,7 @@ listed here on those targets.
 
 | Platform | How backends are chosen |
 |---|---|
-| x86-64, every operating system | The x86-64-v3 features statically; `CPUID` and `XGETBV` for the extensions above v3 |
+| x86-64, every operating system | `CPUID` and `XGETBV` (a v3 processor is guaranteed by the build) |
 | aarch64 with `std` | `std::arch::is_aarch64_feature_detected!` (Linux `HWCAP`, Windows `IsProcessorFeaturePresent`, macOS `sysctl`) |
 | aarch64 without `std` | The target features the build enables |
 | riscv64 on Linux | The `riscv_hwprobe` system call, plus `--cfg browntls_assume_riscv` |

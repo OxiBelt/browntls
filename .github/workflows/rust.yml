@@ -355,6 +355,9 @@ jobs:
       matrix:
         target:
           - x86_64-unknown-none
+          # Soft-float like x86_64-unknown-none: exempt from the x86-64-v3
+          # check (docs/Platforms.md).
+          - x86_64-unknown-uefi
           - aarch64-unknown-none
           - riscv64gc-unknown-none-elf
     steps:

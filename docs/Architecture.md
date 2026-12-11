@@ -6873,11 +6873,11 @@ listed in [Supported platforms](Platforms.md); this section covers processors.
   is required: `browntls-crypto` and `browntls-pki` stop any hosted x86-64
   build without those target features with a `compile_error!`
   ([x86-64-v3 baseline](Platforms.md#x86-64-v3-baseline)); the repository's
-  `.cargo/config.toml` sets `-C target-cpu=x86-64-v3`. The run-time checks of
-  the v3 features therefore resolve statically. AES-NI, PCLMULQDQ, SHA,
-  SHA512, VAES, VPCLMULQDQ, ADX and AVX-512 are optional extensions detected
-  with `CPUID`/`XGETBV`. Bare-metal `x86_64-unknown-none` builds are exempt
-  and detect every extension at run time.
+  `.cargo/config.toml` sets `-C target-cpu=x86-64-v3`. Backends, the v3 ones
+  included, are still selected after `CPUID`/`XGETBV` detection; AES-NI,
+  PCLMULQDQ, SHA, SHA512, VAES, VPCLMULQDQ, ADX and AVX-512 are optional
+  extensions. Soft-float targets without SSE2 (`x86_64-unknown-none`,
+  `x86_64-unknown-uefi`) are exempt from the check.
 - **aarch64**: Advanced SIMD (NEON) is assumed; the Cryptographic Extension
   features (AES, PMULL, SHA2, SHA3, SHA512) are detected through `std`, or
   taken from compile-time target features without `std`.
@@ -7281,7 +7281,7 @@ with the `getrandom` feature and a backend of their own (see
 | Layer | Evidence |
 |---|---|
 | Primitives | RFC/NIST known-answer tests, Wycheproof vectors, differential tests against RustCrypto, and every available backend compared with the portable one |
-| Platforms | Native Clippy and workspace tests on GitHub-hosted Windows Server 2025 (x86-64), Windows 11 arm64 and macOS 27 arm64 (Xcode 27) runners ([Supported platforms](Platforms.md)); native x86-64 and aarch64 on GitHub-hosted Ubuntu 26.04 runners (each with dispatch and portable-only builds; the Arm runner implements every Armv8 extension the backends use) and riscv64 on the RISE runner, plus QEMU user-mode profiles for the x86-64 SHA-NI/VAES tier and every RISC-V tier (static musl binaries, since the Ubuntu 26.04 riscv64 glibc requires RVA23) (scalar, Zk, RVV with VLEN 128 with and without vector crypto, and VLEN 256 and 1024 with vector crypto) |
+| Platforms | Native Clippy and workspace tests on GitHub-hosted Windows Server 2025 (x86-64), Windows 11 arm64 and macOS 27 arm64 (Xcode 27) runners ([Supported platforms](Platforms.md)); native x86-64 (x86-64-v3 and portable-only builds) and aarch64 (dispatch and portable-only builds) on GitHub-hosted Ubuntu 26.04 runners ( the Arm runner implements every Armv8 extension the backends use) and riscv64 on the RISE runner, plus QEMU user-mode profiles for the x86-64 SHA-NI/VAES tier and every RISC-V tier (static musl binaries, since the Ubuntu 26.04 riscv64 glibc requires RVA23) (scalar, Zk, RVV with VLEN 128 with and without vector crypto, and VLEN 256 and 1024 with vector crypto) |
 | PKI | Run-time generated certificate chains, curated public test certificates, malformed-input robustness |
 | TLS | Codec round trips and rejection tests, in-memory handshakes across suites, groups, signature schemes and versions (Encrypted Client Hello: accepted, after a HelloRetryRequest, with resumption, rejected with retry configurations, GREASE, and tampered second ClientHellos, `crates/browntls-core/tests/ech_native.rs`), DTLS 1.3 handshakes between browntls endpoints over a simulated lossy, reordering and corrupting network (`crates/browntls-core/tests/cases/dtls.rs` and the Docker wolfSSL peer), interoperability with rustls in both directions (TLS and QUIC-TLS; asynchronous streams against tokio-rustls over loopback TCP, `crates/browntls-tokio/tests/interop.rs`), RFC 9001 Appendix A packet protection vectors, and with the OpenSSL 3 command-line tool over loopback TCP in both directions, with and without client authentication, plus `s_client` answering post-handshake authentication and following a stateless HelloRetryRequest onto a fresh connection, and, with OpenSSL 3.5 or later, ML-DSA authentication and SLH-DSA keys, signatures, certificates and SLH-DSA-issued chains (`crates/browntls-core/tests/openssl_interop.rs`, required in the native x86-64 and aarch64 CI jobs) |
 | Entropy | Millions of samples per public generator (OS entropy and both providers' `secure_random`, every key-generation function, HPKE, key-exchange groups, ticket keys and nonces, and full TLS 1.3 and 1.2 handshakes for randoms, session IDs, key shares and traffic secrets), each checked for duplicates, bit and byte bias with per-byte min-entropy and Shannon floors, window collision entropy, repeated blocks and serial correlation at a 10^-9 false-alarm level, on x86-64, and at smoke size on aarch64 and riscv64 ([`crates/browntls-entropy/`](../crates/browntls-entropy/README.md)); detects visible low entropy only, not a well-hashed small seed |

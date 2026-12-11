@@ -79,7 +79,8 @@ case "${profile}" in
   host-soft)
     # An explicit RUSTFLAGS replaces the x86-64-v3 level of
     # .cargo/config.toml (docs/Platforms.md).
-    if [[ "$(uname -m)" == x86_64 ]]; then
+    # A caller's own target-cpu (native, x86-64-v4) wins.
+    if [[ "$(uname -m)" == x86_64 && "${RUSTFLAGS:-}" != *target-cpu* ]]; then
       export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v3"
     fi
     export RUSTFLAGS="${RUSTFLAGS:-} --cfg browntls_force_soft"

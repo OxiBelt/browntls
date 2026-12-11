@@ -102,11 +102,11 @@ fn stapled(version: &'static SupportedProtocolVersion, tls_arg: &str, named: Nam
     let response = tmp.0.join("response.der").to_str().unwrap().to_owned();
     let (child, rx, port) = start_s_server(
         openssl,
-        &|port| {
+        &|accept| {
             [
                 "s_server",
                 "-accept",
-                port,
+                accept,
                 "-naccept",
                 "1",
                 "-rev",

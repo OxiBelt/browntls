@@ -449,12 +449,16 @@ fn free_port() -> u16 {
 /// Bind attempts of [`start_s_server`].
 const BIND_ATTEMPTS: usize = 8;
 
-/// Starts `openssl s_server` with `args(port)` on a free port and waits until
+/// Starts `openssl s_server` with `args(accept)` on a free port of
+/// 127.0.0.1 (`accept` is `127.0.0.1:<port>`, for `-accept`) and waits until
 /// it listens; returns the child, its stdout lines and the port.
 ///
 /// Finding a free port and binding it are separate steps, so a test running
 /// in parallel can take the port in between: a server that fails with
-/// `Address already in use` is retried on another port.
+/// `Address already in use` is retried on another port. `s_server` binds
+/// 127.0.0.1 itself, not the wildcard address: macOS lets a wildcard
+/// listener share a port with a listener on 127.0.0.1, which then takes
+/// the connections the test makes to 127.0.0.1.
 fn start_s_server(
     openssl: &Path,
     args: &dyn Fn(&str) -> Vec<String>,
@@ -464,7 +468,7 @@ fn start_s_server(
     for _ in 0..BIND_ATTEMPTS {
         let port = free_port().to_string();
         let mut child = Command::new(openssl)
-            .args(args(&port))
+            .args(args(&format!("127.0.0.1:{port}")))
             .envs(envs.iter().map(|(k, v)| (*k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

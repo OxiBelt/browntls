@@ -22,9 +22,9 @@ fn browntls_client(
 ) -> (std::io::Result<Option<ProtocolVersion>>, String) {
     let pki = pki(openssl, KeyType::EcdsaP256);
     let (cert, key) = (pki.path("server.pem"), pki.path("server.key"));
-    let args = |port: &str| {
+    let args = |accept: &str| {
         let mut args = vec![
-            "s_server", "-accept", port, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
+            "s_server", "-accept", accept, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
         ];
         args.extend_from_slice(server_args);
         args.into_iter().map(String::from).collect()

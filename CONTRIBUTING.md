@@ -92,8 +92,12 @@ on a feature of another name in those crates or one the facade deliberately
 does not offer (`fuzzing`), when a feature that does not enable `tokio` or
 `ktls` names their crate without the `?` of a weak reference
 (`browntls-tokio/tls12` instead of `browntls-tokio?/tls12`), and when a
-default feature enables an optional crate. Add a feature to the facade in the
-same change that adds it to one of those crates.
+default feature enables an optional crate. The `cli` feature of the
+command-line tool is the one facade feature of its own: the optional
+dependencies only it enables (`clap`, the `tokio` runtime and others) are
+the tool's, not crates behind the facade, and it must not be a default. Add
+a feature to the facade in the same change that adds it to one of those
+crates.
 
 These checks validate repository maintenance files, not TLS correctness.
 
@@ -269,6 +273,119 @@ locally and in CI. Rootful and rootless Docker may be used where available;
 do not assume that both exist. Account for remote-daemon mount paths, use
 run-specific names or labels, and clean up only resources created by the run.
 Never use broad prune commands or delete unrelated minikube workloads.
+
+## Crates.io releases
+
+Publishing is reserved to maintainers and needs an explicit decision to
+release; permission to commit or push is not one. The published crates are
+the six library crates, `browntls-crypto`, `browntls-pki`, `browntls-core`,
+`browntls-tokio`, `browntls-ktls` and the facade `browntls`, which also
+ships the command-line tool (`CRATES` in
+[`scripts/release/release_contract.py`](scripts/release/release_contract.py),
+in dependency order). They are versioned together and upload from GitHub
+Actions with crates.io
+[Trusted Publishing](https://crates.io/docs/trusted-publishing): crates.io
+exchanges the workflow's OpenID Connect identity for a token that lasts
+30 minutes, and no registry token is stored in the repository.
+
+Git always holds the development version `X.Y.Z-dev` and `publish = false`.
+The release workflows stage the tagged version in a disposable worktree
+instead: they replace the development version in the root manifest and
+`Cargo.lock`, set `publish = ["crates-io"]` in the manifests of the
+published crates only, and package them there. The
+`Release contract and crate packages` job of the Rust workflow checks every
+commit of a pull request for that contract and packages and builds the
+crates from their archives the way a release does.
+
+1. Prepare a release pull request with one `## X.Y.Z` (or
+   `## X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`) section in
+   [CHANGELOG.md](CHANGELOG.md), whose `X.Y.Z` is that of the development
+   version. Its text becomes the release notes.
+2. Merge it and wait for successful `push` runs on its exact `main` commit
+   of Repository checks, Rust, Docker E2E and Revocation Kubernetes.
+3. Push a signed annotated tag named after the version, without a `v`:
+   `git tag -s 0.1.0 -m 0.1.0 && git push origin 0.1.0`. A tag is
+   immutable: fix a mistake with a new version, never a retag.
+4. The `Prepare release draft` workflow (`prepare-release-draft.yml`) runs
+   the preflight (`release-preflight.yml`): GitHub must verify the tag's
+   signature, the CI runs above must have passed, and the crates must
+   stage, package and build from their archives with all features. It then
+   creates a draft GitHub release with the changelog section; its job
+   summary lists the SHA-256 of every crate archive.
+5. Review the draft and publish it. That is the approval to upload.
+   `Publish crates` (`publish-crates.yml`) runs the preflight again,
+   checks that the release is immutable and matches the tag and changelog,
+   reproduces the archives and compares their digests with the preflight's
+   before it asks crates.io for a token, and uploads the crates that the
+   official index does not have yet, in dependency order. It then waits for
+   every crate's index checksum to equal the staged archive's.
+6. Raise the development version in a pull request (for example to
+   `0.1.1-dev`, in the root manifest's `[workspace.package]` and
+   `[workspace.dependencies]` and in `Cargo.lock`) before the next release.
+
+Use **Re-run all jobs** after a transient failure: a version already in the
+index with the same checksum counts as published and is skipped, so a
+re-run finishes a partial upload. A version in the index with another
+checksum, or yanked, fails the run and needs investigation.
+
+### Repository and crates.io settings
+
+These settings live outside the repository and are made by a maintainer:
+
+- GitHub environment `crates-io` (Settings, Environments), with deployment
+  limited to tags matching `[0-9]*.[0-9]*.[0-9]*`. Required reviewers are
+  optional: publishing the release is already the approval.
+- Immutable releases enabled (Settings, General, Releases). The publish
+  workflow refuses a release that is not immutable.
+- A tag ruleset for `[0-9]*` that restricts creation to maintainers and
+  blocks updates and deletions.
+- On crates.io, for each published crate, a Trusted Publisher (the crate's
+  Settings, Trusted Publishing, Add, GitHub) with owner `OxiBelt`,
+  repository `browntls`, workflow filename `publish-crates.yml` and
+  environment `crates-io`, and then **Trusted Publishing only**, which
+  stops API tokens from publishing new versions of the crate.
+
+### First release
+
+crates.io does not let Trusted Publishing create a crate: the first upload of
+each crate needs an API token, and a Trusted Publisher can only be added to a
+crate that exists. crates.io also accepts at most five new crates in a burst
+and one more every ten minutes, so the sixth crate waits. For the first
+release, after the draft exists (step 4), from a clean Linux checkout of the
+tag with the canonical `origin` and a current `origin/main`:
+
+```sh
+version=0.1.0
+release_tmp="$(mktemp -d)"
+python3 -B scripts/release/release_contract.py stage "$version" \
+  "$(git rev-parse HEAD)" --local \
+  --stage-dir "$release_tmp/stage" --target-dir "$release_tmp/target" \
+  --notes-output "$release_tmp/notes.md" \
+  --digest-output "$release_tmp/crates.sha256"
+cat "$release_tmp/crates.sha256"
+```
+
+Compare the digests with the draft's job summary; they must be equal. Create
+a crates.io API token with the `publish-new` and `publish-update` scopes,
+limited to `browntls` and `browntls-*`, that expires within a day, and
+upload from the staging directory:
+
+```sh
+cd "$release_tmp/stage"
+CARGO_REGISTRY_TOKEN=... cargo publish --locked --allow-dirty --no-verify \
+  --registry crates-io --target-dir "$release_tmp/target" \
+  -p browntls-crypto -p browntls-pki -p browntls-core -p browntls-tokio \
+  -p browntls-ktls
+# Ten minutes later (the new-crate limit):
+CARGO_REGISTRY_TOKEN=... cargo publish --locked --allow-dirty --no-verify \
+  --registry crates-io --target-dir "$release_tmp/target" -p browntls
+```
+
+Revoke the token, remove the worktree with
+`git worktree remove --force "$release_tmp/stage"`, add the Trusted
+Publishers and turn on Trusted Publishing only (above), and publish the
+draft. The workflow finds every crate in the index with the same checksum
+and uploads nothing; the next release is the first OIDC upload.
 
 ## Pull request checklist
 

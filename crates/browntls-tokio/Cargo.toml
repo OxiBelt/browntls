@@ -6,9 +6,8 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Kept unpublished like the rest of the workspace until the release
-# prerequisites in docs/Maintenance.md are met; the metadata below is complete
-# so that flipping this is the only manifest change publishing needs.
+# `publish = false` in Git; the release workflows publish a staged copy
+# (CONTRIBUTING.md, crates.io releases).
 publish.workspace = true
 documentation = "https://docs.rs/browntls-tokio"
 readme = "README.md"

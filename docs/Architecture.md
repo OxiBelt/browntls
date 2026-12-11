@@ -6100,6 +6100,18 @@ blocks it retransmits and acknowledges as the connections ask, on a clock
 that starts when the object is made, unless a client retains an existing
 clock origin.
 
+Between timers a call waits for the next datagram. It sets a read timeout
+(`SO_RCVTIMEO`) on the socket and receives, except on Windows: there a
+blocking receive that times out leaves the socket in an indeterminate
+state (Microsoft's `SOL_SOCKET` option reference). With such receives the
+adapters' tests on the Windows CI runners intermittently timed out waiting
+for a datagram, and receives now and then failed with `ERROR_IO_PENDING`
+(os error 997). On Windows the adapters (and the ECH split forwarder's
+back-end sockets) instead wait with `WSAPoll`, through `rustix`, and then
+receive in non-blocking mode, so that no receive times out; the socket is
+back in blocking mode when the call returns and keeps whatever read timeout
+it had (`dtls/udp/recv_wait.rs`).
+
 - `UdpClient` holds one connection over a socket connected to its server.
   `connect` returns once the handshake completes (`from_connection` pairs a
   connection configured beforehand, for example its MTU, with a socket, and

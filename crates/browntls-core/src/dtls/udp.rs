@@ -24,6 +24,7 @@ mod migration;
 mod output;
 #[cfg(all(test, feature = "native"))]
 mod read_ahead_tests;
+mod recv_wait;
 mod server;
 
 pub use demux::CidDemux;
@@ -699,8 +700,7 @@ impl UdpClient {
                 self.old.as_ref().map(|_| now.saturating_add(OLD_PATH_POLL)),
             ],
         );
-        self.socket.set_read_timeout(wait)?;
-        let len = match self.socket.recv(&mut self.buf) {
+        let len = match recv_wait::recv(&self.socket, &mut self.buf, wait) {
             Ok(len) => len,
             // ICMP errors are not authenticated: an unreachable port
             // during the handshake is worth another retransmission.

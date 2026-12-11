@@ -51,6 +51,17 @@
 //!         --authz-accept FORMAT (see `supplemental.rs`)
 //! RFC 9261: --ea MODE [--ea-cert FILE --ea-key FILE] [--ea-scheme NAME]...
 //!         (blocking client and server; see `exported_auth.rs`)
+//! RFC 8844: --external-id-hash HEX|empty, --external-session-id TEXT,
+//!         --peer-external-id-hash HEX|empty, --peer-external-session-id
+//!         TEXT, --external-binding-required (see `external_binding.rs`)
+//! RFC 7924 (TLS 1.2): client --cached-info-store, --cached-info-seed
+//!         FILE, server --cached-info cert[,cert_req] (see `cached_info.rs`)
+//! RFC 6066 §5 (TLS 1.2): client --certificate-url URL=PEM (repeatable),
+//!         --certificate-url-pkipath URL=PEM[,PEM...], server
+//!         --accept-certificate-url (see `certificate_url.rs`)
+//! RFC 9162: client --ct-log IDFILE,SPKIFILE (repeatable), --ct-min-scts N,
+//!         --ct-require-inclusion, server --transparency-info FILE (see
+//!         `transparency.rs`)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
 //! ECH-CLIENT: --ech-config-list FILE, --ech-grease, --ech-random-config-id,
@@ -200,6 +211,8 @@
 //! traffic secrets only in builds that enable the `key-log` feature.
 
 mod async_io;
+mod cached_info;
+mod certificate_url;
 mod client_facing;
 mod client_facing_tokio;
 mod dtls;
@@ -207,6 +220,7 @@ mod dtls_srtp;
 mod early_data;
 mod ech_options;
 mod exported_auth;
+mod external_binding;
 mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
@@ -221,6 +235,7 @@ mod supplemental;
 mod svcb_client;
 mod tls12_psk;
 mod tls_client;
+mod transparency;
 mod trusted_ca;
 mod unbuffered_io;
 
@@ -513,7 +528,7 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
             let certified =
                 certified_key_with_credential(browntls::Side::Server, chain, key, &provider)?;
             builder.with_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(certified)))
-        } else if !o.ocsp_staples.is_empty() {
+        } else if !o.ocsp_staples.is_empty() || o.transparency_info.is_some() {
             let certified = o.stapled_key(chain, key, &provider)?;
             builder.with_cert_resolver(Arc::new(browntls::sign::SingleCertAndKey::from(certified)))
         } else {
@@ -570,6 +585,9 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
     tls12_psk::server(o, &mut config)?;
     supplemental::server(o, &mut config)?;
     openpgp::server(o, &mut config)?;
+    external_binding::server(o, &mut config)?;
+    cached_info::server(o, &mut config)?;
+    certificate_url::server(o, &mut config);
     if o.early_data {
         config.max_early_data_size = EARLY_DATA_ALLOWANCE;
         config.send_half_rtt_data = true;
@@ -645,6 +663,7 @@ fn serve(
 ) -> Result<()> {
     #[cfg(feature = "zstd")]
     observed_zstd::reset();
+    let certificate_url = certificate_url::complete_handshake(o, &mut tls)?;
     let exported_authenticator = exported_auth::server(o, &mut tls)?;
     let line = match read_line(&mut tls) {
         Ok(line) => line,
@@ -710,6 +729,9 @@ fn serve(
     fields.extend(supplemental::server_fields(o, &tls.conn));
     fields.extend(openpgp::fields(o, &tls.conn));
     fields.extend(exported_authenticator);
+    fields.extend(external_binding::fields(o, &tls.conn));
+    fields.extend(cached_info::fields(o, &tls.conn));
+    fields.extend(certificate_url::fields(o, certificate_url));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

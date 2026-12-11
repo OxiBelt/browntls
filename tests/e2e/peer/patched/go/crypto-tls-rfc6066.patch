@@ -1,0 +1,486 @@
+diff --git a/src/crypto/tls/certificate_url.go b/src/crypto/tls/certificate_url.go
+new file mode 100644
+index 0000000..02eafd9
+--- /dev/null
++++ b/src/crypto/tls/certificate_url.go
+@@ -0,0 +1,241 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 6066, Section 5, and is
++// distributed under the BSD-style licence of the package it extends (see
++// the LICENSE file).
++
++package tls
++
++import (
++	"crypto/sha1"
++	"errors"
++	"fmt"
++	"slices"
++
++	"golang.org/x/crypto/cryptobyte"
++	"golang.org/x/crypto/cryptobyte/asn1"
++)
++
++// RFC 6066, Section 5.
++const (
++	extensionClientCertificateURL uint16 = 2
++	typeCertificateURL            uint8  = 21
++)
++
++// CertChainType values of a CertificateURL message (RFC 6066, Section 5).
++const (
++	CertChainIndividualCerts uint8 = 0 // one DER certificate per URL, the client's first
++	CertChainPkiPath         uint8 = 1 // one URL, a DER PkiPath (RFC 6066, Section 10.1)
++)
++
++// CertificateURLEntry is a URLAndHash of a CertificateURL message: a URL
++// and the SHA-1 hash of the object it names.
++type CertificateURLEntry struct {
++	URL      string
++	SHA1Hash [20]byte
++}
++
++// CertificateURL is the content of a CertificateURL message.
++type CertificateURL struct {
++	ChainType uint8
++	Entries   []CertificateURLEntry
++}
++
++// ClientCertificateURL configures the client_certificate_url extension of
++// RFC 6066, Section 5, in TLS 1.2. A nil Config.ClientCertificateURL turns
++// it off.
++type ClientCertificateURL struct {
++	// Send, on a client, is sent in a CertificateURL message in place of
++	// the Certificate message, when a TLS 1.2 server acknowledged the
++	// extension and requested a certificate. The CertificateVerify message
++	// is signed with the private key of the Certificate chosen as usual
++	// (Config.Certificates or Config.GetClientCertificate), which may hold
++	// no certificate at all. Entries are sent as given.
++	Send *CertificateURL
++
++	// Fetch, on a server, retrieves the object a URL names. With Fetch
++	// set, a TLS 1.2 server that requests a client certificate
++	// acknowledges the extension, fetches every URL of a CertificateURL
++	// message with it, checks each object's SHA-1 hash
++	// (bad_certificate_hash_value on a difference) and then verifies the
++	// chain as one from a Certificate message. A Fetch error is
++	// certificate_unobtainable. crypto/tls fetches nothing itself: Fetch
++	// must refuse destinations it should not contact and must not follow
++	// redirects (RFC 6066, Sections 5 and 11.3).
++	Fetch func(url string) ([]byte, error)
++}
++
++// certificateURLMsg is the CertificateURL handshake message.
++type certificateURLMsg struct {
++	CertificateURL
++}
++
++func (m *certificateURLMsg) marshal() ([]byte, error) {
++	var b cryptobyte.Builder
++	b.AddUint8(typeCertificateURL)
++	b.AddUint24LengthPrefixed(func(b *cryptobyte.Builder) {
++		b.AddUint8(m.ChainType)
++		b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
++			for _, e := range m.Entries {
++				b.AddUint16LengthPrefixed(func(b *cryptobyte.Builder) {
++					b.AddBytes([]byte(e.URL))
++				})
++				b.AddUint8(1) // padding, MUST be 0x01
++				b.AddBytes(e.SHA1Hash[:])
++			}
++		})
++	})
++	return b.Bytes()
++}
++
++func (m *certificateURLMsg) unmarshal(data []byte) bool {
++	*m = certificateURLMsg{}
++	s := cryptobyte.String(data)
++	var msgType uint8
++	var body, list cryptobyte.String
++	if !s.ReadUint8(&msgType) || !s.ReadUint24LengthPrefixed(&body) || !s.Empty() ||
++		!body.ReadUint8(&m.ChainType) || m.ChainType > CertChainPkiPath ||
++		!body.ReadUint16LengthPrefixed(&list) || !body.Empty() || list.Empty() {
++		return false
++	}
++	for !list.Empty() {
++		var url, hash []byte
++		var padding uint8
++		if !readUint16LengthPrefixed(&list, &url) || len(url) == 0 ||
++			!list.ReadUint8(&padding) || padding != 1 || !list.ReadBytes(&hash, 20) {
++			return false
++		}
++		e := CertificateURLEntry{URL: string(url)}
++		copy(e.SHA1Hash[:], hash)
++		m.Entries = append(m.Entries, e)
++	}
++	return true
++}
++
++// certificateURLClientHello offers the extension in hello.
++func (c *Conn) certificateURLClientHello(hello *clientHelloMsg, minVersion uint16) {
++	c.certificateURLAgreed = false
++	cu := c.config.ClientCertificateURL
++	if cu == nil || cu.Send == nil || minVersion > VersionTLS12 || c.quic != nil {
++		return
++	}
++	hello.extraExtensions = append(hello.extraExtensions,
++		rawExtension{extensionClientCertificateURL, []byte{}})
++}
++
++// processCertificateURLServerHello reads a TLS 1.2 server's
++// acknowledgement.
++func (c *Conn) processCertificateURLServerHello(hello *clientHelloMsg, serverHello *serverHelloMsg) error {
++	data, ok := findExtension(serverHello.extraExtensions, extensionClientCertificateURL)
++	if !ok {
++		return nil
++	}
++	if _, offered := findExtension(hello.extraExtensions, extensionClientCertificateURL); !offered {
++		c.sendAlert(alertUnsupportedExtension)
++		return errors.New("tls: server sent an unsolicited client_certificate_url extension")
++	}
++	if len(data) != 0 {
++		c.sendAlert(alertDecodeError)
++		return errors.New("tls: invalid client_certificate_url extension")
++	}
++	c.certificateURLAgreed = true
++	return nil
++}
++
++// certificateURLToSend is the CertificateURL message a client sends in
++// place of its Certificate message, or nil.
++func (c *Conn) certificateURLToSend(chain *Certificate) *certificateURLMsg {
++	if !c.certificateURLAgreed || chain == nil || chain.PrivateKey == nil {
++		return nil
++	}
++	c.certificateURL = c.config.ClientCertificateURL.Send
++	return &certificateURLMsg{*c.config.ClientCertificateURL.Send}
++}
++
++// certificateURLServerHello acknowledges a client's offer in a TLS 1.2
++// full handshake that requests a client certificate.
++func (c *Conn) certificateURLServerHello(hs *serverHandshakeState) error {
++	c.certificateURLAgreed = false
++	data, ok := findExtension(hs.clientHello.extraExtensions, extensionClientCertificateURL)
++	cu := c.config.ClientCertificateURL
++	if !ok || cu == nil || cu.Fetch == nil || c.config.ClientAuth < RequestClientCert {
++		return nil
++	}
++	if len(data) != 0 {
++		c.sendAlert(alertDecodeError)
++		return errors.New("tls: invalid client_certificate_url extension")
++	}
++	c.certificateURLAgreed = true
++	hs.hello.extraExtensions = append(hs.hello.extraExtensions,
++		rawExtension{extensionClientCertificateURL, []byte{}})
++	return nil
++}
++
++// certificateURLMessage is the message to decode a server's received data
++// into when it is a CertificateURL message it accepts, otherwise nil.
++func (c *Conn) certificateURLMessage(data []byte) handshakeMessage {
++	if data[0] == typeCertificateURL && !c.isClient && c.certificateURLAgreed &&
++		c.vers < VersionTLS13 {
++		return new(certificateURLMsg)
++	}
++	return nil
++}
++
++// resolveCertificateURL fetches the chain a CertificateURL message names
++// and returns it as the Certificate message it stands for. Other messages
++// are returned as they are.
++func (c *Conn) resolveCertificateURL(msg any) (any, error) {
++	m, ok := msg.(*certificateURLMsg)
++	if !ok {
++		return msg, nil
++	}
++	if m.ChainType == CertChainPkiPath && len(m.Entries) != 1 {
++		c.sendAlert(alertIllegalParameter)
++		return nil, errors.New("tls: pkipath CertificateURL with more than one URL")
++	}
++	var objects [][]byte
++	for _, e := range m.Entries {
++		object, err := c.config.ClientCertificateURL.Fetch(e.URL)
++		if err != nil {
++			c.sendAlert(alertCertificateUnobtainable)
++			return nil, fmt.Errorf("tls: cannot fetch client certificate URL %q: %v", e.URL, err)
++		}
++		if sha1.Sum(object) != e.SHA1Hash {
++			c.sendAlert(alertBadCertificateHashValue)
++			return nil, fmt.Errorf("tls: object at client certificate URL %q does not have the SHA-1 hash the client sent", e.URL)
++		}
++		objects = append(objects, object)
++	}
++	certs := objects
++	if m.ChainType == CertChainPkiPath {
++		var err error
++		if certs, err = decodePkiPath(objects[0]); err != nil {
++			c.sendAlert(alertBadCertificate)
++			return nil, err
++		}
++	}
++	cu := m.CertificateURL
++	c.certificateURL = &cu
++	return &certificateMsg{certificates: certs}, nil
++}
++
++// decodePkiPath decodes PkiPath ::= SEQUENCE OF Certificate (RFC 6066,
++// Section 10.1), whose first certificate is the issuer of the second, and
++// returns the certificates in the order of a Certificate message: the end
++// entity first.
++func decodePkiPath(der []byte) ([][]byte, error) {
++	s := cryptobyte.String(der)
++	var seq cryptobyte.String
++	if !s.ReadASN1(&seq, asn1.SEQUENCE) || !s.Empty() || seq.Empty() {
++		return nil, errors.New("tls: malformed PkiPath")
++	}
++	var certs [][]byte
++	for !seq.Empty() {
++		var cert cryptobyte.String
++		if !seq.ReadASN1Element(&cert, asn1.SEQUENCE) {
++			return nil, errors.New("tls: malformed PkiPath")
++		}
++		certs = append(certs, []byte(cert))
++	}
++	slices.Reverse(certs)
++	return certs, nil
++}
+diff --git a/src/crypto/tls/certificate_url_test.go b/src/crypto/tls/certificate_url_test.go
+new file mode 100644
+index 0000000..9cee9f2
+--- /dev/null
++++ b/src/crypto/tls/certificate_url_test.go
+@@ -0,0 +1,80 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 6066, Section 5, and is
++// distributed under the BSD-style licence of the package it extends (see
++// the LICENSE file).
++
++package tls
++
++import (
++	"crypto/sha1"
++	"errors"
++	"strings"
++	"testing"
++
++	"golang.org/x/crypto/cryptobyte"
++	"golang.org/x/crypto/cryptobyte/asn1"
++)
++
++func TestClientCertificateURL(t *testing.T) {
++	chain := testClientECDSAP256Cert.Certificate
++	var pkiPath cryptobyte.Builder
++	pkiPath.AddASN1(asn1.SEQUENCE, func(b *cryptobyte.Builder) {
++		for i := len(chain) - 1; i >= 0; i-- {
++			b.AddBytes(chain[i])
++		}
++	})
++	web := map[string][]byte{
++		"http://certs.test/client.der":     chain[0],
++		"http://certs.test/client.pkipath": pkiPath.BytesOrPanic(),
++	}
++	entry := func(url string, object []byte) CertificateURLEntry {
++		return CertificateURLEntry{URL: url, SHA1Hash: sha1.Sum(object)}
++	}
++	for name, tc := range map[string]struct {
++		send *CertificateURL
++		err  string
++	}{
++		"individual": {send: &CertificateURL{CertChainIndividualCerts,
++			[]CertificateURLEntry{entry("http://certs.test/client.der", chain[0])}}},
++		"pkipath": {send: &CertificateURL{CertChainPkiPath,
++			[]CertificateURLEntry{entry("http://certs.test/client.pkipath", web["http://certs.test/client.pkipath"])}}},
++		"wrong-hash": {send: &CertificateURL{CertChainIndividualCerts,
++			[]CertificateURLEntry{entry("http://certs.test/client.der", []byte("other"))}},
++			err: "bad certificate hash value"},
++		"unobtainable": {send: &CertificateURL{CertChainIndividualCerts,
++			[]CertificateURLEntry{entry("http://certs.test/missing.der", nil)}},
++			err: "certificate unobtainable"},
++	} {
++		t.Run(name, func(t *testing.T) {
++			client := testConfigClient.Clone()
++			client.MaxVersion = VersionTLS12
++			client.Certificates = nil
++			client.GetClientCertificate = func(*CertificateRequestInfo) (*Certificate, error) {
++				return &Certificate{PrivateKey: testClientECDSAP256Cert.PrivateKey}, nil
++			}
++			client.ClientCertificateURL = &ClientCertificateURL{Send: tc.send}
++			server := testConfigServer.Clone()
++			server.MaxVersion = VersionTLS12
++			server.ClientAuth = RequireAndVerifyClientCert
++			server.ClientCertificateURL = &ClientCertificateURL{Fetch: func(url string) ([]byte, error) {
++				if object, ok := web[url]; ok {
++					return object, nil
++				}
++				return nil, errors.New("not found")
++			}}
++			ss, cs, err := testHandshake(t, client, server)
++			if tc.err != "" {
++				if err == nil || !strings.Contains(err.Error(), tc.err) {
++					t.Fatalf("got %v, want %q", err, tc.err)
++				}
++				return
++			}
++			if err != nil {
++				t.Fatal(err)
++			}
++			if ss.CertificateURL == nil || cs.CertificateURL == nil || len(ss.PeerCertificates) == 0 {
++				t.Errorf("certificate URL not used: %v %v", ss.CertificateURL, cs.CertificateURL)
++			}
++		})
++	}
++}
+diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
+index 9ad5ffa..c3505fd 100644
+--- a/src/crypto/tls/common.go
++++ b/src/crypto/tls/common.go
+@@ -350,6 +350,11 @@ type ConnectionState struct {
+ 	// handshake.
+ 	CachedInfoOffered []uint8
+
++	// CertificateURL is the RFC 6066 CertificateURL message of this
++	// handshake: the one a client sent in place of its Certificate
++	// message, or the one a server received and resolved; nil otherwise.
++	CertificateURL *CertificateURL
++
+ 	// ekm is a closure exposed via ExportKeyingMaterial.
+ 	ekm func(label string, context []byte, length int) ([]byte, error)
+
+@@ -936,6 +941,11 @@ type Config struct {
+ 	// in TLS 1.2. See CachedInfo.
+ 	CachedInfo *CachedInfo
+
++	// ClientCertificateURL, if not nil, enables the client_certificate_url
++	// extension of RFC 6066, Section 5, in TLS 1.2. See
++	// ClientCertificateURL.
++	ClientCertificateURL *ClientCertificateURL
++
+ 	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
+ 	mutex sync.RWMutex
+ 	// sessionTicketKeys contains zero or more ticket keys. If set, it means
+@@ -1075,6 +1085,7 @@ func (c *Config) Clone() *Config {
+ 		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
+ 		ExternalBinding:                     c.ExternalBinding,
+ 		CachedInfo:                          c.CachedInfo,
++		ClientCertificateURL:                c.ClientCertificateURL,
+ 		sessionTicketKeys:                   c.sessionTicketKeys,
+ 		autoSessionTicketKeys:               c.autoSessionTicketKeys,
+ 	}
+diff --git a/src/crypto/tls/conn.go b/src/crypto/tls/conn.go
+index 6d5c12e..c16c5ed 100644
+--- a/src/crypto/tls/conn.go
++++ b/src/crypto/tls/conn.go
+@@ -107,6 +107,10 @@ type Conn struct {
+ 	cachedInfoReplaced []uint8
+ 	cachedInfoOffered  []uint8
+
++	// RFC 6066 client certificate URL state (certificate_url.go).
++	certificateURLAgreed bool
++	certificateURL       *CertificateURL
++
+ 	// input/output
+ 	in, out   halfConn
+ 	rawInput  bytes.Buffer // raw input, starting with a record header
+@@ -1178,7 +1182,9 @@ func (c *Conn) unmarshalHandshakeMessage(data []byte, transcript transcriptHash)
+ 	case typeKeyUpdate:
+ 		m = new(keyUpdateMsg)
+ 	default:
+-		return nil, c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
++		if m = c.certificateURLMessage(data); m == nil {
++			return nil, c.in.setErrorLocked(c.sendAlert(alertUnexpectedMessage))
++		}
+ 	}
+ 	if cm := c.cachedInfoMessage(data); cm != nil {
+ 		m = cm
+@@ -1664,6 +1670,7 @@ func (c *Conn) connectionStateLocked() ConnectionState {
+ 	state.PeerExternalSessionID = c.peerExternalSessionID
+ 	state.CachedInfoReplaced = c.cachedInfoReplaced
+ 	state.CachedInfoOffered = c.cachedInfoOffered
++	state.CertificateURL = c.certificateURL
+ 	return state
+ }
+
+diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
+index baa154f..97c7ef3 100644
+--- a/src/crypto/tls/handshake_client.go
++++ b/src/crypto/tls/handshake_client.go
+@@ -208,6 +208,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+ 		return nil, nil, nil, err
+ 	}
+ 	c.cachedInfoClientHello(hello, minVersion)
++	c.certificateURLClientHello(hello, minVersion)
+
+ 	return hello, keyShareKeys, ech, nil
+ }
+@@ -766,7 +767,12 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+ 	// If the server requested a certificate then we have to send a
+ 	// Certificate message, even if it's empty because we don't have a
+ 	// certificate to send.
+-	if certRequested {
++	if urlMsg := c.certificateURLToSend(chainToSend); certRequested && urlMsg != nil {
++		// RFC 6066, Section 5: the chain's URLs in place of the chain.
++		if _, err := hs.c.writeHandshakeRecord(urlMsg, &hs.finishedHash); err != nil {
++			return err
++		}
++	} else if certRequested {
+ 		certMsg = new(certificateMsg)
+ 		certMsg.certificates = chainToSend.Certificate
+ 		if _, err := hs.c.writeHandshakeRecord(certMsg, &hs.finishedHash); err != nil {
+@@ -805,7 +811,7 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+ 		return errors.New("tls: failed to write to key log: " + err.Error())
+ 	}
+
+-	if chainToSend != nil && len(chainToSend.Certificate) > 0 {
++	if chainToSend != nil && (len(chainToSend.Certificate) > 0 || c.certificateURL != nil) {
+ 		certVerify := &certificateVerifyMsg{}
+
+ 		key, ok := chainToSend.PrivateKey.(crypto.Signer)
+@@ -951,6 +957,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+ 	if err := c.processCachedInfoServerHello(hs.serverHello, hs.serverResumedSession()); err != nil {
+ 		return false, err
+ 	}
++	if err := c.processCertificateURLServerHello(hs.hello, hs.serverHello); err != nil {
++		return false, err
++	}
+
+ 	c.scts = hs.serverHello.scts
+
+diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
+index 71f65bf..aa72ace 100644
+--- a/src/crypto/tls/handshake_server.go
++++ b/src/crypto/tls/handshake_server.go
+@@ -626,6 +626,9 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 	if err != nil {
+ 		return err
+ 	}
++	if err := c.certificateURLServerHello(hs); err != nil {
++		return err
++	}
+
+ 	if err := transcriptMsg(hs.clientHello, &hs.finishedHash); err != nil {
+ 		return err
+@@ -699,6 +702,10 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+ 	// If we requested a client certificate, then the client must send a
+ 	// certificate message, even if it's empty.
+ 	if c.config.ClientAuth >= RequestClientCert {
++		// RFC 6066, Section 5: a CertificateURL message in its place.
++		if msg, err = c.resolveCertificateURL(msg); err != nil {
++			return err
++		}
+ 		certMsg, ok := msg.(*certificateMsg)
+ 		if !ok {
+ 			c.sendAlert(alertUnexpectedMessage)
+diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
+index ead20b4..151f361 100644
+--- a/src/crypto/tls/tls_test.go
++++ b/src/crypto/tls/tls_test.go
+@@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {
+ 			f.Set(reflect.ValueOf([]EncryptedClientHelloKey{
+ 				{Config: []byte{1}, PrivateKey: []byte{1}},
+ 			}))
++		case "ClientCertificateURL":
++			f.Set(reflect.ValueOf(&ClientCertificateURL{Send: &CertificateURL{}}))
+ 		case "CachedInfo":
+ 			f.Set(reflect.ValueOf(&CachedInfo{ServerCert: true}))
+ 		case "ExternalBinding":

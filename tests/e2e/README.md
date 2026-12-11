@@ -498,15 +498,17 @@ at in December 2026 were OpenSSL 3.x and its main branch, GnuTLS 3.5 to
 3.8, wolfSSL 5.9 and its main branch, Mbed TLS 3.6, Go crypto/tls,
 BoringSSL, NSS, tlslite-ng, rustls, Botan 3.14, Bouncy Castle's TLS API,
 s2n-tls, picotls, Erlang/OTP's `ssl` and TLS-Attacker 7.14; each entry
-names what was found instead.
+names what was found instead. None of them implements RFC 7924
+`cached_info`, RFC 6066 §5 `client_certificate_url` (Botan and Bouncy
+Castle name the CertificateURL message only to refuse it) or RFC 8844
+`external_id_hash` and `external_session_id`; those run against Go
+`crypto/tls` with patches written for these tests
+([below](#extension-interoperability)), as does RFC 9162
+`transparency_info`, which Go 1.27.4 lacks. RFC 9261 exported
+authenticators and RFC 9345 §4.1.2 client delegated credentials, which
+none of them has either, run against Meta's Fizz ([below](#fizz-peer)),
+patched where it departs from RFC 9261.
 
-- Cached information (RFC 7924): none implements `cached_info`.
-- Client certificate URLs (RFC 6066 §5): none implements
-  `client_certificate_url` (Botan and Bouncy Castle name the
-  CertificateURL message only to refuse it); trusted CA indication (§6)
-  runs against wolfSSL ([above](#extension-interoperability)).
-- External session and identity binding (RFC 8844): none implements
-  `external_id_hash` or `external_session_id`.
 - TLS-PWD username protection sent by a browntls client (RFC 8492
   §4.3): the one peer, TLS-Attacker, keeps the NULL padding RFC 8492
   recommends as part of the recovered name; the browntls server side runs
@@ -519,9 +521,11 @@ names what was found instead.
   client-facing server on the test transport
   ([above](#quic-tls-interoperability)); the Initial packet work of a
   real QUIC proxy has no test, as browntls has no QUIC transport.
-- Certificate Transparency 2.0 (RFC 9162): no public log serves the RFC
-  9162 formats (the logs in service use RFC 6962), so SCTs, tree heads and
-  proofs come from the project's independent Python and OpenSSL artifacts.
+- Certificate Transparency 2.0 logs (RFC 9162): no public log serves the
+  RFC 9162 formats (the logs in service use RFC 6962), so SCTs, tree heads
+  and proofs come from independent Python and OpenSSL artifacts; the
+  `transparency_info` extension runs against a patched Go
+  ([above](#extension-interoperability)).
 - OpenPGP certificates (RFC 6091) beyond version 4 RSA keys: the GnuTLS
   3.5 peer reads version 4 RSA and DSA keys only.
 
@@ -810,6 +814,78 @@ Client delegated credentials (`client-delegated-credential-*`, on the
   sends it, and the browntls server must report `delegated_credential`;
   the control `-not-requested` (a browntls server without
   `--delegated-credentials`) must get none.
+The Go peer ([image](peer/go-ext.Dockerfile), program in
+[`peer/go-ext/`](peer/go-ext/main.go)) is Go 1.27.4's `crypto/tls`, from the
+pinned `golang:1.27-alpine` image, with four extensions that no implementation
+the project could run offers, added by the patches in
+[`peer/patched/go/`](peer/patched/go/NOTICE.md). The patches were written from
+the RFC text for these tests, not taken from a released implementation, so
+they show that browntls agrees with a second reading of each RFC on a code
+base of its own; a misreading shared by both would not show. Each feature is
+off unless a new `Config` field turns it on, and the image runs `go test
+-short crypto/tls` on the patched package, including the patches' own tests,
+before it builds the peer. The Go side holds the ECDSA chain of the PKI and
+checks what it received itself; its success line names it:
+
+- External session and identity binding (RFC 8844,
+  `external-binding-*`): both sides send an `external_id_hash` (SHA-256 of
+  a synthetic identity assertion) and an `external_session_id` (an SDP
+  `tls-id`) and require the other's, in TLS 1.3 (the server's in
+  EncryptedExtensions) and TLS 1.2 (in ServerHello), in both roles;
+  browntls must report the Go values (`peer_external_id_hash`,
+  `peer_external_session_id`). In `-empty-hash-server` the Go client sends
+  an empty hash (support without an assertion). Refusals: a browntls
+  client that expects another hash sends `illegal_parameter`
+  (`ExternalIdHashMismatch`); the Go client refuses a browntls server's
+  `tls-id` that differs from the expected one with `illegal_parameter`;
+  a browntls client refuses the Go server's 16-octet hash with
+  `decode_error`.
+- Cached information (RFC 7924, `cached-info-*`, TLS 1.2): these
+  scenarios make two connections. The client caches the server's
+  Certificate (and, with client authentication, CertificateRequest)
+  message on the first and offers their fingerprints on the second, where
+  the server sends the fingerprints instead (`cached_info_replaced`, and
+  the Go side's own count), in both roles. With a stale cache entry (the
+  RSA chain) the server sends the full message, which the client
+  verifies; the Go server also reports that the browntls client offered a
+  certificate fingerprint which matched nothing (`offered cert (stale)`).
+  Refusal: a browntls client refuses with `illegal_parameter`
+  (`UnofferedCachedInfoFingerprint`) a Go server that, through a testing
+  switch, answers a stale fingerprint as if it matched.
+- Client certificate URLs (RFC 6066 §5, `certificate-url-*`, TLS 1.2):
+  the client sends CertificateURL in place of its Certificate message,
+  `individual_certs` (the client certificate and its CA) or `pkipath`,
+  and a CertificateVerify; the server fetches each URL over plain HTTP from
+  port 8080 of the client's side, checks the SHA-1 hash, verifies the
+  chain and the signature. The Go peer serves the PKI there and fetches
+  with `net/http`; the browntls server's fetches are browntls-e2e's own
+  HTTP/1.0 GET, restricted to the TCP peer's address
+  (`client_certificate_url` reports the chain type and URL count).
+  Refusals: an object whose SHA-1 hash differs from the client's is
+  `bad_certificate_hash_value`, sent by the Go server to a browntls client
+  and by a browntls server to the Go client.
+- Transparency information (RFC 9162 `transparency_info`,
+  `transparency-info-*`): before the scenarios,
+  [`peer/go-ext/ct-logs.py`](peer/go-ext/ct-logs.py) (Python and OpenSSL,
+  in the peer image, after the independent fixture producer of
+  [`browntls-pki`](../../crates/browntls-pki/tests/data/ct_v2_independent/README.md))
+  makes two logs (P-256 and Ed25519) with fresh keys and gives, for the
+  run's server certificate, each log's SCT, signed tree head and inclusion
+  proof in one TransItemList. The server sends it in TLS 1.3 (in the leaf's
+  CertificateEntry) and TLS 1.2 (in ServerHello), in both roles. A browntls
+  client trusts both logs and requires two SCTs from two logs with
+  inclusion (`transparency` `scts=2,logs=2,inclusion=2`); the Go client
+  checks the SCT signatures over the leaf, the tree head signatures and
+  the inclusion proofs itself. In `-scts-only-client` the Go server sends
+  the two SCTs alone, and a browntls client that requires two SCTs from
+  two logs without inclusion counts both (`scts=2,logs=2,inclusion=0`).
+  Refusals: with both SCT timestamps changed after signing, the same
+  client and options refuse the same list shape with `certificate_unknown`
+  and count no SCT (`InsufficientTransparency { counted_scts: 0, ... }`),
+  so the refusal comes from the SCT signatures; and the Go client refuses
+  that list from a browntls server with `bad_certificate`, which tests the
+  Go verifier only (a browntls server sends the list it is given). No
+  public log is involved.
 
 ## DTLS interoperability
 

@@ -1,0 +1,439 @@
+diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
+index 981ea48..451d79d 100644
+--- a/src/crypto/tls/common.go
++++ b/src/crypto/tls/common.go
+@@ -330,6 +330,15 @@ type ConnectionState struct {
+ 	// are not resumed (DidResume is false).
+ 	LocalCertificate [][]byte
+
++	// PeerExternalIDHash is the peer's RFC 8844 external_id_hash: nil if
++	// it sent none, empty (not nil) if it sent the empty one. Only set
++	// with Config.ExternalBinding.
++	PeerExternalIDHash []byte
++
++	// PeerExternalSessionID is the peer's RFC 8844 external_session_id,
++	// or nil. Only set with Config.ExternalBinding.
++	PeerExternalSessionID []byte
++
+ 	// ekm is a closure exposed via ExportKeyingMaterial.
+ 	ekm func(label string, context []byte, length int) ([]byte, error)
+
+@@ -908,6 +917,10 @@ type Config struct {
+ 	// clients, see the EncryptedClientHelloConfigList field.
+ 	EncryptedClientHelloKeys []EncryptedClientHelloKey
+
++	// ExternalBinding, if not nil, enables the external_id_hash and
++	// external_session_id extensions of RFC 8844. See ExternalBinding.
++	ExternalBinding *ExternalBinding
++
+ 	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
+ 	mutex sync.RWMutex
+ 	// sessionTicketKeys contains zero or more ticket keys. If set, it means
+@@ -1045,6 +1058,7 @@ func (c *Config) Clone() *Config {
+ 		EncryptedClientHelloConfigList:      c.EncryptedClientHelloConfigList,
+ 		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
+ 		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
++		ExternalBinding:                     c.ExternalBinding,
+ 		sessionTicketKeys:                   c.sessionTicketKeys,
+ 		autoSessionTicketKeys:               c.autoSessionTicketKeys,
+ 	}
+diff --git a/src/crypto/tls/conn.go b/src/crypto/tls/conn.go
+index c6d3084..d7e6577 100644
+--- a/src/crypto/tls/conn.go
++++ b/src/crypto/tls/conn.go
+@@ -98,6 +98,10 @@ type Conn struct {
+ 	// clientProtocol is the negotiated ALPN protocol.
+ 	clientProtocol string
+
++	// RFC 8844 values received from the peer (external_binding.go).
++	peerExternalIDHash    []byte
++	peerExternalSessionID []byte
++
+ 	// input/output
+ 	in, out   halfConn
+ 	rawInput  bytes.Buffer // raw input, starting with a record header
+@@ -1648,6 +1652,8 @@ func (c *Conn) connectionStateLocked() ConnectionState {
+ 		state.ekm = c.ekm
+ 	}
+ 	state.ECHAccepted = c.echAccepted
++	state.PeerExternalIDHash = c.peerExternalIDHash
++	state.PeerExternalSessionID = c.peerExternalSessionID
+ 	return state
+ }
+
+diff --git a/src/crypto/tls/external_binding.go b/src/crypto/tls/external_binding.go
+new file mode 100644
+index 0000000..17d0c8e
+--- /dev/null
++++ b/src/crypto/tls/external_binding.go
+@@ -0,0 +1,192 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 8844 and is distributed under the
++// BSD-style licence of the package it extends (see the LICENSE file).
++
++package tls
++
++import (
++	"bytes"
++	"errors"
++)
++
++// RFC 8844, Sections 3.2 and 4.3.
++const (
++	extensionExternalIDHash    uint16 = 55
++	extensionExternalSessionID uint16 = 56
++)
++
++// ExternalBinding configures the external_id_hash and external_session_id
++// extensions of RFC 8844, which bind a connection to the signaling session
++// (SDP, WebRTC identity, SIP) that set it up. A nil Config.ExternalBinding
++// turns both off: a client sends neither and a server ignores both.
++//
++// A client sends external_id_hash, and external_session_id when SessionID
++// is set, in its ClientHello. A server answers in the TLS 1.2 ServerHello or
++// the TLS 1.3 EncryptedExtensions: external_id_hash whenever the client sent
++// it, external_session_id when the client sent it and SessionID is set.
++// Both sides check what they receive against the expectations below and
++// abort with illegal_parameter on a difference; a received extension of an
++// invalid length is decode_error. The values received are reported in
++// ConnectionState.
++//
++// ExternalBinding cannot be combined with Encrypted Client Hello.
++type ExternalBinding struct {
++	// IDHash is this endpoint's external_id_hash: empty when it gave its
++	// peer no identity assertion, otherwise the SHA-256 hash of the
++	// assertion (32 bytes). It is sent as given, so that tests can send an
++	// invalid length.
++	IDHash []byte
++
++	// SessionID is this endpoint's external_session_id, such as its SDP
++	// tls-id (20 to 255 bytes). It is not sent when empty, and sent as
++	// given otherwise.
++	SessionID []byte
++
++	// CheckPeerIDHash makes the peer's external_id_hash, when it sends
++	// one, have to equal PeerIDHash (empty when the peer gave no identity
++	// assertion).
++	CheckPeerIDHash bool
++	PeerIDHash      []byte
++
++	// PeerSessionID, if not empty, is the external_session_id the peer
++	// must send, when it sends one.
++	PeerSessionID []byte
++
++	// RequirePeerSupport makes the handshake fail with missing_extension
++	// when the peer omits an extension for which an expectation is set
++	// (RFC 8844 lets an endpoint accept such a peer).
++	RequirePeerSupport bool
++}
++
++// parseExternalIDHash decodes an ExternalIdentityHash: opaque
++// binding_hash<0..32>, of length 0 or 32 (RFC 8844, Section 3.2).
++func parseExternalIDHash(data []byte) ([]byte, bool) {
++	if len(data) < 1 || int(data[0]) != len(data)-1 {
++		return nil, false
++	}
++	if n := data[0]; n != 0 && n != 32 {
++		return nil, false
++	}
++	return append([]byte{}, data[1:]...), true
++}
++
++// parseExternalSessionID decodes an ExternalSessionId: opaque
++// session_id<20..255> (RFC 8844, Section 4.3).
++func parseExternalSessionID(data []byte) ([]byte, bool) {
++	if len(data) < 1 || int(data[0]) != len(data)-1 || data[0] < 20 {
++		return nil, false
++	}
++	return append([]byte{}, data[1:]...), true
++}
++
++func opaque8(v []byte) []byte {
++	return append([]byte{byte(len(v))}, v...)
++}
++
++// externalBindingClientHello adds a client's extensions to hello.
++func (c *Conn) externalBindingClientHello(hello *clientHelloMsg) error {
++	b := c.config.ExternalBinding
++	if b == nil {
++		return nil
++	}
++	if c.config.EncryptedClientHelloConfigList != nil {
++		return errors.New("tls: ExternalBinding cannot be combined with Encrypted Client Hello")
++	}
++	if len(b.IDHash) > 255 || len(b.SessionID) > 255 {
++		return errors.New("tls: ExternalBinding value too long")
++	}
++	hello.extraExtensions = append(hello.extraExtensions,
++		rawExtension{extensionExternalIDHash, opaque8(b.IDHash)})
++	if len(b.SessionID) > 0 {
++		hello.extraExtensions = append(hello.extraExtensions,
++			rawExtension{extensionExternalSessionID, opaque8(b.SessionID)})
++	}
++	return nil
++}
++
++// externalBindingResponse is a server's answer to hello: the extensions
++// for its TLS 1.2 ServerHello or TLS 1.3 EncryptedExtensions.
++func (c *Conn) externalBindingResponse(hello *clientHelloMsg) []rawExtension {
++	b := c.config.ExternalBinding
++	if b == nil {
++		return nil
++	}
++	var exts []rawExtension
++	if _, ok := findExtension(hello.extraExtensions, extensionExternalIDHash); ok {
++		exts = append(exts, rawExtension{extensionExternalIDHash, opaque8(b.IDHash)})
++	}
++	if _, ok := findExtension(hello.extraExtensions, extensionExternalSessionID); ok && len(b.SessionID) > 0 {
++		exts = append(exts, rawExtension{extensionExternalSessionID, opaque8(b.SessionID)})
++	}
++	return exts
++}
++
++// processExternalBinding checks and records the peer's extensions in
++// exts: a ClientHello's on a server, a TLS 1.2 ServerHello's or the
++// EncryptedExtensions on a client. It sends the alert of a failure.
++func (c *Conn) processExternalBinding(exts []rawExtension) error {
++	b := c.config.ExternalBinding
++	idHash, gotIDHash := findExtension(exts, extensionExternalIDHash)
++	sessionID, gotSessionID := findExtension(exts, extensionExternalSessionID)
++	if b == nil {
++		if c.isClient && (gotIDHash || gotSessionID) {
++			c.sendAlert(alertUnsupportedExtension)
++			return errors.New("tls: server sent an unsolicited RFC 8844 extension")
++		}
++		// A server without a binding does not implement the extensions.
++		return nil
++	}
++	if c.isClient && gotSessionID && len(b.SessionID) == 0 {
++		c.sendAlert(alertUnsupportedExtension)
++		return errors.New("tls: server sent an unsolicited external_session_id extension")
++	}
++	if gotIDHash {
++		v, ok := parseExternalIDHash(idHash)
++		if !ok {
++			c.sendAlert(alertDecodeError)
++			return errors.New("tls: invalid external_id_hash extension")
++		}
++		c.peerExternalIDHash = v
++	}
++	if gotSessionID {
++		v, ok := parseExternalSessionID(sessionID)
++		if !ok {
++			c.sendAlert(alertDecodeError)
++			return errors.New("tls: invalid external_session_id extension")
++		}
++		c.peerExternalSessionID = v
++	}
++	if b.CheckPeerIDHash {
++		switch {
++		case gotIDHash && !bytes.Equal(c.peerExternalIDHash, b.PeerIDHash):
++			c.sendAlert(alertIllegalParameter)
++			return errors.New("tls: peer's external_id_hash does not match the expected identity binding")
++		case !gotIDHash && b.RequirePeerSupport:
++			c.sendAlert(alertMissingExtension)
++			return errors.New("tls: peer sent no external_id_hash extension")
++		}
++	}
++	if len(b.PeerSessionID) > 0 {
++		switch {
++		case gotSessionID && !bytes.Equal(c.peerExternalSessionID, b.PeerSessionID):
++			c.sendAlert(alertIllegalParameter)
++			return errors.New("tls: peer's external_session_id does not match the expected tls-id")
++		case !gotSessionID && b.RequirePeerSupport:
++			c.sendAlert(alertMissingExtension)
++			return errors.New("tls: peer sent no external_session_id extension")
++		}
++	}
++	return nil
++}
++
++// rejectExternalBindingInServerHello refuses the extensions in a TLS 1.3
++// ServerHello: a server sends them in EncryptedExtensions (RFC 8844).
++func (c *Conn) rejectExternalBindingInServerHello(hello *serverHelloMsg) error {
++	for _, id := range []uint16{extensionExternalIDHash, extensionExternalSessionID} {
++		if _, ok := findExtension(hello.extraExtensions, id); ok {
++			c.sendAlert(alertIllegalParameter)
++			return errors.New("tls: server sent an RFC 8844 extension in a TLS 1.3 ServerHello")
++		}
++	}
++	return nil
++}
+diff --git a/src/crypto/tls/external_binding_test.go b/src/crypto/tls/external_binding_test.go
+new file mode 100644
+index 0000000..3b3293e
+--- /dev/null
++++ b/src/crypto/tls/external_binding_test.go
+@@ -0,0 +1,66 @@
++// This file is not part of upstream Go. It was written for the browntls
++// end-to-end tests from the text of RFC 8844 and is distributed under the
++// BSD-style licence of the package it extends (see the LICENSE file).
++
++package tls
++
++import (
++	"bytes"
++	"strings"
++	"testing"
++)
++
++func TestExternalBinding(t *testing.T) {
++	clientHash := bytes.Repeat([]byte{0xc1}, 32)
++	clientID := []byte("client-tls-id-0123456789")
++	serverID := []byte("server-tls-id-0123456789")
++	for _, v := range []uint16{VersionTLS12, VersionTLS13} {
++		t.Run(VersionName(v), func(t *testing.T) {
++			client := testConfigClient.Clone()
++			client.MaxVersion = v
++			client.ExternalBinding = &ExternalBinding{
++				IDHash: clientHash, SessionID: clientID,
++				CheckPeerIDHash: true, PeerIDHash: []byte{},
++				PeerSessionID: serverID, RequirePeerSupport: true,
++			}
++			server := testConfigServer.Clone()
++			server.MaxVersion = v
++			server.ExternalBinding = &ExternalBinding{
++				SessionID: serverID, CheckPeerIDHash: true, PeerIDHash: clientHash,
++				PeerSessionID: clientID, RequirePeerSupport: true,
++			}
++			ss, cs, err := testHandshake(t, client, server)
++			if err != nil {
++				t.Fatal(err)
++			}
++			if !bytes.Equal(ss.PeerExternalIDHash, clientHash) ||
++				!bytes.Equal(ss.PeerExternalSessionID, clientID) {
++				t.Errorf("server state: %x %q", ss.PeerExternalIDHash, ss.PeerExternalSessionID)
++			}
++			if cs.PeerExternalIDHash == nil || len(cs.PeerExternalIDHash) != 0 ||
++				!bytes.Equal(cs.PeerExternalSessionID, serverID) {
++				t.Errorf("client state: %x %q", cs.PeerExternalIDHash, cs.PeerExternalSessionID)
++			}
++
++			// A mismatch is illegal_parameter, an invalid length decode_error.
++			server.ExternalBinding.PeerIDHash = bytes.Repeat([]byte{0xc2}, 32)
++			if _, _, err := testHandshake(t, client, server); err == nil ||
++				!strings.Contains(err.Error(), "illegal parameter") {
++				t.Errorf("mismatch: %v", err)
++			}
++			server.ExternalBinding.PeerIDHash = clientHash
++			server.ExternalBinding.IDHash = []byte{1, 2, 3}
++			if _, _, err := testHandshake(t, client, server); err == nil ||
++				!strings.Contains(err.Error(), "error decoding message") {
++				t.Errorf("invalid length: %v", err)
++			}
++			// Without a binding the server ignores the extensions.
++			server.ExternalBinding = nil
++			client.ExternalBinding.RequirePeerSupport = false
++			if _, cs, err := testHandshake(t, client, server); err != nil ||
++				cs.PeerExternalIDHash != nil {
++				t.Errorf("server without a binding: %v", err)
++			}
++		})
++	}
++}
+diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
+index 7438945..1dce799 100644
+--- a/src/crypto/tls/handshake_client.go
++++ b/src/crypto/tls/handshake_client.go
+@@ -204,6 +204,10 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+ 		}
+ 	}
+
++	if err := c.externalBindingClientHello(hello); err != nil {
++		return nil, nil, nil, err
++	}
++
+ 	return hello, keyShareKeys, ech, nil
+ }
+
+@@ -927,6 +931,10 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+ 	}
+ 	c.clientProtocol = hs.serverHello.alpnProtocol
+
++	if err := c.processExternalBinding(hs.serverHello.extraExtensions); err != nil {
++		return false, err
++	}
++
+ 	c.scts = hs.serverHello.scts
+
+ 	if !hs.serverResumedSession() {
+diff --git a/src/crypto/tls/handshake_client_tls13.go b/src/crypto/tls/handshake_client_tls13.go
+index f551506..16be0f9 100644
+--- a/src/crypto/tls/handshake_client_tls13.go
++++ b/src/crypto/tls/handshake_client_tls13.go
+@@ -431,6 +431,9 @@ func (hs *clientHandshakeStateTLS13) processServerHello() error {
+ 		c.sendAlert(alertIllegalParameter)
+ 		return errors.New("tls: server did not send a key share")
+ 	}
++	if err := c.rejectExternalBindingInServerHello(hs.serverHello); err != nil {
++		return err
++	}
+ 	if !slices.ContainsFunc(hs.hello.keyShares, func(ks keyShare) bool {
+ 		return ks.group == hs.serverHello.serverShare.group
+ 	}) {
+@@ -544,6 +547,10 @@ func (hs *clientHandshakeStateTLS13) readServerParameters() error {
+ 	}
+ 	c.clientProtocol = encryptedExtensions.alpnProtocol
+
++	if err := c.processExternalBinding(encryptedExtensions.extraExtensions); err != nil {
++		return err
++	}
++
+ 	if c.quic != nil {
+ 		if encryptedExtensions.quicTransportParameters == nil {
+ 			// RFC 9001 Section 8.2.
+diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
+index a05d6c8..e9a09d1 100644
+--- a/src/crypto/tls/handshake_server.go
++++ b/src/crypto/tls/handshake_server.go
+@@ -270,6 +270,12 @@ func (hs *serverHandshakeState) processClientHello() error {
+ 	hs.hello.alpnProtocol = selectedProto
+ 	c.clientProtocol = selectedProto
+
++	if err := c.processExternalBinding(hs.clientHello.extraExtensions); err != nil {
++		return err
++	}
++	hs.hello.extraExtensions = append(hs.hello.extraExtensions,
++		c.externalBindingResponse(hs.clientHello)...)
++
+ 	hs.cert, err = c.config.getCertificate(clientHelloInfo(hs.ctx, c, hs.clientHello))
+ 	if err != nil {
+ 		if err == errNoCertificates {
+diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
+index 2c96e24..7c76cb0 100644
+--- a/src/crypto/tls/handshake_server_tls13.go
++++ b/src/crypto/tls/handshake_server_tls13.go
+@@ -286,6 +286,11 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
+ 	}
+
+ 	c.serverName = hs.clientHello.serverName
++
++	// After any HelloRetryRequest: hs.clientHello is the one answered.
++	if err := c.processExternalBinding(hs.clientHello.extraExtensions); err != nil {
++		return err
++	}
+ 	return nil
+ }
+
+@@ -792,6 +797,8 @@ func (hs *serverHandshakeStateTLS13) sendServerParameters() error {
+ 	if !hs.c.didResume && hs.clientHello.serverName != "" {
+ 		encryptedExtensions.serverNameAck = true
+ 	}
++	encryptedExtensions.extraExtensions = append(encryptedExtensions.extraExtensions,
++		c.externalBindingResponse(hs.clientHello)...)
+
+ 	// If client sent ECH extension, but we didn't accept it,
+ 	// send retry configs, if available.
+diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
+index 64f6027..cc8d2d7 100644
+--- a/src/crypto/tls/tls_test.go
++++ b/src/crypto/tls/tls_test.go
+@@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {
+ 			f.Set(reflect.ValueOf([]EncryptedClientHelloKey{
+ 				{Config: []byte{1}, PrivateKey: []byte{1}},
+ 			}))
++		case "ExternalBinding":
++			f.Set(reflect.ValueOf(&ExternalBinding{IDHash: []byte{}}))
+ 		case "mutex", "autoSessionTicketKeys", "sessionTicketKeys":
+ 			continue // these are unexported fields that are handled separately
+ 		default:

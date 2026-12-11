@@ -1,0 +1,3 @@
+# Go uses tabs: the context lines of these patches start with a space
+# and then a tab.
+*.patch whitespace=-space-before-tab

@@ -451,6 +451,55 @@ class ExtInteropTest(unittest.TestCase):
                                  f"{ext_interop.CT}/ed25519-id.bin,"
                                  f"{ext_interop.CT}/ed25519-spki.der"])
 
+    def test_boringssl_rfc9963_opt_ins_and_refusals(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "boringssl-rfc9963"}
+        self.assertNotIn("boringssl-rfc9963", ext_interop.PEER_SETUP)
+        for sc in cases.values():
+            with self.subTest(sc=sc.name):
+                self.assertEqual(sc.browntls[:6], ext_interop.TLS13)
+                self.assertEqual(sc.command[:4], ("boringssl-rfc9963", ext_interop.other(sc.role),
+                                                  ext_interop.SERVER_NAME,
+                                                  str(ext_interop.PORT)))
+                # The client presents the RSA chain, the server the ECDSA
+                # one, and each trusts the other's root.
+                if sc.role == "client":
+                    self.assertEqual(sc.pki, ext_interop.RSA)
+                    self.assertEqual(sc.command[4:7], (f"{ext_interop.ECDSA}/server.pem",
+                                                       f"{ext_interop.ECDSA}/server.key",
+                                                       f"{ext_interop.RSA}/ca.pem"))
+                else:
+                    self.assertEqual(sc.pki, ext_interop.ECDSA)
+                    self.assertEqual(sc.browntls[6:8],
+                                     ("--client-ca", f"{ext_interop.RSA}/ca.pem"))
+                    self.assertEqual(sc.command[4:7], (f"{ext_interop.RSA}/client.pem",
+                                                       f"{ext_interop.RSA}/client.key",
+                                                       f"{ext_interop.ECDSA}/ca.pem"))
+                self.assertEqual(sc.peer_error is None, sc.browntls_error is None)
+                if sc.peer_error is None:
+                    self.assertEqual(sc.version, "TLSv1_3")
+                    self.assertTrue(sc.marker.startswith("verified TLSv1.3 "))
+        # Both sides opted in, in both roles: 0x0420 on each side's report.
+        for name in ("rsa-pkcs1-legacy-browntls-server", "rsa-pkcs1-legacy-browntls-client"):
+            sc = cases[name]
+            self.assertIn("--rsa-pkcs1-legacy", sc.browntls)
+            self.assertEqual(sc.command[-1], "legacy")
+            self.assertIn(("client_signature_scheme", "RSA_PKCS1_SHA256_LEGACY"), sc.record)
+            self.assertTrue(sc.marker.endswith(ext_interop.BSSL_LEGACY))
+        # Each refusal leaves exactly one side without the opt-in.
+        for name, opted_in in (("rsa-pkcs1-legacy-browntls-server-not-opted-in-refused", "peer"),
+                               ("rsa-pkcs1-legacy-browntls-client-not-opted-in-refused",
+                                "browntls")):
+            sc = cases[name]
+            self.assertEqual("--rsa-pkcs1-legacy" in sc.browntls, opted_in == "browntls")
+            self.assertEqual(sc.command[-1] == "legacy", opted_in == "peer")
+            self.assertIsNotNone(sc.peer_error)
+        # A wrong scheme on browntls's side fails the scenario.
+        sc = cases["rsa-pkcs1-legacy-browntls-server"]
+        passed, _ = self.run_scenario(sc, brown_out=record(sc,
+                                                           client_signature_scheme="RSA_PSS_SHA256"))
+        self.assertFalse(passed)
+        self.assertTrue(self.run_scenario(sc)[0])
+
     def test_peer_setup_runs_after_the_pki(self):
         sc = next(sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp")
         order = []

@@ -89,6 +89,9 @@ PEERS = {
                   "fizz", "fizz", frozenset()),
     "go-ext": Suite("go-ext", "Go 1.27.4 crypto/tls patched (RFC 8844, 7924, 6066 §5, 9162)",
                     "go", "go-ext", frozenset()),
+    "boringssl-rfc9963": Suite("boringssl-rfc9963",
+                               "BoringSSL 4764de15 legacy RSA client signatures (RFC 9963)",
+                               "boringssl", "boringssl-rfc9963", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -347,6 +350,29 @@ def ct_logs(run: Run) -> None:
     docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint", "python3",
            run.peer, "-I", f"{SHARE}/ct-logs.py", f"{ECDSA}/server.pem", f"{ECDSA}/ca.pem", CT,
            timeout=300)
+
+
+# RFC 9963: BoringSSL has rsa_pkcs1_sha256_legacy (0x0420) alone. The
+# clients present the RSA chains, the servers the ECDSA ones.
+BSSL_LEGACY = "rsa_pkcs1_sha256_legacy (0x0420)"
+
+
+def bssl(role: str, legacy: bool) -> tuple[str, ...]:
+    """boringssl-rfc9963 in `role`, opted in with `legacy`."""
+    pki, ca = (RSA, ECDSA) if role == "client" else (ECDSA, RSA)
+    return ("boringssl-rfc9963", role, SERVER_NAME, str(PORT), f"{pki}/{role}.pem",
+            f"{pki}/{role}.key", f"{ca}/ca.pem", *(("legacy",) if legacy else ()))
+
+
+def bssl_client_marker(listed: bool, scheme: str) -> str:
+    return (f"verified TLSv1.3 TLS_AES_128_GCM_SHA256, CertificateRequest "
+            f"{'listed' if listed else 'did not list'} rsa_pkcs1_sha256_legacy, "
+            f"CertificateVerify sent with {scheme}")
+
+
+def bssl_server_marker(scheme: str) -> str:
+    return ("verified TLSv1.3 TLS_AES_128_GCM_SHA256, client certificate tls-client, "
+            f"CertificateVerify signed with {scheme}")
 
 
 # Per-peer steps after the PKI.
@@ -980,6 +1006,60 @@ SCENARIOS: tuple[Scenario, ...] = (
         ("--tls", "1.3", "--transparency-info", f"{CT}/tampered-list.bin"),
         go_ext("client", "ct", "1.3"), (), "",
         peer_error="SCT signature of log", browntls_error="received fatal alert: BadCertificate",
+        version="TLSv1_3",
+    ),
+    # RFC 9963 with BoringSSL, each side opted in: a BoringSSL client
+    # whose key signs with rsa_pkcs1_sha256_legacy alone authenticates to
+    # the browntls server, and the browntls client's legacy-only key signs
+    # with the one legacy scheme BoringSSL's request lists.
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-server", "boringssl-rfc9963", "server",
+        (*TLS13, "--client-ca", f"{RSA}/ca.pem", "--rsa-pkcs1-legacy"),
+        bssl("client", legacy=True),
+        (("peer_certificates", 1), ("client_signature_scheme", "RSA_PKCS1_SHA256_LEGACY")),
+        bssl_client_marker(True, BSSL_LEGACY), version="TLSv1_3",
+    ),
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-client", "boringssl-rfc9963", "client",
+        (*TLS13, "--rsa-pkcs1-legacy"),
+        bssl("server", legacy=True),
+        (("peer_certificates", 1), ("client_signature_scheme", "RSA_PKCS1_SHA256_LEGACY")),
+        bssl_server_marker(BSSL_LEGACY), pki=RSA, version="TLSv1_3",
+    ),
+    # The controls: a key that can sign with RSASSA-PSS keeps doing so
+    # with the scheme offered (RFC 9963 section 3), on either side.
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-server-pss-client", "boringssl-rfc9963", "server",
+        (*TLS13, "--client-ca", f"{RSA}/ca.pem", "--rsa-pkcs1-legacy"),
+        bssl("client", legacy=False),
+        (("peer_certificates", 1), ("client_signature_scheme", "RSA_PSS_SHA256")),
+        bssl_client_marker(True, "rsa_pss_rsae_sha256 (0x0804)"), version="TLSv1_3",
+    ),
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-client-pss-key", "boringssl-rfc9963", "client",
+        TLS13,
+        bssl("server", legacy=True),
+        (("peer_certificates", 1),),
+        bssl_server_marker("rsa_pss_rsae_sha512 (0x0806)"), pki=RSA, version="TLSv1_3",
+    ),
+    # Refusals: a side that did not opt in. The BoringSSL client finds no
+    # scheme in common with the browntls server's request and aborts with
+    # handshake_failure; the browntls client, offered no legacy scheme,
+    # sends no certificate, and the BoringSSL server requires one
+    # (certificate_required).
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-server-not-opted-in-refused", "boringssl-rfc9963", "server",
+        (*TLS13, "--client-ca", f"{RSA}/ca.pem"),
+        bssl("client", legacy=True), (), "",
+        peer_error="NO_COMMON_SIGNATURE_ALGORITHMS",
+        browntls_error="received fatal alert: HandshakeFailure", version="TLSv1_3",
+    ),
+    Scenario(
+        "rsa-pkcs1-legacy-browntls-client-not-opted-in-refused", "boringssl-rfc9963", "client",
+        (*TLS13, "--rsa-pkcs1-legacy"),
+        bssl("server", legacy=False), (), "",
+        peer_error="PEER_DID_NOT_RETURN_A_CERTIFICATE",
+        browntls_error="received fatal alert: CertificateRequired", pki=RSA,
         version="TLSv1_3",
     ),
 )

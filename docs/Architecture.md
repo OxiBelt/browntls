@@ -1575,20 +1575,27 @@ model of client authentication over fuzz-chosen keys, schemes and
 signature forms, and `tls_auth` that an exported authenticator refuses
 the schemes ([fuzz targets](../fuzz/README.md)).
 
-Interoperability is tested with rustls 0.23 and nothing else, in memory
-in the same test targets. rustls does not implement the schemes, but it
-sends whatever scheme a custom signer names, so it is an independent
-implementation of the handshake and of the signed content: an opted-in
-browntls server accepts a rustls client that signs with 0x0420, a server
-without the opt-in refuses it, and browntls clients refuse a rustls
-server that signs its own `CertificateVerify` with 0x0420. No
-implementation of RFC 9963 itself has been tried. Of the peers of the
+Interoperability is tested with rustls 0.23, in memory in the same test
+targets, and with BoringSSL in Docker. rustls does not implement the
+schemes, but it sends whatever scheme a custom signer names, so it is an
+independent implementation of the handshake and of the signed content: an
+opted-in browntls server accepts a rustls client that signs with 0x0420, a
+server without the opt-in refuses it, and browntls clients refuse a rustls
+server that signs its own `CertificateVerify` with 0x0420. BoringSSL, at
+the revision the delegated credential harness pins, implements
+`rsa_pkcs1_sha256_legacy` alone (off by default, TLS 1.3 client
+certificates only), and the
+[extension interoperability](../tests/e2e/README.md#boringssl-rfc9963-peer)
+runner runs it unpatched in both roles: an opted-in browntls server accepts
+a BoringSSL client that signs with 0x0420 only, a browntls client with the
+native legacy key signs with 0x0420 for a BoringSSL server that lists it,
+and BoringSSL verifies it; when one side has not opted in, the BoringSSL
+client finds no common scheme and the BoringSSL server refuses the
+browntls client's empty Certificate. 0x0520 and 0x0620 have no external
+peer. Of the other peers of the
 [end-to-end tests](../tests/e2e/README.md), the OpenSSL and Go sources
 examined in November 2026 name none of the code points, and GnuTLS and
-wolfSSL were not examined. BoringSSL, a peer of the delegated credential
-harness only, implements `rsa_pkcs1_sha256_legacy` alone in its current
-sources; the revision that harness pins was not checked, and no handshake
-with it has been tried. The RFC publishes no test vectors. Not covered by
+wolfSSL were not examined. The RFC publishes no test vectors. Not covered by
 any test: a key in a real token or key store, and Encrypted Client Hello
 with a legacy client. A real kernel offload after legacy client
 authentication is tested (`browntls-ktls` `authenticated_handoff`).

@@ -53,6 +53,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
                 certified,
             )))
         }
+        Some((chain, key)) if o.rsa_pkcs1_legacy => builder
+            .with_client_cert_resolver(super::rsa_pkcs1_legacy::client_resolver(chain, &key)?),
         Some((chain, key)) if super::certificate_url::enabled(o) => builder
             .with_client_cert_resolver(super::certificate_url::client_resolver(o, chain, key)?),
         Some((chain, key)) => builder
@@ -204,6 +206,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
         fields.extend(super::external_binding::fields(o, &tls.conn));
         fields.extend(super::cached_info::fields(o, &tls.conn));
         fields.extend(super::transparency::fields(o, &tls.conn));
+        fields.extend(super::rsa_pkcs1_legacy::fields(o));
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));
         fields.push((

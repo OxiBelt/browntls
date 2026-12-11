@@ -59,6 +59,8 @@
 //! RFC 6066 §5 (TLS 1.2): client --certificate-url URL=PEM (repeatable),
 //!         --certificate-url-pkipath URL=PEM[,PEM...], server
 //!         --accept-certificate-url (see `certificate_url.rs`)
+//! RFC 9963 (TLS 1.3): --rsa-pkcs1-legacy (client and server; see
+//!         `rsa_pkcs1_legacy.rs`)
 //! RFC 9162: client --ct-log IDFILE,SPKIFILE (repeatable), --ct-min-scts N,
 //!         --ct-require-inclusion, server --transparency-info FILE (see
 //!         `transparency.rs`)
@@ -231,6 +233,7 @@ mod pwd;
 mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
+mod rsa_pkcs1_legacy;
 mod supplemental;
 mod svcb_client;
 mod tls12_psk;
@@ -486,6 +489,9 @@ fn server_config(o: &Options, ech: Option<Arc<EchServerConfig>>) -> Result<Arc<S
         .with_protocol_versions(o.versions())
         .map_err(|e| e.to_string())?;
     let builder = match &o.client_ca {
+        Some(ca) if o.rsa_pkcs1_legacy => {
+            builder.with_client_cert_verifier(rsa_pkcs1_legacy::verifier(o, ca)?)
+        }
         Some(ca) => builder.with_client_cert_verifier(
             WebPkiClientVerifier::builder_with_provider(roots(ca)?, provider.clone())
                 .build()
@@ -732,6 +738,7 @@ fn serve(
     fields.extend(external_binding::fields(o, &tls.conn));
     fields.extend(cached_info::fields(o, &tls.conn));
     fields.extend(certificate_url::fields(o, certificate_url));
+    fields.extend(rsa_pkcs1_legacy::fields(o));
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

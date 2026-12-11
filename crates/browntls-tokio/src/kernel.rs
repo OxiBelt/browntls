@@ -35,6 +35,9 @@
 //!
 //! The module makes no system call and works over any transport; an
 //! asynchronous kernel TLS stream can be built on top of it.
+//! With `coop`, every transport read after the first in one poll spends a
+//! unit of Tokio's task budget, including while waiting for a client's
+//! post-handshake authentication response.
 //!
 //! [`TlsStream::into_inner`]: crate::client::TlsStream::into_inner
 //! [`TlsStream::into_kernel_handoff`]: crate::client::TlsStream::into_kernel_handoff
@@ -414,7 +417,7 @@ where
                 ready!(common::poll_flush(io, session, st, cx))?;
             }
             KernelHandoffBlocker::UnprocessedInput => {
-                ready!(poll_to_record_boundary(io, session, cx))?;
+                ready!(poll_to_record_boundary(io, session, st, cx))?;
             }
             KernelHandoffBlocker::KeyUpdatePending => {
                 // Processing (nothing new) sends the KeyUpdate that is due.
@@ -490,6 +493,7 @@ where
 fn poll_to_record_boundary<IO, C, SD>(
     io: &mut IO,
     session: &mut C,
+    st: &mut StreamState,
     cx: &mut Context<'_>,
 ) -> Poll<io::Result<()>>
 where
@@ -514,15 +518,13 @@ where
         // Whole records that processing left in place.
         return Poll::Ready(Err(unsupported(KernelHandoffBlocker::UnprocessedInput)));
     }
-    let mut limited = SyncReadAdapter { io, cx }.take(missing as u64);
-    match session.read_tls(&mut limited) {
+    match ready!(poll_record_part(io, session, st, cx, missing)) {
         Ok(0) => Poll::Ready(Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "peer closed the connection inside a record",
         ))),
         // The next round processes what was read.
         Ok(_) => Poll::Ready(Ok(())),
-        Err(err) if err.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
         Err(err) => Poll::Ready(Err(err)),
     }
 }
@@ -576,17 +578,47 @@ where
         0 => RECORD_HEADER_LEN,
         missing => missing,
     };
-    let mut limited = SyncReadAdapter { io, cx }.take(missing as u64);
-    match session.read_tls(&mut limited) {
+    match ready!(poll_record_part(io, session, st, cx, missing)) {
         Ok(0) => Poll::Ready(Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
             "peer closed the connection before answering the CertificateRequest",
         ))),
         // The next round processes what was read.
         Ok(_) => Poll::Ready(Ok(())),
-        Err(err) if err.kind() == io::ErrorKind::WouldBlock => Poll::Pending,
         Err(err) => Poll::Ready(Err(err)),
     }
+}
+
+/// Reads no farther than the current record boundary. Each read after the
+/// first in this poll spends a cooperative unit, including when the two
+/// halves of one record are read by different handoff steps.
+fn poll_record_part<IO, C, SD>(
+    io: &mut IO,
+    session: &mut C,
+    st: &mut StreamState,
+    cx: &mut Context<'_>,
+    missing: usize,
+) -> Poll<io::Result<usize>>
+where
+    IO: AsyncRead + AsyncWrite + Unpin,
+    C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
+    SD: SideData,
+{
+    let unit = match st.read_before {
+        true => Some(ready!(common::coop::poll_proceed(cx))),
+        false => None,
+    };
+    let mut limited = SyncReadAdapter { io, cx }.take(missing as u64);
+    let result = match session.read_tls(&mut limited) {
+        // The transport did not advance: return the reserved unit.
+        Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Poll::Pending,
+        result => result,
+    };
+    st.read_before = true;
+    if let Some(unit) = unit {
+        unit.spent();
+    }
+    Poll::Ready(result)
 }
 
 /// How much application data (0-RTT data aside) the handoff takes while

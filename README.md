@@ -52,4 +52,6 @@ this initialization; Kubernetes is used only for the
 
 ## License
 
-[Apache-2.0](LICENSE).
+[Apache-2.0](LICENSE). Patched third-party code used only by the Docker
+end-to-end tests keeps its upstream licence; each directory under
+`tests/e2e/peer/patched/` names it in its `NOTICE.md`.

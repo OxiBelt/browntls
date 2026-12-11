@@ -48,6 +48,7 @@ python3 -B tests/scripts/check_markdown_links.py --repo-root .
 python3 -B tests/scripts/check_line_width.py --repo-root .
 python3 -B tests/scripts/check_rust_line_count.py --repo-root .
 python3 -B tests/scripts/check_facade_features.py --repo-root .
+python3 -B tests/scripts/check_peer_notices.py --repo-root .
 actionlint -shellcheck= -pyflakes=
 git diff --check
 git diff --cached --check
@@ -279,4 +280,6 @@ Never use broad prune commands or delete unrelated minikube workloads.
 - Remove temporary artifacts and confirm resource cleanup.
 
 Public contributions are made under the repository's
-[Apache-2.0 license](LICENSE).
+[Apache-2.0 license](LICENSE). The exception is a change to patched
+third-party code under `tests/e2e/peer/patched/`: it is made under the
+upstream licence that the directory's `NOTICE.md` names.

@@ -25,13 +25,14 @@ if ! command -v rustup >/dev/null 2>&1; then
       esac
       ;;
     MINGW*|MSYS*|CYGWIN*)
-      # Git Bash may itself run under x64 emulation on Arm, where
-      # PROCESSOR_ARCHITECTURE says AMD64 and PROCESSOR_ARCHITEW6432 names the
-      # machine.
-      case "${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}" in
+      # PROCESSOR_ARCHITECTURE describes this process, which may run under
+      # emulation (PROCESSOR_ARCHITEW6432 names the machine for 32-bit
+      # processes); set RUST_HOST to be sure of a native toolchain.
+      arch="${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}"
+      case "${arch}" in
         AMD64) host=x86_64-pc-windows-msvc ;;
         ARM64) host=aarch64-pc-windows-msvc ;;
-        *) echo "unsupported host ${PROCESSOR_ARCHITECTURE:-}" >&2; exit 1 ;;
+        *) echo "unsupported host ${arch}" >&2; exit 1 ;;
       esac
       exe=".exe"
       ;;
@@ -76,7 +77,10 @@ for target in "$@"; do
   rustup target add "${target}"
 done
 rustc --version --verbose
-if [[ -n "${RUST_HOST:-}" ]] && ! rustc --version --verbose | tr -d '\r' | grep -qx "host: ${RUST_HOST}"; then
-  echo "rustc is not built for ${RUST_HOST}" >&2
-  exit 1
+if [[ -n "${RUST_HOST:-}" ]]; then
+  version="$(rustc --version --verbose | tr -d '\r')"
+  if ! grep -qx "host: ${RUST_HOST}" <<< "${version}"; then
+    echo "rustc is not built for ${RUST_HOST}" >&2
+    exit 1
+  fi
 fi

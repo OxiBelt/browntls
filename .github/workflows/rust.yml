@@ -224,16 +224,20 @@ jobs:
           RUST_HOST: ${{ matrix.host }}
         run: scripts/ci/install-rust.sh
 
-      # Homebrew's OpenSSL is keg-only on some images, which would leave the
-      # system LibreSSL first on PATH; name it explicitly.
+      # Homebrew's OpenSSL may be keg-only, which would leave the system
+      # LibreSSL first on PATH; put it first for the tests that run a bare
+      # `openssl` and name it for those that read BROWNTLS_OPENSSL.
       - name: Select OpenSSL
         run: |
           if [[ "${RUNNER_OS}" == macOS ]]; then
-            openssl="$(brew --prefix openssl)/bin/openssl"
-            echo "BROWNTLS_OPENSSL=${openssl}" >> "${GITHUB_ENV}"
+            dir="$(brew --prefix openssl)/bin"
+            echo "${dir}" >> "${GITHUB_PATH}"
+            echo "BROWNTLS_OPENSSL=${dir}/openssl" >> "${GITHUB_ENV}"
+            openssl="${dir}/openssl"
           else
-            openssl=openssl
+            openssl="$(command -v openssl)"
           fi
+          echo "${openssl}"
           "${openssl}" version
 
       - name: Clippy

@@ -36,6 +36,11 @@ Each CI job pairs one architecture with one peer suite.
 | `browntls` | browntls client and server in separate containers |
 | `go` | Go 1.27 `crypto/tls` ([`peer/go.Dockerfile`](peer/go.Dockerfile), the program in [`peer/go/`](peer/go/main.go)): Encrypted Client Hello and QUIC-TLS scenarios only |
 
+The matrix runs on Linux runners only. Windows and macOS have no Docker E2E
+jobs; their CI coverage is the native Clippy and test jobs of the
+[Rust workflow](../../.github/workflows/rust.yml) (see
+[supported platforms](../../docs/Platforms.md)).
+
 Peer containers run natively on the runner; only the browntls containers use
 the target platform, so in the emulated job the peers are not slowed down.
 CI keeps each peer image in the Actions cache per runner label for an ISO week

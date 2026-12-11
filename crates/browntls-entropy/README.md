@@ -16,7 +16,10 @@ job on one x86-64 runner (`ubuntu-26.04`). `browntls-crypto` issues the
 `getrandom(2)` system call with separate inline assembly on each architecture;
 the aarch64 and riscv64 paths are checked only at smoke size, by
 `cargo test --workspace` in the native aarch64 and riscv64 jobs of the
-[Rust workflow](../../.github/workflows/rust.yml).
+[Rust workflow](../../.github/workflows/rust.yml). The same holds for Windows
+and macOS, where `OsRng` reads the system generator through the `getrandom`
+crate: the Rust workflow's native Windows and macOS jobs run the checks at
+smoke size, and the entropy workflow does not run there.
 
 ## Checks and thresholds
 

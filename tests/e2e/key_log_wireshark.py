@@ -2,18 +2,32 @@
 """Decrypt captured browntls connections with Wireshark and the browntls
 key log (RFC 9850).
 
-tshark (Wireshark 4.6, tests/e2e/peer/tshark.Dockerfile) captures one
-connection between a browntls client and a browntls server, each writing
-its own key log, then decrypts the capture with each log in turn. Wireshark
-is the independent reader: it must find the request and the reply in the
-decrypted application data and decrypt the handshake messages that TLS
-1.3 encrypts (TLS and DTLS 1.2: the Finished). With Encrypted Client Hello
-it must also decrypt the inner ClientHello with the log's `ECH_SECRET` and
-`ECH_CONFIG` records (RFC 9850 §2.3) and show its server name; with those
-two records removed it must decrypt nothing, since the traffic secrets are
-logged under the inner ClientHello's random. Without ECH, an empty key log
-must decrypt nothing either. DTLS 1.3 and 1.2 run without ECH, which
-Wireshark decrypts over TLS only.
+tshark (Wireshark 4.6.4 with patched/wireshark/wireshark-dtls-ech.patch,
+tests/e2e/peer/tshark.Dockerfile) captures one connection between a
+browntls client and a browntls server, each writing its own key log, then
+decrypts the capture with each log in turn. Wireshark is the independent
+reader: it must find the request and the reply in the decrypted application
+data and decrypt the handshake messages that (D)TLS 1.3 encrypts (TLS and
+DTLS 1.2: the Finished). With Encrypted Client Hello, over TLS 1.3 and DTLS
+1.3, it must also decrypt the inner ClientHello with the log's `ECH_SECRET`
+and `ECH_CONFIG` records (RFC 9850 §2.3) and show its server name; with
+those two records removed it must decrypt nothing, since the traffic
+secrets are logged under the inner ClientHello's random. Without ECH, an
+empty key log must decrypt nothing either. Upstream Wireshark 4.6.4
+decrypts ECH over TLS only; the patch adds DTLS 1.3 (RFC 9849 §5.1-§5.2).
+
+With ECH, Wireshark computes the ServerHello's acceptance confirmation
+from the inner transcript (RFC 9849 §7.2), and it must equal the one
+received. The HelloRetryRequest cases (and every DTLS 1.3 one: the browntls
+DTLS server always asks for a cookie) must also show the HelloRetryRequest's
+confirmation equal to Wireshark's computation (§7.2.1) and an inner
+ClientHello decrypted after the HelloRetryRequest. Once that confirmation
+matched, Wireshark opens every ClientHello after the first with the HPKE
+context's next nonce, so a retransmitted first ClientHello does not decrypt
+there; it keeps the inner random, under which the secrets are logged, only
+if the ServerHello's confirmation matched too. tshark reads the capture in
+two passes: it computes a confirmation only after dissecting the message
+that carries it, and shows the computation on the second pass.
 
 The capture container owns the network namespace and the server's network
 alias; the server joins it (`--network container:`), so the capture outlives
@@ -50,12 +64,22 @@ DECRYPTED_HANDSHAKE = {"1.3": {"8", "11", "15", "20"}, "1.2": {"20"}}
 
 @dataclasses.dataclass(frozen=True)
 class Case:
-    """One connection: (D)TLS `version`, with or without ECH."""
+    """One connection: (D)TLS `version`, with or without ECH. `hrr`
+    forces a HelloRetryRequest over TLS: the server takes P-256 alone and
+    the client sends its first share for X25519MLKEM768."""
 
     name: str
     version: str
     dtls: bool = False
     ech: bool = False
+    hrr: bool = False
+
+    @property
+    def retries(self) -> bool:
+        """Whether the server sends a HelloRetryRequest: when forced, and
+        always over DTLS 1.3, where the browntls server validates the
+        client's address with a cookie (RFC 9147 §5.1)."""
+        return self.hrr or (self.dtls and self.version == "1.3")
 
     @property
     def protocol(self) -> str:
@@ -76,11 +100,12 @@ class Case:
 CASES = (
     Case("tls13", "1.3"),
     Case("tls13-ech", "1.3", ech=True),
+    Case("tls13-ech-hrr", "1.3", ech=True, hrr=True),
     Case("tls12", "1.2"),
-    # No DTLS ECH: Wireshark 4.6 decrypts ECH over TLS only (packet-dtls.c
-    # gives the ClientHello dissector no key log), so neither the inner
-    # hello nor, keyed by its random, the traffic would decrypt.
     Case("dtls13", "1.3", dtls=True),
+    # DTLS ECH needs the patch (peer/patched/wireshark/).
+    Case("dtls13-ech", "1.3", dtls=True, ech=True),
+    Case("dtls13-ech-hrr", "1.3", dtls=True, ech=True, hrr=True),
     Case("dtls12", "1.2", dtls=True),
 )
 
@@ -100,21 +125,33 @@ def commands(case: Case) -> tuple[list[str], list[str]]:
         server += ["--ech-config", e2e.ech_file("current", "ech-config")]
         server += ["--ech-key", e2e.ech_file("current", "ech-key")]
         client += ["--ech-config-list", e2e.ech_file("current", "ech-config-list")]
+    if case.hrr:
+        server += ["--group", "secp256r1"]
+        client += ["--group", "X25519MLKEM768", "--group", "secp256r1"]
     return server, client
 
 
+# The columns of tshark_command's lines.
+COLUMNS = 7
+
+
 def tshark_command(case: Case, key_log: str) -> list[str]:
-    """Reads the capture with `key_log`: one line per record, the handshake
-    types, server names, ClientHello types (0 outer, 1 inner) and
-    application data in hex, tab-separated."""
+    """Reads the capture with `key_log` in two passes: one line per frame,
+    the handshake types, server names, ClientHello types (0 outer, 1 inner),
+    the ECH confirmations received in a HelloRetryRequest and in a
+    ServerHello, the ones Wireshark computed for them, and application data
+    in hex, tab-separated."""
     p = case.protocol
     fields = [
         f"{p}.handshake.type",
         f"{p}.handshake.extensions_server_name",
         f"{p}.ech.client_hello_type",
+        f"{p}.ech.confirmation",
+        f"{p}.handshake.ech_confirm",
+        f"{p}.handshake.ech_confirm_compute",
         "data.data",
     ]
-    cmd = ["tshark", "-n", "-r", PCAP, "-d", case.decode_as]
+    cmd = ["tshark", "-n", "-2", "-r", PCAP, "-d", case.decode_as]
     cmd += ["-o", f"tls.keylog_file:{key_log}", "-Y", p]
     cmd += ["-T", "fields", "-E", "separator=/t", "-E", "occurrence=a", "-E", "aggregator=,"]
     for f in fields:
@@ -129,6 +166,16 @@ class Decrypted:
     handshake: set[str] = dataclasses.field(default_factory=set)
     names: set[str] = dataclasses.field(default_factory=set)
     hello_types: set[str] = dataclasses.field(default_factory=set)
+    # Frames holding an inner ClientHello, and those after the first
+    # HelloRetryRequest. Both inner ClientHellos carry the same random (RFC
+    # 8446 §4.1.2), which does not tell them apart.
+    inner_hellos: int = 0
+    inner_hellos_after_hrr: int = 0
+    # ECH confirmations equal to Wireshark's computation, and the others
+    # (different, or not computed).
+    hrr_confirmed: int = 0
+    server_hello_confirmed: int = 0
+    unconfirmed: int = 0
     data: list[bytes] = dataclasses.field(default_factory=list)
 
     def saw(self, text: str) -> bool:
@@ -137,20 +184,47 @@ class Decrypted:
     def summary(self) -> str:
         return (
             f"handshake types {sorted(self.handshake)}, server names {sorted(self.names)}, "
-            f"ClientHello types {sorted(self.hello_types)}, request "
+            f"ClientHello types {sorted(self.hello_types)}, {self.inner_hellos} inner "
+            f"ClientHellos ({self.inner_hellos_after_hrr} after a HelloRetryRequest), "
+            f"ECH confirmations matching Wireshark's: {self.hrr_confirmed} in a "
+            f"HelloRetryRequest, {self.server_hello_confirmed} in a ServerHello, "
+            f"{self.unconfirmed} not matching, request "
             f"{'found' if self.saw(MESSAGE) else 'missing'}, reply "
             f"{'found' if self.saw(REPLY) else 'missing'}"
         )
 
 
+def values(column: str) -> list[str]:
+    return [v for v in column.split(",") if v]
+
+
 def parse(output: str) -> Decrypted:
     seen = Decrypted()
+    after_hrr = False
     for line in output.splitlines():
-        cols = (line.split("\t") + [""] * 4)[:4]
-        handshake, names, hello_types, data = cols
-        seen.handshake.update(v for v in handshake.split(",") if v)
-        seen.names.update(v for v in names.split(",") if v)
-        seen.hello_types.update(v for v in hello_types.split(",") if v)
+        cols = (line.split("\t") + [""] * COLUMNS)[:COLUMNS]
+        handshake, names, hello_types, hrr, server_hello, computed, data = cols
+        seen.handshake.update(values(handshake))
+        seen.names.update(values(names))
+        types = values(hello_types)
+        seen.hello_types.update(types)
+        seen.inner_hellos += "1" in types
+        seen.inner_hellos_after_hrr += after_hrr and "1" in types
+        # Wireshark adds its computation after each received confirmation,
+        # the HelloRetryRequest's before the ServerHello's.
+        received = [("hrr", v) for v in values(hrr)] + [("sh", v) for v in values(server_hello)]
+        computed_values = values(computed)
+        if len(computed_values) != len(received):
+            seen.unconfirmed += len(received)
+        else:
+            for (where, v), c in zip(received, computed_values):
+                if v != c:
+                    seen.unconfirmed += 1
+                elif where == "hrr":
+                    seen.hrr_confirmed += 1
+                else:
+                    seen.server_hello_confirmed += 1
+        after_hrr = after_hrr or bool(values(hrr))
         for chunk in data.split(","):
             if chunk:
                 try:
@@ -174,6 +248,15 @@ def problems(case: Case, seen: Decrypted) -> list[str]:
             out.append(f"server names {sorted(seen.names)}: the inner one is not decrypted")
         if "1" not in seen.hello_types:
             out.append("no inner ClientHello")
+        if seen.server_hello_confirmed == 0:
+            out.append("no ServerHello ECH confirmation equal to Wireshark's")
+        if seen.unconfirmed:
+            out.append(f"{seen.unconfirmed} ECH confirmations not equal to Wireshark's")
+        if case.retries:
+            if seen.hrr_confirmed == 0:
+                out.append("no HelloRetryRequest ECH confirmation equal to Wireshark's")
+            if seen.inner_hellos_after_hrr == 0:
+                out.append("no inner ClientHello decrypted after the HelloRetryRequest")
     return out
 
 
@@ -276,6 +359,17 @@ class CaptureRun(e2e.Run):
         return logs.stdout + logs.stderr
 
 
+def connection_problems(case: Case, events: list[dict]) -> list[str]:
+    """What a side's `connection` events say against `case`: the ECH
+    status, and the HelloRetryRequest when the case forces one."""
+    ech = "Accepted" if case.ech else "NotOffered"
+    if not any(e.get("ech") == ech for e in events):
+        return [f"no connection with ECH {ech}"]
+    if case.hrr and not any(e.get("handshake") == "FullWithHelloRetryRequest" for e in events):
+        return ["no connection with a HelloRetryRequest"]
+    return []
+
+
 def connection(run: CaptureRun, case: Case) -> None:
     """Runs and captures the connection of `case`."""
     server_cmd, client_cmd = commands(case)
@@ -292,12 +386,10 @@ def connection(run: CaptureRun, case: Case) -> None:
             f"connection failed (client status {client.exit_code}, server status "
             f"{server.exit_code}): {client.stderr.strip()[-300:]}"
         )
-    ech = "Accepted" if case.ech else "NotOffered"
     for role, c in (("client", client), ("server", server)):
-        if not any(
-            e.get("event") == "connection" and e.get("ech") == ech for e in e2e.events(c.stdout)
-        ):
-            raise RuntimeError(f"browntls {role} reported no connection with ECH {ech}")
+        events = [e for e in e2e.events(c.stdout) if e.get("event") == "connection"]
+        for p in connection_problems(case, events):
+            raise RuntimeError(f"browntls {role} reported {p}")
     count = re.search(r"^(\d+) packets? captured", captured, re.MULTILINE)
     if count is None or count.group(1) == "0":
         tail = " | ".join(line for line in captured.splitlines()[-3:] if line.strip())

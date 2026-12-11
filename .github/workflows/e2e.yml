@@ -332,8 +332,9 @@ jobs:
 
       # RFC 9850: OpenSSL 3.0 logs the same secrets as browntls, and
       # Wireshark decrypts browntls connections (Encrypted Client Hello
-      # included) with the browntls key logs alone; tests/e2e/README.md
-      # describes both.
+      # included, over DTLS 1.3 with a patch the tshark image applies; its
+      # build takes a few minutes and is not cached) with the browntls key
+      # logs alone; tests/e2e/README.md describes both.
       - name: Compare key logs with OpenSSL
         run: |
           python3 -B tests/e2e/e2e.py build-peer --suite openssl-3.0

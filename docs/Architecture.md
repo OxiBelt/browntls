@@ -4442,11 +4442,15 @@ of the unbuffered, Tokio and facade entry points check the labels and the
 identifier, not the values. In the Docker E2E job `Key-log
 interoperability`, the logs of the E2E peer are compared with OpenSSL
 3.0's for the same TLS 1.2 and 1.3 connections (`tests/e2e/key_log.py`),
-and Wireshark 4.6 decrypts captured browntls connections with either
+and Wireshark 4.6.4 decrypts captured browntls connections with either
 side's log, the inner ClientHello from `ECH_SECRET` and `ECH_CONFIG`
 included, while the same log without those two records decrypts nothing
-(`tests/e2e/key_log_wireshark.py`). Wireshark decrypts no ECH over DTLS,
-so the DTLS ECH records have no external reader.
+(`tests/e2e/key_log_wireshark.py`). Upstream Wireshark decrypts ECH over
+TLS only; the test image carries a patch, written from RFC 9849 §5.1-§5.2,
+that adds DTLS 1.3, so the DTLS ECH records and the accepted DTLS ECH
+handshake (inner ClientHello, both acceptance confirmations, after the
+cookie's HelloRetryRequest) have an independent passive reader. No
+external DTLS implementation accepts or completes DTLS ECH with browntls.
 
 ### Linux kernel TLS (`browntls-ktls`)
 

@@ -432,24 +432,52 @@ logs (RFC 9850):
 python3 -B tests/e2e/key_log_wireshark.py --image browntls-e2e:key-log --build-peer
 ```
 
-tshark from Ubuntu 26.04 (Wireshark 4.6,
+tshark (Wireshark 4.6.4, the release Ubuntu 26.04 packages, built from
+its pinned source with a patch,
 [`peer/tshark.Dockerfile`](peer/tshark.Dockerfile)) captures one
 connection between a browntls client and a browntls server, each writing
-its own key log, for TLS 1.3, TLS 1.3 with Encrypted Client Hello, TLS
-1.2, DTLS 1.3 and DTLS 1.2. It then decrypts the capture with each log in
-turn and must find the request and the reply in the application data and
-the handshake messages that only a decrypting reader sees (TLS 1.3: from
-EncryptedExtensions to Finished; 1.2: the Finished). With ECH it must
-also decrypt the inner ClientHello from the log's `ECH_SECRET` and
-`ECH_CONFIG` records and show the inner server name beside the public
-name. As controls, the same log without those two records decrypts
-nothing, since the traffic secrets are logged under the inner hello's
-random, and without ECH an empty log decrypts nothing. Wireshark decrypts
-ECH over TLS only (its DTLS dissector passes no key log to the ClientHello
-dissector, in 4.6 and on its main branch as of December 2026), so there is
-no DTLS ECH case. The capture container owns the network namespace and the
-server's alias, and the server joins it, so that the capture outlives the
-server. The CI job `Key-log interoperability` runs both harnesses on amd64.
+its own key log, for TLS 1.3, TLS 1.3 with Encrypted Client Hello (also
+after a HelloRetryRequest), TLS 1.2, DTLS 1.3, DTLS 1.3 with ECH (also
+after a HelloRetryRequest for the key share) and DTLS 1.2. It then
+decrypts the capture with each log in turn and must find the request and
+the reply in the application data and the handshake messages that only a
+decrypting reader sees ((D)TLS 1.3: from EncryptedExtensions to Finished;
+1.2: the Finished). With ECH it must also decrypt the inner ClientHello
+from the log's `ECH_SECRET` and `ECH_CONFIG` records and show the inner
+server name beside the public name, and the ServerHello's ECH acceptance
+confirmation must equal the one Wireshark computes from the inner
+transcript. After a HelloRetryRequest (forced over TLS by restricting the
+server to P-256; every DTLS 1.3 connection has one, since the browntls
+DTLS server always sends a cookie), the request's ECH confirmation must
+equal Wireshark's computation too, and an inner ClientHello must decrypt
+after it. Once that confirmation matched, Wireshark opens every later
+ClientHello with the HPKE context's next nonce, so a retransmitted first
+ClientHello does not count; both inner ClientHellos carry the same random,
+which does not tell them apart. Wireshark keeps the inner random, under
+which the secrets are logged, only if the ServerHello's confirmation
+matched. tshark reads in two passes, since it shows its computed
+confirmations only on the second. As controls, the same log without the
+two ECH records decrypts nothing, since the traffic secrets are logged
+under the inner hello's random, and without ECH an empty log decrypts
+nothing.
+
+Upstream Wireshark decrypts ECH over TLS only (its DTLS dissector passes
+no key log to the ClientHello dissector, in 4.6.4 and on its main branch
+as of December 2026). The image applies
+[`peer/patched/wireshark/wireshark-dtls-ech.patch`](peer/patched/wireshark/wireshark-dtls-ech.patch)
+(GPL-2.0-or-later like the files it changes, used only to build the
+image; [notice](peer/patched/wireshark/NOTICE.md)), written from RFC 9849
+§5.1-§5.2 and RFC 9147 §5.3: the DTLS dissector passes the key log, and
+the inner ClientHello is rebuilt and dissected with the DTLS
+`legacy_cookie`. The patch changes nothing that TLS or DTLS without ECH
+uses, and Ubuntu's unpatched tshark 4.6.4 passes every case but the two
+DTLS ECH ones, which fail with no inner ClientHello decrypted. The image
+builds in four to five minutes on four cores (tshark and dumpcap alone,
+at `-O1`), so the job does not cache it.
+
+The capture container owns the network namespace and the server's alias,
+and the server joins it, so that the capture outlives the server. The CI
+job `Key-log interoperability` runs both harnesses on amd64.
 
 ## Limitations
 
@@ -513,10 +541,17 @@ patched where it departs from RFC 9261.
   §4.3): the one peer, TLS-Attacker, keeps the NULL padding RFC 8492
   recommends as part of the recovered name; the browntls server side runs
   against it ([above](#extension-interoperability)).
-- Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
-  cannot complete an accepted offer, and Wireshark decrypts ECH over TLS
-  only, so the DTLS `ECH_SECRET` and `ECH_CONFIG` key-log records have no
-  external reader either.
+- Accepted ECH over DTLS 1.3: no external peer accepts or completes it.
+  wolfSSL sends ECH GREASE over DTLS but cannot complete an accepted
+  offer ([below](#dtls-interoperability)). Accepted offers between
+  browntls endpoints, also after a HelloRetryRequest, have an independent
+  passive reader only: a patched Wireshark 4.6.4 decrypts the inner
+  ClientHello and the connection with the DTLS `ECH_SECRET` and
+  `ECH_CONFIG` key-log records
+  ([above](#tls-key-log-interoperability)), which checks the DTLS
+  encodings of the inner ClientHello and the outer AAD, the transcript
+  and the `dtls13` confirmations against an independent reading of RFC
+  9849, but no other implementation's handshake logic.
 - ECH split mode over QUIC: the Go client runs through the browntls
   client-facing server on the test transport
   ([above](#quic-tls-interoperability)); the Initial packet work of a

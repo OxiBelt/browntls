@@ -291,6 +291,8 @@ FIZZ_RSA_PSS = "rsa_pss_sha256"  # Fizz's name of 0x0804
 # fizz-peer's RFC 9261 checks of a browntls authenticator on top of Fizz's
 # validation: the context (§5.2.1) and the scheme (§5.2.2).
 FIZZ_EA_REQUESTED = f"signed with {FIZZ_RSA_PSS} as requested, context of the request"
+FIZZ_EA_REQUESTED_EMPTY = (f"signed with {FIZZ_RSA_PSS} as requested, "
+                           "empty context of the request")
 FIZZ_EA_SPONTANEOUS = (f"signed with {FIZZ_RSA_PSS} as the ClientHello offered, "
                        "nonempty context")
 FIZZ_DC_ECDSA = "ecdsa_secp256r1_sha256"
@@ -684,6 +686,31 @@ SCENARIOS: tuple[Scenario, ...] = (
         f"{FIZZ_VERIFIED}, validated authenticator: {FIZZ_EA_SERVER}, {FIZZ_EA_REQUESTED}",
         version="TLSv1_3",
     ),
+    # RFC 9261 §4 and §7.1: a request's certificate_request_context has 0
+    # to 255 octets, so an empty one is requested and answered both ways.
+    *(scenario
+      for role in ("client", "server")
+      for scenario in (
+          Scenario(
+              f"exported-authenticator-browntls-{role}-requests-empty-context", "fizz", role,
+              ea_browntls(role, "request", "--ea-empty-context"),
+              fizz(other(role), "--ea", "answer", *ea_identity(other(role))),
+              ea_validated(),
+              f"{FIZZ_VERIFIED}, sent authenticator signed with {FIZZ_RSA_PSS}, "
+              "empty context",
+              version="TLSv1_3",
+          ),
+          Scenario(
+              f"exported-authenticator-browntls-{role}-answers-empty-context", "fizz", role,
+              ea_browntls(role, "answer"),
+              fizz(other(role), "--ea", "request", "--ea-empty-context"),
+              (("exported_authenticator", "answered"),),
+              f"{FIZZ_VERIFIED}, validated authenticator: "
+              f"{FIZZ_EA_SERVER if role == 'server' else FIZZ_EA_CLIENT}, "
+              f"{FIZZ_EA_REQUESTED_EMPTY}",
+              version="TLSv1_3",
+          ),
+      )),
     # A server's authenticator without a request, both ways.
     Scenario(
         "exported-authenticator-browntls-server-spontaneous", "fizz", "server",

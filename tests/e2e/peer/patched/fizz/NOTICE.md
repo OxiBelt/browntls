@@ -16,7 +16,7 @@ and no browntls library code is derived from it.
 - Changes:
   [`fizz-exported-authenticator.patch`](fizz-exported-authenticator.patch),
   written for browntls's end-to-end tests from the text of RFC 9261,
-  corrects three departures from it; the
+  corrects three departures from it, and lifts one API limit; the
   [image](../../fizz.Dockerfile) lists them:
   - authenticator requests are encoded and parsed as handshake messages
     with their type and length (§4), a client's as a
@@ -27,7 +27,10 @@ and no browntls library code is derived from it.
   - a server's authenticator without a request gets a random 32-octet
     context (§5.2.1) and a scheme from the ClientHello's
     `signature_algorithms` (§5.2.2); a client's, or one without such a
-    scheme, is refused.
+    scheme, is refused;
+  - (the API limit) `getAuthenticatorRequest` accepts an empty
+    `certificate_request_context`, which §4 and §7.1 allow (0 to 255
+    octets).
 
 The patch is a derivative work of the files it changes and is distributed
 under the same licence, BSD-3-Clause, as those files. The upstream files are

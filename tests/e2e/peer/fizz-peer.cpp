@@ -24,6 +24,10 @@
  *                        the authenticator's identity
  *   --ea-scheme SCHEME   signature_algorithms of our authenticator
  *                        request (repeatable; Fizz's defaults otherwise)
+ *   --ea-empty-context   our request has an empty
+ *                        certificate_request_context (RFC 9261 section 4
+ *                        allows 0 to 255 octets; otherwise a prefix and
+ *                        16 random octets)
  *
  * Exported authenticator modes. Each message travels as one line of
  * lowercase hex over the TLS connection, right after the handshake:
@@ -166,6 +170,7 @@ struct Options {
   std::string eaCert;
   std::string eaKey;
   std::vector<SignatureScheme> eaSchemes;
+  bool eaEmptyContext = false;
 };
 
 Options parseOptions(int argc, char** argv) {
@@ -185,6 +190,10 @@ Options parseOptions(int argc, char** argv) {
     }
     if (flag == "--dc") {
       o.dc = true;
+      continue;
+    }
+    if (flag == "--ea-empty-context") {
+      o.eaEmptyContext = true;
       continue;
     }
     if (i + 1 >= argc) {
@@ -705,10 +714,13 @@ class Peer : public folly::AsyncTransport::ReadCallback,
     Error err;
     check(encodeExtension(ext, err, algorithms), err, "signature_algorithms");
     extensions.push_back(std::move(ext));
-    std::string context = o_.server ? "fizz-server-request-" : "fizz-client-request-";
-    uint8_t random[16];
-    check(fizz::random(err, random, sizeof(random)), err, "random");
-    context.append(reinterpret_cast<char*>(random), sizeof(random));
+    std::string context;
+    if (!o_.eaEmptyContext) {
+      context = o_.server ? "fizz-server-request-" : "fizz-client-request-";
+      uint8_t random[16];
+      check(fizz::random(err, random, sizeof(random)), err, "random");
+      context.append(reinterpret_cast<char*>(random), sizeof(random));
+    }
     check(
         ExportedAuthenticator::getAuthenticatorRequest(
             request_,
@@ -751,13 +763,23 @@ class Peer : public folly::AsyncTransport::ReadCallback,
     return out;
   }
 
-  /* The CertificateVerify scheme of our own authenticator. */
+  /* The CertificateVerify scheme of our own authenticator, and whether its
+   * context is empty. */
   std::string describe(const Buf& auth) {
     auto decoded = decode(auth, "own authenticator");
     if (!decoded.verify) {
       return "(empty)";
     }
-    return "signed with " + toString(decoded.verify->algorithm);
+    auto out = "signed with " + toString(decoded.verify->algorithm);
+    if (length(decoded.certificate->certificate_request_context) == 0) {
+      out += ", empty context";
+    }
+    return out;
+  }
+
+  /* A Buf's length; Fizz may decode an empty opaque as null. */
+  static size_t length(const Buf& buf) {
+    return buf ? buf->computeChainDataLength() : 0;
   }
 
   void onLine(const std::string& line) {
@@ -911,15 +933,17 @@ class Peer : public folly::AsyncTransport::ReadCallback,
       }
       allowed = *requested;
       folly::IOBufEqualTo equal;
-      if (!context || !requestContext || !equal(*context, *requestContext)) {
+      const bool empty = length(requestContext) == 0;
+      if (empty ? length(context) != 0
+                : !context || !equal(*context, *requestContext)) {
         fail("the authenticator's certificate_request_context is not the "
              "request's");
       }
       out = "signed with " + toString(scheme) + " as requested, " +
-          "context of the request";
+          (empty ? "empty context of the request" : "context of the request");
     } else {
       allowed = transport_->getSupportedSigSchemes();
-      if (!context || context->computeChainDataLength() == 0) {
+      if (length(context) == 0) {
         fail("the spontaneous authenticator's certificate_request_context "
              "is empty");
       }

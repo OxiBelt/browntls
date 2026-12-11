@@ -453,7 +453,11 @@ fn empty_authenticators_decline() {
             "{at}"
         );
 
-        let request = s.client.request_authenticator(b"ctx", &defaults()).unwrap();
+        // A context of its own (RFC 9261 §4: not the server's request's).
+        let request = s
+            .client
+            .request_authenticator(b"client ctx", &defaults())
+            .unwrap();
         let auth = s.server.authenticator(Some(&request), None).unwrap();
         assert_eq!(auth[0], 20, "{at}");
         assert_eq!(
@@ -604,13 +608,14 @@ fn contexts_are_used_once() {
             "{at}"
         );
 
+        // The server's own context: it answered the client's "once".
         let request = s
             .server
-            .request_authenticator(b"once", &defaults())
+            .request_authenticator(b"server once", &defaults())
             .unwrap();
         assert!(
             matches!(
-                s.server.request_authenticator(b"once", &defaults()),
+                s.server.request_authenticator(b"server once", &defaults()),
                 Err(Error::General(_))
             ),
             "{at}"
@@ -706,13 +711,14 @@ fn only_requests_made_here_validate() {
 fn authenticators_from_the_wrong_side_are_rejected() {
     each(|pairing, versions, at| {
         let mut s = connected(pairing, versions);
+        // RFC 9261 §4: the two directions never share a context.
         let client_request = s
             .client
-            .request_authenticator(b"same", &defaults())
+            .request_authenticator(b"client", &defaults())
             .unwrap();
         let server_request = s
             .server
-            .request_authenticator(b"same", &defaults())
+            .request_authenticator(b"server", &defaults())
             .unwrap();
 
         // A request goes to the peer, not back to the side that made it.
@@ -732,9 +738,8 @@ fn authenticators_from_the_wrong_side_are_rejected() {
             "{at}"
         );
 
-        // An authenticator is checked with the exporter keys of the peer:
-        // one a side made itself, with the same context, never validates
-        // there.
+        // An authenticator a side made itself never validates there: it
+        // carries the peer's context, which (§4) is never its own.
         let from_client = s
             .client
             .authenticator(&server_request, Some(&s.client_key))
@@ -746,13 +751,26 @@ fn authenticators_from_the_wrong_side_are_rejected() {
         assert_eq!(
             s.client
                 .validate_authenticator(Some(&client_request), &from_client),
-            Err(Error::DecryptError),
+            Err(PeerMisbehaved::IllegalCertificateRequestContext.into()),
             "{at}"
         );
         assert_eq!(
             s.server
                 .validate_authenticator(&server_request, &from_server),
-            Err(Error::DecryptError),
+            Err(PeerMisbehaved::IllegalCertificateRequestContext.into()),
+            "{at}"
+        );
+        // Nor may a side now ask with the context it answered.
+        assert!(
+            s.server
+                .request_authenticator(b"client", &defaults())
+                .is_err(),
+            "{at}"
+        );
+        assert!(
+            s.client
+                .request_authenticator(b"server", &defaults())
+                .is_err(),
             "{at}"
         );
 

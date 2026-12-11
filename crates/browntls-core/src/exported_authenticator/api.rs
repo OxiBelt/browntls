@@ -100,14 +100,15 @@ macro_rules! client_methods {
         impl $conn {
             /// Builds an authenticator request (a `ClientCertificateRequest`,
             /// RFC 9261 §4) asking the server to prove possession of another
-            /// certificate. `context` (1 to 255 bytes) must be unique on this
-            /// connection and should be unpredictable to the server.
+            /// certificate. `context` (0 to 255 bytes, RFC 9261 §4) must be
+            /// unique on this connection and should be unpredictable to the
+            /// server; an empty context is valid but predictable.
             ///
             /// May be called before the handshake has completed. Fails with
             /// [`Error::General`], recording nothing, for a context of the
-            /// wrong length or already used in a request on this connection,
-            /// once 256 requests have been made, or when no TLS 1.3 signature
-            /// scheme is left to ask for.
+            /// wrong length or already used in a request on this connection
+            /// (by either side, RFC 9261 §4), once 256 requests have been
+            /// made, or when no TLS 1.3 signature scheme is left to ask for.
             pub fn request_authenticator(
                 &mut self,
                 context: &[u8],
@@ -125,7 +126,8 @@ macro_rules! client_methods {
             /// has completed (also when the handshake itself failed), with
             /// the connection's error if it fails after that,
             /// for a malformed request or one of the wrong type, for a context
-            /// already answered on this connection
+            /// already answered on this connection or used in one of our own
+            /// requests (RFC 9261 §4)
             /// ([`PeerMisbehaved::ReusedAuthenticatorContext`](crate::PeerMisbehaved::ReusedAuthenticatorContext)),
             /// once 256 authenticators have been made, and on a TLS 1.2
             /// connection without the extended master secret, whose exporter
@@ -254,14 +256,16 @@ macro_rules! server_methods {
         impl $conn {
             /// Builds an authenticator request (a TLS 1.3 `CertificateRequest`,
             /// RFC 9261 §4) asking the client to prove possession of a
-            /// certificate. `context` (1 to 255 bytes) must be unique on this
-            /// connection and should be unpredictable to the client.
+            /// certificate. `context` (0 to 255 bytes, RFC 9261 §4) must be
+            /// unique on this connection and should be unpredictable to the
+            /// client; an empty context is valid but predictable.
             ///
             /// Fails with [`Error::HandshakeNotComplete`] until the ClientHello
             /// has been processed, and with [`Error::General`], recording
             /// nothing, for a context of the wrong length or already used in
-            /// a request on this connection, once 256 requests have been
-            /// made, or when no TLS 1.3 signature scheme is left to ask for.
+            /// a request on this connection (by either side, RFC 9261 §4),
+            /// once 256 requests have been made, or when no TLS 1.3 signature
+            /// scheme is left to ask for.
             pub fn request_authenticator(
                 &mut self,
                 context: &[u8],
@@ -282,7 +286,8 @@ macro_rules! server_methods {
             /// has completed (also when the handshake itself failed), with
             /// the connection's error if it fails after that,
             /// for a malformed request or one of the wrong type, for a context
-            /// already answered on this connection
+            /// already answered on this connection or used in one of our own
+            /// requests (RFC 9261 §4)
             /// ([`PeerMisbehaved::ReusedAuthenticatorContext`](crate::PeerMisbehaved::ReusedAuthenticatorContext)),
             /// once 256 authenticators have been made, for a spontaneous
             /// authenticator without a certificate whose key can sign with a

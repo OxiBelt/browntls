@@ -21,6 +21,8 @@
 # - a server's authenticator without a request gets a unique, unpredictable
 #   context (section 5.2.1; upstream: empty) and a scheme the ClientHello
 #   offered (section 5.2.2; upstream: any of its own).
+# The patch also lets getAuthenticatorRequest make a request with an empty
+# context (sections 4 and 7.1: 0 to 255 octets), which upstream refuses.
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS build
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

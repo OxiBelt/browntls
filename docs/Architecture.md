@@ -4947,7 +4947,15 @@ a random 32-byte context.
   configured `ServerCertVerifier` (with the connection's server name, the
   SNI; no secondary host names) or `ClientCertVerifier`. Entry extensions
   are refused.
-- Local policy: contexts are 1 to 255 bytes and used once per connection
+- Contexts: a request's context has 0 to 255 bytes (RFC 9261 §4 and §7.1;
+  an empty one is valid but predictable, so applications should choose a
+  random one). A spontaneous authenticator's context must be nonempty:
+  §5.2.1 requires it to be unpredictable, and the empty one certainly is
+  not (other fixed values cannot be told apart from random ones); ours are
+  32 random bytes. A context of one side's requests is not used in the
+  other side's (§4): a side refuses to request a context it answered, and
+  to answer a context it requested.
+- Local policy: contexts are used once per connection
   (a reused context is `PeerMisbehaved::ReusedAuthenticatorContext`). Each
   side keeps three lists of at most 256 entries, capped separately:
   requests it made, authenticators it made, and spontaneous authenticators
@@ -4966,7 +4974,9 @@ a random 32-byte context.
   that browntls rejects a corrupted Finished and an unrequested scheme.
   Fizz departs from RFC 9261 in three places (requests without their
   handshake header, a fallback to unrequested schemes, an empty
-  spontaneous context), which a patch in the peer image corrects. TLS 1.2
+  spontaneous context), which a patch in the peer image corrects; the
+  patch also lets Fizz make a request with an empty context, which the
+  scenarios exchange both ways. TLS 1.2
   and DTLS are tested browntls to browntls only. The Tokio
   tests (`crates/browntls-tokio/tests/exported_authenticators.rs`) run
   every sequence through each kind of stream and half, carry the messages

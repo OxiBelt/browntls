@@ -1,0 +1,72 @@
+# Supported platforms
+
+This page lists the operating systems and processors browntls builds and is
+tested on, what each one gets, and what stays Linux-only. The CPU features each
+accelerated backend uses are in
+[Architecture, supported platforms](Architecture.md#supported-platforms).
+
+## Tiers
+
+| Platform | Rust target | Status | CI |
+|---|---|---|---|
+| Linux x86-64 | `x86_64-unknown-linux-gnu`, `-musl` | Supported | Clippy, tests (three backend variants), QEMU, Docker end-to-end, kernel TLS, fuzzing, entropy |
+| Linux aarch64 | `aarch64-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests, Docker end-to-end, kernel TLS |
+| Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests (RISE), QEMU vector profiles, Docker end-to-end |
+| Windows 11 / Server 2025, x86-64 | `x86_64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-2025` |
+| Windows 11, arm64 | `aarch64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-11-arm` |
+| macOS 27, Apple silicon | `aarch64-apple-darwin` | Supported | Native Clippy and tests on `xcode-27` |
+| Bare metal (`no_std`) | `x86_64-unknown-none`, `aarch64-unknown-none`, `riscv64gc-unknown-none-elf` | `browntls-crypto` and `browntls-pki` only | Build |
+
+Other hosted targets (Linux on further architectures, the BSDs, other Apple
+platforms) are expected to build, because nothing outside the Linux-only
+pieces below is specific to an operating system, but nothing runs them in CI.
+x86-64 macOS is not tested.
+
+The native test jobs on Windows and macOS run the whole workspace
+(`cargo test --workspace --all-features`), including the OpenSSL
+interoperability tests against the OpenSSL that the runner image ships, and
+Clippy with every target and feature. The Docker end-to-end matrix, kernel
+TLS, the QEMU profiles, fuzzing, the entropy workflow and the Kubernetes
+revocation test run on Linux only.
+
+## Operating-system entropy
+
+`browntls_crypto::rand::OsRng`, which the built-in providers use for every key,
+nonce and random value, draws from:
+
+| Platform | Source |
+|---|---|
+| Linux x86-64, aarch64, riscv64 | `getrandom(2)`, issued directly (no libc) |
+| Windows | `ProcessPrng` (`bcryptprimitives.dll`), through the `getrandom` crate |
+| macOS and the other Apple platforms | `CCRandomGenerateBytes`, through the `getrandom` crate |
+| Other Unix targets | The `getrandom` crate's default backend for the target |
+| Bare metal, WebAssembly | Only with the `browntls-crypto` feature `getrandom` and a backend the application configures for that crate; otherwise there is no `OsRng` and the native provider does not build |
+
+The `getrandom` crate is an ordinary dependency of `browntls-crypto` on every
+Unix and Windows target except the three Linux architectures above; no feature
+needs to be turned on.
+
+## Processor feature detection
+
+| Platform | How backends are chosen |
+|---|---|
+| x86-64, every operating system | `CPUID` and `XGETBV`, and the target features the build enables |
+| aarch64 with `std` | `std::arch::is_aarch64_feature_detected!` (Linux `HWCAP`, Windows `IsProcessorFeaturePresent`, macOS `sysctl`) |
+| aarch64 without `std` | The target features the build enables |
+| riscv64 on Linux | The `riscv_hwprobe` system call, plus `--cfg browntls_assume_riscv` |
+| riscv64 elsewhere | Scalar code unless the build asserts extensions with `--cfg browntls_assume_riscv` |
+
+Windows on Arm and macOS on Apple silicon take the Armv8 Cryptographic
+Extension backends that the processor reports, as Linux aarch64 does.
+
+## Linux-only features
+
+| Feature | Crate | Off Linux |
+|---|---|---|
+| Kernel TLS offload (`KtlsStream`, `AsyncKtlsStream`, kTLS routing) | `browntls-ktls`, `browntls::ktls` | The crate builds empty; the facade `ktls` feature adds nothing |
+| SSLKEYLOGFILE file sink (`KeyLogFile`, feature `key-log`) | `browntls-core` | `KeyLogFile` is inert and `try_from_path` returns `Unsupported`; a custom `KeyLog` implementation still receives the secrets |
+| `riscv_hwprobe` | `browntls-crypto` | See processor feature detection |
+
+The protocol, the Sans-IO and buffered APIs, DTLS, QUIC-TLS, the Tokio
+streams and the `browntls` command-line tool are the same on every supported
+platform.

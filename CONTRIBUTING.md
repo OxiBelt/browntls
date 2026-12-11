@@ -114,7 +114,9 @@ RUSTFLAGS='--cfg browntls_force_soft' cargo test -p browntls-crypto --locked
 Accelerated backends for other CPUs are exercised under QEMU user-mode
 emulation with `scripts/cross-test.sh <profile> -p browntls-crypto`; the script
 header lists the profiles and the Ubuntu packages it needs. CI additionally
-runs native aarch64 and riscv64 jobs, `no_std` builds and `cargo deny`.
+runs native aarch64 and riscv64 jobs, native Clippy and test jobs on Windows
+(x86-64 and arm64) and macOS (Apple silicon), `no_std` builds and
+`cargo deny` ([supported platforms](docs/Platforms.md)).
 
 The entropy checks draw millions of private keys, seeds, nonces, key shares and
 handshake secrets from the public generators and test each stream for low

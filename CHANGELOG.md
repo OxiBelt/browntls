@@ -19,3 +19,9 @@ becomes the notes of its GitHub release; see the
   `logging`, `prefer-post-quantum` and `coop` to the ones it used); its
   behaviour does not change, since it installs no logger and X25519MLKEM768
   is already the only default group.
+- Windows (x86-64 and arm64) and macOS on Apple silicon are supported
+  platforms, tested natively in CI ([supported platforms](docs/Platforms.md)).
+  `browntls-crypto` now takes operating-system entropy from the `getrandom`
+  crate on every Unix and Windows target other than Linux x86-64, aarch64
+  and riscv64, without the `getrandom` feature, which bare-metal and
+  WebAssembly builds still use.

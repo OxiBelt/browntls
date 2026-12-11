@@ -19,9 +19,10 @@ or intentionally unsupported.
 
 | Area | Status | Notes |
 |---|---|---|
-| Workspace, toolchain pin (1.100.0), lockfile, CI matrix | done | Native x86-64, aarch64 and riscv64 jobs plus QEMU profiles |
+| Workspace, toolchain pin (1.100.0), lockfile, CI matrix | done | Native Linux x86-64, aarch64 and riscv64 jobs plus QEMU profiles; native Windows x86-64 and arm64 and macOS arm64 jobs (see [Supported platforms](Platforms.md)) |
 | CPU feature detection (x86-64, aarch64, riscv64) | done | `riscv_hwprobe` via the libc-free system-call trampoline |
 | OS entropy without libc (Linux) | done | `getrandom(2)` |
+| OS entropy on Windows and macOS | done | The `getrandom` crate (`ProcessPrng`, `CCRandomGenerateBytes`), a default dependency on Unix and Windows targets other than Linux x86-64/aarch64/riscv64 |
 | Portable SHA-2, SHA-3/SHAKE, HMAC, HKDF, TLS 1.2 PRF | done | Known-answer tests |
 | Accelerated SHA-2 / Keccak backends | done | SHA-NI, x86-64-v3, FEAT_SHA256/512, Zvknha/b, Zknh; four-way Keccak (AVX2, AVX-512VL, NEON/SHA3, RVV). No x86 SHA512 extension |
 | AES-GCM (portable, AES-NI/VAES, Armv8, Zvkned/Zvkg) | done | Bitsliced portable AES and constant-time GHASH; AES-NI+PCLMULQDQ, VAES (YMM) with VPCLMULQDQ (YMM) GHASH, AVX-512 VAES+VPCLMULQDQ with a fused CTR+GHASH loop, FEAT_AES+PMULL, Zvkned+Zvkg/Zvbc, Zkne+Zbc. The ZMM and VPCLMULQDQ backends are tested only on native hardware (QEMU 8.2 cannot execute them); elsewhere CTR and GHASH are separate passes. GHASH is also public on its own (`gcm::Ghash`, not routed), tested against the RFC 8452 and GCM-specification GHASH values, a bit-serial reference and the AES-GCM tag relation on every backend |

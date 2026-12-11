@@ -12,11 +12,20 @@ pub trait SecureRandom {
 ///
 /// * Linux on x86-64, aarch64 and riscv64: the `getrandom(2)` system call,
 ///   issued directly (no libc).
-/// * Other targets: the `getrandom` crate when the `getrandom` feature is
-///   enabled.
+/// * Other Unix and Windows targets (Windows, macOS and the other Apple
+///   platforms, the BSDs, Linux on other architectures): the `getrandom`
+///   crate, which uses `ProcessPrng` on Windows and `CCRandomGenerateBytes`
+///   on Apple platforms.
+/// * Remaining targets (bare metal, WebAssembly): the `getrandom` crate when
+///   the `getrandom` feature is enabled, with whatever backend the
+///   application configures for it; otherwise `OsRng` does not implement
+///   [`SecureRandom`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsRng;
 
+// The `cfg` of the second implementation must match the target-specific
+// `getrandom` dependency in Cargo.toml (hosted targets other than the raw
+// system-call ones) or the `getrandom` feature.
 #[cfg(all(
     target_os = "linux",
     any(
@@ -32,7 +41,7 @@ impl SecureRandom for OsRng {
 }
 
 #[cfg(all(
-    feature = "getrandom",
+    any(feature = "getrandom", unix, windows),
     not(all(
         target_os = "linux",
         any(

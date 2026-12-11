@@ -183,6 +183,51 @@ jobs:
           BROWNTLS_KTLS_REQUIRED: '1'
         run: cargo test --workspace --all-features --locked
 
+  # Windows and macOS (docs/Platforms.md). Clippy runs here because the
+  # cross-target runs in `lint` cannot build the test-only C dependencies for
+  # these targets. Kernel TLS is Linux-only (browntls-ktls builds as an empty
+  # crate here), and the Docker end-to-end tests and fuzzing stay on Linux.
+  test-windows-macos:
+    name: Test ${{ matrix.name }} (native)
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The newest Windows Server image.
+          - name: Windows x86-64
+            runner: windows-2025
+          - name: Windows arm64
+            runner: windows-11-arm
+          # macOS 27 on Apple silicon.
+          - name: macOS arm64
+            runner: xcode-27
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Test
+        env:
+          # The runner images ship OpenSSL 3.6 (Windows) and 4.1 (macOS, from
+          # Homebrew ahead of the system LibreSSL): interop tests must not
+          # skip.
+          BROWNTLS_OPENSSL_INTEROP: require
+        run: cargo test --workspace --all-features --locked
+
   test-riscv64:
     name: Test riscv64 (native, RISE)
     runs-on: ubuntu-24.04-riscv

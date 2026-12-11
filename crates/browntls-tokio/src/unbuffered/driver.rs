@@ -361,11 +361,23 @@ where
     /// goes on (records without plaintext, a handshake in small pieces),
     /// and the transport need not take part in the budget itself.
     fn poll_read_in(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<usize>> {
+        self.poll_read_in_up_to(cx, usize::MAX)
+    }
+
+    /// Reads at most `limit` bytes with the stream's budget accounting.
+    /// Handoff passes the bytes left before the next record boundary.
+    fn poll_read_in_up_to(
+        &mut self,
+        cx: &mut Context<'_>,
+        limit: usize,
+    ) -> Poll<io::Result<usize>> {
         let unit = match self.read_before {
             true => Some(ready!(coop::poll_proceed(cx))),
             false => None,
         };
-        let mut buf = ReadBuf::new(self.incoming.spare_mut()?);
+        let spare = self.incoming.spare_mut()?;
+        let len = limit.min(spare.len());
+        let mut buf = ReadBuf::new(&mut spare[..len]);
         // `Pending`: `unit` returns to the budget.
         let result = ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf));
         self.read_before = true;

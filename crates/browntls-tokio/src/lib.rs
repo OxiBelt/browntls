@@ -149,14 +149,14 @@
 //!
 //! # Cooperative scheduling
 //!
-//! With the `coop` feature (on by default) the streams and the handshake
-//! futures take part in Tokio's [cooperative scheduling], as Tokio's own
-//! sockets and channels do. An operation that completes takes one unit of
-//! the task's budget, and so does every read from the transport after the
-//! first in one poll (a peer decides how many records without plaintext, or
-//! how many pieces of a handshake, a read works through). Once the budget is
-//! spent, an operation returns `Pending` without doing anything and the
-//! task runs again after the others had their turn. So a task that is
+//! With the `coop` feature (on by default) the streams, handshake futures
+//! and kernel handoff futures take part in Tokio's [cooperative scheduling],
+//! as Tokio's own sockets and channels do. An operation that completes
+//! takes one unit of the task's budget, and so does every transport read
+//! after the first in one poll (a peer decides how many records without
+//! plaintext, or how many pieces of a handshake, a read works through).
+//! Once the budget is spent, an operation returns `Pending` without work.
+//! The task runs again after the others had their turn. So a task that is
 //! always ready cannot keep a worker thread to itself, even over a
 //! transport that takes no part in the budget. Over a transport that counts
 //! too, such as Tokio's sockets, an operation that reaches the transport

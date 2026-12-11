@@ -6,7 +6,33 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+# `publish = false` in Git; the release workflows publish a staged copy
+# (CONTRIBUTING.md, crates.io releases).
 publish.workspace = true
+documentation = "https://docs.rs/browntls-core"
+readme = "README.md"
+keywords = ["tls", "ssl", "dtls", "quic", "browntls"]
+categories = ["cryptography", "network-programming", "no-std"]
+include = ["/src/**/*.rs", "/README.md", "/LICENSE"]
+
+[package.metadata.docs.rs]
+# Every feature except `fuzzing`, whose entry points are not a supported
+# API.
+features = [
+  "std",
+  "native",
+  "rustcrypto",
+  "tls12",
+  "logging",
+  "key-log",
+  "prefer-post-quantum",
+  "openpgp",
+  "zlib",
+  "brotli",
+  "zstd",
+]
+targets = ["x86_64-unknown-linux-gnu"]
+rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std", "native", "tls12", "logging", "prefer-post-quantum"]

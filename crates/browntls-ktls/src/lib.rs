@@ -31,8 +31,10 @@
 //! ```
 //!
 //! The example here names the items through this crate and `browntls_core`.
+//! `KtlsStream` exists on Linux only, so elsewhere the example is not built.
 //!
-//! ```no_run
+#![cfg_attr(target_os = "linux", doc = "```no_run")]
+#![cfg_attr(not(target_os = "linux"), doc = "```ignore")]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
 //! # let config: std::sync::Arc<browntls_core::ClientConfig> = unimplemented!();
 //! use std::io::{Read, Write};

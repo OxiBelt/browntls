@@ -53,7 +53,7 @@ async fn a_failed_path_reply_is_reported_to_its_association() {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let owner = SocketAddr::from(([127, 0, 0, 1], 12345));
     // An IPv6 destination on an IPv4 socket: every platform refuses the
-    // send (port 0 is refused by Linux and macOS but accepted by Windows).
+    // send (port 0 is refused by Linux but accepted by Windows and macOS).
     let invalid = SocketAddr::from((Ipv6Addr::LOCALHOST, 9));
     let mut server = UdpServer::new(config.clone(), socket).unwrap();
     server.peers.insert(

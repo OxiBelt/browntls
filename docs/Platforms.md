@@ -29,6 +29,16 @@ Clippy with every target and feature. The Docker end-to-end matrix, kernel
 TLS, the QEMU profiles, fuzzing, the entropy workflow and the Kubernetes
 revocation test run on Linux only.
 
+A few DTLS ECH split-mode tests bind clients to `127.0.0.2` and `127.0.0.3`.
+Linux and Windows route all of `127.0.0.0/8` to the loopback interface;
+macOS answers only `127.0.0.1` until the other two are added as aliases, as
+the macOS CI job does:
+
+```sh
+sudo ifconfig lo0 alias 127.0.0.2 up
+sudo ifconfig lo0 alias 127.0.0.3 up
+```
+
 ## Operating-system entropy
 
 `browntls_crypto::rand::OsRng`, which the built-in providers use for every key,

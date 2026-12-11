@@ -240,6 +240,14 @@ jobs:
           echo "${openssl}"
           "${openssl}" version
 
+      # The DTLS ECH split-mode tests bind clients to 127.0.0.2 and
+      # 127.0.0.3, which macOS answers only as lo0 aliases.
+      - name: Add loopback aliases
+        if: runner.os == 'macOS'
+        run: |
+          sudo ifconfig lo0 alias 127.0.0.2 up
+          sudo ifconfig lo0 alias 127.0.0.3 up
+
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 

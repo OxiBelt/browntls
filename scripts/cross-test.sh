@@ -77,6 +77,12 @@ case "${profile}" in
     linker=aarch64-linux-gnu-gcc
     ;;
   host-soft)
+    # An explicit RUSTFLAGS replaces the x86-64-v3 level of
+    # .cargo/config.toml (docs/Platforms.md).
+    # A caller's own target-cpu (native, x86-64-v4) wins.
+    if [[ "$(uname -m)" == x86_64 && "${RUSTFLAGS:-}" != *target-cpu* ]]; then
+      export RUSTFLAGS="${RUSTFLAGS:-} -C target-cpu=x86-64-v3"
+    fi
     export RUSTFLAGS="${RUSTFLAGS:-} --cfg browntls_force_soft"
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}/cross-soft"
     echo "profile=${profile} (host, portable backends only)" >&2

@@ -8,7 +8,15 @@ through the project's own libraries: `browntls-crypto` for every primitive
 and the `browntls` facade for PEM decoding, certificate parsing, TLS and
 DTLS (`browntls::tokio`). `cargo install --locked browntls --features cli`
 installs the tool of a crates.io release; from a checkout,
-`cargo run -p browntls --features cli -- <command>` runs it.
+`cargo run -p browntls --features cli -- <command>` runs it. On x86-64 the
+build needs x86-64-v3 (see
+[supported platforms](../../docs/Platforms.md#x86-64-v3-baseline)), which
+a checkout sets in `.cargo/config.toml`; for `cargo install`:
+
+```sh
+RUSTFLAGS='-C target-cpu=x86-64-v3' \
+  cargo install --locked browntls --features cli
+```
 
 The commands are grouped by the object they act on and take long options,
 in the style of current command-line tools rather than OpenSSL's

@@ -34,6 +34,45 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+// x86-64-v3 is the minimum x86-64 level (docs/Platforms.md). A copy of the
+// check in browntls-crypto, here so that builds without that crate (the
+// RustCrypto provider alone) enforce it too. Keep the two identical.
+// Soft-float targets (no SSE2: `x86_64-unknown-none`, `x86_64-unknown-uefi`,
+// kernels and firmware) are exempt: their ABI excludes the vector registers,
+// and they keep run-time detection. rustdoc's documentation and doctest passes
+// are exempt so that it needs no flag; they generate no code of this crate.
+// (Passing `--cfg doc` to rustc would also skip the check.)
+#[cfg(all(
+    target_arch = "x86_64",
+    target_feature = "sse2",
+    not(doc),
+    not(doctest),
+    not(all(
+        target_feature = "avx",
+        target_feature = "avx2",
+        target_feature = "bmi1",
+        target_feature = "bmi2",
+        target_feature = "cmpxchg16b",
+        target_feature = "f16c",
+        target_feature = "fma",
+        target_feature = "lzcnt",
+        target_feature = "movbe",
+        target_feature = "popcnt",
+        target_feature = "sse3",
+        target_feature = "sse4.1",
+        target_feature = "sse4.2",
+        target_feature = "ssse3",
+        target_feature = "xsave"
+    ))
+))]
+compile_error!(
+    "browntls requires x86-64-v3 (AVX2, BMI1, BMI2, FMA, MOVBE and the rest \
+     of the level) on x86-64: build with RUSTFLAGS=\"-C target-cpu=x86-64-v3\" \
+     (or a later level, or `native` on such a machine), or add \
+     `[target.'cfg(all(target_arch = \"x86_64\", target_feature = \"sse2\"))'] \
+     rustflags = [\"-C\", \"target-cpu=x86-64-v3\"]` to .cargo/config.toml"
+);
+
 extern crate alloc;
 #[cfg(any(feature = "std", test))]
 extern crate std;

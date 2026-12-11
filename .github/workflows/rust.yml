@@ -47,6 +47,20 @@ jobs:
       - name: Clippy (x86-64)
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
+      # browntls-crypto and browntls-pki refuse hosted x86-64 builds below
+      # x86-64-v3 (docs/Platforms.md); .cargo/config.toml sets the level for
+      # this repository, and an explicit RUSTFLAGS replaces it.
+      - name: Refuse x86-64 builds below x86-64-v3
+        run: |
+          for crate in browntls-crypto browntls-pki; do
+            if RUSTFLAGS='-C target-cpu=x86-64-v2' cargo check -p "${crate}" --locked \
+                --target-dir "${RUNNER_TEMP}/below-v3" 2> "${RUNNER_TEMP}/below-v3.log"; then
+              echo "${crate} built for x86-64-v2" >&2
+              exit 1
+            fi
+            grep -F 'browntls requires x86-64-v3' "${RUNNER_TEMP}/below-v3.log"
+          done
+
       - name: Clippy (aarch64)
         run: cargo clippy --workspace --all-targets --all-features --locked --target aarch64-unknown-linux-gnu -- -D warnings
 
@@ -94,13 +108,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # x86-64-v3 is the minimum level (docs/Platforms.md), and an explicit
+        # RUSTFLAGS replaces the one in .cargo/config.toml, so every variant
+        # names it. Extensions above v3 (AES-NI, SHA, VAES, AVX-512, ...) are
+        # still detected at run time.
         include:
           - name: x86-64-v3
             rustflags: -C target-cpu=x86-64-v3
-          - name: generic dispatch
-            rustflags: ''
           - name: portable only
-            rustflags: --cfg browntls_force_soft
+            rustflags: -C target-cpu=x86-64-v3 --cfg browntls_force_soft
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -339,6 +355,9 @@ jobs:
       matrix:
         target:
           - x86_64-unknown-none
+          # Soft-float like x86_64-unknown-none: exempt from the x86-64-v3
+          # check (docs/Platforms.md).
+          - x86_64-unknown-uefi
           - aarch64-unknown-none
           - riscv64gc-unknown-none-elf
     steps:

@@ -108,8 +108,14 @@ cargo fmt --all --check
 rustfmt --edition 2024 --check crates/browntls-core/tests/cases/*.rs crates/browntls-core/tests/cases/*/*.rs
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 cargo test --workspace --all-features --locked
-RUSTFLAGS='--cfg browntls_force_soft' cargo test -p browntls-crypto --locked
+RUSTFLAGS='-C target-cpu=x86-64-v3 --cfg browntls_force_soft' cargo test -p browntls-crypto --locked
 ```
+
+`.cargo/config.toml` builds x86-64 with `-C target-cpu=x86-64-v3`, the
+minimum level that browntls-crypto and browntls-pki accept
+([supported platforms](docs/Platforms.md)). An explicit `RUSTFLAGS` replaces
+that setting, so it must name the level itself on x86-64, as above (drop the
+`-C` option on aarch64 and riscv64).
 
 Accelerated backends for other CPUs are exercised under QEMU user-mode
 emulation with `scripts/cross-test.sh <profile> -p browntls-crypto`; the script

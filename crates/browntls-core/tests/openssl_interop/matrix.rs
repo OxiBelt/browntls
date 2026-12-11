@@ -461,9 +461,9 @@ fn browntls_client_with(
     let pki = pki(openssl, case.key);
     let (cert, key) = (pki.path("server.pem"), pki.path("server.key"));
     let ca = pki.path("ca.pem");
-    let args = |port: &str| {
+    let args = |accept: &str| {
         let mut args = vec![
-            "s_server", "-accept", port, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
+            "s_server", "-accept", accept, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
         ];
         args.extend(case.openssl_args());
         if client_auth {

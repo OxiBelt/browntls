@@ -126,7 +126,9 @@ fn server_cid_on_new_path(selection: dtls::rrc::Selection) {
                 assert_eq!(&buf[..len], b"after");
                 break;
             }
-            Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::TimedOut),
+            Err(err) => {
+                assert_eq!(err.kind(), std::io::ErrorKind::TimedOut, "{err:?}")
+            }
         }
     }
     let socket = client.socket().try_clone().unwrap();

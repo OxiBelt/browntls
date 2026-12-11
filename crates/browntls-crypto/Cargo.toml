@@ -25,9 +25,12 @@ default = ["std"]
 # Enables `std`-based runtime CPU feature detection on aarch64 and std error impls.
 std = ["alloc"]
 alloc = []
-# Operating-system entropy via the `getrandom` crate on targets without a
-# built-in raw-syscall entropy source (Linux x86-64/aarch64/riscv64 use the
-# `getrandom(2)` system call directly).
+# Operating-system entropy via the `getrandom` crate on targets that have
+# neither the built-in raw-syscall source (Linux x86-64/aarch64/riscv64 issue
+# `getrandom(2)` directly) nor the default `getrandom` dependency below (Unix
+# and Windows targets get it without this feature). For example a bare-metal
+# or WebAssembly build with a `getrandom` backend configured by the
+# application.
 getrandom = ["dep:getrandom"]
 # Diagnostic only, never for production builds: lets a caller that writes an
 # SSLKEYLOGFILE (RFC 9850) obtain the KEM shared secret of an HPKE setup
@@ -37,6 +40,14 @@ key-log = []
 
 [dependencies]
 getrandom = { version = "0.4", optional = true, default-features = false }
+
+# Operating-system entropy for `OsRng` on hosted targets other than the Linux
+# architectures that issue `getrandom(2)` directly: Windows (`ProcessPrng`),
+# macOS and the other Apple platforms (`CCRandomGenerateBytes`), the BSDs, and
+# Linux on further architectures. Keep this condition in step with the second
+# `OsRng` implementation in `src/rand.rs`.
+[target.'cfg(all(any(unix, windows), not(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "aarch64", target_arch = "riscv64")))))'.dependencies]
+getrandom = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 hex = "0.4"

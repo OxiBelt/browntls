@@ -37,6 +37,25 @@ async fn advance_to(origin: Instant, at: Duration) {
     tokio::time::resume();
 }
 
+/// Returns once the loopback interface has delivered every datagram sent
+/// on it before this call. A send can return before delivery (macOS hands
+/// loopback packets to an input thread that delivers them in order), while
+/// the client reads only what already waits on its socket once its timer
+/// expired: a marker sent now between two fresh sockets arrives after the
+/// earlier datagrams.
+async fn loopback_delivered() {
+    let from = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let to = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let to_addr = to.local_addr().unwrap();
+    from.send_to(b"marker", to_addr).await.unwrap();
+    let mut buf = [0; 8];
+    let len = timeout(LIMIT, to.recv(&mut buf))
+        .await
+        .expect("the marker")
+        .unwrap();
+    assert_eq!(len, 6);
+}
+
 /// A server connection driven by hand over a connected socket.
 struct Peer {
     conn: ServerConnection,
@@ -242,6 +261,7 @@ async fn ack_while_idle(data_first: usize, spent_budget: bool) {
         peer.send(format!("data {i}").as_bytes()).await;
     }
     assert!(peer.read().await.is_empty());
+    loopback_delivered().await;
 
     // Nobody polls the client past that expiry.
     advance_to(origin, last + Duration::from_secs(1)).await;
@@ -322,6 +342,7 @@ async fn short_buffers_do_not_hold_an_expired_timer_back() {
         client.refresh_traffic_keys().await.unwrap();
         // A record waits, and the KeyUpdate's timer expires.
         peer.send(b"longer than one byte").await;
+        loopback_delivered().await;
         let due = client.connection().next_timeout().unwrap();
         advance_to(origin, due).await;
         let mut short = [0; 1];

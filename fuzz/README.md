@@ -474,7 +474,7 @@ with the `ocsp` feature, a paused timer, and an in-memory responder.
 The [Fuzz workflow](../.github/workflows/fuzz.yml) runs the targets as a GitHub
 Actions matrix built by `scripts/fuzz/plan.py` from `targets.toml`, which
 gives each target a topic and the source files it covers. Every job runs on
-one x86-64 runner (`ubuntu-26.04`):
+one x86-64 runner (`ubuntu-26.04`); fuzzing does not run on Windows or macOS:
 
 - Pull requests fuzz, for two minutes each, the targets whose sources or
   harness changed; a change to the shared fuzz infrastructure selects every

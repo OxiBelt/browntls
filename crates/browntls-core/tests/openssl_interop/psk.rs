@@ -32,11 +32,11 @@ fn external_psk() -> Arc<browntls_core::psk::ExternalPsk> {
 /// the s_server TLS 1.3 suite list (`None`: its default).
 fn browntls_psk_client(openssl: &Path, server_suites: Option<&str>) -> Result<(), String> {
     let hex = psk_hex();
-    let args = |port: &str| {
+    let args = |accept: &str| {
         let mut args = vec![
             "s_server",
             "-accept",
-            port,
+            accept,
             "-naccept",
             "1",
             "-rev",

@@ -256,16 +256,22 @@ fn openssl_serves_and_accepts_raw_keys() {
             .local_addr()
             .unwrap()
             .port();
+        // `-rev` keeps s_server off its standard input: on Windows the
+        // interactive mode reads redirected input before it serves the
+        // connection, and blocks there. Its handshake summary goes to
+        // standard error.
         let mut child = Command::new("openssl")
             .current_dir(dir)
             .args(["s_server", "-accept", &format!("127.0.0.1:{port}"), flag])
-            .args(["-naccept", "1", "-cert", "server.pem", "-key", "server.key"])
-            .args(["-enable_server_rpk", "-enable_client_rpk", "-verify", "1"])
-            .stdin(Stdio::piped())
+            .args(["-naccept", "1", "-rev", "-cert", "server.pem"])
+            .args(["-key", "server.key", "-enable_server_rpk"])
+            .args(["-enable_client_rpk", "-verify", "1"])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .unwrap();
+        let mut stderr = child.stderr.take().unwrap();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         while !line.starts_with("ACCEPT") {
@@ -292,6 +298,7 @@ fn openssl_serves_and_accepts_raw_keys() {
         let _ = child.wait();
         let mut log = String::new();
         let _ = stdout.read_to_string(&mut log);
+        let _ = stderr.read_to_string(&mut log);
         assert!(
             out.status.success(),
             "{version}: {}\n{log}",
@@ -301,6 +308,6 @@ fn openssl_serves_and_accepts_raw_keys() {
             report.contains("Peer raw public key: ECDSA P-256"),
             "{version}: {report}"
         );
-        assert!(log.contains("Client raw public key"), "{version}: {log}");
+        assert!(log.contains("Peer used raw public key"), "{version}: {log}");
     }
 }

@@ -204,9 +204,9 @@ pub(super) fn browntls_client(
 ) -> (Result<(), String>, String, Option<Error>) {
     let mut tls_error = None;
     let (cert, key) = (pki.path("server.pem"), pki.path("server.key"));
-    let args = |port: &str| {
+    let args = |accept: &str| {
         let mut args = vec![
-            "s_server", "-accept", port, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
+            "s_server", "-accept", accept, "-naccept", "1", "-rev", "-cert", &cert, "-key", &key,
         ];
         args.extend_from_slice(extra);
         args.into_iter().map(String::from).collect()

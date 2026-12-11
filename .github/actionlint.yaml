@@ -8,3 +8,6 @@ self-hosted-runner:
     # pinned version knows them.
     - ubuntu-26.04
     - ubuntu-26.04-arm
+    # GitHub-hosted macOS 27 image on Apple silicon with Xcode 27
+    # (https://github.com/actions/runner-images), which has no macos-27 label.
+    - xcode-27

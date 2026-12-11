@@ -20,7 +20,7 @@ The crate is `no_std` and allocation-free without its default features:
 |---|---|---|
 | `alloc` | yes | The allocating APIs (HPKE `seal`/`open`, SLH-DSA `sign`, composite ML-DSA) |
 | `std` | yes | `alloc`, runtime CPU feature detection on aarch64 and load-aware routing |
-| `getrandom` | no | Operating-system entropy through the `getrandom` crate where no built-in system call source exists |
+| `getrandom` | no | Operating-system entropy through the `getrandom` crate on targets that get neither the built-in Linux system call nor the crate by default (bare metal, WebAssembly; the application configures the crate's backend). Windows, macOS and the other Unix targets use the crate without this feature |
 | `key-log` | no | Diagnostic only: the KEM shared secret of an HPKE setup, for an SSLKEYLOGFILE writer |
 
 Unsafe code is denied crate-wide and allowed only in the architecture

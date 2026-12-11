@@ -114,6 +114,7 @@ fn blocking_ack_while_idle(data_first: usize) {
     }
     server.read_datagram(&mut update, Duration::ZERO).unwrap();
     assert!(flush_low_level(&mut *server, &server_socket) > 0);
+    loopback_delivered();
 
     // The client's clock is past the expiry that gives up.
     let start = Instant::now()
@@ -138,4 +139,17 @@ fn blocking_ack_while_idle(data_first: usize) {
     server_socket.send(&out).unwrap();
     let len = client.recv(&mut buf).unwrap();
     assert_eq!(&buf[..len], b"still here");
+}
+
+/// Returns once the loopback interface has delivered every datagram sent
+/// on it before this call. A send can return before delivery (macOS hands
+/// loopback packets to an input thread that delivers them in order), while
+/// the client above reads only what already waits on its socket: a marker
+/// sent now between two fresh sockets arrives after the earlier datagrams.
+fn loopback_delivered() {
+    let (from, to) = (loopback(), loopback());
+    to.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    from.send_to(b"marker", to.local_addr().unwrap()).unwrap();
+    let mut buf = [0; 8];
+    assert_eq!(to.recv(&mut buf).unwrap(), 6);
 }

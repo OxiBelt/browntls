@@ -114,14 +114,19 @@ RUSTFLAGS='--cfg browntls_force_soft' cargo test -p browntls-crypto --locked
 Accelerated backends for other CPUs are exercised under QEMU user-mode
 emulation with `scripts/cross-test.sh <profile> -p browntls-crypto`; the script
 header lists the profiles and the Ubuntu packages it needs. CI additionally
-runs native aarch64 and riscv64 jobs, `no_std` builds and `cargo deny`.
+runs native aarch64 and riscv64 jobs, native Clippy and test jobs on Windows
+(x86-64 and arm64) and macOS (Apple silicon), `no_std` builds and
+`cargo deny` ([supported platforms](docs/Platforms.md)).
 
 The entropy checks draw millions of private keys, seeds, nonces, key shares and
 handshake secrets from the public generators and test each stream for low
 entropy (duplicates, biased bits, per-byte min-entropy and Shannon entropy,
 collision entropy, repeated blocks, serial correlation). `cargo test` runs them
 at smoke size; CI runs every topic with millions of samples per generator on
-x86-64. See [entropy checks](crates/browntls-entropy/README.md):
+Linux x86-64 only. On Windows and macOS, whose `OsRng` reads the system
+generator through the `getrandom` crate, they run at smoke size only, in the
+Rust workflow's native test jobs. See
+[entropy checks](crates/browntls-entropy/README.md):
 
 ```sh
 BROWNTLS_ENTROPY_SAMPLES=4194304 \
@@ -131,8 +136,10 @@ BROWNTLS_ENTROPY_SAMPLES=4194304 \
 The Docker end-to-end matrix runs browntls against OpenSSL, GnuTLS, itself and
 Go `crypto/tls` (Encrypted Client Hello)
 in separate containers for x86-64-v3, aarch64 and riscv64 (natively and under
-QEMU with vector crypto). It needs Docker and the musl target of the
-architecture; see [Docker end-to-end tests](tests/e2e/README.md):
+QEMU with vector crypto), on Linux runners only; it does not run on Windows or
+macOS, whose CI coverage is the Rust workflow's native Clippy and test jobs.
+It needs a Linux host with Docker and the musl target of the architecture; see
+[Docker end-to-end tests](tests/e2e/README.md):
 
 ```sh
 python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'
@@ -141,7 +148,7 @@ python3 tests/e2e/e2e.py run --arch amd64 --suite openssl
 ```
 
 The revocation Kubernetes job exercises Tokio clients and a private OCSP
-responder. Run the same suite locally with
+responder, on a Linux x86-64 runner only. Run the same suite locally with
 `python3 -B tests/kubernetes/revocation.py`. See the
 [minikube test prerequisites](tests/kubernetes/README.md).
 

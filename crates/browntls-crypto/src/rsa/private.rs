@@ -255,7 +255,9 @@ fn os_entropy(buf: &mut [u8]) -> bool {
                 target_arch = "riscv64"
             )
         ),
-        feature = "getrandom"
+        feature = "getrandom",
+        unix,
+        windows
     ))]
     {
         return crate::rand::OsRng.fill(buf).is_ok();

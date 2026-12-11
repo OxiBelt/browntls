@@ -249,6 +249,9 @@ dependencies = [
 [[package]]
 name = "browntls-crypto"
 version = "0.0.0-dev"
+dependencies = [
+ "getrandom 0.4.4",
+]
 
 [[package]]
 name = "browntls-fuzz"

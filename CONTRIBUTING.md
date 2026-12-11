@@ -312,7 +312,9 @@ crates from their archives the way a release does.
    stage, package and build from their archives with all features. It then
    creates a draft GitHub release with the changelog section; its job
    summary lists the SHA-256 of every crate archive.
-5. Review the draft and publish it. That is the approval to upload.
+5. Review the draft and publish it, then approve the `crates-io`
+   deployment of the run that starts. Together they are the approval to
+   upload.
    `Publish crates` (`publish-crates.yml`) runs the preflight again,
    checks that the release is immutable and matches the tag and changelog,
    reproduces the archives and compares their digests with the preflight's
@@ -325,7 +327,9 @@ crates from their archives the way a release does.
 
 Use **Re-run all jobs** after a transient failure: a version already in the
 index with the same checksum counts as published and is skipped, so a
-re-run finishes a partial upload. A version in the index with another
+re-run finishes a partial upload. Wait a few minutes first: the index can
+lag behind an upload, and a crate it does not show yet is uploaded again
+and refused as existing. A version in the index with another
 checksum, or yanked, fails the run and needs investigation.
 
 ### Repository and crates.io settings
@@ -333,8 +337,9 @@ checksum, or yanked, fails the run and needs investigation.
 These settings live outside the repository and are made by a maintainer:
 
 - GitHub environment `crates-io` (Settings, Environments), with deployment
-  limited to tags matching `[0-9]*.[0-9]*.[0-9]*`. Required reviewers are
-  optional: publishing the release is already the approval.
+  limited to tags matching `[0-9]*.[0-9]*.[0-9]*` and the maintainers as
+  required reviewers. Anyone with write access can publish a draft
+  release, so the reviewers are what keeps the upload to maintainers.
 - Immutable releases enabled (Settings, General, Releases). The publish
   workflow refuses a release that is not immutable.
 - A tag ruleset for `[0-9]*` that restricts creation to maintainers and

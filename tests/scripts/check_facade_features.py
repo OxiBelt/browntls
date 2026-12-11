@@ -6,8 +6,9 @@ behind optional dependencies, `browntls-tokio` and `browntls-ktls`. Its
 features must therefore mirror theirs, and a feature added to one of those
 crates is easy to forget here. The package's command-line tool has a feature
 of its own, `cli` (`TOOL_FEATURE`); the optional dependencies that only that
-feature enables are the tool's, not crates behind the facade, and are left
-out of the rules below except the one on default features. This check reads
+feature enables and that `TOOL_DEPENDENCIES` lists are the tool's, not
+crates behind the facade, and are left out of the rules below except the
+one on default features. This check reads
 the manifests and fails unless:
 
 - every feature of the core crate, except the ones in `NOT_OFFERED`, exists
@@ -50,8 +51,11 @@ from pathlib import Path
 FACADE = "browntls"
 CORE = "browntls-core"
 # The feature of the command-line tool, which is not a feature of a crate
-# behind the facade.
+# behind the facade, and the optional dependencies only it may enable. A
+# library crate of the workspace enabled through `cli` alone is still
+# checked as a crate behind the facade.
 TOOL_FEATURE = "cli"
+TOOL_DEPENDENCIES = {"browntls-crypto", "tokio", "clap", "clap_complete"}
 # Core features the facade deliberately does not offer, with the reason.
 NOT_OFFERED = {
     "fuzzing": "unstable entry points for the fuzz targets, not a supported API",
@@ -144,7 +148,8 @@ def check(repo_root: Path) -> list[Diagnostic]:
     tool = {
         name
         for name in optional
-        if f"dep:{name}" in features.get(TOOL_FEATURE, [])
+        if name in TOOL_DEPENDENCIES
+        and f"dep:{name}" in features.get(TOOL_FEATURE, [])
         and not any(
             f"dep:{name}" in items
             for feature, items in features.items()

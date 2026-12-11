@@ -14,4 +14,8 @@ becomes the notes of its GitHub release; see the
   registry token.
 - The `browntls` command-line tool moved from the unpublished
   `browntls-cli` crate into the `browntls` package, behind the non-default
-  `cli` feature: `cargo install browntls --features cli` installs it.
+  `cli` feature: `cargo install browntls --features cli` installs it. The
+  tool is now built with the facade's default features as well (adding
+  `logging`, `prefer-post-quantum` and `coop` to the ones it used); its
+  behaviour does not change, since it installs no logger and X25519MLKEM768
+  is already the only default group.

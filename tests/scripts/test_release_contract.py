@@ -111,6 +111,21 @@ class TreeTests(unittest.TestCase):
             CONTRACT.dev_version(self.read)
 
 
+class HistoryTests(unittest.TestCase):
+    def test_commits_after_a_base_are_development_commits(self):
+        try:
+            head = CONTRACT.git("rev-parse", "HEAD")
+            parent = CONTRACT.git("rev-parse", "HEAD~1")
+        except CONTRACT.subprocess.CalledProcessError:
+            self.skipTest("needs a checkout with the parent commit")
+        CONTRACT.check_dev(head, parent)
+        # A base that is not an ancestor (a pull request behind its base)
+        # is measured from the merge base.
+        CONTRACT.check_dev(parent, head)
+        with self.assertRaises(ValueError):
+            CONTRACT.check_dev("HEAD", parent)
+
+
 class VersionTests(unittest.TestCase):
     def test_release_versions_follow_the_development_version(self):
         for version in ("0.1.0", "0.1.0-alpha.1", "0.1.0-beta.2", "0.1.0-rc.10"):

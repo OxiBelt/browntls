@@ -103,6 +103,20 @@ class FacadeFeatureTests(unittest.TestCase):
             self.messages(),
         )
 
+    def test_a_library_crate_behind_cli_alone_is_still_checked(self):
+        self.replace(
+            "crates/browntls/Cargo.toml",
+            "[dependencies]\n",
+            'cli = ["tokio", "dep:browntls-tokio"]\n\n[dependencies]\n',
+        )
+        self.replace("crates/browntls/Cargo.toml", 'tokio = ["std", "dep:browntls-tokio"]',
+                     'tokio = ["std"]')
+        self.assertEqual([], [m for m in self.messages() if "no feature enables" in m])
+        self.replace("crates/browntls-tokio/Cargo.toml", "coop = []", "coop = []\nocsp = []")
+        self.assertIn(
+            self.facade("feature `ocsp` of `browntls-tokio` is missing"), self.messages()
+        )
+
     def test_new_core_feature_must_be_offered(self):
         self.replace("crates/browntls-core/Cargo.toml", "tls12 = []", "tls12 = []\nzlib = []")
         self.assertEqual(

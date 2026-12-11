@@ -137,9 +137,10 @@ def check_dev(revision: str, base: str | None = None) -> None:
         raise ValueError("development check requires full commit SHAs")
     commits = [git("rev-parse", f"{revision}^{{commit}}")]
     if base is not None:
-        subprocess.run(["git", "merge-base", "--is-ancestor", base, revision],
-                       cwd=ROOT, check=True)
-        commits += [sha for sha in git("rev-list", f"{base}..{revision}").splitlines()
+        # A pull request's base may have moved on since the branch forked
+        # from it: check the commits after their merge base.
+        fork = git("merge-base", base, revision)
+        commits += [sha for sha in git("rev-list", f"{fork}..{revision}").splitlines()
                     if sha != commits[0]]
     for commit in commits:
         def read(path: str, commit: str = commit) -> str:

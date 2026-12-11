@@ -33,9 +33,12 @@ level in the application's `.cargo/config.toml` (or with
 `RUSTFLAGS='-C target-cpu=x86-64-v3'`):
 
 ```toml
-[target.'cfg(target_arch = "x86_64")']
+[target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))']
 rustflags = ["-C", "target-cpu=x86-64-v3"]
 ```
+
+(`target_feature = "sse2"` leaves soft-float targets such as
+`x86_64-unknown-none` alone, which browntls exempts.)
 
 The items are the ones those crates define, not copies:
 `browntls::ClientConfig` and `browntls_core::ClientConfig` are one type, so a

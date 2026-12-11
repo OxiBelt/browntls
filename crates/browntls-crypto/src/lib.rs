@@ -93,8 +93,8 @@ compile_error!(
     "browntls requires x86-64-v3 (AVX2, BMI1, BMI2, FMA, MOVBE and the rest \
      of the level) on x86-64: build with RUSTFLAGS=\"-C target-cpu=x86-64-v3\" \
      (or a later level, or `native` on such a machine), or add \
-     `[target.'cfg(target_arch = \"x86_64\")'] rustflags = [\"-C\", \
-     \"target-cpu=x86-64-v3\"]` to .cargo/config.toml"
+     `[target.'cfg(all(target_arch = \"x86_64\", target_feature = \"sse2\"))'] \
+     rustflags = [\"-C\", \"target-cpu=x86-64-v3\"]` to .cargo/config.toml"
 );
 
 #[cfg(feature = "alloc")]

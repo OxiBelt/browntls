@@ -61,7 +61,7 @@ Any of these satisfies it:
   configuration. An application can set it in its own `.cargo/config.toml`:
 
   ```toml
-  [target.'cfg(target_arch = "x86_64")']
+  [target.'cfg(all(target_arch = "x86_64", target_feature = "sse2"))']
   rustflags = ["-C", "target-cpu=x86-64-v3"]
   ```
 
@@ -72,8 +72,8 @@ Any of these satisfies it:
     cargo install --locked browntls --features cli
   ```
 
-This repository's `.cargo/config.toml` sets the level for every hosted x86-64
-target, so `cargo build` and `cargo test` in a checkout need no flags. Cargo
+This repository's `.cargo/config.toml` sets the level for every x86-64 target
+with SSE2, so `cargo build` and `cargo test` in a checkout need no flags. Cargo
 ignores the `rustflags` of its configuration files once `RUSTFLAGS` is set,
 so a `RUSTFLAGS` must name the level itself, as the CI variants, the QEMU and
 fuzzing scripts do; and a matching `target` entry such as this one makes
@@ -119,7 +119,7 @@ listed here on those targets.
 
 | Platform | How backends are chosen |
 |---|---|
-| x86-64, every operating system | `CPUID` and `XGETBV` (a v3 processor is guaranteed by the build) |
+| x86-64, every operating system | `CPUID` and `XGETBV` (with SSE2, the build guarantees a v3 processor) |
 | aarch64 with `std` | `std::arch::is_aarch64_feature_detected!` (Linux `HWCAP`, Windows `IsProcessorFeaturePresent`, macOS `sysctl`) |
 | aarch64 without `std` | The target features the build enables |
 | riscv64 on Linux | The `riscv_hwprobe` system call, plus `--cfg browntls_assume_riscv` |

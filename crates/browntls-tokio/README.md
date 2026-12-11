@@ -797,8 +797,8 @@ transport through `get_ref` and `get_mut`.
   and flushes it: the sending key rotates and the peer is asked to rotate its
   own. It ends a 0-RTT phase first, as a flush does, and fails with
   `Unsupported` on TLS 1.2 and with `BrokenPipe` after `shutdown`.
-- **Cooperative scheduling.** With the `coop` feature the streams and
-  handshake futures take part in Tokio's
+- **Cooperative scheduling.** With the `coop` feature the streams,
+  handshake futures and kernel handoff futures take part in Tokio's
   [cooperative scheduling](https://docs.rs/tokio/1/tokio/task/coop/index.html),
   as Tokio's sockets and channels do: an operation that completes takes one
   unit of the task's budget, and so does every read from the transport after

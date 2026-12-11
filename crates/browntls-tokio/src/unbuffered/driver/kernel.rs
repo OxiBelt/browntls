@@ -8,17 +8,17 @@
 //! answers with written too), the plaintext and the accepted 0-RTT data
 //! not read yet are taken, and a partial record at the end is read up to
 //! its end and no further.
+//! With `coop`, these reads spend the same task budget as normal stream reads.
 
 use std::io;
 use std::ops::DerefMut;
-use std::pin::Pin;
 use std::task::{Context, Poll};
 
 use browntls_core::SideData;
 use browntls_core::client::UnbufferedClientConnection;
 use browntls_core::kernel::KernelHandoffBlocker;
 use browntls_core::unbuffered::UnbufferedConnectionCommon;
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use super::{Step, TlsStream};
 use crate::kernel::{IntoKernelHandoff, KernelHandoff, sealed};
@@ -230,13 +230,7 @@ where
             // A whole record the connection left unprocessed.
             return Poll::Ready(Err(unsupported(KernelHandoffBlocker::UnprocessedInput)));
         }
-        let spare = self.incoming.spare_mut()?;
-        let limit = missing.min(spare.len());
-        let mut buf = ReadBuf::new(&mut spare[..limit]);
-        ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf))?;
-        let n = buf.filled().len();
-        self.incoming.received(n);
-        Poll::Ready(Ok(n))
+        self.poll_read_in_up_to(cx, missing)
     }
 }
 

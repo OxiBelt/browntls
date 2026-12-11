@@ -6869,13 +6869,15 @@ implemented and executed.
 Operating systems, CI coverage, entropy sources and the Linux-only features are
 listed in [Supported platforms](Platforms.md); this section covers processors.
 
-- **x86-64**: the supported baseline is x86-64-v3 (AVX2, BMI1/2, FMA, MOVBE).
-  The crate still builds for the default `x86_64-unknown-linux-gnu` target:
-  every accelerated function carries `#[target_feature]` and is entered only
-  after run-time detection, so a v3 build (`-C target-cpu=x86-64-v3`) lets the
-  compiler resolve the checks statically. AES-NI, PCLMULQDQ, SHA, SHA512,
-  VAES, VPCLMULQDQ, ADX and AVX-512 are optional extensions detected with
-  `CPUID`/`XGETBV`.
+- **x86-64**: x86-64-v3 (AVX2, BMI1/2, FMA, MOVBE and the rest of the level)
+  is required: `browntls-crypto` and `browntls-pki` stop any hosted x86-64
+  build without those target features with a `compile_error!`
+  ([x86-64-v3 baseline](Platforms.md#x86-64-v3-baseline)); the repository's
+  `.cargo/config.toml` sets `-C target-cpu=x86-64-v3`. The run-time checks of
+  the v3 features therefore resolve statically. AES-NI, PCLMULQDQ, SHA,
+  SHA512, VAES, VPCLMULQDQ, ADX and AVX-512 are optional extensions detected
+  with `CPUID`/`XGETBV`. Bare-metal `x86_64-unknown-none` builds are exempt
+  and detect every extension at run time.
 - **aarch64**: Advanced SIMD (NEON) is assumed; the Cryptographic Extension
   features (AES, PMULL, SHA2, SHA3, SHA512) are detected through `std`, or
   taken from compile-time target features without `std`.

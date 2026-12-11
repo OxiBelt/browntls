@@ -9,7 +9,7 @@ accelerated backend uses are in
 
 | Platform | Rust target | Status | CI |
 |---|---|---|---|
-| Linux x86-64 | `x86_64-unknown-linux-gnu`, `-musl` | Supported | Clippy, tests (three backend variants), QEMU, Docker end-to-end, kernel TLS, fuzzing, entropy |
+| Linux x86-64 | `x86_64-unknown-linux-gnu`, `-musl` | Supported | Clippy, tests (v3 and portable-only), QEMU, Docker end-to-end, kernel TLS, fuzzing, entropy |
 | Linux aarch64 | `aarch64-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests, Docker end-to-end, kernel TLS |
 | Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests (RISE), QEMU vector profiles, Docker end-to-end |
 | Windows 11 / Server 2025, x86-64 | `x86_64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-2025` |
@@ -39,6 +39,55 @@ sudo ifconfig lo0 alias 127.0.0.2 up
 sudo ifconfig lo0 alias 127.0.0.3 up
 ```
 
+## x86-64-v3 baseline
+
+x86-64-v3 is the minimum x86-64 level on every operating system: AVX, AVX2,
+BMI1, BMI2, FMA, F16C, LZCNT, MOVBE and XSAVE on top of x86-64-v2 (SSE4.2,
+POPCNT, CMPXCHG16B). `browntls-crypto` and `browntls-pki`, one of which every
+browntls crate builds, stop a hosted x86-64 build with a `compile_error!`
+unless the compiler targets all of those features, so code built for older
+processors cannot be produced by accident, in this repository or in an
+application:
+
+```text
+error: browntls requires x86-64-v3 (AVX2, BMI1, BMI2, FMA, MOVBE and the rest
+of the level) on x86-64: build with RUSTFLAGS="-C target-cpu=x86-64-v3" ...
+```
+
+Any of these satisfies it:
+
+- `-C target-cpu=x86-64-v3`, `x86-64-v4`, a named processor of that level or
+  later, or `native` on such a machine, in `RUSTFLAGS` or in Cargo
+  configuration. An application can set it in its own `.cargo/config.toml`:
+
+  ```toml
+  [target.'cfg(target_arch = "x86_64")']
+  rustflags = ["-C", "target-cpu=x86-64-v3"]
+  ```
+
+- `cargo install`:
+
+  ```sh
+  RUSTFLAGS='-C target-cpu=x86-64-v3' \
+    cargo install --locked browntls --features cli
+  ```
+
+This repository's `.cargo/config.toml` sets the level for every hosted x86-64
+target, so `cargo build` and `cargo test` in a checkout need no flags. Cargo
+ignores that file once `RUSTFLAGS` is set, so a `RUSTFLAGS` must name the
+level itself, as the CI variants, the QEMU and fuzzing scripts do.
+The documentation on docs.rs is built with the flag
+(`package.metadata.docs.rs.rustc-args`).
+
+Exempt are bare-metal targets (`x86_64-unknown-none`, whose soft-float ABI
+excludes the vector registers, for kernels and firmware), which keep run-time
+detection, and rustdoc's own documentation and doctest passes. Extensions
+above v3 (AES-NI, PCLMULQDQ, SHA, VAES, VPCLMULQDQ, GFNI, ADX, AVX-512) are
+still detected at run time, so one v3 binary uses them where the processor
+has them; `--cfg browntls_force_soft` still selects the portable code (on a
+v3 build). aarch64 and riscv64 have no such floor beyond their targets'
+defaults.
+
 ## Operating-system entropy
 
 `browntls_crypto::rand::OsRng`, which the built-in providers use for every key,
@@ -66,7 +115,7 @@ listed here on those targets.
 
 | Platform | How backends are chosen |
 |---|---|
-| x86-64, every operating system | `CPUID` and `XGETBV`, and the target features the build enables |
+| x86-64, every operating system | The x86-64-v3 features statically; `CPUID` and `XGETBV` for the extensions above v3 |
 | aarch64 with `std` | `std::arch::is_aarch64_feature_detected!` (Linux `HWCAP`, Windows `IsProcessorFeaturePresent`, macOS `sysctl`) |
 | aarch64 without `std` | The target features the build enables |
 | riscv64 on Linux | The `riscv_hwprobe` system call, plus `--cfg browntls_assume_riscv` |

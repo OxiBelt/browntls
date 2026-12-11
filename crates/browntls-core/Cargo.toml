@@ -33,6 +33,8 @@ features = [
 ]
 targets = ["x86_64-unknown-linux-gnu"]
 rustdoc-args = ["--cfg", "docsrs"]
+# browntls-crypto and browntls-pki require x86-64-v3 (docs/Platforms.md).
+rustc-args = ["-C", "target-cpu=x86-64-v3"]
 
 [features]
 default = ["std", "native", "tls12", "logging", "prefer-post-quantum"]

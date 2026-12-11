@@ -1,0 +1,9 @@
+# x86-64-v3 (AVX2, BMI1/2, FMA, MOVBE, ...) is the minimum x86-64 level:
+# browntls-crypto refuses to build for hosted x86-64 targets without it
+# (docs/Platforms.md). This applies to builds inside this repository only;
+# applications that depend on browntls set the same flag themselves.
+#
+# An explicit RUSTFLAGS (or CARGO_ENCODED_RUSTFLAGS) replaces this setting:
+# include `-C target-cpu=x86-64-v3` (or a later level) in it.
+[target.'cfg(all(target_arch = "x86_64", not(target_os = "none")))']
+rustflags = ["-C", "target-cpu=x86-64-v3"]

@@ -25,3 +25,9 @@ becomes the notes of its GitHub release; see the
   crate on every Unix and Windows target other than Linux x86-64, aarch64
   and riscv64, without the `getrandom` feature, which bare-metal and
   WebAssembly builds still use.
+- Breaking: hosted x86-64 builds require x86-64-v3. `browntls-crypto` and
+  `browntls-pki` stop the build with an error when the target lacks any
+  x86-64-v3 feature; build with `-C target-cpu=x86-64-v3` or later, for
+  example in the application's `.cargo/config.toml`
+  ([x86-64-v3 baseline](docs/Platforms.md#x86-64-v3-baseline)). Bare-metal
+  `x86_64-unknown-none` builds are exempt.

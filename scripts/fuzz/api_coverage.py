@@ -33,6 +33,7 @@ import fnmatch
 import glob
 import json
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -273,7 +274,12 @@ def run(args: argparse.Namespace) -> int:
     shutil.rmtree(profiles, ignore_errors=True)
     profiles.mkdir(parents=True)
     env = dict(os.environ)
-    env["RUSTFLAGS"] = (env.get("RUSTFLAGS", "") + " -C instrument-coverage").strip()
+    flags = env.get("RUSTFLAGS", "") + " -C instrument-coverage"
+    # An explicit RUSTFLAGS replaces the x86-64-v3 level of .cargo/config.toml
+    # (docs/Platforms.md).
+    if platform.machine() in ("x86_64", "AMD64") and "target-cpu" not in flags:
+        flags += " -C target-cpu=x86-64-v3"
+    env["RUSTFLAGS"] = flags.strip()
     env["LLVM_PROFILE_FILE"] = str(profiles / "%p-%m.profraw")
     env.setdefault("CARGO_TARGET_DIR", str(work / "target"))
     manifest = REPO / "fuzz" / "Cargo.toml"

@@ -27,6 +27,16 @@ browntls = { git = "https://github.com/OxiBelt/browntls", features = ["tokio", "
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 ```
 
+On x86-64 the crates require x86-64-v3 (AVX2, BMI1/2, FMA, MOVBE and the
+rest of the level) and stop the build with an error without it. Set the
+level in the application's `.cargo/config.toml` (or with
+`RUSTFLAGS='-C target-cpu=x86-64-v3'`):
+
+```toml
+[target.'cfg(target_arch = "x86_64")']
+rustflags = ["-C", "target-cpu=x86-64-v3"]
+```
+
 The items are the ones those crates define, not copies:
 `browntls::ClientConfig` and `browntls_core::ClientConfig` are one type, so a
 library written against `browntls-core` or `browntls-tokio` works with an

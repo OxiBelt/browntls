@@ -44,6 +44,12 @@ repo="$(cd "$(dirname "$0")/../.." && pwd)"
 findings="${FUZZ_FINDINGS:-${repo}/fuzz/findings}"
 mkdir -p "${findings}"
 cd "${repo}/fuzz"
+# cargo-fuzz passes its own flags in RUSTFLAGS, which replaces the x86-64-v3
+# level that .cargo/config.toml sets, so add the level here
+# (docs/Platforms.md).
+if [[ "$(uname -m)" == x86_64 ]]; then
+  export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C target-cpu=x86-64-v3"
+fi
 cpu_flags_of_interest='avx2|avx512(f|vl|bw|dq|ifma|vbmi)|vaes|vpclmulqdq|gfni|sha_ni|sha512|aes|pclmulqdq|bmi2|adx'
 
 # Debug assertions also enable overflow checks in the fuzzed code.

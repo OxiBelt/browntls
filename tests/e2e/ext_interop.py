@@ -81,6 +81,8 @@ PEERS = {
     "botan": Suite("botan", "Botan 3.14.1", "botan", "botan", frozenset()),
     "tlsattacker-pwd": Suite("tlsattacker-pwd", "TLS-Attacker 7.14.0a TLS-PWD", "tls-attacker",
                              "tlsattacker-pwd", frozenset()),
+    "fizz": Suite("fizz", "Fizz v2026.12.07.00 exported authenticators and delegated credentials",
+                  "fizz", "fizz", frozenset()),
 }
 
 # RFC 6066 §6 identifier types, as browntls-e2e and wolfssl-tls12 name them.
@@ -226,11 +228,72 @@ def tlsattacker(role: str, suite: str, group: str, *extra: str,
             PWD_USER, password, *extra)
 
 
+# RFC 9261: the handshake uses the ECDSA chains and the authenticators the
+# RSA ones (a second identity, with the same names), so each side trusts
+# both roots.
+EA_ROOTS = "/pki/ea-roots.pem"
+TLS13 = ("--tls", "1.3", "--suite", "TLS13_AES_128_GCM_SHA256", "--group", "X25519")
+FIZZ_VERIFIED = "verified TLSv1.3 TLS_AES_128_GCM_SHA256"
+
+
+def fizz_setup(run: Run) -> None:
+    """The DelegationUsage PKI, then the authenticators' root list."""
+    dc_pki(run)
+    docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint", "sh",
+           run.peer, "-c",
+           f"cat {ECDSA}/ca.pem {RSA}/ca.pem > {EA_ROOTS} && chmod 644 {EA_ROOTS}",
+           timeout=300)
+
+
+def fizz(role: str, *args: str, pki: str = ECDSA, ca: str = EA_ROOTS) -> tuple[str, ...]:
+    """fizz-peer in `role` with `pki`'s certificate for its role."""
+    return ("fizz-peer", role, SERVER_NAME, str(PORT), "--ca", ca,
+            "--cert", f"{pki}/{role}.pem", "--key", f"{pki}/{role}.key", *args)
+
+
+def ea_identity(role: str) -> tuple[str, ...]:
+    """The RSA certificate an authenticator of `role` presents (browntls's
+    and fizz-peer's options have the same names)."""
+    return ("--ea-cert", f"{RSA}/{role}.pem", "--ea-key", f"{RSA}/{role}.key")
+
+
+def ea_browntls(role: str, mode: str, *extra: str) -> tuple[str, ...]:
+    """browntls's options: a server validating a client's authenticator
+    needs the client verifier, and so a client certificate."""
+    trust = ("--ca", EA_ROOTS) if role == "client" else ("--client-ca", EA_ROOTS)
+    identity = ea_identity(role) if mode in ("answer", "spontaneous") else ()
+    return (*TLS13, *trust, "--ea", mode, *identity, *extra)
+
+
+def ea_validated(handshake_cert: bool = False) -> tuple[tuple[str, object], ...]:
+    return (("exported_authenticator", "validated"),
+            ("exported_authenticator_certificates", 1),
+            ("exported_authenticator_handshake_cert", handshake_cert))
+
+
+# browntls's reports of an authenticator it rejected.
+EA_REJECTED_FINISHED = "cannot decrypt peer's message"
+EA_REJECTED_SCHEME = "peer misbehaved: SignedHandshakeWithUnadvertisedSigScheme"
+# The RSA identities' descriptions in fizz-peer's success lines.
+FIZZ_EA_SERVER = (f"1 certificate, end entity tls-server issued by browntls e2e rsa-2048 CA, "
+                  f"valid for {SERVER_NAME}")
+FIZZ_EA_CLIENT = "1 certificate, end entity tls-client issued by browntls e2e rsa-2048 CA"
+FIZZ_RSA_PSS = "rsa_pss_sha256"  # Fizz's name of 0x0804
+# fizz-peer's RFC 9261 checks of a browntls authenticator on top of Fizz's
+# validation: the context (§5.2.1) and the scheme (§5.2.2).
+FIZZ_EA_REQUESTED = f"signed with {FIZZ_RSA_PSS} as requested, context of the request"
+FIZZ_EA_SPONTANEOUS = (f"signed with {FIZZ_RSA_PSS} as the ClientHello offered, "
+                       "nonempty context")
+FIZZ_DC_ECDSA = "ecdsa_secp256r1_sha256"
+DC_ECDSA = f"{DC_PKI}/ecdsa-p256"
+
+
 # Per-peer steps after the PKI.
 PEER_SETUP: dict[str, Callable[[Run], None]] = {
     "gnutls-openpgp": openpgp_keys,
     "tlslite-dc": dc_pki,
     "tlsattacker-pwd": pwd_keys,
+    "fizz": fizz_setup,
 }
 
 
@@ -497,6 +560,163 @@ SCENARIOS: tuple[Scenario, ...] = (
         (), "", pki=f"{DC_PKI}/ecdsa-p256",
         peer_error="the server sent no delegated credential",
     ),
+    # RFC 9261 with Fizz (patched, see peer/fizz.Dockerfile): each side
+    # requests an authenticator of the other and validates it, after the
+    # handshake and before the data, over the connection itself. The
+    # authenticators present the RSA certificates, not the handshake's.
+    Scenario(
+        "exported-authenticator-browntls-client-requests", "fizz", "client",
+        ea_browntls("client", "request"),
+        fizz("server", "--ea", "answer", *ea_identity("server")),
+        ea_validated(),
+        f"{FIZZ_VERIFIED}, sent authenticator signed with {FIZZ_RSA_PSS}",
+        version="TLSv1_3",
+    ),
+    Scenario(
+        "exported-authenticator-browntls-client-answers", "fizz", "client",
+        ea_browntls("client", "answer"),
+        fizz("server", "--ea", "request"),
+        (("exported_authenticator", "answered"),),
+        f"{FIZZ_VERIFIED}, validated authenticator: {FIZZ_EA_CLIENT}, {FIZZ_EA_REQUESTED}",
+        version="TLSv1_3",
+    ),
+    Scenario(
+        "exported-authenticator-browntls-server-requests", "fizz", "server",
+        ea_browntls("server", "request"),
+        fizz("client", "--ea", "answer", *ea_identity("client")),
+        ea_validated(),
+        f"{FIZZ_VERIFIED}, sent authenticator signed with {FIZZ_RSA_PSS}",
+        version="TLSv1_3",
+    ),
+    Scenario(
+        "exported-authenticator-browntls-server-answers", "fizz", "server",
+        ea_browntls("server", "answer"),
+        fizz("client", "--ea", "request"),
+        (("exported_authenticator", "answered"),),
+        f"{FIZZ_VERIFIED}, validated authenticator: {FIZZ_EA_SERVER}, {FIZZ_EA_REQUESTED}",
+        version="TLSv1_3",
+    ),
+    # A server's authenticator without a request, both ways.
+    Scenario(
+        "exported-authenticator-browntls-server-spontaneous", "fizz", "server",
+        ea_browntls("server", "spontaneous"),
+        fizz("client", "--ea", "receive"),
+        (("exported_authenticator", "sent"),),
+        f"{FIZZ_VERIFIED}, validated spontaneous authenticator: {FIZZ_EA_SERVER}, "
+        f"{FIZZ_EA_SPONTANEOUS}",
+        version="TLSv1_3",
+    ),
+    Scenario(
+        "exported-authenticator-fizz-server-spontaneous", "fizz", "client",
+        ea_browntls("client", "receive"),
+        fizz("server", "--ea", "spontaneous", *ea_identity("server")),
+        ea_validated(),
+        f"{FIZZ_VERIFIED}, sent spontaneous authenticator signed with {FIZZ_RSA_PSS}",
+        version="TLSv1_3",
+    ),
+    # Empty authenticators (RFC 9261 §6), each side declining the other.
+    *(
+        Scenario(
+            f"exported-authenticator-browntls-{role}-declines", "fizz", role,
+            ea_browntls(role, "decline"),
+            fizz(other(role), "--ea", "request-empty"),
+            (("exported_authenticator", "declined"),),
+            f"{FIZZ_VERIFIED}, validated empty authenticator",
+            version="TLSv1_3",
+        )
+        for role in ("client", "server")
+    ),
+    *(
+        Scenario(
+            f"exported-authenticator-fizz-{other(role)}-declines", "fizz", role,
+            ea_browntls(role, "request"),
+            fizz(other(role), "--ea", "decline"),
+            (("exported_authenticator", "empty"),),
+            f"{FIZZ_VERIFIED}, sent empty authenticator",
+            version="TLSv1_3",
+        )
+        for role in ("client", "server")
+    ),
+    # A request allowing ECDSA alone: Fizz, holding an RSA identity,
+    # declines (it signed with RSA-PSS anyway before the patch) ...
+    Scenario(
+        "exported-authenticator-unrequested-scheme-declined", "fizz", "client",
+        ea_browntls("client", "request", "--ea-scheme", "ECDSA_NISTP256_SHA256"),
+        fizz("server", "--ea", "answer", *ea_identity("server")),
+        (("exported_authenticator", "empty"),),
+        f"{FIZZ_VERIFIED}, sent authenticator (empty)",
+        version="TLSv1_3",
+    ),
+    # ... and an authenticator signed that way, with a valid Finished, is
+    # rejected by browntls, as is one with a corrupted Finished.
+    Scenario(
+        "exported-authenticator-unrequested-scheme-rejected", "fizz", "client",
+        ea_browntls("client", "request", "--ea-scheme", "ECDSA_NISTP256_SHA256"),
+        fizz("server", "--ea", "wrong-scheme", *ea_identity("server")),
+        (("exported_authenticator", "rejected"),
+         ("exported_authenticator_error", EA_REJECTED_SCHEME)),
+        f"{FIZZ_VERIFIED}, sent authenticator signed with unrequested {FIZZ_RSA_PSS}",
+        version="TLSv1_3",
+    ),
+    *(
+        Scenario(
+            f"exported-authenticator-corrupt-finished-browntls-{role}-rejects", "fizz", role,
+            ea_browntls(role, "request"),
+            fizz(other(role), "--ea", "corrupt", *ea_identity(other(role))),
+            (("exported_authenticator", "rejected"),
+             ("exported_authenticator_error", EA_REJECTED_FINISHED)),
+            f"{FIZZ_VERIFIED}, sent authenticator signed with {FIZZ_RSA_PSS}, "
+            "Finished corrupted",
+            version="TLSv1_3",
+        )
+        for role in ("client", "server")
+    ),
+    # RFC 9345 §4.1.2 client delegated credentials with Fizz: the Fizz
+    # server asks for them in its CertificateRequest and verifies the
+    # browntls client's through its DelegatedCredentialFactory; the Fizz
+    # client generates its own with DelegatedCredentialUtils and sends it
+    # when the browntls server asks.
+    Scenario(
+        "client-delegated-credential-browntls-client", "fizz", "client",
+        (*TLS13, "--ca", f"{DC_ECDSA}/ca.pem", "--delegated-credentials"),
+        fizz("server", "--request-dc", FIZZ_DC_ECDSA, pki=DC_ECDSA, ca=f"{DC_ECDSA}/ca.pem"),
+        (("delegated_credential", False),),
+        f"{FIZZ_VERIFIED}, client certificate tls-client with delegated credential "
+        f"{FIZZ_DC_ECDSA}",
+        pki=DC_ECDSA, version="TLSv1_3",
+    ),
+    # The controls: a Fizz server that does not ask, or asks for a scheme
+    # the credential is not for, gets the certificate alone (the client
+    # MUST NOT send one, §4.1.2).
+    *(
+        Scenario(
+            f"client-delegated-credential-browntls-client-{suffix}", "fizz", "client",
+            (*TLS13, "--ca", f"{DC_ECDSA}/ca.pem", "--delegated-credentials"),
+            fizz("server", *extra, pki=DC_ECDSA, ca=f"{DC_ECDSA}/ca.pem"),
+            (("delegated_credential", False),),
+            f"{FIZZ_VERIFIED}, client certificate tls-client without delegated credential",
+            pki=DC_ECDSA, version="TLSv1_3",
+        )
+        for suffix, extra in (("not-requested", ("--client-auth",)),
+                              ("other-scheme", ("--request-dc", "ed25519")))
+    ),
+    Scenario(
+        "client-delegated-credential-browntls-server", "fizz", "server",
+        (*TLS13, "--client-ca", f"{DC_ECDSA}/ca.pem", "--delegated-credentials"),
+        fizz("client", "--dc", pki=DC_ECDSA, ca=f"{DC_ECDSA}/ca.pem"),
+        (("delegated_credential", True),),
+        f"{FIZZ_VERIFIED}, client certificate sent with delegated credential {FIZZ_DC_ECDSA}",
+        pki=DC_ECDSA, version="TLSv1_3",
+    ),
+    # The control: a browntls server that does not ask gets none.
+    Scenario(
+        "client-delegated-credential-browntls-server-not-requested", "fizz", "server",
+        (*TLS13, "--client-ca", f"{DC_ECDSA}/ca.pem"),
+        fizz("client", "--dc", pki=DC_ECDSA, ca=f"{DC_ECDSA}/ca.pem"),
+        (("delegated_credential", False),),
+        f"{FIZZ_VERIFIED}, client certificate sent",
+        pki=DC_ECDSA, version="TLSv1_3",
+    ),
 )
 
 
@@ -584,12 +804,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--image", help="browntls E2E image (default: the arch's tag)")
     parser.add_argument("--peer", action="append", choices=sorted(PEERS),
                         help="only this peer's scenarios (repeatable)")
+    parser.add_argument("--exclude-peer", action="append", default=[], choices=sorted(PEERS),
+                        help="not this peer's scenarios (repeatable; CI runs Fizz apart)")
     parser.add_argument("--scenario", action="append", default=[], help="only this scenario")
     parser.add_argument("--skip-peer-build", action="store_true")
     parser.add_argument("--list", action="store_true", help="print the scenarios and exit")
     args = parser.parse_args(argv)
     selected = [sc for sc in SCENARIOS
                 if (not args.peer or sc.peer in args.peer)
+                and sc.peer not in args.exclude_peer
                 and (not args.scenario or sc.name in args.scenario)]
     if args.list:
         for sc in selected:

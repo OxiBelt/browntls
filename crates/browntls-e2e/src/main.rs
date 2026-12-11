@@ -49,6 +49,8 @@
 //! RFC 4681/5878 (TLS 1.2): client --user-mapping-hint UPN,DOMAIN, server
 //!         --accept-user-mapping, both --authz-provide FORMAT:VALUE and
 //!         --authz-accept FORMAT (see `supplemental.rs`)
+//! RFC 9261: --ea MODE [--ea-cert FILE --ea-key FILE] [--ea-scheme NAME]...
+//!         (blocking client and server; see `exported_auth.rs`)
 //! ECH-SERVER: --ech-config FILE --ech-key FILE (shared mode), --ech-backend,
 //!         --ech-trial-decryption, --ech-public-name-check
 //! ECH-CLIENT: --ech-config-list FILE, --ech-grease, --ech-random-config-id,
@@ -204,6 +206,7 @@ mod dtls;
 mod dtls_srtp;
 mod early_data;
 mod ech_options;
+mod exported_auth;
 mod heartbeat;
 #[cfg(feature = "zstd")]
 mod observed_zstd;
@@ -642,6 +645,7 @@ fn serve(
 ) -> Result<()> {
     #[cfg(feature = "zstd")]
     observed_zstd::reset();
+    let exported_authenticator = exported_auth::server(o, &mut tls)?;
     let line = match read_line(&mut tls) {
         Ok(line) => line,
         Err(e) => {
@@ -705,6 +709,7 @@ fn serve(
     ));
     fields.extend(supplemental::server_fields(o, &tls.conn));
     fields.extend(openpgp::fields(o, &tls.conn));
+    fields.extend(exported_authenticator);
     fields.push(("received", line.into()));
     fields.push(("sent", reply.into()));
     emit(&fields);

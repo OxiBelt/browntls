@@ -246,6 +246,103 @@ class ExtInteropTest(unittest.TestCase):
         self.assertIsNotNone(control.peer_error)
         self.assertIs(ext_interop.PEER_SETUP["tlslite-dc"], ext_interop.dc_pki)
 
+    def test_fizz_exported_authenticators_run_every_way(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS
+                 if sc.name.startswith("exported-authenticator-")}
+        self.assertTrue(cases)
+        modes = set()
+        for sc in cases.values():
+            self.assertEqual(sc.peer, "fizz")
+            self.assertEqual(sc.version, "TLSv1_3")
+            browntls_mode = sc.browntls[sc.browntls.index("--ea") + 1]
+            fizz_mode = sc.command[sc.command.index("--ea") + 1]
+            modes.add((sc.role, browntls_mode, fizz_mode))
+            # The handshake uses the ECDSA chains, the authenticators the
+            # RSA ones, and each side trusts both roots.
+            self.assertEqual(sc.pki, ext_interop.ECDSA)
+            trust = "--ca" if sc.role == "client" else "--client-ca"
+            self.assertEqual(sc.browntls[sc.browntls.index(trust) + 1], ext_interop.EA_ROOTS)
+            self.assertEqual(sc.command[sc.command.index("--ca") + 1], ext_interop.EA_ROOTS)
+            self.assertIn(f"{ext_interop.ECDSA}/{ext_interop.other(sc.role)}.pem", sc.command)
+            for side, mode in ((sc.browntls, browntls_mode), (sc.command, fizz_mode)):
+                signs = mode in ("answer", "spontaneous", "corrupt", "wrong-scheme")
+                self.assertEqual("--ea-cert" in side, signs, sc.name)
+                if signs:
+                    self.assertIn(f"{ext_interop.RSA}/", side[side.index("--ea-cert") + 1])
+            result = dict(sc.record)["exported_authenticator"]
+            if result == "validated":
+                self.assertIn(("exported_authenticator_handshake_cert", False), sc.record)
+            if result == "rejected":
+                self.assertIn(fizz_mode, ("corrupt", "wrong-scheme"))
+                self.assertIn("exported_authenticator_error", dict(sc.record))
+            # fizz-peer checks the context and the scheme of each browntls
+            # authenticator it validates, beyond Fizz's validation.
+            if fizz_mode == "request":
+                self.assertTrue(sc.marker.endswith(f", {ext_interop.FIZZ_EA_REQUESTED}"),
+                                sc.name)
+            elif fizz_mode == "receive":
+                self.assertTrue(sc.marker.endswith(f", {ext_interop.FIZZ_EA_SPONTANEOUS}"),
+                                sc.name)
+            else:
+                self.assertNotIn("context", sc.marker, sc.name)
+        for role in ("client", "server"):
+            peer = ext_interop.other(role)
+            # Requests and answers both ways, and empty authenticators.
+            self.assertIn((role, "request", "answer"), modes)
+            self.assertIn((role, "answer", "request"), modes)
+            self.assertIn((role, "decline", "request-empty"), modes)
+            self.assertIn((role, "request", "decline"), modes)
+            self.assertIn((role, "request", "corrupt"), modes, peer)
+        self.assertIn(("server", "spontaneous", "receive"), modes)
+        self.assertIn(("client", "receive", "spontaneous"), modes)
+        self.assertIn(("client", "request", "wrong-scheme"), modes)
+        # The unrequested scheme: the request allows ECDSA alone.
+        for name in ("exported-authenticator-unrequested-scheme-declined",
+                     "exported-authenticator-unrequested-scheme-rejected"):
+            sc = cases[name]
+            self.assertEqual(sc.browntls[sc.browntls.index("--ea-scheme") + 1],
+                             "ECDSA_NISTP256_SHA256")
+        self.assertIn(("exported_authenticator", "empty"),
+                      cases["exported-authenticator-unrequested-scheme-declined"].record)
+
+    def test_fizz_client_delegated_credentials_and_controls(self):
+        cases = {sc.name: sc for sc in ext_interop.SCENARIOS
+                 if sc.name.startswith("client-delegated-credential-")}
+        self.assertEqual(len(cases), 5)
+        for sc in cases.values():
+            self.assertEqual(sc.peer, "fizz")
+            self.assertEqual(sc.pki, ext_interop.DC_ECDSA)
+            self.assertIn(f"{ext_interop.DC_ECDSA}/ca.pem", sc.browntls)
+        client = cases["client-delegated-credential-browntls-client"]
+        self.assertIn("--delegated-credentials", client.browntls)
+        self.assertIn("--request-dc", client.command)
+        self.assertTrue(client.marker.endswith("with delegated credential ecdsa_secp256r1_sha256"))
+        for suffix in ("not-requested", "other-scheme"):
+            sc = cases[f"client-delegated-credential-browntls-client-{suffix}"]
+            self.assertIn("--delegated-credentials", sc.browntls)
+            self.assertNotIn(ext_interop.FIZZ_DC_ECDSA, sc.command)
+            self.assertTrue(sc.marker.endswith("without delegated credential"))
+        server = cases["client-delegated-credential-browntls-server"]
+        self.assertIn("--delegated-credentials", server.browntls)
+        self.assertIn("--dc", server.command)
+        self.assertIn(("delegated_credential", True), server.record)
+        control = cases["client-delegated-credential-browntls-server-not-requested"]
+        self.assertNotIn("--delegated-credentials", control.browntls)
+        self.assertIn("--dc", control.command)
+        self.assertIn(("delegated_credential", False), control.record)
+
+    def test_fizz_setup_makes_the_dc_pki_and_the_root_list(self):
+        run = mock.Mock(volume="vol", peer="peer")
+        run.label.return_value = ()
+        with mock.patch.object(ext_interop, "docker") as docker, \
+                mock.patch.object(ext_interop, "dc_pki") as dc_pki:
+            ext_interop.fizz_setup(run)
+        dc_pki.assert_called_once_with(run)
+        script = docker.call_args.args[-1]
+        self.assertIn(f"{ext_interop.ECDSA}/ca.pem {ext_interop.RSA}/ca.pem", script)
+        self.assertIn(f"> {ext_interop.EA_ROOTS}", script)
+        self.assertIs(ext_interop.PEER_SETUP["fizz"], ext_interop.fizz_setup)
+
     def test_peer_setup_runs_after_the_pki(self):
         sc = next(sc for sc in ext_interop.SCENARIOS if sc.peer == "gnutls-openpgp")
         order = []
@@ -270,6 +367,15 @@ class ExtInteropTest(unittest.TestCase):
                          sum(sc.peer == "wolfssl-tls12" for sc in ext_interop.SCENARIOS))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ext_interop.main(["--scenario", "no-such-scenario"])
+
+    def test_exclude_peer_leaves_the_other_peers(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(ext_interop.main(["--list", "--exclude-peer", "fizz"]), 0)
+        listed = [line.split("\t")[1] for line in out.getvalue().splitlines()]
+        self.assertNotIn("fizz", listed)
+        self.assertEqual(len(listed),
+                         sum(sc.peer != "fizz" for sc in ext_interop.SCENARIOS))
 
 
 if __name__ == "__main__":

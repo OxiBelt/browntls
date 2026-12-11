@@ -1,0 +1,204 @@
+diff --git a/fizz/extensions/exportedauth/ExportedAuthenticator.cpp b/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
+index 555aa43..5bd0423 100644
+--- a/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
++++ b/fizz/extensions/exportedauth/ExportedAuthenticator.cpp
+@@ -9,10 +9,12 @@
+ #include <fizz/backend/openssl/certificate/CertUtils.h>
+ #include <fizz/crypto/Hasher.h>
+ #include <fizz/crypto/Hmac.h>
++#include <fizz/crypto/Random.h>
+ #include <fizz/crypto/Utils.h>
+ #include <fizz/extensions/exportedauth/ExportedAuthenticator.h>
+ #include <fizz/extensions/exportedauth/Util.h>
+ #include <fizz/protocol/DefaultFactory.h>
++#include <fizz/server/AsyncFizzServer.h>
+
+ namespace fizz {
+
+@@ -20,7 +22,8 @@ Status ExportedAuthenticator::getAuthenticatorRequest(
+     Buf& ret,
+     Error& err,
+     Buf certificateRequestContext,
+-    std::vector<fizz::Extension> extensions) {
++    std::vector<fizz::Extension> extensions,
++    Direction dir) {
+   if (!certificateRequestContext || certificateRequestContext->empty()) {
+     return err.error(
+         "certificate request context must not be empty",
+@@ -30,7 +33,25 @@ Status ExportedAuthenticator::getAuthenticatorRequest(
+   CertificateRequest cr;
+   cr.certificate_request_context = std::move(certificateRequestContext);
+   cr.extensions = std::move(extensions);
+-  FIZZ_RETURN_ON_ERROR(encode<CertificateRequest>(ret, err, std::move(cr)));
++  Buf body;
++  FIZZ_RETURN_ON_ERROR(encode<CertificateRequest>(body, err, std::move(cr)));
++  // RFC 9261 section 4: a TLS handshake message, type and length included;
++  // a client's request is a ClientCertificateRequest (type 17).
++  auto length = body->computeChainDataLength();
++  if (length > 0xffffff) {
++    return err.error("authenticator request too long");
++  }
++  auto header = folly::IOBuf::create(4);
++  header->append(4);
++  auto data = header->writableData();
++  data[0] = dir == Direction::UPSTREAM
++      ? 17
++      : static_cast<uint8_t>(HandshakeType::certificate_request);
++  data[1] = static_cast<uint8_t>(length >> 16);
++  data[2] = static_cast<uint8_t>(length >> 8);
++  data[3] = static_cast<uint8_t>(length);
++  header->appendToChain(std::move(body));
++  ret = std::move(header);
+   return Status::Success;
+ }
+
+@@ -53,6 +74,29 @@ Status ExportedAuthenticator::getAuthenticator(
+   FIZZ_DCHECK_NE(makeHasher, nullptr);
+
+   auto supportedSchemes = transport.getSupportedSigSchemes();
++  if (!authenticatorRequest || authenticatorRequest->empty()) {
++    // RFC 9261 section 5: only servers authenticate without a request;
++    // section 5.2.2: then with a scheme from the ClientHello's
++    // signature_algorithms.
++    auto server = dynamic_cast<const server::AsyncFizzServer*>(&transport);
++    if (dir != Direction::DOWNSTREAM || !server ||
++        !server->getState().handshakeLogging()) {
++      return err.error(
++          "an authenticator without a request needs a server that kept "
++          "the ClientHello");
++    }
++    const auto& offered =
++        server->getState().handshakeLogging()->clientSignatureAlgorithms;
++    supportedSchemes.erase(
++        std::remove_if(
++            supportedSchemes.begin(),
++            supportedSchemes.end(),
++            [&](SignatureScheme scheme) {
++              return std::find(offered.begin(), offered.end(), scheme) ==
++                  offered.end();
++            }),
++        supportedSchemes.end());
++  }
+   Buf handshakeContext;
+   Buf finishedMacKey;
+   if (dir == Direction::UPSTREAM) {
+@@ -152,13 +196,26 @@ Status ExportedAuthenticator::makeAuthenticator(
+   FIZZ_RETURN_ON_ERROR(
+       detail::decodeAuthRequest(
+           certificateRequestContext, extensions, err, authenticatorRequest));
++  const bool hasRequest = authenticatorRequest && !authenticatorRequest->empty();
++  if (!hasRequest) {
++    // RFC 9261 section 5.2.1: without a request, a context unique within
++    // the connection and unpredictable to the peer.
++    certificateRequestContext = folly::IOBuf::create(32);
++    FIZZ_RETURN_ON_ERROR(
++        fizz::random(err, certificateRequestContext->writableData(), 32));
++    certificateRequestContext->append(32);
++  }
+   folly::Optional<SignatureScheme> scheme;
+   FIZZ_RETURN_ON_ERROR(
+       detail::getSignatureScheme(
+-          scheme, err, supportedSchemes, cert, extensions));
++          scheme, err, supportedSchemes, cert, extensions, hasRequest));
+   // No proper signature scheme could be selected, return an empty
+   // authenticator.
+   if (!scheme) {
++    // RFC 9261 section 5.2.2: no authenticator without a request.
++    if (!hasRequest) {
++      return err.error("no signature scheme for a spontaneous authenticator");
++    }
+     FIZZ_RETURN_ON_ERROR(
+         detail::getEmptyAuthenticator(
+             ret,
+@@ -343,9 +400,30 @@ Status decodeAuthRequest(
+     const Buf& authRequest) {
+   if (authRequest && !(authRequest->empty())) {
+     folly::io::Cursor cursor(authRequest.get());
++    // RFC 9261 section 4: a CertificateRequest (13) or
++    // ClientCertificateRequest (17) handshake message, type and length
++    // included.
++    if (!cursor.canAdvance(4)) {
++      return err.error(
++          "authenticator request too short", AlertDescription::decode_error);
++    }
++    auto type = cursor.read<uint8_t>();
++    uint32_t length = cursor.read<uint8_t>();
++    length = (length << 16) | cursor.readBE<uint16_t>();
++    if ((type != static_cast<uint8_t>(HandshakeType::certificate_request) &&
++         type != 17) ||
++        cursor.totalLength() != length) {
++      return err.error(
++          "malformed authenticator request", AlertDescription::decode_error);
++    }
+     CertificateRequest decodedCertRequest;
+     FIZZ_RETURN_ON_ERROR(
+         decode<CertificateRequest>(decodedCertRequest, err, cursor));
++    if (!cursor.isAtEnd()) {
++      return err.error(
++          "trailing data in authenticator request",
++          AlertDescription::decode_error);
++    }
+     certRequestContext =
+         std::move(decodedCertRequest.certificate_request_context);
+     extensions = std::move(decodedCertRequest.extensions);
+@@ -454,7 +532,8 @@ Status getSignatureScheme(
+     Error& err,
+     const std::vector<SignatureScheme>& supportedSchemes,
+     const SelfCert& cert,
+-    const std::vector<fizz::Extension>& authRequestExtensions) {
++    const std::vector<fizz::Extension>& authRequestExtensions,
++    bool hasRequest) {
+   folly::Optional<SignatureScheme> selectedScheme;
+   const auto certSchemes = cert.getSigSchemes();
+   folly::Optional<std::vector<SignatureScheme>> requestedSchemes;
+@@ -473,8 +552,9 @@ Status getSignatureScheme(
+     }
+   }
+
+-  if (!selectedScheme) {
+-    FIZZ_VLOG(1) << "authenticator request without proper signature algorithms";
++  // RFC 9261 section 5.2.2: with a request, a scheme from its
++  // signature_algorithms alone.
++  if (!selectedScheme && !hasRequest) {
+     for (const auto& scheme : supportedSchemes) {
+       if (std::find(certSchemes.begin(), certSchemes.end(), scheme) !=
+           certSchemes.end()) {
+diff --git a/fizz/extensions/exportedauth/ExportedAuthenticator.h b/fizz/extensions/exportedauth/ExportedAuthenticator.h
+index b1242eb..1fab565 100644
+--- a/fizz/extensions/exportedauth/ExportedAuthenticator.h
++++ b/fizz/extensions/exportedauth/ExportedAuthenticator.h
+@@ -39,12 +39,19 @@ class ExportedAuthenticator {
+    *
+    * |certificateRequestContext| is an arbitrary sequence of bytes
+    * that should be used to prevent replays.
++   *
++   * |dir| is the direction the request travels: UPSTREAM for a request
++   * from the client (a ClientCertificateRequest, handshake type 17),
++   * DOWNSTREAM for one from the server (a CertificateRequest, type 13).
++   * RFC 9261 section 4: the request is a handshake message, type and
++   * length included.
+    */
+   static Status getAuthenticatorRequest(
+       Buf& ret,
+       Error& err,
+       Buf certificateRequestContext,
+-      std::vector<fizz::Extension> extensions);
++      std::vector<fizz::Extension> extensions,
++      Direction dir);
+
+   /**
+    * "authenticate" API
+diff --git a/fizz/extensions/exportedauth/Util.h b/fizz/extensions/exportedauth/Util.h
+index 88e5583..ddb366f 100644
+--- a/fizz/extensions/exportedauth/Util.h
++++ b/fizz/extensions/exportedauth/Util.h
+@@ -53,7 +53,8 @@ Status getSignatureScheme(
+     Error& err,
+     const std::vector<SignatureScheme>& supportedSchemes,
+     const SelfCert& cert,
+-    const std::vector<fizz::Extension>& authRequestExtensions);
++    const std::vector<fizz::Extension>& authRequestExtensions,
++    bool hasRequest);
+
+ Status getEmptyAuthenticator(
+     Buf& ret,

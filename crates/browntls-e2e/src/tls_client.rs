@@ -126,6 +126,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
         // keys.
         let heartbeat = super::heartbeat::exchange(o, &mut tls)
             .map_err(|e| format!("connection {index}: {e}"))?;
+        let exported_authenticator = super::exported_auth::client(o, &mut tls)
+            .map_err(|e| format!("connection {index}: {e}"))?;
         let key_update = if o.key_update {
             super::key_update(&mut tls)
         } else {
@@ -190,6 +192,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
         ));
         fields.extend(super::supplemental::client_fields(o, &tls.conn));
         fields.extend(super::openpgp::fields(o, &tls.conn));
+        fields.extend(exported_authenticator);
         fields.push(("sent", message.into()));
         fields.push(("received", reply.clone().into()));
         fields.push((

@@ -507,13 +507,10 @@ names what was found instead.
   runs against wolfSSL ([above](#extension-interoperability)).
 - External session and identity binding (RFC 8844): none implements
   `external_id_hash` or `external_session_id`.
-- Exported authenticators (RFC 9261): none implements them.
 - TLS-PWD username protection sent by a browntls client (RFC 8492
   §4.3): the one peer, TLS-Attacker, keeps the NULL padding RFC 8492
   recommends as part of the recovered name; the browntls server side runs
   against it ([above](#extension-interoperability)).
-- Client delegated credentials (RFC 9345 §4.1.2): BoringSSL, tlslite-ng
-  and NSS send or accept server credentials only.
 - Accepted ECH over DTLS 1.3: wolfSSL sends ECH GREASE over DTLS but
   cannot complete an accepted offer, and Wireshark decrypts ECH over TLS
   only, so the DTLS `ECH_SECRET` and `ECH_CONFIG` key-log records have no
@@ -538,7 +535,9 @@ own network and with the PKI of `peer/gen-pki.sh` (server name
 version (TLS 1.2 unless the scenario says otherwise), the request and the
 reversed reply; the peer must print its own success
 line, which names what it verified. The CI job `Extension
-interoperability` runs every scenario on amd64.
+interoperability` runs every scenario on amd64 but Fizz's, which the job
+`Extension interoperability (Fizz)` runs with its peer image cached as
+the main matrix caches its peers (see [below](#fizz-peer)).
 
 ```sh
 python3 -B tests/e2e/e2e.py build --arch amd64
@@ -725,6 +724,92 @@ whose end-entity certificates carry `DelegationUsage`.
   byte for byte. The control `-missing-refused` shows that the client
   refuses a server without a credential. BoringSSL checks a browntls
   client ([below](#tls-13-delegated-credentials-with-boringssl)).
+
+<a id="fizz-peer"></a>
+The Fizz peer ([image](peer/fizz.Dockerfile), program in
+[`peer/fizz-peer.cpp`](peer/fizz-peer.cpp)) is Meta's C++ TLS 1.3
+library Fizz with its Folly dependency, both built from their
+`v2026.12.07.00` tags (pinned by commit) on Ubuntu 26.04; the image takes
+about ten minutes to build on four cores, so CI runs it in a job of its
+own and keeps the image in the Actions cache for an ISO week (saved on
+`main` only), until `peer/` changes. Fizz implements exported
+authenticators (RFC 9261, `fizz/extensions/exportedauth`) and client
+delegated credentials (RFC 9345 §4.1.2, `fizz/extensions/delegatedcred`).
+All scenarios are TLS 1.3 with `TLS_AES_128_GCM_SHA256` on X25519.
+
+Fizz's exported authenticators depart from RFC 9261 in three places,
+which make them fail against an implementation that follows the RFC;
+[`peer/patched/fizz/fizz-exported-authenticator.patch`](peer/patched/fizz/fizz-exported-authenticator.patch)
+corrects them in the image:
+
+- a request is a handshake message with its type and length (§4), a
+  client's a `ClientCertificateRequest` (type 17); Fizz encoded and parsed
+  the `CertificateRequest` body alone, and those bytes enter the
+  authenticator's transcript (§5.2.2);
+- the scheme of an answer must be one of the request's
+  `signature_algorithms`, otherwise no authenticator is built (§5.2.2), so
+  an empty one answers (§6); Fizz fell back to any scheme of the
+  certificate;
+- a server's authenticator without a request needs a context unique in
+  the connection and unpredictable (§5.2.1) and a scheme the ClientHello
+  offered (§5.2.2); Fizz sent an empty context and chose among its own
+  schemes.
+
+Two more departures stay in Fizz: its validation checks neither that the
+Certificate's context is the request's (§5.2.1) nor that the
+CertificateVerify scheme was requested (§5.2.2), and the signature and
+Finished cover whatever the sender put there. `fizz-peer` adds these
+checks on top of Fizz's validation and names them in its success line: the
+context must be its request's, or for a spontaneous authenticator
+nonempty (the connection carries only one, so it is unique), and the
+scheme one of its request's `signature_algorithms`, or for a spontaneous
+authenticator one of those its ClientHello offered. The chain is left to
+the application (§7.4), which `fizz-peer` verifies to the run's roots.
+
+Exported authenticators (`exported-authenticator-*`): after the handshake
+and before the request line, the two sides exchange the messages as lines
+of hex over the connection (`browntls-e2e --ea`, see
+[`exported_auth.rs`](../../crates/browntls-e2e/src/exported_auth.rs)). The
+handshake uses the ECDSA chains, the authenticators the RSA ones of the
+same names (a second identity), and both sides trust both roots. browntls
+reports `exported_authenticator` (`validated`, with one certificate that
+is not the handshake's, `empty`, `rejected` with the error, `answered`,
+`declined` or `sent`); `fizz-peer` checks a validated chain itself (to
+the roots, for the sender's role, and a server's for `tls-server.test`)
+and the context and scheme as above, and names what it validated or sent.
+
+- `-browntls-{client,server}-requests` and `-answers`: requests both ways,
+  a client's `ClientCertificateRequest` and a server's
+  `CertificateRequest`, each answered with an RSA-PSS signature and
+  validated by the requester (a browntls server needs its client
+  verifier, so Fizz also presents a client certificate in the
+  handshake).
+- `-browntls-server-spontaneous` and `-fizz-server-spontaneous`: a
+  server's authenticator without a request, validated by the client.
+- `-browntls-*-declines` and `-fizz-*-declines`: empty authenticators,
+  both ways.
+- `-unrequested-scheme-declined`: a browntls request allowing ECDSA alone,
+  which Fizz's RSA identity cannot sign, gets an empty authenticator
+  (unpatched Fizz signed with RSA-PSS anyway).
+- The controls `-unrequested-scheme-rejected` (Fizz signs with RSA-PSS
+  anyway, with a valid Finished) and `-corrupt-finished-browntls-*-rejects`
+  (the last Finished octet flipped): browntls must report the
+  authenticator `rejected` with the error, and the connection goes on.
+
+Client delegated credentials (`client-delegated-credential-*`, on the
+`DelegationUsage` PKI of the tlslite-ng scenarios):
+
+- `-browntls-client`: the Fizz server lists `ecdsa_secp256r1_sha256` in
+  the `delegated_credential` extension of its CertificateRequest and
+  verifies the browntls client's credential through Fizz's
+  `DelegatedCredentialFactory`. The controls `-not-requested` (no
+  extension) and `-other-scheme` (`ed25519` alone) must get the
+  certificate without a credential (§4.1.2).
+- `-browntls-server`: the Fizz client generates its own credential with
+  Fizz's `DelegatedCredentialUtils` (a fresh P-256 key, 24 hours) and
+  sends it, and the browntls server must report `delegated_credential`;
+  the control `-not-requested` (a browntls server without
+  `--delegated-credentials`) must get none.
 
 ## DTLS interoperability
 

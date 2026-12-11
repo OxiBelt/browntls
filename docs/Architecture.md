@@ -4872,8 +4872,11 @@ be built with a struct literal; `CertifiedKey::new` remains.
   certificate key (`decrypt_error` for a bad signature).
 - Exported authenticators (RFC 9261) do not carry delegated credentials: an
   authenticator's Certificate entry with one is refused.
-  No other implementation the project tests against supports delegated
-  credentials, so the tests are browntls to browntls only.
+  External peers: BoringSSL sends a server credential to a browntls
+  client, tlslite-ng accepts a browntls server's, and Fizz exchanges client
+  credentials (§4.1.2) with browntls in both roles, generating its own
+  ([extension
+  interoperability](../tests/e2e/README.md#extension-interoperability)).
 
 ### Exported authenticators (RFC 9261)
 
@@ -4940,8 +4943,16 @@ a random 32-byte context.
   `server_name`, `oid_filters` and `status_request` are not supported.
 - Errors are returned to the caller; no alert is sent and the connection
   continues, since the messages are outside the TLS record layer.
-- No other implementation the project tests against exposes exported
-  authenticators, so the tests are browntls to browntls only. The Tokio
+- Fizz is the one external peer: the Docker [extension
+  interoperability](../tests/e2e/README.md#extension-interoperability)
+  scenarios exchange
+  requests, authenticators and empty authenticators with it in both roles
+  over TLS 1.3, and spontaneous server authenticators both ways, and check
+  that browntls rejects a corrupted Finished and an unrequested scheme.
+  Fizz departs from RFC 9261 in three places (requests without their
+  handshake header, a fallback to unrequested schemes, an empty
+  spontaneous context), which a patch in the peer image corrects. TLS 1.2
+  and DTLS are tested browntls to browntls only. The Tokio
   tests (`crates/browntls-tokio/tests/exported_authenticators.rs`) run
   every sequence through each kind of stream and half, carry the messages
   over the connection from two tasks, and show that a stream returned

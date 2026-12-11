@@ -288,9 +288,10 @@ Actions with crates.io
 exchanges the workflow's OpenID Connect identity for a token that lasts
 30 minutes, and no registry token is stored in the repository.
 
-Git always holds the development version `X.Y.Z-dev` and `publish = false`.
-The release workflows stage the tagged version in a disposable worktree
-instead: they replace the development version in the root manifest and
+Git always holds the fixed development version `0.0.0-dev` and
+`publish = false`; the release version comes from the tag alone. The release
+workflows stage the tagged version in a disposable worktree instead: they
+replace `0.0.0-dev` with the tag's version in the root manifest and
 `Cargo.lock`, set `publish = ["crates-io"]` in the manifests of the
 published crates only, and package them there. The
 `Release contract and crate packages` job of the Rust workflow checks every
@@ -299,8 +300,8 @@ crates from their archives the way a release does.
 
 1. Prepare a release pull request with one `## X.Y.Z` (or
    `## X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`) section in
-   [CHANGELOG.md](CHANGELOG.md), whose `X.Y.Z` is that of the development
-   version. Its text becomes the release notes.
+   [CHANGELOG.md](CHANGELOG.md), named after the version to release. Its
+   text becomes the release notes.
 2. Merge it and wait for successful `push` runs on its exact `main` commit
    of Repository checks, Rust, Docker E2E and Revocation Kubernetes.
 3. Push a signed annotated tag named after the version, without a `v`:
@@ -321,9 +322,6 @@ crates from their archives the way a release does.
    before it asks crates.io for a token, and uploads the crates that the
    official index does not have yet, in dependency order. It then waits for
    every crate's index checksum to equal the staged archive's.
-6. Raise the development version in a pull request (for example to
-   `0.1.1-dev`, in the root manifest's `[workspace.package]` and
-   `[workspace.dependencies]` and in `Cargo.lock`) before the next release.
 
 Use **Re-run all jobs** after a transient failure: a version already in the
 index with the same checksum counts as published and is skipped, so a

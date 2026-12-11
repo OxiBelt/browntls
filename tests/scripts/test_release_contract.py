@@ -55,7 +55,7 @@ class TreeTests(unittest.TestCase):
 
     def test_working_tree_is_a_development_tree(self):
         CONTRACT.check_metadata(self.read, self.dev, staged=False)
-        self.assertRegex(self.dev, CONTRACT.DEV)
+        self.assertEqual(self.dev, CONTRACT.DEV)
 
     def test_published_crates_are_workspace_members_in_dependency_order(self):
         order = list(CONTRACT.CRATES)
@@ -106,9 +106,11 @@ class TreeTests(unittest.TestCase):
             CONTRACT.check_metadata(self.read, self.dev, staged=False)
 
     def test_non_dev_version_is_refused(self):
-        self.edit("Cargo.toml", f'version = "{self.dev}"', 'version = "0.1.0"')
-        with self.assertRaisesRegex(ValueError, "development version"):
-            CONTRACT.dev_version(self.read)
+        for version in ("0.1.0", "0.1.0-dev"):
+            self.edit("Cargo.toml", f'version = "{self.dev}"', f'version = "{version}"')
+            with self.assertRaisesRegex(ValueError, "development version", msg=version):
+                CONTRACT.dev_version(self.read)
+            self.edit("Cargo.toml", f'version = "{version}"', f'version = "{self.dev}"')
 
 
 class HistoryTests(unittest.TestCase):
@@ -118,6 +120,10 @@ class HistoryTests(unittest.TestCase):
             parent = CONTRACT.git("rev-parse", "HEAD~1")
         except CONTRACT.subprocess.CalledProcessError:
             self.skipTest("needs a checkout with the parent commit")
+        try:
+            CONTRACT.dev_version(lambda path: CONTRACT.git("show", f"{parent}:{path}"))
+        except ValueError:
+            self.skipTest("the parent commit predates the fixed development version")
         CONTRACT.check_dev(head, parent)
         # A base that is not an ancestor (a pull request behind its base)
         # is measured from the merge base.
@@ -127,13 +133,13 @@ class HistoryTests(unittest.TestCase):
 
 
 class VersionTests(unittest.TestCase):
-    def test_release_versions_follow_the_development_version(self):
-        for version in ("0.1.0", "0.1.0-alpha.1", "0.1.0-beta.2", "0.1.0-rc.10"):
-            CONTRACT.check_release_version(version, "0.1.0-dev")
-        for version in ("0.2.0", "v0.1.0", "0.1.0-beta", "0.1.0-beta.0", "0.1.0-dev",
-                        "01.0.0", "0.1.0+build"):
-            with self.assertRaises(ValueError, msg=version):
-                CONTRACT.check_release_version(version, "0.1.0-dev")
+    def test_release_versions_come_from_the_tag_alone(self):
+        for version in ("0.1.0", "0.2.0", "1.0.0", "0.1.0-alpha.1", "0.1.0-beta.2",
+                        "0.1.0-rc.10"):
+            self.assertRegex(version, CONTRACT.RELEASE)
+        for version in ("v0.1.0", "0.1.0-beta", "0.1.0-beta.0", "0.1.0-dev",
+                        "0.0.0-dev", "01.0.0", "0.1.0+build"):
+            self.assertIsNone(CONTRACT.RELEASE.fullmatch(version), msg=version)
 
     def test_release_notes_take_exactly_one_section(self):
         changelog = "# Changelog\n\n## 0.2.0\n\nLater.\n\n## 0.1.0\n\n- First.\n"

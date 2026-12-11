@@ -1,7 +1,7 @@
 """Check the development version and stage the crates of a release tag.
 
-Git holds a development version (`X.Y.Z-dev`) and `publish = false` for the
-whole workspace. A release changes neither in Git: `stage` checks out the
+Git holds the fixed development version `0.0.0-dev` and `publish = false` for
+the whole workspace. A release changes neither in Git: `stage` checks out the
 exact tag commit in a disposable detached worktree, replaces the development
 version with the tag's version, allows `crates-io` for the published library
 crates only, and packages them. `check-dev` keeps that contract in the
@@ -44,7 +44,11 @@ CRATES = (
 PINNED = CRATES[:-1]
 REGISTRY = ["crates-io"]
 MAX_ARCHIVE = 10 * 1024 * 1024  # crates.io's default upload limit
-DEV = re.compile(r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))-dev\Z")
+# The version in Git. It never changes: the release version comes from the
+# tag alone.
+DEV = "0.0.0-dev"
+# The version `package-check` stages without a tag.
+PACKAGE_CHECK = "0.0.0"
 RELEASE = re.compile(
     r"((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))"
     r"(?:-(?:alpha|beta|rc)\.[1-9][0-9]*)?\Z"
@@ -127,8 +131,8 @@ def check_metadata(read, version: str, staged: bool) -> None:
 
 def dev_version(read) -> str:
     version = tomllib.loads(read("Cargo.toml"))["workspace"]["package"].get("version")
-    if not isinstance(version, str) or not DEV.fullmatch(version):
-        raise ValueError(f"Cargo.toml: {version!r} is not a X.Y.Z-dev development version")
+    if version != DEV:
+        raise ValueError(f"Cargo.toml: {version!r} is not the development version {DEV}")
     return version
 
 
@@ -169,14 +173,6 @@ def release_notes(version: str, changelog: str) -> str:
     return body + "\n"
 
 
-def check_release_version(version: str, dev: str) -> None:
-    match = RELEASE.fullmatch(version)
-    if match is None:
-        raise ValueError(f"unsupported release version: {version}")
-    if match.group(1) != DEV.fullmatch(dev).group(1):
-        raise ValueError(f"release {version} does not match development version {dev}")
-
-
 def validate(version: str, revision: str, *, local: bool = False) -> str:
     """Check the tag and its commit; return the release notes."""
     if not RELEASE.fullmatch(version):
@@ -198,7 +194,6 @@ def validate(version: str, revision: str, *, local: bool = False) -> str:
     subprocess.run(["git", "merge-base", "--is-ancestor", commit, "refs/remotes/origin/main"],
                    cwd=ROOT, check=True)
     check_dev(commit)
-    check_release_version(version, dev_version(lambda path: git("show", f"{commit}:{path}")))
     return release_notes(version, git("show", f"{commit}:CHANGELOG.md"))
 
 
@@ -328,7 +323,7 @@ def main() -> int:
             version = args.version
         else:
             check_dev(git("rev-parse", "HEAD"))
-            notes, version = None, DEV.fullmatch(dev_text).group(1)
+            notes, version = None, PACKAGE_CHECK
         digests = stage_release(args.stage_dir.resolve(), args.target_dir.resolve(),
                                 dev_text, version, verify=not args.no_verify)
         args.digest_output.write_text(digests)

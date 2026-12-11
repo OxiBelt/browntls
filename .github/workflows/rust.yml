@@ -366,7 +366,7 @@ jobs:
           cargo test -p browntls --no-default-features --features std,native --locked
 
   # The release contract (scripts/release/release_contract.py): Git keeps
-  # the X.Y.Z-dev version and `publish = false` in every commit, and the
+  # the fixed 0.0.0-dev version and `publish = false` in every commit, and the
   # published crates can still be staged, packaged and built from their
   # archives the way a release tag does it (CONTRIBUTING.md, releases).
   packages:

@@ -3,7 +3,8 @@
 #
 # If rustup is missing, download the official rustup-init for the host and
 # verify it against the SHA-256 published next to it on static.rust-lang.org
-# before running it. Extra arguments are rustup target triples to add.
+# before running it. Extra arguments are rustup target triples to add;
+# RUST_HOST, when set, is the host triple the toolchain must be built for.
 set -euo pipefail
 
 if ! command -v rustup >/dev/null 2>&1; then
@@ -24,8 +25,10 @@ if ! command -v rustup >/dev/null 2>&1; then
       esac
       ;;
     MINGW*|MSYS*|CYGWIN*)
-      # Git Bash may itself run under emulation on Arm: ask Windows.
-      case "${PROCESSOR_ARCHITECTURE:-}" in
+      # Git Bash may itself run under x64 emulation on Arm, where
+      # PROCESSOR_ARCHITECTURE says AMD64 and PROCESSOR_ARCHITEW6432 names the
+      # machine.
+      case "${PROCESSOR_ARCHITEW6432:-${PROCESSOR_ARCHITECTURE:-}}" in
         AMD64) host=x86_64-pc-windows-msvc ;;
         ARM64) host=aarch64-pc-windows-msvc ;;
         *) echo "unsupported host ${PROCESSOR_ARCHITECTURE:-}" >&2; exit 1 ;;
@@ -34,6 +37,7 @@ if ! command -v rustup >/dev/null 2>&1; then
       ;;
     *) echo "unsupported host $(uname -s)" >&2; exit 1 ;;
   esac
+  host="${RUST_HOST:-${host}}"
   tmp="$(mktemp -d)"
   trap 'rm -rf "${tmp}"' EXIT
   base="https://static.rust-lang.org/rustup/dist/${host}"
@@ -60,9 +64,19 @@ if ! command -v rustup >/dev/null 2>&1; then
   fi
 fi
 
+# RUST_HOST (optional) names the host triple the toolchain must be built for,
+# also when rustup was already installed for another one.
+if [[ -n "${RUST_HOST:-}" ]]; then
+  rustup set default-host "${RUST_HOST}"
+fi
+
 # Installs the channel, components and targets listed in rust-toolchain.toml.
 rustup toolchain install
 for target in "$@"; do
   rustup target add "${target}"
 done
 rustc --version --verbose
+if [[ -n "${RUST_HOST:-}" ]] && ! rustc --version --verbose | tr -d '\r' | grep -qx "host: ${RUST_HOST}"; then
+  echo "rustc is not built for ${RUST_HOST}" >&2
+  exit 1
+fi

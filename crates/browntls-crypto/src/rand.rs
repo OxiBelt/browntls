@@ -16,10 +16,10 @@ pub trait SecureRandom {
 ///   platforms, the BSDs, Linux on other architectures): the `getrandom`
 ///   crate, which uses `ProcessPrng` on Windows and `CCRandomGenerateBytes`
 ///   on Apple platforms.
-/// * Remaining targets (bare metal, WebAssembly): the `getrandom` crate when
-///   the `getrandom` feature is enabled, with whatever backend the
-///   application configures for it; otherwise `OsRng` does not implement
-///   [`SecureRandom`].
+/// * Remaining targets (bare metal, `wasm32-unknown-unknown`, WASI): the
+///   `getrandom` crate when the `getrandom` feature is enabled, with the
+///   backend the target or the application provides; otherwise `OsRng` does
+///   not implement [`SecureRandom`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct OsRng;
 

@@ -37,14 +37,20 @@ nonce and random value, draws from:
 | Platform | Source |
 |---|---|
 | Linux x86-64, aarch64, riscv64 | `getrandom(2)`, issued directly (no libc) |
-| Windows | `ProcessPrng` (`bcryptprimitives.dll`), through the `getrandom` crate |
+| Windows 10 and later | `ProcessPrng` (`bcryptprimitives.dll`), through the `getrandom` crate (`RtlGenRandom` on the `*-win7-windows-msvc` targets) |
 | macOS and the other Apple platforms | `CCRandomGenerateBytes`, through the `getrandom` crate |
-| Other Unix targets | The `getrandom` crate's default backend for the target |
-| Bare metal, WebAssembly | Only with the `browntls-crypto` feature `getrandom` and a backend the application configures for that crate; otherwise there is no `OsRng` and the native provider does not build |
+| Other Unix targets (Linux on other architectures, the BSDs, Emscripten) | The `getrandom` crate's backend for the target |
+| WASI | The `getrandom` crate, with the `browntls-crypto` feature `getrandom` |
+| Bare metal, `wasm32-unknown-unknown` | The `getrandom` crate, only with the feature `getrandom` and a backend the application configures for that crate (for example `wasm_js` or `custom`) |
 
-The `getrandom` crate is an ordinary dependency of `browntls-crypto` on every
-Unix and Windows target except the three Linux architectures above; no feature
-needs to be turned on.
+Without a source, `OsRng` does not implement `SecureRandom` and the native
+provider of `browntls-core` does not build. The `getrandom` crate is an
+ordinary dependency of `browntls-crypto` on every Unix and Windows target
+except the three Linux architectures above, so no feature needs to be turned
+on there; a Unix target that the crate does not support fails to build
+`browntls-crypto`. An application that sets the crate's
+`--cfg getrandom_backend="..."` (for example `rdrand`) replaces the source
+listed here on those targets.
 
 ## Processor feature detection
 

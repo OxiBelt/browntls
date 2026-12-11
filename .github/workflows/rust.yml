@@ -203,28 +203,46 @@ jobs:
           # The newest Windows Server image.
           - name: Windows x86-64
             runner: windows-2025
+            host: x86_64-pc-windows-msvc
           - name: Windows arm64
             runner: windows-11-arm
+            host: aarch64-pc-windows-msvc
           # macOS 27 on Apple silicon.
           - name: macOS arm64
             runner: xcode-27
+            host: aarch64-apple-darwin
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # RUST_HOST makes the script install a native toolchain even where the
+      # image's rustup or shell runs under x64 emulation, and check it.
       - name: Install Rust
+        env:
+          RUST_HOST: ${{ matrix.host }}
         run: scripts/ci/install-rust.sh
+
+      # Homebrew's OpenSSL is keg-only on some images, which would leave the
+      # system LibreSSL first on PATH; name it explicitly.
+      - name: Select OpenSSL
+        run: |
+          if [[ "${RUNNER_OS}" == macOS ]]; then
+            openssl="$(brew --prefix openssl)/bin/openssl"
+            echo "BROWNTLS_OPENSSL=${openssl}" >> "${GITHUB_ENV}"
+          else
+            openssl=openssl
+          fi
+          "${openssl}" version
 
       - name: Clippy
         run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         env:
-          # The runner images ship OpenSSL 3.6 (Windows) and 4.1 (macOS, from
-          # Homebrew ahead of the system LibreSSL): interop tests must not
-          # skip.
+          # The runner images ship OpenSSL 3.6 (Windows) and 4.1 (macOS,
+          # Homebrew): interop tests must not skip.
           BROWNTLS_OPENSSL_INTEROP: require
         run: cargo test --workspace --all-features --locked
 

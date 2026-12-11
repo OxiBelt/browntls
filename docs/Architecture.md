@@ -12,7 +12,7 @@ govern how changes land.
 
 ```text
 browntls-crypto   primitives; no_std (alloc and std optional); arch backends;
-                  no dependencies on Linux and bare metal (getrandom elsewhere)
+                  getrandom on Unix/Windows except Linux x86-64/arm64/riscv64
        ^
        | (feature "native", default)
 browntls-core -----> browntls-pki   PKI types, PEM, X.509 path validation;

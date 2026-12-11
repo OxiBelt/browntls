@@ -318,10 +318,11 @@ are ones other workspace crates already use (`safe-to-run`).
   optional dependency and a module, with its features forwarded; it does
   not become a second crate for applications to add.
 - The workspace crates depend on each other by exact version
-  (`=0.1.0-dev` in `[workspace.dependencies]`), so one version of
-  `browntls` resolves to exactly one version of each crate behind it, and a
-  fix in one of those crates reaches applications only through a new
-  version of `browntls`. The six library crates are versioned together.
+  (`=0.0.0-dev` in `[workspace.dependencies]` in Git, the release version in
+  a published crate), so one version of `browntls` resolves to exactly one
+  version of each crate behind it, and a fix in one of those crates reaches
+  applications only through a new version of `browntls`. The six library
+  crates are versioned together.
 - Its manifest carries the same crates.io metadata as the two crates above,
   and so do those of `browntls-core`, `browntls-crypto` and `browntls-pki`.
   The `include` lists keep tests and test vectors out of the packages: with

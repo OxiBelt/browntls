@@ -1,12 +1,14 @@
-# browntls-cli
+# The browntls command-line tool
 
-`browntls`, the command-line tool of the browntls project. It works with
+`browntls`, the command-line tool of the browntls project, is a binary of
+the `browntls` package behind its `cli` feature. It works with
 keys, certification requests, certificates, OCSP messages, ECH keys,
 digests and random bytes, and makes and accepts TLS and DTLS connections,
 through the project's own libraries: `browntls-crypto` for every primitive
 and the `browntls` facade for PEM decoding, certificate parsing, TLS and
-DTLS (`browntls::tokio`). It is
-unpublished, like the rest of the workspace.
+DTLS (`browntls::tokio`). `cargo install --locked browntls --features cli`
+installs the tool of a crates.io release; from a checkout,
+`cargo run -p browntls --features cli -- <command>` runs it.
 
 The commands are grouped by the object they act on and take long options,
 in the style of current command-line tools rather than OpenSSL's
@@ -514,25 +516,26 @@ bidirectional formatting characters escaped, in both formats.
 
 ## Testing
 
-`cargo test -p browntls-cli` runs unit tests of the encoders and report
-writer, and `tests/key.rs`, which runs the built binary: every key type
-through generate, inspect, public, sign and verify (also from standard input
-and with Base64 signatures), a private key through standard output and
+`cargo test -p browntls --features cli` runs unit tests of the encoders and
+report writer, and `tests/cli/key.rs`, which runs the built binary: every
+key type through generate, inspect, public, sign and verify (also from
+standard input and with Base64 signatures), a private key through standard
+output and
 back through standard input (with a growing buffer and the size limit),
 the scheme options, private file permissions,
 malformed and encrypted keys, digest known answers and the random output
-encodings. `tests/cert.rs` builds a CA and issues a certificate for every
+encodings. `tests/cli/cert.rs` builds a CA and issues a certificate for every
 signing key type, checks the profiles, overrides, DER output and bundles,
 and the refusals of `cert issue`; where an `openssl` binary is installed
 (as on the CI runners) it also checks requests with `openssl req -verify`
 and chains with `openssl verify` (ML-DSA only with an OpenSSL that knows
-it), and has OpenSSL make a request that browntls issues. `tests/verify.rs`
+it), and has OpenSSL make a request that browntls issues. `tests/cli/verify.rs`
 validates a root, intermediate and leaf chain (host names, purposes,
 validity time), a chain for every signature algorithm, and revocation with
 CRLs at both depths, with unknown status, and against `openssl crl`,
 and unsigned trust anchors (with and without the placeholder issuer) and
 the refusal of an unsigned certificate in a path.
-`tests/tls.rs` runs `connect` against `serve --once` over loopback: echo
+`tests/cli/tls.rs` runs `connect` against `serve --once` over loopback: echo
 with the defaults, a TLS 1.2 handshake report with ALPN and a saved chain,
 required and optional client authentication with the HTTP reply, refused
 server and client certificates (status 1), `--insecure` against a
@@ -541,17 +544,17 @@ from either side, the TLS 1.2 suite selection (against `openssl s_client`
 where installed), the idle timeout of an echo connection and of an HTTP
 request head sent a byte at a time (which also has `connect` see a server
 close without `close_notify`, reported as an error) and option errors.
-`tests/tls_session.rs` checks that both sides export the same keying
+`tests/cli/tls_session.rs` checks that both sides export the same keying
 material in TLS 1.3 and 1.2 (with and without a context, and an empty
 context against none), that data passes after a KeyUpdate from each side,
 that `--key-update` fails with TLS 1.2, and, on Linux, that both sides
-log the same secrets to private key log files. `tests/tls_resume.rs`
+log the same secrets to private key log files. `tests/cli/tls_resume.rs`
 resumes TLS 1.3 and TLS 1.2 sessions, sends 0-RTT data that the server
 accepts and echoes and early data that a session allows none of, connects
 with a TLS 1.3 PSK to a server without a certificate (and fails with a
 wrong key or identity), with a SHA-384 PSK to a server that also has a
 certificate, and with a TLS 1.2 PSK suite, and checks the option errors.
-`tests/ocsp.rs` checks good, revoked and unknown responses, one about
+`tests/cli/ocsp.rs` checks good, revoked and unknown responses, one about
 another certificate, an expired one and a tampered one; the request and
 response examples of RFC 9919 Appendix B (the request byte for byte, the
 response verified at a time in its validity); `ocsp fetch` against a
@@ -562,7 +565,7 @@ modes, Must-Staple, and `connect --ocsp-fetch` with good and revoked
 answers. Where `openssl` is installed it checks that `openssl ocsp` writes
 the same SHA-256 and SHA-1 requests and verifies the good and revoked
 responses.
-`tests/slh_dsa_composite.rs` covers SLH-DSA and composite ML-DSA keys:
+`tests/cli/slh_dsa_composite.rs` covers SLH-DSA and composite ML-DSA keys:
 every one of the 24 SLH-DSA and 18 composite algorithms through generate,
 public, inspect, sign and verify (with and without a context, and the
 refused hash and padding options); requests, a self-signed CA, a leaf it

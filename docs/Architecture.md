@@ -38,7 +38,7 @@ browntls            the crate applications depend on; no code of its own:
 | `browntls-tokio` | Asynchronous client and server streams for Tokio over the buffered connection API, and over the unbuffered one (`browntls_tokio::unbuffered`); with `dtls`, DTLS over Tokio UDP sockets and over any datagram transport (`browntls_tokio::dtls::low_level`) | Forbidden |
 | `browntls-ktls` | Hands buffered connections to Linux kernel TLS and drives what follows (`KtlsStream`; `AsyncKtlsStream` on Tokio sockets with the `tokio` feature) | Denied crate-wide; allowed only in `src/sys.rs`: the kernel TLS socket options, `sendmsg`/`recvmsg` control messages, `sendfile` and the other system calls listed under [Linux kernel TLS](#linux-kernel-tls-browntls-ktls) |
 | `browntls` | The crate applications depend on: re-exports `browntls-core` at its root and, by feature, `browntls-tokio` as `browntls::tokio` and `browntls-ktls` as `browntls::ktls`; no code of its own (see [Facade crate](#facade-crate-browntls)) | Forbidden |
-| `browntls-cli` | The `browntls` command-line tool (unpublished binary; see [Command-line tool](#command-line-tool-browntls-cli)) | Forbidden by the workspace lint |
+| `browntls` binary | The `browntls` command-line tool, a binary of the `browntls` package behind its `cli` feature (see [Command-line tool](#command-line-tool-cli-feature)) | Forbidden by the workspace lint |
 
 `browntls-pki` performs no cryptography: signatures are checked through the
 `SignatureVerificationAlgorithm` trait supplied by the active provider. This
@@ -279,24 +279,33 @@ the offload: that evidence is the one of the crates behind, listed under
 
 #### Where code goes
 
-Nothing is implemented in `crates/browntls`. New protocol code goes into
+Nothing in the `browntls` library is implemented in `crates/browntls`; the
+package's only code is the command-line tool. New protocol code goes into
 `browntls-core`, code that needs Tokio into `browntls-tokio`, code that
 needs Linux kernel TLS into `browntls-ktls`; the facade changes only when
 one of them gains or loses a feature, or when another crate joins it as a
 module. Its `src/lib.rs` carries the crate documentation, the re-exports and
 the doctest hook for the README.
 
-### Command-line tool (`browntls-cli`)
+### Command-line tool (`cli` feature)
 
-`crates/browntls-cli` builds the `browntls` binary. It is an application of
-the libraries, not part of them: it depends on `browntls-crypto` for
-primitives and on the `browntls` facade (default features off; `std`,
-`native`, `tls12`, `tokio`, `key-log`, `ocsp`, `dtls`) for PEM decoding and
-TLS and DTLS connections, and adds no code that another crate uses.
+The `cli` feature of the `browntls` package builds the `browntls` binary
+(`crates/browntls/src/bin/browntls`), so that `cargo install browntls
+--features cli` installs the tool of a release. It is an application of
+the libraries, not part of them: the binary uses `browntls-crypto` for
+primitives and the facade library for PEM decoding and TLS and DTLS
+connections, and the `cli` feature turns on the facade features it needs
+(`std`, `native`, `tls12`, `tokio`, `key-log`, `ocsp`, `dtls`) and its own
+optional dependencies (`browntls-crypto`, the `tokio` runtime, `clap`,
+`clap_complete`). The library does not use those dependencies and the
+feature is not a default, so an application that depends on `browntls`
+builds none of them. Before it moved into the facade package the tool was
+the unpublished crate `browntls-cli`; its tests are
+`crates/browntls/tests/cli/`, which need the `cli` feature.
 Commands are grouped by object and verb (`browntls key generate`,
 `browntls key sign`) with long options parsed by `clap`; inputs default to
 standard input, reports print as text or JSON, and `browntls completions`
-writes shell completion scripts. The [README](../crates/browntls-cli/README.md)
+writes shell completion scripts. [CLI.md](../crates/browntls/CLI.md)
 lists the commands, key formats and exit statuses.
 
 - Keys: generation of every signature key type of `browntls-crypto`
@@ -1087,7 +1096,7 @@ implement pure SLH-DSA at all twelve sets, with the RFC 9909 key and
 X.509 encodings, but no HashSLH-DSA (OpenSSL's object table names the
 HashSLH-DSA identifiers, its providers implement none). The `slhdsa` and
 `slhdsa_tls` modules of `crates/browntls-core/tests/openssl_interop.rs`
-and `crates/browntls-cli/tests/slh_dsa_openssl.rs` check against it:
+and `crates/browntls/tests/cli/slh_dsa_openssl.rs` check against it:
 
 * keys and signatures at every set: browntls loads the PKCS #8 keys
   `openssl genpkey` writes and re-encodes them byte for byte, the public

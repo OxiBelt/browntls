@@ -6,14 +6,14 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# Kept unpublished like the rest of the workspace until the release
-# prerequisites in docs/Maintenance.md are met.
+# `publish = false` in Git; the release workflows publish a staged copy
+# (CONTRIBUTING.md, crates.io releases).
 publish.workspace = true
 documentation = "https://docs.rs/browntls"
 readme = "README.md"
 keywords = ["tls", "ssl", "tokio", "ktls", "cryptography"]
 categories = ["cryptography", "network-programming", "asynchronous"]
-include = ["/src/**/*.rs", "/README.md", "/LICENSE"]
+include = ["/src/**/*.rs", "/README.md", "/CLI.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -21,11 +21,13 @@ all-features = true
 targets = ["x86_64-unknown-linux-gnu"]
 rustdoc-args = ["--cfg", "docsrs"]
 
-# This crate holds no code of its own: it re-exports `browntls-core` and, by
+# The library holds no code of its own: it re-exports `browntls-core` and, by
 # feature, `browntls-tokio` (`browntls::tokio`) and `browntls-ktls`
-# (`browntls::ktls`). Every feature below turns on the feature of the same
-# name in the crates that have it; `tests/scripts/check_facade_features.py`
-# keeps the tables in step.
+# (`browntls::ktls`). Every feature below except `cli` turns on the feature
+# of the same name in the crates that have it;
+# `tests/scripts/check_facade_features.py` keeps the tables in step. The
+# package also ships the `browntls` command-line tool (`src/bin/browntls`,
+# CLI.md) behind the `cli` feature.
 [features]
 # The defaults of `browntls-core`, plus `coop`, which `browntls-tokio` has
 # on by default and which does nothing until `tokio` is enabled.
@@ -36,6 +38,23 @@ tokio = ["std", "dep:browntls-tokio", "browntls-ktls?/tokio"]
 # Linux kernel TLS offload: `browntls::ktls` (`browntls-ktls`). With `tokio`
 # it includes `AsyncKtlsStream`.
 ktls = ["std", "dep:browntls-ktls"]
+
+# The `browntls` command-line tool: `cargo install browntls --features cli`.
+# It uses the facade as an application does, with Tokio as its runtime,
+# `browntls-crypto` for its primitives and `clap` for its arguments.
+cli = [
+  "std",
+  "native",
+  "tls12",
+  "tokio",
+  "key-log",
+  "ocsp",
+  "dtls",
+  "dep:browntls-crypto",
+  "dep:tokio",
+  "dep:clap",
+  "dep:clap_complete",
+]
 
 # Features of `browntls-tokio`. `coop` takes effect once `tokio` is enabled;
 # `ocsp` and `dtls` enable `tokio`.
@@ -63,6 +82,16 @@ rustcrypto = ["browntls-core/rustcrypto", "browntls-tokio?/rustcrypto", "browntl
 browntls-core = { workspace = true }
 browntls-tokio = { workspace = true, optional = true }
 browntls-ktls = { workspace = true, optional = true }
+# The command-line tool's own dependencies (`cli`). Primitives: key
+# generation, PKCS #8 and SubjectPublicKeyInfo encodings, signatures,
+# hashes and the operating-system random source.
+browntls-crypto = { workspace = true, optional = true, features = ["std"] }
+# The runtime of `connect` and `serve` (one thread). The library never uses
+# this dependency: `browntls::tokio` is `browntls-tokio`.
+tokio = { workspace = true, optional = true, features = ["rt", "net", "io-util", "io-std", "time", "macros", "sync"] }
+# Command-line parsing and shell completion scripts.
+clap = { version = "4.6", optional = true, default-features = false, features = ["std", "color", "help", "usage", "error-context", "suggestions", "derive"] }
+clap_complete = { version = "4.6", optional = true }
 
 [dev-dependencies]
 # The tests name browntls items through this crate only, as an application
@@ -75,6 +104,76 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # and no generated private key is committed. Test data only; every TLS item
 # is still named through this crate.
 browntls-crypto = { workspace = true }
+
+[[bin]]
+name = "browntls"
+path = "src/bin/browntls/main.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_cert"
+path = "tests/cli/cert.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_key"
+path = "tests/cli/key.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_ocsp"
+path = "tests/cli/ocsp.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_slh_dsa_composite"
+path = "tests/cli/slh_dsa_composite.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_slh_dsa_openssl"
+path = "tests/cli/slh_dsa_openssl.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls"
+path = "tests/cli/tls.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_ct"
+path = "tests/cli/tls_ct.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_dtls"
+path = "tests/cli/tls_dtls.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_ech"
+path = "tests/cli/tls_ech.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_resume"
+path = "tests/cli/tls_resume.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_rpk"
+path = "tests/cli/tls_rpk.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_tls_session"
+path = "tests/cli/tls_session.rs"
+required-features = ["cli"]
+
+[[test]]
+name = "cli_verify"
+path = "tests/cli/verify.rs"
+required-features = ["cli"]
 
 [[test]]
 name = "facade"

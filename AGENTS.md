@@ -22,25 +22,26 @@ Current layout:
 - `crates/browntls-crypto/`: primitives and architecture backends (`unsafe`
   confined to backend, CPU-detection, zeroisation and system-call modules).
 - `crates/browntls-pki/`: PKI types and certificate path validation.
-- `crates/browntls/`: the facade applications depend on; no code of its own.
-  It re-exports `browntls-core` and, by feature, `browntls-tokio`
-  (`browntls::tokio`) and `browntls-ktls` (`browntls::ktls`).
+- `crates/browntls/`: the facade applications depend on; its library has no
+  code of its own. It re-exports `browntls-core` and, by feature,
+  `browntls-tokio` (`browntls::tokio`) and `browntls-ktls` (`browntls::ktls`).
+  Its `cli` feature builds the `browntls` command-line tool
+  (`src/bin/browntls/`; keys, certificates, OCSP, ECH keys, digests, random
+  bytes, a TLS and DTLS client and server) over `browntls-crypto` and the
+  facade, so that `cargo install browntls --features cli` installs it.
 - `crates/browntls-core/`: TLS protocol, provider mount point and providers.
 - `crates/browntls-tokio/`: asynchronous Tokio streams over `browntls-core`
   (`TlsConnector`, `TlsAcceptor`).
 - `crates/browntls-ktls/`: Linux kernel TLS offload of `browntls-core`
   connections (`KtlsStream`); its `src/sys.rs` is the only other place `unsafe`
   is permitted (kernel TLS system calls).
-- `crates/browntls-cli/`: the `browntls` command-line tool (keys,
-  certificates, OCSP, ECH keys, digests, random bytes, a TLS and DTLS client
-  and server) over `browntls-crypto` and the facade (not published).
 - `crates/browntls-e2e/`: command-line TLS peer for the Docker end-to-end tests
   (test tooling, not published).
 - `crates/browntls-entropy/`: statistical entropy checks of generated keys,
   nonces and handshake secrets (test tooling, not published).
 - `docs/`: technical and maintenance documentation.
-- `scripts/`: QEMU cross-testing, CI and fuzzing helpers, and the OpenSSL
-  benchmark comparison.
+- `scripts/`: QEMU cross-testing, CI, fuzzing and crates.io release helpers,
+  and the OpenSSL benchmark comparison.
 - `tests/scripts/`: portable repository checks and their regression tests.
 - `tests/e2e/`: Docker end-to-end interoperability matrix and its harness tests.
 - `tests/kubernetes/`: certificate revocation test on minikube.

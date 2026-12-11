@@ -313,18 +313,9 @@ dependencies = [
  "browntls-crypto",
  "browntls-ktls",
  "browntls-tokio",
- "rcgen",
- "tokio",
-]
-
-[[package]]
-name = "browntls-cli"
-version = "0.1.0-dev"
-dependencies = [
- "browntls",
- "browntls-crypto",
  "clap",
  "clap_complete",
+ "rcgen",
  "tokio",
 ]
 

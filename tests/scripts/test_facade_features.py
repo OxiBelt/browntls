@@ -81,6 +81,28 @@ class FacadeFeatureTests(unittest.TestCase):
     def test_the_repository_itself_passes(self):
         self.assertEqual([], CHECKER.check(Path(__file__).resolve().parents[2]))
 
+    def test_tool_dependencies_are_not_crates_behind_the_facade(self):
+        self.replace(
+            "crates/browntls/Cargo.toml",
+            "[dependencies]\n",
+            'cli = ["tokio", "dep:clap"]\n\n[dependencies]\n'
+            'clap = { version = "4", optional = true }\n',
+        )
+        self.assertEqual([], self.messages())
+
+    def test_the_tool_feature_must_not_be_a_default(self):
+        self.replace(
+            "crates/browntls/Cargo.toml",
+            "[dependencies]\n",
+            'cli = ["tokio", "dep:clap"]\n\n[dependencies]\n'
+            'clap = { version = "4", optional = true }\n',
+        )
+        self.replace("crates/browntls/Cargo.toml", '"coop"]', '"coop", "cli"]')
+        self.assertIn(
+            self.facade("default feature `cli` enables the optional dependency `clap`"),
+            self.messages(),
+        )
+
     def test_new_core_feature_must_be_offered(self):
         self.replace("crates/browntls-core/Cargo.toml", "tls12 = []", "tls12 = []\nzlib = []")
         self.assertEqual(

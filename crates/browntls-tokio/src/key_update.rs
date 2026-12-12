@@ -83,8 +83,9 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> server::TlsStream<IO> {
     /// side's key, as the RFC allows a single outstanding request.
     ///
     /// A stream returned before its handshake completed (see
-    /// [`TlsAcceptor::early_data`]) completes the handshake first, as for a
-    /// flush: a KeyUpdate needs the client's Finished.
+    /// [`TlsAcceptor::early_data`]) sends buffered 0.5-RTT data before it
+    /// waits for the client's Finished, as a flush does. The KeyUpdate
+    /// itself follows the completed handshake.
     ///
     /// Fails as a flush would: with the handshake's failure and with the
     /// transport's errors. Besides, it fails with `BrokenPipe` after

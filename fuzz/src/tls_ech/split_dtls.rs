@@ -575,6 +575,10 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
                 assert_eq!(run.acceptor.connection_id_route(&out), None);
             }
         }
+        // The tunnel carries inner datagrams as UDP does, without
+        // retransmitting them, so the rest of the script must not drop or
+        // hold this one: the network now delivers everything.
+        run.net.script = &[];
         run.drain();
         let _ = run.run(&mut client, &mut backend);
         assert!(

@@ -315,15 +315,20 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
     let relay = SplitRelay::new(backend_addr);
-    let limits = SplitLimits {
-        unvalidated_timeout: Duration::from_millis(500),
+    let stable_limits = SplitLimits {
         idle_timeout: Duration::from_secs(3),
         // Copies come back to back: no per-forward interval in between.
         path_interval: Duration::ZERO,
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, &relay, &[&key], limits);
+    let copied_path_limits = SplitLimits {
+        unvalidated_timeout: Duration::from_millis(500),
+        ..stable_limits
+    };
+    let mut front = routed_front(&setup, &relay, &[&key], stable_limits);
     let front_addr = front.socket().local_addr().unwrap();
+    let (limits_tx, limits_rx) = mpsc::channel();
+    let (limits_applied_tx, limits_applied_rx) = mpsc::channel();
 
     // The back-end server echoes, and its first client never moves.
     let back = thread::spawn(move || {
@@ -356,6 +361,10 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         let mut events = Vec::new();
         let mut ended = 0;
         while ended < 2 && start.elapsed() < Duration::from_secs(25) {
+            while let Ok(limits) = limits_rx.try_recv() {
+                front.set_split_limits(limits).unwrap();
+                limits_applied_tx.send(()).unwrap();
+            }
             let Some(event) = split_event(&mut front, Duration::from_millis(200)) else {
                 continue;
             };
@@ -385,6 +394,12 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         let len = client.recv(&mut buf).unwrap();
         assert_eq!(&buf[..len], data);
     };
+    let set_limits = |limits| {
+        limits_tx.send(limits).unwrap();
+        limits_applied_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the client-facing server did not apply split limits");
+    };
     let socket = client_socket(front_addr);
     let client_addr = socket.local_addr().unwrap();
     let mut client = connect(socket);
@@ -398,6 +413,7 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
 
     // Copies from another address open a path, which the back-end server
     // never answers: nothing reaches that address, and the path ends.
+    set_limits(copied_path_limits);
     let spoof = client_socket(front_addr);
     let spoof_addr = spoof.local_addr().unwrap();
     spoof
@@ -414,7 +430,11 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
     echo(&mut client, b"two");
 
     // A copy just before a handshake from that address does not keep the
-    // handshake from the client-facing server.
+    // handshake from the client-facing server. Restore the normal
+    // unvalidated-forward bound before that handshake: the shorter bound
+    // above is for copied migration paths, while a new forward can need
+    // longer to complete its two protected handshakes on a loaded host.
+    set_limits(stable_limits);
     forged_with_id(&spoof, &id);
     let mut second = connect(spoof);
     echo(&mut second, b"three");

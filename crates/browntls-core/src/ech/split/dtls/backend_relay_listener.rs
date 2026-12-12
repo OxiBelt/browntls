@@ -148,8 +148,10 @@ impl BackendRelay {
             }
             Err(error) if transient_socket(&error) => {
                 // The short wait services channels and the stop flag even
-                // when the public socket has no traffic.
-                if !wait.is_zero() {
+                // when the public socket has no traffic. An ICMP report of
+                // an earlier send may have datagrams queued behind it: read
+                // on at once.
+                if is_empty_socket(&error) && !wait.is_zero() {
                     thread::sleep(wait);
                 }
             }
@@ -633,15 +635,28 @@ fn validate_target(target: SocketAddr) -> io::Result<()> {
     }
 }
 
+/// Socket errors that leave the public socket usable: nothing to read, an
+/// interruption, or an ICMP report of an earlier send. Windows reports an
+/// ICMP port unreachable on the next receive of an unconnected UDP socket
+/// as a connection reset (WSAECONNRESET), for example once a tunnel peer
+/// closed its socket while the relay still sent it a retransmission.
 fn transient_socket(error: &io::Error) -> bool {
+    is_empty_socket(error)
+        || matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::NetworkUnreachable
+        )
+}
+
+/// Whether a nonblocking receive failed only because nothing was queued.
+fn is_empty_socket(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::Interrupted
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkUnreachable
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
     )
 }
 
@@ -699,6 +714,40 @@ mod tests {
         let other_port = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 4445, 0, 2));
         assert_ne!(address_bytes(first), address_bytes(other_scope));
         assert_ne!(address_bytes(first), address_bytes(other_port));
+    }
+
+    #[test]
+    fn a_send_to_a_closed_port_leaves_the_public_socket_usable() {
+        // A port that was just closed: an ICMP port unreachable answers
+        // what is sent there.
+        let closed = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let outer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outer_addr = outer.local_addr().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        outer.send_to(b"retransmission", closed_addr).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        outer.set_nonblocking(true).unwrap();
+        let mut buf = [0; 64];
+        // Linux and macOS report nothing on an unconnected socket; Windows
+        // reports a reset. Either way the socket stays in service.
+        while let Err(error) = outer.recv_from(&mut buf) {
+            assert!(transient_socket(&error), "{error:?}");
+            if is_empty_socket(&error) {
+                break;
+            }
+        }
+        peer.send_to(b"next", outer_addr).unwrap();
+        outer.set_nonblocking(false).unwrap();
+        outer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (len, from) = outer.recv_from(&mut buf).unwrap();
+        assert_eq!(
+            (&buf[..len], from),
+            (&b"next"[..], peer.local_addr().unwrap())
+        );
     }
 
     #[test]

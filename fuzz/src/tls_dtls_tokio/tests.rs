@@ -170,6 +170,7 @@ fn ech_split_seeds_reach_the_split_mode() {
         "split copies unanswered",
         "split moved",
         "split moved after a key change",
+        "split relay session",
     ] {
         assert!(
             reached.contains(expected),

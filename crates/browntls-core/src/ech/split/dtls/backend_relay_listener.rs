@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::backend_relay::BackendRelaySession;
 use super::{BackendTunnel, BackendTunnelAccepted, BackendTunnelServerConfig};
+use crate::dtls::udp::recv_wait;
 
 const MAX_PENDING_TUNNELS: usize = 64;
 const MAX_ACTIVE_SESSIONS: usize = 256;
@@ -108,7 +109,9 @@ impl BackendRelay {
         fixed_inner_target: SocketAddr,
     ) -> io::Result<Self> {
         validate_target(fixed_inner_target)?;
-        outer.set_nonblocking(true)?;
+        // Receives wait for the socket to become readable (`recv_wait`), so
+        // a datagram is read as soon as it arrives.
+        outer.set_nonblocking(false)?;
         let acceptor = config.acceptor().map_err(tunnel_error)?;
         let (inner_sender, inner_receiver) = mpsc::sync_channel(INNER_CHANNEL_DEPTH);
         Ok(Self {
@@ -135,7 +138,10 @@ impl BackendRelay {
         self.drive_all(start);
 
         let wait = self.wait_duration(start, timeout);
-        match self.outer.recv_from(&mut self.receive) {
+        // Waiting for readiness rather than sleeping between nonblocking
+        // reads: on macOS runners a 20 ms sleep took up to about 200 ms,
+        // which stalled every tunnel handshake step behind it.
+        match recv_wait::recv_from(&self.outer, &mut self.receive, Some(wait)) {
             Ok((len, peer)) => {
                 if len > 65_507 {
                     // A larger IPv6 datagram may have been truncated to the
@@ -146,13 +152,11 @@ impl BackendRelay {
                 let now = self.now();
                 self.handle_outer(peer, &packet, now);
             }
-            Err(error) if transient_socket(&error) => {
-                // The short wait services channels and the stop flag even
-                // when the public socket has no traffic.
-                if !wait.is_zero() {
-                    thread::sleep(wait);
-                }
-            }
+            // Nothing within the short wait, which services channels and
+            // the stop flag even when the public socket has no traffic, or
+            // an ICMP report of an earlier send, which may have datagrams
+            // queued behind it: read on at once.
+            Err(error) if transient_socket(&error) => {}
             Err(error) => return Err(error),
         }
 
@@ -633,15 +637,28 @@ fn validate_target(target: SocketAddr) -> io::Result<()> {
     }
 }
 
+/// Socket errors that leave the public socket usable: nothing to read, an
+/// interruption, or an ICMP report of an earlier send. Windows reports an
+/// ICMP port unreachable on the next receive of an unconnected UDP socket
+/// as a connection reset (WSAECONNRESET), for example once a tunnel peer
+/// closed its socket while the relay still sent it a retransmission.
 fn transient_socket(error: &io::Error) -> bool {
+    is_empty_socket(error)
+        || matches!(
+            error.kind(),
+            io::ErrorKind::Interrupted
+                | io::ErrorKind::ConnectionRefused
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::HostUnreachable
+                | io::ErrorKind::NetworkUnreachable
+        )
+}
+
+/// Whether a nonblocking receive failed only because nothing was queued.
+fn is_empty_socket(error: &io::Error) -> bool {
     matches!(
         error.kind(),
-        io::ErrorKind::Interrupted
-            | io::ErrorKind::WouldBlock
-            | io::ErrorKind::TimedOut
-            | io::ErrorKind::ConnectionRefused
-            | io::ErrorKind::HostUnreachable
-            | io::ErrorKind::NetworkUnreachable
+        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
     )
 }
 
@@ -699,6 +716,40 @@ mod tests {
         let other_port = SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::LOCALHOST, 4445, 0, 2));
         assert_ne!(address_bytes(first), address_bytes(other_scope));
         assert_ne!(address_bytes(first), address_bytes(other_port));
+    }
+
+    #[test]
+    fn a_send_to_a_closed_port_leaves_the_public_socket_usable() {
+        // A port that was just closed: an ICMP port unreachable answers
+        // what is sent there.
+        let closed = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let outer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outer_addr = outer.local_addr().unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").unwrap();
+        outer.send_to(b"retransmission", closed_addr).unwrap();
+        thread::sleep(Duration::from_millis(100));
+        outer.set_nonblocking(true).unwrap();
+        let mut buf = [0; 64];
+        // Linux and macOS report nothing on an unconnected socket; Windows
+        // reports a reset. Either way the socket stays in service.
+        while let Err(error) = outer.recv_from(&mut buf) {
+            assert!(transient_socket(&error), "{error:?}");
+            if is_empty_socket(&error) {
+                break;
+            }
+        }
+        peer.send_to(b"next", outer_addr).unwrap();
+        outer.set_nonblocking(false).unwrap();
+        outer
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let (len, from) = outer.recv_from(&mut buf).unwrap();
+        assert_eq!(
+            (&buf[..len], from),
+            (&b"next"[..], peer.local_addr().unwrap())
+        );
     }
 
     #[test]

@@ -3,6 +3,9 @@
 //! events), with a back-end `UdpServer` (`ech_backend`) in a thread of its
 //! own that echoes application data.
 //!
+//! Header bit 4 selects [`relay_session`] instead: one protected relay
+//! session driven directly, with no input after the header.
+//!
 //! Input after the header (bit 0: RustCrypto for both sides, bit 2: connection
 //! ID routing, bit 3 with it: the back-end server changes routing keys before
 //! serving, `set_connection_id_routing`, and the client-facing server holds
@@ -52,15 +55,85 @@ use std::time::{Duration, Instant};
 
 use browntls_core::dtls::{ClientConnection, ServerEvent, UdpClient, UdpServer};
 use browntls_core::ech::EchStatus;
+use browntls_core::ech::split::dtls::{
+    BackendRelay, BackendRelaySession, BackendRoute, BackendTunnelClientConfig,
+    BackendTunnelServerConfig,
+};
 use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
+use browntls_core::pki_types::DnsName;
+use browntls_core::server::ProducesTickets;
 
 use super::{BUDGET, loopback, reached};
 use crate::input::Input;
+use crate::tls_dtls::backend_session;
 use crate::tls_dtls::setup::{self, EchOffer};
 use crate::tls_dtls::shape;
 
 /// Operations per input.
 const MAX_OPS: usize = 8;
+const TUNNEL_IDENTITY: &[u8] = b"browntls-fuzz-dtls-udp-backend";
+const TUNNEL_PSK: &[u8] = b"browntls-fuzz-dtls-udp-psk-material-32-bytes";
+
+/// A protected relay listener, stopped and joined when this scenario ends.
+struct SplitRelay {
+    address: SocketAddr,
+    tunnel: Arc<BackendTunnelClientConfig>,
+    stop: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+}
+
+impl SplitRelay {
+    fn new(target: SocketAddr) -> Self {
+        let provider = Arc::new(crate::native_provider());
+        let name = DnsName::try_from("relay.example")
+            .expect("tunnel DNS name")
+            .to_owned();
+        let tunnel = Arc::new(
+            BackendTunnelClientConfig::with_psk(
+                provider.clone(),
+                name.clone(),
+                TUNNEL_IDENTITY.to_vec(),
+                TUNNEL_PSK.to_vec(),
+            )
+            .expect("tunnel client config"),
+        );
+        let cookie_sealer: Arc<dyn ProducesTickets> =
+            browntls_core::crypto::rustcrypto::Ticketer::new().expect("tunnel cookie sealer");
+        let server = BackendTunnelServerConfig::with_psks(
+            provider,
+            name,
+            vec![(TUNNEL_IDENTITY.to_vec(), TUNNEL_PSK.to_vec())],
+            cookie_sealer,
+        )
+        .expect("tunnel server config");
+        let socket = loopback();
+        let address = socket.local_addr().expect("relay address");
+        let mut relay = BackendRelay::new(&server, socket, target).expect("protected relay");
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker = std::thread::spawn(move || relay.run(&worker_stop));
+        Self {
+            address,
+            tunnel,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for SplitRelay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let result = worker.join();
+            if !std::thread::panicking() {
+                result
+                    .expect("protected backend relay worker panicked")
+                    .expect("protected backend relay stopped with an I/O error");
+            }
+        }
+    }
+}
 
 fn read_limits(input: &mut Input<'_>, routed: bool) -> SplitLimits {
     let max_forwards = 1 + input.choose(4);
@@ -160,7 +233,50 @@ impl Expect {
     }
 }
 
+/// A protected relay session over a mutual-certificate tunnel, driven
+/// directly (`BackendRelaySession`): an inner datagram from the
+/// client-facing server's end reaches a loopback back-end socket from the
+/// session's own address (`local_addr`), whose answer the session polls
+/// (`poll_inner`) and seals back; then a deadline (`handle_timeout`). The
+/// reassembly budget's accessors are checked too.
+fn relay_session() {
+    backend_session::budget();
+    let now = Duration::from_secs(1000);
+    let (mut client, tunnel) = backend_session::authenticated_pair(now);
+    let backend = loopback();
+    backend.set_read_timeout(Some(BUDGET)).expect("timeout");
+    let mut session = BackendRelaySession::new(tunnel, backend.local_addr().expect("address"))
+        .expect("relay session");
+    let local = session.local_addr().expect("session address");
+    assert!(!session.poll_inner(now).expect("nothing queued yet"));
+    client.send_inner_datagram(b"ping").expect("inner datagram");
+    while let Some(datagram) = client.take_outer_datagram(now).expect("client output") {
+        session.read_outer(&datagram, now).expect("relay input");
+    }
+    let mut buf = [0; 64];
+    let (len, from) = backend.recv_from(&mut buf).expect("inner datagram");
+    assert_eq!((&buf[..len], from), (&b"ping"[..], local));
+    backend.send_to(b"pong", local).expect("answer");
+    let deadline = Instant::now() + BUDGET;
+    while !session.poll_inner(now).expect("answer read") {
+        assert!(Instant::now() < deadline, "the answer did not arrive");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while let Some(datagram) = session.take_outer(now).expect("relay output") {
+        client
+            .read_outer_datagram(&datagram, now)
+            .expect("client input");
+    }
+    assert_eq!(client.take_inner_datagram().as_deref(), Some(&b"pong"[..]));
+    let at = session.next_timeout().unwrap_or(now).max(now);
+    session.handle_timeout(at).expect("deadline");
+    reached("split relay session");
+}
+
 pub(super) fn exercise(header: u8, input: &mut Input) {
+    if header & 0x10 != 0 {
+        return relay_session();
+    }
     let rustcrypto = header & 1 != 0;
     let routed = header & 4 != 0;
     let rotated = routed && header & 8 != 0;
@@ -186,6 +302,7 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
     backend.set_path_selection(browntls_core::dtls::rrc::Selection::Basic);
     backend.set_read_timeout(Some(Duration::from_millis(20)));
     let backend_addr = backend.socket().local_addr().expect("address");
+    let relay = SplitRelay::new(backend_addr);
     let (_, local) = setup::ech_configs(rustcrypto, EchOffer::None);
     let mut server = UdpServer::new(local, loopback()).expect("server");
     if rotated {
@@ -193,7 +310,11 @@ pub(super) fn exercise(header: u8, input: &mut Input) {
         assert!(server.set_connection_id_routing(second.clone()).is_err());
     }
     let server_addr = server.socket().local_addr().expect("address");
-    let route = move |name: Option<&str>| (name == Some("localhost")).then_some(backend_addr);
+    let relay_addr = relay.address;
+    let tunnel = relay.tunnel.clone();
+    let route = move |name: Option<&str>| {
+        (name == Some("localhost")).then(|| BackendRoute::new(relay_addr, tunnel.clone()))
+    };
     let acceptor = || {
         let split = DtlsClientFacingAcceptor::new(current.clone());
         match (routed, rotated) {

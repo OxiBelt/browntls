@@ -22,10 +22,13 @@ const PENDING_IDLE: Duration = Duration::from_secs(30);
 const ACTIVE_IDLE: Duration = Duration::from_secs(120);
 const MAX_REASSEMBLY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TUNNEL_REASSEMBLY: usize = 128 * 1024;
-const SESSION_INPUT_DEPTH: usize = 2;
+// One complete maximum-sized inner datagram may occupy nearly sixty outer
+// records at the tunnel's fixed 1200-byte MTU. Retain that burst per peer.
+const SESSION_INPUT_DEPTH: usize = 64;
 const OUTER_OUTPUT_DEPTH: usize = 32;
 const MAX_UDP_PAYLOAD: usize = 65_507;
 const RECEIVE_LEN: usize = MAX_UDP_PAYLOAD + 1;
+const MAX_OUTER_TUNNEL_DATAGRAM: usize = 1200;
 
 struct PendingTunnel {
     tunnel: browntls_core::ech::split::dtls::BackendTunnel,
@@ -104,9 +107,11 @@ impl BackendRelay {
                 received = self.outer.recv_from(&mut receive) => {
                     match received {
                         Ok((length, peer)) => {
-                            if length > MAX_UDP_PAYLOAD {
+                            if length > MAX_OUTER_TUNNEL_DATAGRAM {
                                 // Never hand a potentially truncated IPv6
-                                // datagram to an active tunnel.
+                                // datagram or an oversized outer packet to
+                                // an active tunnel. The built-in outer DTLS
+                                // connections use the 1200-byte default MTU.
                                 continue;
                             }
                             let now = Instant::now();
@@ -430,7 +435,7 @@ fn spawn_session(
                     None => break,
                 },
                 ready = session.wait_inner_ready() => match ready {
-                    Ok(()) => failed = session.recv_inner(elapsed(origin)).await.is_err(),
+                    Ok(()) => failed = session.try_recv_inner().is_err(),
                     Err(_) => failed = true,
                 },
                 _ = tokio::time::sleep_until(deadline) => {
@@ -576,12 +581,18 @@ fn validate_target(target: SocketAddr) -> io::Result<()> {
     }
 }
 
+/// Socket errors that leave the public socket usable: nothing to read, an
+/// interruption, or an ICMP report of an earlier send. Windows reports an
+/// ICMP port unreachable on the next receive of an unconnected UDP socket
+/// as a connection reset (WSAECONNRESET), for example once a tunnel peer
+/// closed its socket while the relay still sent it a retransmission.
 fn transient_receive(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::Interrupted
             | io::ErrorKind::WouldBlock
             | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
             | io::ErrorKind::HostUnreachable
             | io::ErrorKind::NetworkUnreachable
     )
@@ -617,7 +628,7 @@ mod tests {
     fn enforces_admission_and_queue_bounds() {
         assert_eq!(MAX_PENDING_PEERS, 64);
         assert_eq!(MAX_ACTIVE_PEERS, 256);
-        assert_eq!(SESSION_INPUT_DEPTH, 2);
+        assert_eq!(SESSION_INPUT_DEPTH, 64);
         assert_eq!(MAX_REASSEMBLY_BYTES / MAX_TUNNEL_REASSEMBLY, 128);
     }
 
@@ -677,6 +688,37 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_send_to_a_closed_port_leaves_the_public_socket_usable() {
+        // A port that was just closed: an ICMP port unreachable answers
+        // what is sent there.
+        let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let outer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        outer.send_to(b"retransmission", closed_addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        peer.send_to(b"next", outer.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut buf = [0; 64];
+        // Linux and macOS report nothing on an unconnected socket; Windows
+        // reports a reset first. Either way the datagram behind it arrives.
+        let received = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match outer.recv_from(&mut buf).await {
+                    Ok(received) => return received,
+                    Err(error) => assert!(transient_receive(&error), "{error:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(received, (4, peer.local_addr().unwrap()));
+        assert_eq!(&buf[..4], b"next");
     }
 
     #[tokio::test]

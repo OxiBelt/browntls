@@ -9,16 +9,20 @@
 
 use dtls::ConnectionIdRoutingKey;
 
-/// The client-facing server, routing the hidden name to `backend` and
+/// The client-facing server, routing the hidden name through `relay` and
 /// forwards by connection ID under `keys`.
 fn routed_front(
     setup: &EchSetup,
-    backend: SocketAddr,
+    relay: &SplitRelay,
     keys: &[&ConnectionIdRoutingKey],
     limits: SplitLimits,
 ) -> UdpServer {
     let mut front = setup.server();
-    let route = move |name: Option<&str>| (name == Some(ECH_INNER)).then_some(backend);
+    let address = relay.address;
+    let tunnel = relay.tunnel.clone();
+    let route = move |name: Option<&str>| {
+        (name == Some(ECH_INNER)).then(|| BackendRoute::new(address, tunnel.clone()))
+    };
     let acceptor = keys.iter().fold(
         DtlsClientFacingAcceptor::new(setup.keys.clone()),
         |acceptor, key| acceptor.with_connection_id_routing((*key).clone()),
@@ -131,6 +135,7 @@ fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
         .with_connection_id_routing(old.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         idle_timeout: Duration::from_secs(2),
         ..SplitLimits::default()
@@ -138,18 +143,15 @@ fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
     let (key, mut front) = match change {
         KeyChange::BeforeConnecting => {
             backend.set_connection_id_routing(new.clone()).unwrap();
-            let front = routed_front(&setup, backend_addr, &[&old, &new], limits);
+            let front = routed_front(&setup, &relay, &[&old, &new], limits);
             assert_eq!(old.route_of(&[0x60; 16]), None);
             (new.clone(), front)
         }
         KeyChange::WhileConnected => (
             old.clone(),
-            routed_front(&setup, backend_addr, &[&old, &new], limits),
+            routed_front(&setup, &relay, &[&old, &new], limits),
         ),
-        KeyChange::None => (
-            old.clone(),
-            routed_front(&setup, backend_addr, &[&old], limits),
-        ),
+        KeyChange::None => (old.clone(), routed_front(&setup, &relay, &[&old], limits)),
     };
     let front_addr = front.socket().local_addr().unwrap();
 
@@ -312,15 +314,21 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         .with_connection_id_routing(key.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
-    let limits = SplitLimits {
-        unvalidated_timeout: Duration::from_millis(500),
+    let relay = SplitRelay::new(backend_addr);
+    let stable_limits = SplitLimits {
         idle_timeout: Duration::from_secs(3),
         // Copies come back to back: no per-forward interval in between.
         path_interval: Duration::ZERO,
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
+    let copied_path_limits = SplitLimits {
+        unvalidated_timeout: Duration::from_millis(500),
+        ..stable_limits
+    };
+    let mut front = routed_front(&setup, &relay, &[&key], stable_limits);
     let front_addr = front.socket().local_addr().unwrap();
+    let (limits_tx, limits_rx) = mpsc::channel();
+    let (limits_applied_tx, limits_applied_rx) = mpsc::channel();
 
     // The back-end server echoes, and its first client never moves.
     let back = thread::spawn(move || {
@@ -353,6 +361,10 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         let mut events = Vec::new();
         let mut ended = 0;
         while ended < 2 && start.elapsed() < Duration::from_secs(25) {
+            while let Ok(limits) = limits_rx.try_recv() {
+                front.set_split_limits(limits).unwrap();
+                limits_applied_tx.send(()).unwrap();
+            }
             let Some(event) = split_event(&mut front, Duration::from_millis(200)) else {
                 continue;
             };
@@ -382,6 +394,12 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         let len = client.recv(&mut buf).unwrap();
         assert_eq!(&buf[..len], data);
     };
+    let set_limits = |limits| {
+        limits_tx.send(limits).unwrap();
+        limits_applied_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the client-facing server did not apply split limits");
+    };
     let socket = client_socket(front_addr);
     let client_addr = socket.local_addr().unwrap();
     let mut client = connect(socket);
@@ -395,23 +413,41 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
 
     // Copies from another address open a path, which the back-end server
     // never answers: nothing reaches that address, and the path ends.
+    set_limits(copied_path_limits);
     let spoof = client_socket(front_addr);
     let spoof_addr = spoof.local_addr().unwrap();
-    spoof
-        .set_read_timeout(Some(Duration::from_millis(1500)))
-        .unwrap();
     forged_with_id(&spoof, &id);
     forged_with_id(&spoof, &id);
-    let mut buf = [0; 256];
-    let err = spoof.recv(&mut buf).unwrap_err();
-    assert!(matches!(
-        err.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-    ));
+    #[cfg(windows)]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        // A timed receive leaves a Windows UDP socket indeterminate. Keep
+        // this socket usable for the second client's handshake below.
+        let wait = Timespec::try_from(Duration::from_millis(1500)).unwrap();
+        let mut fds = [PollFd::new(&spoof, PollFlags::IN)];
+        assert_eq!(poll(&mut fds, Some(&wait)).unwrap(), 0);
+    }
+    #[cfg(not(windows))]
+    {
+        spoof
+            .set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        let mut buf = [0; 256];
+        let err = spoof.recv(&mut buf).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+    }
     echo(&mut client, b"two");
 
     // A copy just before a handshake from that address does not keep the
-    // handshake from the client-facing server.
+    // handshake from the client-facing server. Restore the normal
+    // unvalidated-forward bound before that handshake: the shorter bound
+    // above is for copied migration paths, while a new forward can need
+    // longer to complete its two protected handshakes on a loaded host.
+    set_limits(stable_limits);
     forged_with_id(&spoof, &id);
     let mut second = connect(spoof);
     echo(&mut second, b"three");
@@ -446,12 +482,13 @@ fn ech_split_opens_one_path_per_interval() {
         .with_connection_id_routing(key.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         idle_timeout: Duration::from_secs(5),
         path_interval: Duration::from_secs(86_400),
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
+    let mut front = routed_front(&setup, &relay, &[&key], limits);
     let front_addr = front.socket().local_addr().unwrap();
     let back = thread::spawn(move || {
         let start = Instant::now();

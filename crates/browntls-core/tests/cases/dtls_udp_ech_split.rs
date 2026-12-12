@@ -3,17 +3,79 @@
 // `cases/dtls_udp_ech.rs`, whose helpers they use.
 //
 // Encrypted Client Hello split mode over DTLS 1.3 through the blocking
-// `dtls::UdpServer` (`UdpServer::set_ech_split`): a client, the
-// client-facing server and a back-end server (`ServerConfig::ech_backend`)
-// on loopback sockets. Each forward has a socket of its own toward the
-// back-end server and a relay thread; offers that do not decrypt are the
-// client-facing server's own. IPv6 sources (grouped by /64) are covered by
-// the unit tests of `SplitLimits` only.
+// `dtls::UdpServer` (`UdpServer::set_ech_split`), a protected backend relay,
+// and a back-end server (`ServerConfig::ech_backend`) on loopback sockets.
+// Offers that do not decrypt are the client-facing server's own. IPv6
+// sources (grouped by /64) are covered by the unit tests of `SplitLimits`.
 
 use std::collections::HashSet;
 use std::net::IpAddr;
 
+use browntls_core::ech::split::dtls::{
+    BackendRelay, BackendRoute, BackendTunnelClientConfig, BackendTunnelServerConfig,
+};
 use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
+use browntls_pki::DnsName;
+
+const SPLIT_TUNNEL_ID: &[u8] = b"dtls-ech-split-test";
+const SPLIT_TUNNEL_PSK: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+/// A protected relay listener and its worker, stopped and joined on drop.
+struct SplitRelay {
+    address: SocketAddr,
+    tunnel: Arc<BackendTunnelClientConfig>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    worker: Option<thread::JoinHandle<std::io::Result<()>>>,
+}
+
+impl SplitRelay {
+    fn new(target: SocketAddr) -> Self {
+        let provider = provider();
+        let name = DnsName::try_from("relay.example").unwrap().to_owned();
+        let tunnel = Arc::new(
+            BackendTunnelClientConfig::with_psk(
+                provider.clone(),
+                name.clone(),
+                SPLIT_TUNNEL_ID.to_vec(),
+                SPLIT_TUNNEL_PSK.to_vec(),
+            )
+            .unwrap(),
+        );
+        let server = BackendTunnelServerConfig::with_psks(
+            provider,
+            name,
+            vec![(SPLIT_TUNNEL_ID.to_vec(), SPLIT_TUNNEL_PSK.to_vec())],
+            prov::Ticketer::new().unwrap(),
+        )
+        .unwrap();
+        let socket = loopback();
+        let address = socket.local_addr().unwrap();
+        let mut relay = BackendRelay::new(&server, socket, target).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker = thread::spawn(move || relay.run(&worker_stop));
+        Self {
+            address,
+            tunnel,
+            stop,
+            worker: Some(worker),
+        }
+    }
+}
+
+impl Drop for SplitRelay {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(worker) = self.worker.take() {
+            let result = worker.join();
+            if !thread::panicking() {
+                result
+                    .expect("protected backend relay worker panicked")
+                    .expect("protected backend relay stopped with an I/O error");
+            }
+        }
+    }
+}
 
 /// A back-end server for the hidden name, with its cookie exchange.
 fn split_backend(setup: &EchSetup) -> UdpServer {
@@ -43,15 +105,19 @@ fn split_backend_with(setup: &EchSetup, settings: dtls::Settings) -> UdpServer {
     server
 }
 
-/// The client-facing server, routing the hidden name to `backend`.
-fn split_front(setup: &EchSetup, backend: SocketAddr, limits: SplitLimits) -> UdpServer {
+/// The client-facing server, routing the hidden name through `relay`.
+fn split_front(setup: &EchSetup, relay: &SplitRelay, limits: SplitLimits) -> UdpServer {
     let mut front = setup.server();
     assert_eq!(
         front.set_split_limits(limits).unwrap_err().kind(),
         std::io::ErrorKind::InvalidInput,
         "split mode is off"
     );
-    let route = move |name: Option<&str>| (name == Some(ECH_INNER)).then_some(backend);
+    let address = relay.address;
+    let tunnel = relay.tunnel.clone();
+    let route = move |name: Option<&str>| {
+        (name == Some(ECH_INNER)).then(|| BackendRoute::new(address, tunnel.clone()))
+    };
     front
         .set_ech_split(
             DtlsClientFacingAcceptor::new(setup.keys.clone()),
@@ -131,11 +197,12 @@ fn ech_split_forwards_an_accepted_offer_to_the_backend_server() {
     let setup = EchSetup::new(60);
     let mut backend = split_backend(&setup);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         idle_timeout: Duration::from_millis(500),
         ..SplitLimits::default()
     };
-    let mut front = split_front(&setup, backend_addr, limits);
+    let mut front = split_front(&setup, &relay, limits);
     let front_addr = front.socket().local_addr().unwrap();
 
     let back = thread::spawn(move || {
@@ -219,7 +286,8 @@ fn ech_split_completes_grease_and_stale_offers_locally() {
     let setup = EchSetup::new(61);
     let stale = EchSetup::new(62).keys;
     let silent = loopback();
-    let mut server = split_front(&setup, silent.local_addr().unwrap(), SplitLimits::default());
+    let relay = SplitRelay::new(silent.local_addr().unwrap());
+    let mut server = split_front(&setup, &relay, SplitLimits::default());
 
     // A stale configuration: the client-facing server's own handshake as
     // the public name, with its retry configurations.
@@ -291,7 +359,8 @@ fn ech_split_completes_grease_and_stale_offers_locally() {
 fn ech_split_restarts_no_association_with_ech_accepted() {
     let setup = EchSetup::new(69);
     let silent = loopback();
-    let mut server = split_front(&setup, silent.local_addr().unwrap(), SplitLimits::default());
+    let relay = SplitRelay::new(silent.local_addr().unwrap());
+    let mut server = split_front(&setup, &relay, SplitLimits::default());
     let (mut client, socket) = ech_peer(setup.grease(), ECH_OUTER, &server);
     first_hello(&mut server, &mut client, &socket);
     client_reads(&mut client, &socket);
@@ -342,13 +411,14 @@ fn ech_split_drops_new_forwards_while_every_forward_is_validated() {
     let setup = EchSetup::new(70);
     let mut backend = split_backend(&setup);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         max_forwards: 1,
         max_unvalidated: 1,
         max_unvalidated_per_source: 1,
         ..SplitLimits::default()
     };
-    let mut front = split_front(&setup, backend_addr, limits);
+    let mut front = split_front(&setup, &relay, limits);
     let front_addr = front.socket().local_addr().unwrap();
     let done = Arc::new(AtomicBool::new(false));
     let stop = |done: &Arc<AtomicBool>| done.load(Ordering::Acquire);
@@ -413,7 +483,8 @@ fn ech_split_bounds_forwards_per_source_and_in_total() {
         max_unvalidated_per_source: 2,
         ..SplitLimits::default()
     };
-    let mut server = split_front(&setup, silent.local_addr().unwrap(), limits);
+    let relay = SplitRelay::new(silent.local_addr().unwrap());
+    let mut server = split_front(&setup, &relay, limits);
     let (_c1, s1) = split_client_from(&setup, "127.0.0.1", &server);
     expect_forwarded(&mut server, &s1);
     let (_c2, s2) = split_client_from(&setup, "127.0.0.1", &server);
@@ -470,7 +541,8 @@ fn ech_split_evicts_the_oldest_unvalidated_forward() {
         max_unvalidated_per_source: 2,
         ..SplitLimits::default()
     };
-    let mut server = split_front(&setup, silent.local_addr().unwrap(), limits);
+    let relay = SplitRelay::new(silent.local_addr().unwrap());
+    let mut server = split_front(&setup, &relay, limits);
     let (_c1, s1) = split_client_from(&setup, "127.0.0.1", &server);
     expect_forwarded(&mut server, &s1);
     let (_c2, s2) = split_client_from(&setup, "127.0.0.2", &server);
@@ -492,7 +564,8 @@ fn ech_split_ends_forwards_that_stay_unvalidated() {
         unvalidated_timeout: Duration::from_millis(200),
         ..SplitLimits::default()
     };
-    let mut server = split_front(&setup, silent.local_addr().unwrap(), limits);
+    let relay = SplitRelay::new(silent.local_addr().unwrap());
+    let mut server = split_front(&setup, &relay, limits);
     let (_client, socket) = split_client_from(&setup, "127.0.0.1", &server);
     expect_forwarded(&mut server, &socket);
     assert_eq!(server.forwards(), 1);
@@ -514,6 +587,7 @@ fn ech_split_ends_a_forward_to_a_backend_without_cookies() {
     let setup = EchSetup::new(66);
     let backend_socket = loopback();
     let backend_addr = backend_socket.local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let mut config = ServerConfig::builder_with_provider(provider())
         .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .unwrap()
@@ -536,7 +610,7 @@ fn ech_split_ends_a_forward_to_a_backend_without_cookies() {
             out.clear();
         }
     });
-    let mut server = split_front(&setup, backend_addr, SplitLimits::default());
+    let mut server = split_front(&setup, &relay, SplitLimits::default());
     let (mut client, socket) = split_client_from(&setup, "127.0.0.1", &server);
     expect_forwarded(&mut server, &socket);
     backend.join().unwrap();

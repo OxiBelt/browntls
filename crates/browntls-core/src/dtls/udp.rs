@@ -24,7 +24,7 @@ mod migration;
 mod output;
 #[cfg(all(test, feature = "native"))]
 mod read_ahead_tests;
-mod recv_wait;
+pub(crate) mod recv_wait;
 mod server;
 
 pub use demux::CidDemux;

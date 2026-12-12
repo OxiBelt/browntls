@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use super::backend_relay::BackendRelaySession;
 use super::{BackendTunnel, BackendTunnelAccepted, BackendTunnelServerConfig};
+use crate::dtls::udp::recv_wait;
 
 const MAX_PENDING_TUNNELS: usize = 64;
 const MAX_ACTIVE_SESSIONS: usize = 256;
@@ -108,7 +109,9 @@ impl BackendRelay {
         fixed_inner_target: SocketAddr,
     ) -> io::Result<Self> {
         validate_target(fixed_inner_target)?;
-        outer.set_nonblocking(true)?;
+        // Receives wait for the socket to become readable (`recv_wait`), so
+        // a datagram is read as soon as it arrives.
+        outer.set_nonblocking(false)?;
         let acceptor = config.acceptor().map_err(tunnel_error)?;
         let (inner_sender, inner_receiver) = mpsc::sync_channel(INNER_CHANNEL_DEPTH);
         Ok(Self {
@@ -135,7 +138,10 @@ impl BackendRelay {
         self.drive_all(start);
 
         let wait = self.wait_duration(start, timeout);
-        match self.outer.recv_from(&mut self.receive) {
+        // Waiting for readiness rather than sleeping between nonblocking
+        // reads: on macOS runners a 20 ms sleep took up to about 200 ms,
+        // which stalled every tunnel handshake step behind it.
+        match recv_wait::recv_from(&self.outer, &mut self.receive, Some(wait)) {
             Ok((len, peer)) => {
                 if len > 65_507 {
                     // A larger IPv6 datagram may have been truncated to the
@@ -146,15 +152,11 @@ impl BackendRelay {
                 let now = self.now();
                 self.handle_outer(peer, &packet, now);
             }
-            Err(error) if transient_socket(&error) => {
-                // The short wait services channels and the stop flag even
-                // when the public socket has no traffic. An ICMP report of
-                // an earlier send may have datagrams queued behind it: read
-                // on at once.
-                if is_empty_socket(&error) && !wait.is_zero() {
-                    thread::sleep(wait);
-                }
-            }
+            // Nothing within the short wait, which services channels and
+            // the stop flag even when the public socket has no traffic, or
+            // an ICMP report of an earlier send, which may have datagrams
+            // queued behind it: read on at once.
+            Err(error) if transient_socket(&error) => {}
             Err(error) => return Err(error),
         }
 

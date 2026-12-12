@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use browntls_core::dtls::{Accepted, Acceptor, ConnectionIdRoute};
 use browntls_core::ech::EchStatus;
-use browntls_core::ech::split::{
-    DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits,
-};
+use browntls_core::ech::split::dtls::DtlsUnroutedClientFacing;
+use browntls_core::ech::split::dtls::TunnelReassemblyBudget;
+use browntls_core::ech::split::{DtlsAccepted, DtlsClientFacingAcceptor, SplitLimits};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, OwnedSemaphorePermit as Permit, Semaphore, mpsc};
@@ -44,6 +44,7 @@ pub(super) struct Parts {
     pub(super) local: Acceptor,
     pub(super) limits: SplitLimits,
     pub(super) queues: QueueLimits,
+    pub(super) reassembly: Arc<TunnelReassemblyBudget>,
     pub(super) decided: mpsc::Sender<Decided>,
     pub(super) wake: Arc<Notify>,
     pub(super) failure: Arc<Mutex<Option<(io::ErrorKind, String)>>>,
@@ -457,7 +458,7 @@ impl ClientFacingDriver {
     }
 
     /// Admits a forward under the limits.
-    fn forward(&mut self, peer: SocketAddr, engine: Box<DtlsClientFacing>) {
+    fn forward(&mut self, peer: SocketAddr, engine: DtlsUnroutedClientFacing) {
         let now = Instant::now();
         self.prune(now);
         let limits = self.parts.limits;
@@ -502,6 +503,7 @@ impl ClientFacingDriver {
         });
         permit.send(Decided::Forward(Forward {
             engine,
+            reassembly: self.parts.reassembly.clone(),
             link: self.link(rx, peer),
             shared: shared.clone(),
             routed: self.routed.clone(),

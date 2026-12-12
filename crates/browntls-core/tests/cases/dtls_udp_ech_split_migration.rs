@@ -9,16 +9,20 @@
 
 use dtls::ConnectionIdRoutingKey;
 
-/// The client-facing server, routing the hidden name to `backend` and
+/// The client-facing server, routing the hidden name through `relay` and
 /// forwards by connection ID under `keys`.
 fn routed_front(
     setup: &EchSetup,
-    backend: SocketAddr,
+    relay: &SplitRelay,
     keys: &[&ConnectionIdRoutingKey],
     limits: SplitLimits,
 ) -> UdpServer {
     let mut front = setup.server();
-    let route = move |name: Option<&str>| (name == Some(ECH_INNER)).then_some(backend);
+    let address = relay.address;
+    let tunnel = relay.tunnel.clone();
+    let route = move |name: Option<&str>| {
+        (name == Some(ECH_INNER)).then(|| BackendRoute::new(address, tunnel.clone()))
+    };
     let acceptor = keys.iter().fold(
         DtlsClientFacingAcceptor::new(setup.keys.clone()),
         |acceptor, key| acceptor.with_connection_id_routing((*key).clone()),
@@ -131,6 +135,7 @@ fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
         .with_connection_id_routing(old.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         idle_timeout: Duration::from_secs(2),
         ..SplitLimits::default()
@@ -138,18 +143,15 @@ fn follow_a_client_to_a_new_address(seed: u8, change: KeyChange) {
     let (key, mut front) = match change {
         KeyChange::BeforeConnecting => {
             backend.set_connection_id_routing(new.clone()).unwrap();
-            let front = routed_front(&setup, backend_addr, &[&old, &new], limits);
+            let front = routed_front(&setup, &relay, &[&old, &new], limits);
             assert_eq!(old.route_of(&[0x60; 16]), None);
             (new.clone(), front)
         }
         KeyChange::WhileConnected => (
             old.clone(),
-            routed_front(&setup, backend_addr, &[&old, &new], limits),
+            routed_front(&setup, &relay, &[&old, &new], limits),
         ),
-        KeyChange::None => (
-            old.clone(),
-            routed_front(&setup, backend_addr, &[&old], limits),
-        ),
+        KeyChange::None => (old.clone(), routed_front(&setup, &relay, &[&old], limits)),
     };
     let front_addr = front.socket().local_addr().unwrap();
 
@@ -312,6 +314,7 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         .with_connection_id_routing(key.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         unvalidated_timeout: Duration::from_millis(500),
         idle_timeout: Duration::from_secs(3),
@@ -319,7 +322,7 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
         path_interval: Duration::ZERO,
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
+    let mut front = routed_front(&setup, &relay, &[&key], limits);
     let front_addr = front.socket().local_addr().unwrap();
 
     // The back-end server echoes, and its first client never moves.
@@ -446,12 +449,13 @@ fn ech_split_opens_one_path_per_interval() {
         .with_connection_id_routing(key.clone());
     let mut backend = split_backend_with(&setup, backend_settings);
     let backend_addr = backend.socket().local_addr().unwrap();
+    let relay = SplitRelay::new(backend_addr);
     let limits = SplitLimits {
         idle_timeout: Duration::from_secs(5),
         path_interval: Duration::from_secs(86_400),
         ..SplitLimits::default()
     };
-    let mut front = routed_front(&setup, backend_addr, &[&key], limits);
+    let mut front = routed_front(&setup, &relay, &[&key], limits);
     let front_addr = front.socket().local_addr().unwrap();
     let back = thread::spawn(move || {
         let start = Instant::now();

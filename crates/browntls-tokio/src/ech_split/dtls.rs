@@ -12,14 +12,12 @@
 //! [`ClientFacingListener::accept`] then returns the [`Decided`] client:
 //!
 //! - [`Decided::Forward`]: a first ClientHello whose ECH offer decrypted.
-//!   Open a UDP socket of its own toward the back-end server for
-//!   [`Forward::server_name`], connect it, and run [`Forward::relay`] on
-//!   it, which forwards the inner ClientHello and relays the datagrams
-//!   both ways. The back-end server is a DTLS server with
-//!   [`ServerConfig::ech_backend`] and its cookie exchange, which is
-//!   required: the cookie validates the client's address, through the one
-//!   to one tie between the client's address and that socket. Never share
-//!   a back-end socket between forwards.
+//!   Select a protected relay address and its
+//!   [`BackendTunnelClientConfig`](browntls_core::ech::split::dtls::BackendTunnelClientConfig)
+//!   for [`Forward::server_name`], open a connected UDP socket to that
+//!   relay, and run [`Forward::relay`] on it. The adapter authenticates a
+//!   DTLS tunnel and carries every inner datagram through it for the
+//!   forward's lifetime. Never share a back-end socket between forwards.
 //! - [`Decided::Local`]: no ECH, GREASE, or an offer that did not decrypt,
 //!   once the client answered the cookie exchange of a shared-mode
 //!   [`dtls::Acceptor`] built from the `local` configuration, whose
@@ -34,6 +32,7 @@
 //! use browntls_tokio::browntls::ServerConfig;
 //! use browntls_tokio::browntls::dtls::Settings;
 //! use browntls_tokio::browntls::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
+//! use browntls_tokio::browntls::ech::split::dtls::BackendTunnelClientConfig;
 //! use browntls_tokio::ech_split::dtls::{ClientFacingListener, Decided, QueueLimits};
 //! use tokio::net::UdpSocket;
 //!
@@ -54,14 +53,20 @@
 //!     loop {
 //!         match listener.accept().await? {
 //!             Decided::Forward(forward) => {
-//!                 // The application maps the inner name to a back-end
-//!                 // server, with a new socket for each forward.
+//!                 // The application maps the inner name to a protected
+//!                 // relay address and its tunnel credentials.
+//!                 let route: Option<(std::net::SocketAddr, Arc<BackendTunnelClientConfig>)> =
+//!                     match forward.server_name() {
+//!                         Some("hidden.example") => Some((
+//!                             "10.0.0.2:443".parse().unwrap(),
+//!                             Arc::new(todo!()),
+//!                         )),
+//!                         _ => None,
+//!                     };
+//!                 let Some((address, tunnel)) = route else { continue };
 //!                 let backend = UdpSocket::bind("0.0.0.0:0").await?;
-//!                 match forward.server_name() {
-//!                     Some("hidden.example") => backend.connect("10.0.0.2:443").await?,
-//!                     _ => continue,
-//!                 }
-//!                 tokio::spawn(forward.relay(backend));
+//!                 backend.connect(address).await?;
+//!                 tokio::spawn(forward.relay(backend, tunnel));
 //!             }
 //!             Decided::Local(local) => {
 //!                 let mut driver = local.into_driver();
@@ -99,6 +104,10 @@
 //! ClientHello over a bound is dropped; the client retransmits it. Until
 //! its address is validated, a forward sends the client at most three
 //! times what the client sent (RFC 9147 §5.1).
+//! Incomplete inner datagram reassembly across this listener's protected
+//! tunnels has one 16 MiB budget. Each forward's primary tunnel and each
+//! migration path has its own lease, limited to 128 KiB; a budget refusal
+//! ends that forward or path.
 //!
 //! A forward's back-end socket comes from the application: when its
 //! ephemeral port serves a later forward to the same back-end server, a
@@ -150,7 +159,9 @@ use std::task::{Context, Poll};
 
 use browntls_core::dtls::{ConnectionIdRoute, ServerConnection};
 use browntls_core::ech::EchStatus;
-use browntls_core::ech::split::{DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits};
+use browntls_core::ech::split::dtls::DtlsUnroutedClientFacing;
+use browntls_core::ech::split::dtls::TunnelReassemblyBudget;
+use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
@@ -321,6 +332,7 @@ impl ClientFacingListener {
             local,
             limits,
             queues,
+            reassembly: TunnelReassemblyBudget::new(),
             decided: decided_tx,
             wake: wake.clone(),
             failure: failure.clone(),
@@ -481,7 +493,8 @@ type Routed = Arc<Mutex<Vec<(SocketAddr, ConnectionIdRoute, Arc<ForwardShared>)>
 ///
 /// Its `Debug` output tells whether there is a server name, not which.
 pub struct Forward {
-    engine: Box<DtlsClientFacing>,
+    engine: DtlsUnroutedClientFacing,
+    reassembly: Arc<TunnelReassemblyBudget>,
     link: Link,
     shared: Arc<ForwardShared>,
     routed: Routed,
@@ -497,7 +510,7 @@ impl Forward {
 
     /// [`EchStatus::Accepted`]: only an accepted offer is forwarded.
     pub fn ech_status(&self) -> EchStatus {
-        self.engine.ech_status()
+        EchStatus::Accepted
     }
 
     /// The client's address.

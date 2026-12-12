@@ -22,10 +22,13 @@ const PENDING_IDLE: Duration = Duration::from_secs(30);
 const ACTIVE_IDLE: Duration = Duration::from_secs(120);
 const MAX_REASSEMBLY_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TUNNEL_REASSEMBLY: usize = 128 * 1024;
-const SESSION_INPUT_DEPTH: usize = 2;
+// One complete maximum-sized inner datagram may occupy nearly sixty outer
+// records at the tunnel's fixed 1200-byte MTU. Retain that burst per peer.
+const SESSION_INPUT_DEPTH: usize = 64;
 const OUTER_OUTPUT_DEPTH: usize = 32;
 const MAX_UDP_PAYLOAD: usize = 65_507;
 const RECEIVE_LEN: usize = MAX_UDP_PAYLOAD + 1;
+const MAX_OUTER_TUNNEL_DATAGRAM: usize = 1200;
 
 struct PendingTunnel {
     tunnel: browntls_core::ech::split::dtls::BackendTunnel,
@@ -104,9 +107,11 @@ impl BackendRelay {
                 received = self.outer.recv_from(&mut receive) => {
                     match received {
                         Ok((length, peer)) => {
-                            if length > MAX_UDP_PAYLOAD {
+                            if length > MAX_OUTER_TUNNEL_DATAGRAM {
                                 // Never hand a potentially truncated IPv6
-                                // datagram to an active tunnel.
+                                // datagram or an oversized outer packet to
+                                // an active tunnel. The built-in outer DTLS
+                                // connections use the 1200-byte default MTU.
                                 continue;
                             }
                             let now = Instant::now();
@@ -430,7 +435,7 @@ fn spawn_session(
                     None => break,
                 },
                 ready = session.wait_inner_ready() => match ready {
-                    Ok(()) => failed = session.recv_inner(elapsed(origin)).await.is_err(),
+                    Ok(()) => failed = session.try_recv_inner().is_err(),
                     Err(_) => failed = true,
                 },
                 _ = tokio::time::sleep_until(deadline) => {
@@ -617,7 +622,7 @@ mod tests {
     fn enforces_admission_and_queue_bounds() {
         assert_eq!(MAX_PENDING_PEERS, 64);
         assert_eq!(MAX_ACTIVE_PEERS, 256);
-        assert_eq!(SESSION_INPUT_DEPTH, 2);
+        assert_eq!(SESSION_INPUT_DEPTH, 64);
         assert_eq!(MAX_REASSEMBLY_BYTES / MAX_TUNNEL_REASSEMBLY, 128);
     }
 

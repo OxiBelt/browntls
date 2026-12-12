@@ -26,10 +26,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use browntls_core::dtls;
-use browntls_core::ech::split::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
+use browntls_core::ech::split::dtls::{
+    BackendTunnel, BackendTunnelAccepted, BackendTunnelAcceptor, BackendTunnelClientConfig,
+    BackendTunnelServerConfig, DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor,
+};
 use browntls_core::ech::{EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchStatus};
+use browntls_core::pki_types::DnsName;
 use browntls_core::pki_types::ServerName;
-use browntls_core::{Error, ServerConfig};
+use browntls_core::server::ProducesTickets;
+use browntls_core::{ClientConfig, Error, ServerConfig};
+
+use crate::tls_dtls::setup;
 
 use super::SECRET;
 use super::handshake::{NoKeyLogCalls, client_config, server_config};
@@ -43,6 +50,33 @@ const START: Duration = Duration::from_secs(1000);
 /// What one call may queue at most: the queue bound of each direction and
 /// one more datagram.
 const MAX_DRAIN: usize = 2 * 128 * 1024 + 65_535;
+const TUNNEL_IDENTITY: &[u8] = b"browntls-fuzz-backend";
+const TUNNEL_PSK: &[u8] = b"browntls-fuzz-psk-material-32-bytes";
+
+/// A fixed, authenticated outer PSK tunnel for the split fuzz scenarios.
+pub(super) fn tunnel_configs() -> (BackendTunnelClientConfig, BackendTunnelServerConfig) {
+    let provider = Arc::new(crate::native_provider());
+    let name = DnsName::try_from("relay.example")
+        .expect("tunnel DNS name")
+        .to_owned();
+    let client = BackendTunnelClientConfig::with_psk(
+        provider.clone(),
+        name.clone(),
+        TUNNEL_IDENTITY.to_vec(),
+        TUNNEL_PSK.to_vec(),
+    )
+    .expect("tunnel client config");
+    let cookie_sealer: Arc<dyn ProducesTickets> =
+        browntls_core::crypto::rustcrypto::Ticketer::new().expect("tunnel cookie sealer");
+    let server = BackendTunnelServerConfig::with_psks(
+        provider,
+        name,
+        vec![(TUNNEL_IDENTITY.to_vec(), TUNNEL_PSK.to_vec())],
+        cookie_sealer,
+    )
+    .expect("tunnel server config");
+    (client, server)
+}
 
 /// What the network does with a datagram, from the fuzzed script.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -133,8 +167,14 @@ impl Net<'_> {
 /// The back-end server: behind a `dtls::Acceptor` until it keeps a
 /// connection, or a connection from the start.
 struct Backend {
-    acceptor: Option<dtls::Acceptor>,
-    conn: Option<dtls::ServerConnection>,
+    acceptor: BackendTunnelAcceptor,
+    tunnel: Option<BackendTunnel>,
+    inner_acceptor: Option<dtls::Acceptor>,
+    inner_conn: Option<dtls::ServerConnection>,
+    inner_edit: Option<(usize, u8)>,
+    inner_edit_applied: bool,
+    inner_damaged: bool,
+    inner_app_data: Vec<Vec<u8>>,
     replies: VecDeque<Vec<u8>>,
     error: Option<Error>,
 }
@@ -144,37 +184,168 @@ impl Backend {
         if self.error.is_some() {
             return;
         }
-        let result = match (&mut self.conn, &self.acceptor) {
-            (Some(conn), _) => conn.read_datagram(datagram, now).map(|_| ()),
-            (None, Some(acceptor)) => {
-                let mut out = Vec::new();
-                let accepted = acceptor.accept(datagram, PEER, &mut out, now);
-                if !out.is_empty() {
-                    self.replies.push_back(out);
-                }
-                match accepted {
-                    Ok(dtls::Accepted::EchRetry(conn) | dtls::Accepted::Connection(conn)) => {
-                        self.conn = Some(*conn);
-                        Ok(())
-                    }
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(e),
-                }
+        let result = if self.tunnel.is_some() {
+            self.tunnel
+                .as_mut()
+                .expect("admitted tunnel")
+                .read_outer_datagram(datagram, now)
+        } else {
+            let mut out = Vec::new();
+            let accepted = self.acceptor.accept(datagram, PEER, &mut out, now);
+            if !out.is_empty() {
+                self.replies.push_back(out);
             }
-            (None, None) => Ok(()),
+            match accepted {
+                Ok(BackendTunnelAccepted::Connection(tunnel)) => {
+                    self.tunnel = Some(*tunnel);
+                    Ok(())
+                }
+                Ok(_) => Ok(()),
+                Err(error) => Err(error),
+            }
         };
         if let Err(e) = result {
             self.error = Some(e);
+            return;
         }
+        self.flush_authenticated_inner(now);
     }
 
     fn write(&mut self, now: Duration) -> Option<Vec<u8>> {
         if let Some(reply) = self.replies.pop_front() {
             return Some(reply);
         }
-        let conn = self.conn.as_mut()?;
-        let mut out = Vec::new();
-        matches!(conn.write_datagram(&mut out, now), Ok(true)).then_some(out)
+        self.flush_inner_server(now);
+        let tunnel = self.tunnel.as_mut()?;
+        match tunnel.take_outer_datagram(now) {
+            Ok(Some(datagram)) => Some(datagram),
+            Ok(None) => None,
+            Err(error) => {
+                self.error.get_or_insert(error);
+                None
+            }
+        }
+    }
+
+    fn next_timeout(&self) -> Option<Duration> {
+        self.tunnel
+            .as_ref()
+            .and_then(BackendTunnel::next_timeout)
+            .into_iter()
+            .chain(
+                self.inner_conn
+                    .as_ref()
+                    .and_then(|conn| conn.next_timeout()),
+            )
+            .min()
+    }
+
+    fn handle_timeout(&mut self, now: Duration) {
+        if let Some(tunnel) = &mut self.tunnel
+            && let Err(error) = tunnel.handle_timeout(now)
+        {
+            self.error.get_or_insert(error);
+        }
+        if let Some(conn) = &mut self.inner_conn
+            && let Err(error) = conn.handle_timeout(now)
+        {
+            self.error.get_or_insert(error);
+        }
+    }
+
+    fn flush_authenticated_inner(&mut self, now: Duration) {
+        if !self
+            .tunnel
+            .as_ref()
+            .is_some_and(BackendTunnel::is_authenticated)
+        {
+            return;
+        }
+        while let Some(mut datagram) = self
+            .tunnel
+            .as_mut()
+            .and_then(BackendTunnel::take_inner_datagram)
+        {
+            if !self.inner_edit_applied {
+                self.inner_edit_applied = true;
+                if let Some((at, xor)) = self.inner_edit.filter(|(_, xor)| *xor != 0)
+                    && !datagram.is_empty()
+                {
+                    let len = datagram.len();
+                    datagram[at % len] ^= xor;
+                    self.inner_damaged = true;
+                }
+            }
+            let result = match (&mut self.inner_conn, &self.inner_acceptor) {
+                (Some(conn), _) => match conn.read_datagram(&mut datagram, now) {
+                    Ok(received) => {
+                        self.inner_app_data.extend(
+                            received
+                                .app_data()
+                                .iter()
+                                .map(|range| datagram[range.clone()].to_vec()),
+                        );
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                },
+                (None, Some(acceptor)) => {
+                    let mut out = Vec::new();
+                    let accepted = acceptor.accept(&mut datagram, PEER, &mut out, now);
+                    if !out.is_empty()
+                        && let Err(error) = self
+                            .tunnel
+                            .as_mut()
+                            .expect("authenticated tunnel")
+                            .send_inner_datagram(&out)
+                    {
+                        self.error.get_or_insert(error);
+                        return;
+                    }
+                    match accepted {
+                        Ok(dtls::Accepted::EchRetry(conn) | dtls::Accepted::Connection(conn)) => {
+                            self.inner_conn = Some(*conn);
+                            Ok(())
+                        }
+                        Ok(_) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
+                (None, None) => Ok(()),
+            };
+            if let Err(error) = result {
+                self.error.get_or_insert(error);
+                return;
+            }
+        }
+    }
+
+    fn flush_inner_server(&mut self, now: Duration) {
+        let Some(tunnel) = &mut self.tunnel else {
+            return;
+        };
+        if !tunnel.is_authenticated() {
+            return;
+        }
+        if let Some(conn) = &mut self.inner_conn {
+            let mut out = Vec::new();
+            loop {
+                match conn.write_datagram(&mut out, now) {
+                    Ok(true) => {
+                        if let Err(error) = tunnel.send_inner_datagram(&out) {
+                            self.error.get_or_insert(error);
+                            return;
+                        }
+                        out.clear();
+                    }
+                    Ok(false) => break,
+                    Err(error) => {
+                        self.error.get_or_insert(error);
+                        return;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -281,9 +452,16 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     backend_config.hello_retry_cookies =
         Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("cookie sealer"));
     let backend_config = Arc::new(backend_config);
+    let (tunnel_client, tunnel_server) = tunnel_configs();
     let mut backend = Backend {
-        acceptor: None,
-        conn: None,
+        acceptor: tunnel_server.acceptor().expect("tunnel acceptor"),
+        tunnel: None,
+        inner_acceptor: None,
+        inner_conn: None,
+        inner_edit: None,
+        inner_edit_applied: false,
+        inner_damaged: false,
+        inner_app_data: Vec::new(),
         replies: VecDeque::new(),
         error: None,
     };
@@ -297,16 +475,16 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
                     .set_connection_id_routing(second.clone())
                     .expect("routed settings");
             }
-            backend.acceptor = Some(acceptor);
+            backend.inner_acceptor = Some(acceptor);
         }
         1 => {
-            backend.conn = Some(
+            backend.inner_conn = Some(
                 dtls::ServerConnection::new_with_settings(backend_config, PEER, backend_settings)
                     .expect("server"),
             )
         }
         _ => {
-            backend.conn = Some(
+            backend.inner_conn = Some(
                 dtls::ServerConnection::new_without_cookie_exchange_with_settings(
                     backend_config,
                     PEER,
@@ -328,6 +506,7 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
             dropped: 0,
         },
         acceptor,
+        tunnel_client,
         shared: None,
         forward: None,
         locals: 0,
@@ -352,12 +531,12 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
     assert_eq!(forward.ech_status(), EchStatus::Accepted);
     assert_eq!(forward.server_name(), Some(SECRET));
     assert!(variant == 0 || !gentle, "variant {variant} was forwarded");
-    if forward.is_relaying() {
+    if forward.is_inner_relaying() {
         assert!(forward.is_address_validated() && !forward.is_failed());
     }
     if backend_kind == 2 {
         // Nothing validates the address: the forward ends.
-        assert!(!forward.is_address_validated() && !forward.is_relaying());
+        assert!(!forward.is_address_validated() && !forward.is_inner_relaying());
         if gentle {
             assert!(forward.is_failed(), "{forward:?}");
             assert!(
@@ -377,27 +556,118 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
         );
         assert_eq!(client.ech_status(), EchStatus::Accepted);
         assert!(!client.is_handshaking());
-        assert!(forward.is_relaying(), "{forward:?}");
+        assert!(forward.is_inner_relaying(), "{forward:?}");
         // Application data passes unmodified.
-        let forward = run.forward.as_mut().expect("forward");
-        let mut out = Vec::new();
-        client.send(b"hidden", &mut out).expect("send");
-        forward.read_client(&out).expect("relay");
-        // With routed IDs, the client's records name the route that the
-        // client-facing server read from the back-end ServerHello.
-        let route = forward.connection_id_route();
-        if routed {
-            let id = client.outbound_connection_id().expect("a connection ID");
-            assert_eq!(id.len(), usize::from(dtls::ConnectionIdRoutingKey::CID_LEN));
-            assert!(route.is_some());
-            assert_eq!(key.route_of(id), route);
-            assert_eq!(key.route_of_datagram(&out), route);
-            assert_eq!(run.acceptor.connection_id_route(&out), route);
-        } else {
-            assert_eq!(route, None);
-            assert_eq!(run.acceptor.connection_id_route(&out), None);
+        {
+            let forward = run.forward.as_mut().expect("forward");
+            let mut out = Vec::new();
+            client.send(b"hidden", &mut out).expect("send");
+            forward.read_client(&out).expect("relay");
+            // With routed IDs, the client's records name the route that the
+            // client-facing server read from the back-end ServerHello.
+            let route = forward.connection_id_route();
+            if routed {
+                let id = client.outbound_connection_id().expect("a connection ID");
+                assert_eq!(id.len(), usize::from(dtls::ConnectionIdRoutingKey::CID_LEN));
+                assert!(route.is_some());
+                assert_eq!(key.route_of(id), route);
+                assert_eq!(key.route_of_datagram(&out), route);
+                assert_eq!(run.acceptor.connection_id_route(&out), route);
+            } else {
+                assert_eq!(route, None);
+                assert_eq!(run.acceptor.connection_id_route(&out), None);
+            }
         }
-        assert_eq!(forward.take_for_backend(), Some(out));
+        run.drain();
+        let _ = run.run(&mut client, &mut backend);
+        assert!(
+            backend
+                .inner_app_data
+                .iter()
+                .any(|data| data.as_slice() == b"hidden"),
+            "inner application data did not traverse the authenticated tunnel"
+        );
+    }
+}
+
+/// Drives the older DTLS ECH corpus through the protected outer tunnel too.
+pub(crate) fn backend_tunnel(
+    client_config: Arc<ClientConfig>,
+    shared: Arc<ServerConfig>,
+    offer: usize,
+    fates: &[u8],
+    edit: &[u8],
+) {
+    let Some(keys) = shared.ech.clone() else {
+        return;
+    };
+    let mut config = (*shared).clone();
+    config.ech = None;
+    config.ech_backend = true;
+    config.hello_retry_cookies =
+        Some(browntls_core::crypto::rustcrypto::Ticketer::new().expect("inner cookie sealer"));
+    let config = Arc::new(config);
+    let mut client = dtls::ClientConnection::new(client_config, setup::localhost()).unwrap();
+    let (tunnel_client, tunnel_server) = tunnel_configs();
+    let mut backend = Backend {
+        acceptor: tunnel_server.acceptor().expect("tunnel acceptor"),
+        tunnel: None,
+        inner_acceptor: Some(dtls::Acceptor::new(config).expect("inner acceptor")),
+        inner_conn: None,
+        inner_edit: match edit {
+            [at, xor, ..] => Some((usize::from(*at), *xor)),
+            _ => None,
+        },
+        inner_edit_applied: false,
+        inner_damaged: false,
+        inner_app_data: Vec::new(),
+        replies: VecDeque::new(),
+        error: None,
+    };
+    let mut run = Run {
+        net: Net {
+            now: START,
+            script: fates,
+            junk: &[],
+            inbox: Default::default(),
+            held: Default::default(),
+            damaged: false,
+            dropped: 0,
+        },
+        acceptor: DtlsClientFacingAcceptor::new(keys),
+        tunnel_client,
+        shared: None,
+        forward: None,
+        locals: 0,
+        front_error: None,
+        outer_payloads: Vec::new(),
+        client_hellos: Vec::new(),
+        received: 0,
+        sent: 0,
+    };
+    let client_error = run.run(&mut client, &mut backend);
+    let gentle = !run.net.damaged && run.net.dropped <= 3;
+    let Some(forward) = run.forward.as_deref() else {
+        assert_ne!(offer, 0, "an accepted ECH offer was left local");
+        return;
+    };
+    assert_eq!(offer, 0, "a non-accepted ECH offer was forwarded");
+    assert_eq!(forward.ech_status(), EchStatus::Accepted);
+    if !backend.inner_damaged {
+        if let Some(server) = &backend.inner_conn {
+            assert_eq!(server.ech_status(), EchStatus::Accepted);
+            assert_eq!(server.alpn_protocol(), Some(b"h2".as_slice()));
+        } else if gentle {
+            panic!("an undamaged accepted inner ClientHello was not accepted");
+        }
+    }
+    if gentle && !backend.inner_damaged {
+        assert!(client_error.is_none(), "{client_error:?}");
+        assert!(run.front_error.is_none(), "{:?}", run.front_error);
+        assert!(backend.error.is_none(), "{:?}", backend.error);
+        assert!(!client.is_handshaking());
+        assert!(forward.is_inner_relaying(), "{forward:?}");
+        assert!(forward.is_address_validated());
     }
 }
 
@@ -405,6 +675,7 @@ pub(super) fn split_dtls(input: &mut Input, current: &Arc<EchServerConfig>) {
 struct Run<'a> {
     net: Net<'a>,
     acceptor: DtlsClientFacingAcceptor,
+    tunnel_client: BackendTunnelClientConfig,
     /// A shared-mode acceptor with the same keys, made on first use.
     shared: Option<dtls::Acceptor>,
     forward: Option<Box<DtlsClientFacing>>,
@@ -444,7 +715,7 @@ impl Run<'_> {
             }
             while let Some(datagram) = self.net.inbox[B2F].pop_front() {
                 if let Some(forward) = &mut self.forward
-                    && let Err(e) = forward.read_backend(&datagram)
+                    && let Err(e) = forward.read_backend_tunnel(&datagram, now)
                 {
                     self.front_error.get_or_insert(e);
                 }
@@ -471,7 +742,10 @@ impl Run<'_> {
                     .is_none()
                     .then(|| client.next_timeout())
                     .flatten(),
-                backend.conn.as_ref().and_then(|c| c.next_timeout()),
+                backend.next_timeout(),
+                self.forward
+                    .as_ref()
+                    .and_then(|forward| forward.next_backend_timeout()),
             ];
             let Some(next) = timers.into_iter().flatten().min() else {
                 break;
@@ -482,10 +756,11 @@ impl Run<'_> {
             {
                 client_error = Some(e);
             }
-            if let Some(conn) = &mut backend.conn
-                && let Err(e) = conn.handle_timeout(self.net.now)
+            backend.handle_timeout(self.net.now);
+            if let Some(forward) = &mut self.forward
+                && let Err(error) = forward.handle_backend_timeout(self.net.now)
             {
-                backend.error.get_or_insert(e);
+                self.front_error.get_or_insert(error);
             }
         }
         client_error
@@ -502,9 +777,14 @@ impl Run<'_> {
         let result = match &mut self.forward {
             Some(forward) => forward.read_client(datagram),
             None => match self.acceptor.accept(datagram) {
-                Ok(DtlsAccepted::Forward(forward)) => {
-                    self.forward = Some(forward);
-                    Ok(())
+                Ok(DtlsAccepted::Forward(unrouted)) => {
+                    match unrouted.connect_backend(&self.tunnel_client) {
+                        Ok(forward) => {
+                            self.forward = Some(forward);
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 Ok(_) => {
                     self.locals += 1;
@@ -528,19 +808,28 @@ impl Run<'_> {
             return;
         };
         let mut bytes = 0;
-        while let Some(datagram) = forward.take_for_backend() {
-            bytes += datagram.len();
-            assert!(
-                !self.client_hellos.contains(&datagram),
-                "an outer ClientHello datagram reached the back-end server"
-            );
-            for tail in &self.outer_payloads {
-                assert!(
-                    !datagram.windows(tail.len()).any(|w| w == tail.as_slice()),
-                    "an outer ECH payload reached the back-end server"
-                );
+        loop {
+            match forward.take_for_backend_tunnel(self.net.now) {
+                Ok(Some(datagram)) => {
+                    bytes += datagram.len();
+                    assert!(
+                        !self.client_hellos.contains(&datagram),
+                        "a client-facing ClientHello reached the back-end tunnel"
+                    );
+                    for tail in &self.outer_payloads {
+                        assert!(
+                            !datagram.windows(tail.len()).any(|w| w == tail.as_slice()),
+                            "an outer ECH payload reached the back-end tunnel"
+                        );
+                    }
+                    self.net.send(F2B, datagram);
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    self.front_error.get_or_insert(error);
+                    break;
+                }
             }
-            self.net.send(F2B, datagram);
         }
         while let Some(datagram) = forward.take_for_client() {
             bytes += datagram.len();

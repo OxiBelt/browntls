@@ -1,15 +1,17 @@
 //! A further path of an ECH split forward: a client address the forward's
 //! client moved to (RFC 9853), found by the route of its back-end server's
-//! connection ID, with a socket of its own toward the back-end server and a
-//! thread that relays what arrives there to that address.
+//! connection ID, with a socket of its own toward the protected relay and a
+//! thread that processes the path's authenticated tunnel.
 //!
-//! Once the forward relays, nothing in its datagrams is read: each path
-//! copies them as they are. The back-end server sees each path as an
-//! address of its own (the path's socket), so its own return routability
-//! checks decide which path it sends on; this server keeps every path
-//! until it goes quiet, or the back-end server never answers on it.
+//! Each path has its own authenticated tunnel to the protected relay.
+//! Client inner datagrams enter that tunnel, and only authenticated inner
+//! replies leave it for the client. The back-end server sees each path as
+//! an address of its own (the path's socket), so its return routability
+//! checks decide which path it sends on; this server keeps every path until
+//! it goes quiet, or the back-end server never answers on it.
 
 use alloc::string::String;
+use alloc::vec::Vec;
 use std::io;
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,8 +21,11 @@ use std::time::{Duration, Instant};
 
 use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient, recv_wait};
 use super::relay::{POLL, STACK};
-use super::{Report, Shared, connect, wake};
+use super::{Report, Shared, budget_error, connect, wake};
 use crate::ech::split::SplitLimits;
+use crate::ech::split::dtls::{
+    BackendRoute, BackendTunnel, TunnelReassemblyBudget, TunnelReassemblyLease,
+};
 use crate::log::debug;
 use crate::sync::Arc;
 
@@ -28,8 +33,21 @@ use crate::sync::Arc;
 pub(super) struct Path {
     client: SocketAddr,
     backend: Arc<UdpSocket>,
+    tunnel: Arc<Mutex<PathTunnel>>,
     times: Arc<Times>,
     thread: Option<JoinHandle<()>>,
+}
+
+/// The resource policy shared by one forward's migration paths.
+pub(super) struct PathPolicy {
+    pub(super) budget: Arc<TunnelReassemblyBudget>,
+    pub(super) limits: SplitLimits,
+}
+
+/// The tunnel and its share of the split-wide incomplete-datagram budget.
+struct PathTunnel {
+    tunnel: BackendTunnel,
+    lease: TunnelReassemblyLease,
 }
 
 /// What the server's thread and a path's thread share.
@@ -66,19 +84,25 @@ impl Times {
 
 impl Path {
     /// Opens a path for the forward of `forward` (its first client
-    /// address) to `client`: a socket connected to `target`, the back-end
-    /// server, and the thread that reads it.
+    /// address) to `client`: a fresh tunnel and socket to the protected
+    /// relay, plus the thread that reads it.
     pub(super) fn open(
-        forward: SocketAddr,
-        client: SocketAddr,
-        target: SocketAddr,
+        addresses: (SocketAddr, SocketAddr),
+        route: BackendRoute,
+        first: &[u8],
+        policy: PathPolicy,
         shared: Arc<Shared>,
         public: Arc<UdpSocket>,
-        limits: SplitLimits,
         reports: mpsc::Sender<Report>,
     ) -> io::Result<Self> {
-        let backend = Arc::new(connect(target)?);
+        let (forward, client) = addresses;
+        let backend = Arc::new(connect(route.address)?);
         let now = Instant::now();
+        let lease = policy.budget.lease();
+        let mut tunnel = BackendTunnel::client(&route.tunnel).map_err(tunnel_io_error)?;
+        tunnel.send_inner_datagram(first).map_err(tunnel_io_error)?;
+        drain_tunnel(&mut tunnel, now.elapsed(), &backend).map_err(tunnel_io_error)?;
+        let tunnel = Arc::new(Mutex::new(PathTunnel { tunnel, lease }));
         let times = Arc::new(Times {
             stop: AtomicBool::new(false),
             created: now,
@@ -91,8 +115,9 @@ impl Path {
             shared,
             times: times.clone(),
             backend: backend.clone(),
+            tunnel: tunnel.clone(),
             public,
-            limits,
+            limits: policy.limits,
             reports,
         };
         let thread = std::thread::Builder::new()
@@ -102,6 +127,7 @@ impl Path {
         Ok(Self {
             client,
             backend,
+            tunnel,
             times,
             thread: Some(thread),
         })
@@ -123,15 +149,23 @@ impl Path {
         Arc::ptr_eq(&self.times, other)
     }
 
-    /// Sends a datagram of the client to the back-end server.
+    /// Sends a client inner datagram through this path's tunnel.
     pub(super) fn send_to_backend(&self, datagram: &[u8]) {
         *self
             .times
             .sent
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-        if let Err(err) = self.backend.send(datagram) {
-            debug!("ECH split: could not send to a back-end server: {err}");
+        let mut state = self
+            .tunnel
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = state.tunnel.send_inner_datagram(datagram).and_then(|()| {
+            drain_path_tunnel(&mut state, self.times.created.elapsed(), &self.backend)
+        });
+        if let Err(err) = result {
+            debug!("ECH split: could not send through a path tunnel: {err}");
+            self.stop();
         }
     }
 
@@ -203,6 +237,7 @@ struct PathRelay {
     shared: Arc<Shared>,
     times: Arc<Times>,
     backend: Arc<UdpSocket>,
+    tunnel: Arc<Mutex<PathTunnel>>,
     public: Arc<UdpSocket>,
     limits: SplitLimits,
     reports: mpsc::Sender<Report>,
@@ -236,6 +271,8 @@ impl PathRelay {
             if stopped(self) {
                 return;
             }
+            let now = Instant::now();
+            let elapsed = now.duration_since(self.times.created);
             let due = match self.times.active() {
                 // A path whose first datagram the back-end server did not
                 // authenticate, such as a copy from another address, hears
@@ -243,12 +280,40 @@ impl PathRelay {
                 None => self.times.created + self.limits.unvalidated_timeout,
                 Some(active) => active + self.limits.idle_timeout,
             };
-            let Some(left) = due
-                .checked_duration_since(Instant::now())
+            let Some(mut left) = due
+                .checked_duration_since(now)
                 .filter(|left| !left.is_zero())
             else {
                 return;
             };
+            {
+                let mut state = self
+                    .tunnel
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state
+                    .tunnel
+                    .next_timeout()
+                    .is_some_and(|timeout| timeout <= elapsed)
+                {
+                    let result = state.tunnel.handle_timeout(elapsed);
+                    let actual = state.tunnel.reassembly_bytes();
+                    if !state.lease.settle(actual) {
+                        debug!("ECH split: path reassembly budget exhausted after timeout");
+                        return;
+                    }
+                    if let Err(err) =
+                        result.and_then(|()| drain_path_tunnel(&mut state, elapsed, &self.backend))
+                    {
+                        debug!("ECH split: path tunnel timed out: {err}");
+                        return;
+                    }
+                    continue;
+                }
+                if let Some(timeout) = state.tunnel.next_timeout() {
+                    left = left.min(timeout.saturating_sub(elapsed));
+                }
+            }
             let wait = Some(left.clamp(MIN_WAIT, POLL));
             let len = match recv_wait::recv(&self.backend, &mut buf, wait) {
                 // Perhaps the server's wake-up (see `Path::stop`).
@@ -260,6 +325,41 @@ impl PathRelay {
                     return;
                 }
             };
+            let received_at = self.times.created.elapsed();
+            let mut state = self
+                .tunnel
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = state.tunnel.reassembly_bytes();
+            if !state.lease.reserve_growth(current) {
+                debug!("ECH split: path reassembly budget exhausted before read");
+                return;
+            }
+            let result = state.tunnel.read_outer_datagram(&buf[..len], received_at);
+            let actual = state.tunnel.reassembly_bytes();
+            if !state.lease.settle(actual) {
+                debug!("ECH split: path reassembly budget exhausted after read");
+                return;
+            }
+            if let Err(err) = result {
+                debug!("ECH split: path tunnel rejected a relay datagram: {err}");
+                return;
+            }
+            if let Err(err) = drain_path_tunnel(&mut state, received_at, &self.backend) {
+                debug!("ECH split: could not send through a path tunnel: {err}");
+                return;
+            }
+            let mut inner = Vec::new();
+            while let Some(datagram) = state.tunnel.take_inner_datagram() {
+                inner.push(datagram);
+            }
+            drop(state);
+            if inner.is_empty() {
+                // The relay's outer handshake proves only that the relay is
+                // reachable. A copied client CID must not make this inner
+                // path look answered until the back-end server replies.
+                continue;
+            }
             let now = Instant::now();
             *self
                 .times
@@ -267,11 +367,43 @@ impl PathRelay {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(now);
             self.shared.lock().last = now;
-            if let Err(err) = self.public.send_to(&buf[..len], self.client) {
-                debug!("ECH split: could not send to a client: {err}");
+            for datagram in inner {
+                if let Err(err) = self.public.send_to(&datagram, self.client) {
+                    debug!("ECH split: could not send to a client: {err}");
+                }
             }
         }
     }
+}
+
+fn drain_path_tunnel(
+    state: &mut PathTunnel,
+    now: Duration,
+    socket: &UdpSocket,
+) -> Result<(), crate::error::Error> {
+    let result = drain_tunnel(&mut state.tunnel, now, socket);
+    let actual = state.tunnel.reassembly_bytes();
+    if !state.lease.settle(actual) {
+        return Err(budget_error());
+    }
+    result
+}
+
+fn drain_tunnel(
+    tunnel: &mut BackendTunnel,
+    now: Duration,
+    socket: &UdpSocket,
+) -> Result<(), crate::error::Error> {
+    while let Some(datagram) = tunnel.take_outer_datagram(now)? {
+        if let Err(err) = socket.send(&datagram) {
+            debug!("ECH split: could not send a path tunnel datagram: {err}");
+        }
+    }
+    Ok(())
+}
+
+fn tunnel_io_error(error: crate::error::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 #[cfg(test)]

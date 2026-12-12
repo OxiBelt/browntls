@@ -443,6 +443,7 @@ class CheckTest(unittest.TestCase):
     def scenario(self, name):
         return next(s for s in e2e.SCENARIOS if s.name == name)
 
+
     def test_expected_negotiation_passes(self):
         sc = self.scenario("tls13-aes128gcm-x25519")
         out = connection(
@@ -719,6 +720,85 @@ class CheckTest(unittest.TestCase):
         )
         problems = e2e.check_browntls(sc, "server", e2e.Container("s", 0, out), None)
         self.assertEqual(problems, ["browntls server saw no client certificate"])
+
+
+class HalfRttRefreshTest(unittest.TestCase):
+    def test_only_browntls_suite_gets_the_two_regressions(self):
+        scenarios = [sc for sc in e2e.SCENARIOS if sc.half_rtt_refresh is not None]
+        self.assertEqual(
+            {sc.half_rtt_refresh for sc in scenarios},
+            {"buffered", "flush-control"},
+        )
+        self.assertEqual(
+            {sc.name for sc in e2e.scenarios_for(e2e.SUITES["browntls"])
+             if sc.half_rtt_refresh is not None},
+            {sc.name for sc in scenarios},
+        )
+        for suite in e2e.SUITES.values():
+            if suite.name != "browntls":
+                self.assertFalse(any(sc in e2e.scenarios_for(suite) for sc in scenarios))
+
+    def test_runner_requires_reply_before_finished_and_refresh_after(self):
+        sc = next(
+            sc for sc in e2e.SCENARIOS if sc.half_rtt_refresh == "flush-control"
+        )
+        client = e2e.Container(
+            "client",
+            0,
+            "\n".join(
+                json.dumps({"event": event})
+                for event in (
+                    "half_rtt_reply_before_finished",
+                    "client_finished_sent",
+                    "post_handshake_reply_verified",
+                )
+            ),
+        )
+        server = e2e.Container(
+            "server",
+            0,
+            "\n".join(
+                json.dumps({"event": event})
+                for event in (
+                    "early_request_read",
+                    "half_rtt_reply_queued",
+                    "control_reply_flushed",
+                    "refresh_complete_after_finished",
+                    "post_handshake_reply_sent",
+                )
+            ),
+        )
+
+        class FakeRun:
+            image = "browntls-e2e:amd64"
+
+            def start_server(self, image, cmd, env):
+                self.server_cmd = cmd
+                return server
+
+            def wait_for_log(self, container, needle, timeout):
+                return True
+
+            def run_client(self, image, cmd, env):
+                self.client_cmd = cmd
+                return client
+
+            def finish_server(self, container, wait):
+                return container
+
+        run = FakeRun()
+        result = e2e.run_half_rtt_refresh(run, sc, "client", None)
+        self.assertTrue(result.passed, result.problems)
+        self.assertEqual(run.server_cmd[0], "half-rtt-refresh-server")
+        self.assertEqual(run.client_cmd[0], "half-rtt-refresh-client")
+
+        client.stdout = "\n".join(
+            json.dumps({"event": event})
+            for event in ("client_finished_sent", "half_rtt_reply_before_finished")
+        )
+        result = e2e.run_half_rtt_refresh(run, sc, "client", None)
+        self.assertFalse(result.passed)
+        self.assertTrue(any("before Finished" in p for p in result.problems))
 
 
 class EchTest(unittest.TestCase):

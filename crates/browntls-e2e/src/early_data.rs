@@ -1,6 +1,8 @@
 //! A bounded PSK-only test peer for the Phase 1 TCP Service scenarios.
 
 use std::io::Read as _;
+use std::io::{self, Write as _};
+use std::net::TcpStream as SyncTcpStream;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -12,6 +14,7 @@ use browntls::psk::{
 };
 use browntls::tokio::{self as tls, EarlyDataOutcome};
 use browntls::{CipherSuite, ClientConfig, RootCertStore, ServerConfig, version};
+use tokio::io::BufWriter;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -24,6 +27,12 @@ const ALPN: &[u8] = b"browntls-test";
 const EARLY: &[u8] = b"early request";
 const ORDINARY: &[u8] = b"ordinary request";
 const REPLY: &[u8] = b"ordinary reply";
+const HALF_RTT_REQUEST: &[u8] = b"half RTT early request";
+const HALF_RTT_REPLY: &[u8] = b"half RTT reply";
+const HALF_RTT_POST_REPLY: &[u8] = b"post-handshake protected reply";
+const HALF_RTT_IDENTITY: &[u8] = b"browntls-half-rtt-test";
+const HALF_RTT_ALPN: &[u8] = b"browntls-half-rtt";
+const HALF_RTT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Default)]
 struct SingleMark(Mutex<Option<Vec<u8>>>);
@@ -66,6 +75,12 @@ impl ExternalPskReplayPolicy for UnavailablePolicy {
 }
 
 pub(super) fn run(command: &str, args: &[String]) -> Result<()> {
+    if matches!(
+        command,
+        "half-rtt-refresh-server" | "half-rtt-refresh-client"
+    ) {
+        return run_half_rtt_refresh(command, args);
+    }
     let [address, key_file, style, decision] = args else {
         return Err(format!(
             "usage: {command} ADDR KEY_FILE buffered|unbuffered accept|decline"
@@ -96,6 +111,232 @@ pub(super) fn run(command: &str, args: &[String]) -> Result<()> {
         runtime.block_on(server(address, psk, buffered, accepted))
     } else {
         runtime.block_on(client(address, psk, buffered, accepted))
+    }
+}
+
+fn run_half_rtt_refresh(command: &str, args: &[String]) -> Result<()> {
+    let [address, key_file, mode] = args else {
+        return Err(format!(
+            "usage: {command} ADDR KEY_FILE buffered|flush-control"
+        ));
+    };
+    let flush_control = match mode.as_str() {
+        "buffered" => false,
+        "flush-control" => true,
+        _ => return Err("expected buffered or flush-control".into()),
+    };
+    let key = std::fs::read(key_file).map_err(|_| "could not read external PSK file")?;
+    if key.len() != 32 {
+        return Err("external PSK file must contain exactly 32 bytes".into());
+    }
+    let psk = ExternalPsk::new(HALF_RTT_IDENTITY.to_vec(), key, HashAlgorithm::SHA256)
+        .map_err(|_| "could not configure external PSK")?
+        .with_cipher_suite(CipherSuite::TLS13_AES_128_GCM_SHA256)
+        .with_alpn_protocol(HALF_RTT_ALPN.to_vec())
+        .with_early_data(1024);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .map_err(|_| "could not start Tokio runtime")?;
+    if command == "half-rtt-refresh-server" {
+        runtime.block_on(half_rtt_refresh_server(address, psk, flush_control))
+    } else {
+        runtime.block_on(half_rtt_refresh_client(address, psk, flush_control))
+    }
+}
+
+async fn half_rtt_refresh_server(
+    address: &str,
+    psk: ExternalPsk,
+    flush_control: bool,
+) -> Result<()> {
+    let expiry = UnixTime::since_unix_epoch(Duration::from_secs(UnixTime::now().as_secs() + 300));
+    let mut config = ServerConfig::builder_with_provider(Arc::new(native::default_provider()))
+        .with_protocol_versions(&[&version::TLS13])
+        .map_err(|_| "could not configure TLS 1.3")?
+        .with_no_client_auth()
+        .with_external_psks_only(Arc::new(vec![Arc::new(psk.with_early_data_expiry(expiry))]));
+    config.alpn_protocols = vec![HALF_RTT_ALPN.to_vec()];
+    config.send_tls13_tickets = 0;
+    config.send_half_rtt_data = true;
+    config.external_psk_replay_policy = Some(Arc::new(SingleMark::default()));
+    let listener = bounded("half-RTT refresh listen", TcpListener::bind(address)).await?;
+    emit(&[("event", "listening".into())]);
+    let (socket, _) = bounded("half-RTT refresh accept", listener.accept()).await?;
+    let transport = BufWriter::with_capacity(32 * 1024, socket);
+    let acceptor = tls::TlsAcceptor::from(Arc::new(config)).early_data(true);
+    let mut stream = bounded("half-RTT refresh handshake", acceptor.accept(transport)).await?;
+
+    let mut request = [0; HALF_RTT_REQUEST.len()];
+    {
+        let mut early = stream
+            .early_data()
+            .ok_or("server did not accept early data")?;
+        bounded(
+            "half-RTT early request read",
+            early.read_exact(&mut request),
+        )
+        .await?;
+    }
+    if request != HALF_RTT_REQUEST {
+        return Err("server received an unexpected early request".into());
+    }
+    emit(&[("event", "early_request_read".into())]);
+    bounded("half-RTT reply write", stream.write_all(HALF_RTT_REPLY)).await?;
+    emit(&[("event", "half_rtt_reply_queued".into())]);
+    if flush_control {
+        bounded("control reply flush", stream.flush()).await?;
+        emit(&[("event", "control_reply_flushed".into())]);
+    }
+
+    bounded("refresh traffic keys", stream.refresh_traffic_keys()).await?;
+    if stream.get_ref().1.is_handshaking() {
+        return Err("traffic-key refresh completed before the client Finished".into());
+    }
+    emit(&[("event", "refresh_complete_after_finished".into())]);
+    bounded(
+        "post-handshake reply write",
+        stream.write_all(HALF_RTT_POST_REPLY),
+    )
+    .await?;
+    bounded("post-handshake reply flush", stream.flush()).await?;
+    emit(&[("event", "post_handshake_reply_sent".into())]);
+    bounded("half-RTT refresh shutdown", stream.shutdown()).await?;
+    Ok(())
+}
+
+async fn half_rtt_refresh_client(
+    address: &str,
+    psk: ExternalPsk,
+    _flush_control: bool,
+) -> Result<()> {
+    let mut config = ClientConfig::builder_with_provider(Arc::new(native::default_provider()))
+        .with_protocol_versions(&[&version::TLS13])
+        .map_err(|_| "could not configure TLS 1.3")?
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    config.alpn_protocols = vec![HALF_RTT_ALPN.to_vec()];
+    config.enable_early_data = true;
+    config.require_external_psk = true;
+    config.external_psks.push(Arc::new(psk));
+    let name = ServerName::try_from("browntls-half-rtt.test")
+        .map_err(|_| "could not configure test server name")?;
+    let mut conn = browntls::ClientConnection::new(Arc::new(config), name)
+        .map_err(|_| "could not create TLS client")?;
+    conn.early_data()
+        .ok_or("client did not offer early data")?
+        .write_all(HALF_RTT_REQUEST)
+        .map_err(|_| "could not encode early request")?;
+
+    let socket = bounded("half-RTT refresh connect", TcpStream::connect(address)).await?;
+    let mut socket = socket
+        .into_std()
+        .map_err(|_| "could not prepare bounded TLS socket")?;
+    socket
+        .set_nonblocking(false)
+        .map_err(|_| "could not configure bounded TLS socket")?;
+    socket
+        .set_read_timeout(Some(HALF_RTT_TIMEOUT))
+        .map_err(|_| "could not set bounded read timeout")?;
+    socket
+        .set_write_timeout(Some(HALF_RTT_TIMEOUT))
+        .map_err(|_| "could not set bounded write timeout")?;
+    write_pending(&mut conn, &mut socket)?;
+
+    let mut reply = [0; HALF_RTT_REPLY.len()];
+    read_plaintext(&mut conn, &mut socket, &mut reply)?;
+    if reply != HALF_RTT_REPLY {
+        return Err("half-RTT reply did not match".into());
+    }
+    if !conn.is_early_data_accepted()
+        || conn.external_psk_identity() != Some(HALF_RTT_IDENTITY)
+        || conn.alpn_protocol() != Some(HALF_RTT_ALPN)
+    {
+        return Err(
+            "server rejected early data or selected an unexpected PSK identity/ALPN".into(),
+        );
+    }
+    emit(&[("event", "half_rtt_reply_before_finished".into())]);
+
+    // The queued EndOfEarlyData and Finished were not written while awaiting
+    // the reply; send them only after the reply has been received and checked.
+    if !conn.wants_write() {
+        return Err("client had no pending Finished flight".into());
+    }
+    write_pending(&mut conn, &mut socket)?;
+    emit(&[("event", "client_finished_sent".into())]);
+    while conn.is_handshaking() {
+        read_tls_record(&mut conn, &mut socket)?;
+    }
+    let mut post_reply = [0; HALF_RTT_POST_REPLY.len()];
+    read_plaintext(&mut conn, &mut socket, &mut post_reply)?;
+    if post_reply != HALF_RTT_POST_REPLY {
+        return Err("post-handshake protected reply did not match".into());
+    }
+    emit(&[("event", "post_handshake_reply_verified".into())]);
+    Ok(())
+}
+
+fn write_pending(conn: &mut browntls::ClientConnection, socket: &mut SyncTcpStream) -> Result<()> {
+    while conn.wants_write() {
+        let written = conn
+            .write_tls(socket)
+            .map_err(|_| "could not write bounded TLS flight")?;
+        if written == 0 {
+            return Err("TLS transport accepted no pending bytes".into());
+        }
+    }
+    socket
+        .flush()
+        .map_err(|_| "could not flush TLS flight".to_string())
+}
+
+fn read_tls_record(
+    conn: &mut browntls::ClientConnection,
+    socket: &mut SyncTcpStream,
+) -> Result<()> {
+    let read = conn
+        .read_tls(socket)
+        .map_err(|error| format!("bounded TLS read failed: {}", safe_io_kind(&error)))?;
+    if read == 0 {
+        return Err("server closed before the TLS exchange completed".into());
+    }
+    conn.process_new_packets()
+        .map_err(|_| "server sent an invalid TLS record")?;
+    Ok(())
+}
+
+fn read_plaintext(
+    conn: &mut browntls::ClientConnection,
+    socket: &mut SyncTcpStream,
+    output: &mut [u8],
+) -> Result<()> {
+    let mut received = 0;
+    while received < output.len() {
+        match conn.reader().read(&mut output[received..]) {
+            Ok(0) => return Err("server closed before the bounded reply completed".into()),
+            Ok(n) => received += n,
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                read_tls_record(conn, socket)?;
+            }
+            Err(error) => {
+                return Err(format!(
+                    "TLS plaintext read failed: {}",
+                    safe_io_kind(&error)
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn safe_io_kind(error: &io::Error) -> &'static str {
+    match error.kind() {
+        io::ErrorKind::TimedOut => "timed out",
+        io::ErrorKind::WouldBlock => "would block",
+        io::ErrorKind::UnexpectedEof => "unexpected EOF",
+        _ => "I/O error",
     }
 }
 

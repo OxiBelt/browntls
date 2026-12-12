@@ -184,11 +184,8 @@ impl Backend {
         if self.error.is_some() {
             return;
         }
-        let result = if self.tunnel.is_some() {
-            self.tunnel
-                .as_mut()
-                .expect("admitted tunnel")
-                .read_outer_datagram(datagram, now)
+        let result = if let Some(tunnel) = self.tunnel.as_mut() {
+            tunnel.read_outer_datagram(datagram, now)
         } else {
             let mut out = Vec::new();
             let accepted = self.acceptor.accept(datagram, PEER, &mut out, now);

@@ -322,8 +322,10 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
                     &mut backend,
                     (server, relay_addr),
                     &tunnel_client,
-                    routed,
-                    started.elapsed() < MOVES_BUDGET,
+                    ForwardOptions {
+                        routed,
+                        in_time: started.elapsed() < MOVES_BUDGET,
+                    },
                 )
                 .await;
                 moves_to.extend(moved);
@@ -382,6 +384,11 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
 /// then, with routing, copies of the client's connection ID and its move.
 /// Returns the address the client moved to, if it tried, and whether the
 /// move worked.
+struct ForwardOptions {
+    routed: bool,
+    in_time: bool,
+}
+
 async fn forward(
     input: &mut Input<'_>,
     run: &mut Run,
@@ -389,8 +396,7 @@ async fn forward(
     backend: &mut UdpServer,
     (server, relay_addr): (SocketAddr, SocketAddr),
     tunnel_client: &Arc<BackendTunnelClientConfig>,
-    routed: bool,
-    in_time: bool,
+    ForwardOptions { routed, in_time }: ForwardOptions,
 ) -> (Option<SocketAddr>, bool) {
     let socket = socket_from(input, server).await;
     let from = socket.local_addr().unwrap();

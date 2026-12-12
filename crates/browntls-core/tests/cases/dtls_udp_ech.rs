@@ -110,7 +110,11 @@ fn ech_peer(
 }
 
 /// Lets the server read what waits on its socket, expecting no event.
+/// Everything sent before the call waits there first: the server reads
+/// for its shortest wait only, and a macOS loopback send can return
+/// before delivery ([`loopback_delivered`]).
 fn serve_quietly(server: &mut UdpServer) {
+    loopback_delivered();
     match server.next_event() {
         Err(err) => assert_eq!(err.kind(), std::io::ErrorKind::TimedOut),
         Ok(event) => panic!("unexpected {event:?}"),

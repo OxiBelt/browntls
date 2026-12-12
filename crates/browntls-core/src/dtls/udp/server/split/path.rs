@@ -17,7 +17,7 @@ use std::sync::{Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient};
+use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient, recv_wait};
 use super::relay::{POLL, STACK};
 use super::{Report, Shared, connect, wake};
 use crate::ech::split::SplitLimits;
@@ -249,14 +249,8 @@ impl PathRelay {
             else {
                 return;
             };
-            if self
-                .backend
-                .set_read_timeout(Some(left.clamp(MIN_WAIT, POLL)))
-                .is_err()
-            {
-                return;
-            }
-            let len = match self.backend.recv(&mut buf) {
+            let wait = Some(left.clamp(MIN_WAIT, POLL));
+            let len = match recv_wait::recv(&self.backend, &mut buf, wait) {
                 // Perhaps the server's wake-up (see `Path::stop`).
                 _ if stopped(self) => return,
                 Ok(len) => len,

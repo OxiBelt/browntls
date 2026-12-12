@@ -39,6 +39,15 @@ sudo ifconfig lo0 alias 127.0.0.2 up
 sudo ifconfig lo0 alias 127.0.0.3 up
 ```
 
+On Windows the blocking DTLS adapters (`dtls::UdpClient`, `dtls::UdpServer`
+and the ECH split forwarder) wait for datagrams with `WSAPoll`, through the
+`rustix` crate, and never receive under a read timeout (`SO_RCVTIMEO`): a
+timed-out blocking receive leaves a Windows socket in an indeterminate
+state, and with such receives their tests on the Windows runners
+intermittently timed out (see
+[Architecture](Architecture.md#dtls-13-rfc-9147)). `rustix` is a dependency
+of `browntls-core` on Windows for that reason.
+
 ## Operating-system entropy
 
 `browntls_crypto::rand::OsRng`, which the built-in providers use for every key,

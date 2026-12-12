@@ -25,3 +25,8 @@ becomes the notes of its GitHub release; see the
   crate on every Unix and Windows target other than Linux x86-64, aarch64
   and riscv64, without the `getrandom` feature, which bare-metal and
   WebAssembly builds still use.
+- On Windows the blocking DTLS adapters (`dtls::UdpClient`,
+  `dtls::UdpServer` and the ECH split forwarder) wait for datagrams with
+  `WSAPoll` instead of receiving under a read timeout, which on Windows
+  leaves a socket in an indeterminate state; `browntls-core` depends on
+  `rustix` there for it.

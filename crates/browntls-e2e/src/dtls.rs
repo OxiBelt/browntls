@@ -262,6 +262,7 @@ fn tokio_client(
                 fields.extend([
                     ("index", super::Value::Num(index)),
                     ("io", "tokio-dtls".into()),
+                    ("ech", format!("{:?}", common.ech_status()).into()),
                     ("record_size_limit_configured", limit_value(options)),
                     (
                         "max_application_data",
@@ -542,6 +543,11 @@ fn tokio_server(options: &Options, config: Arc<browntls::ServerConfig>) -> Resul
                             exchange_fields(connection, "server", message, &reply, index, options);
                         fields.extend([
                             ("io", "tokio-dtls".into()),
+                            ("ech", format!("{:?}", connection.ech_status()).into()),
+                            (
+                                "server_name",
+                                connection.server_name().unwrap_or("none").to_owned().into(),
+                            ),
                             (
                                 "max_application_data",
                                 super::Value::Num(

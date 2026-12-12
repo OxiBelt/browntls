@@ -275,6 +275,11 @@ jobs:
       - name: Service identity with OpenSSL
         run: python3 -B tests/e2e/service_identity.py --image browntls-e2e:amd64 --build-peer
 
+      # Protected DTLS ECH split forwarding, both tunnel authentication modes,
+      # blocking and Tokio adapters, plus the staged forged-fragment case.
+      - name: Protected DTLS ECH split mode
+        run: python3 -B tests/e2e/dtls_split.py --image browntls-e2e:amd64
+
   # Harnesses that need a browntls build of their own: the HTTPS and SVCB
   # records of a BIND 9 server (read by a Rust test and by a host-built
   # browntls-e2e that connects to the Go ECH server), and an image with

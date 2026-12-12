@@ -158,9 +158,13 @@ use tokio::time::Instant;
 
 use crate::dtls::low_level::{DatagramTransport, ServerDriver};
 
+mod backend_relay;
+mod backend_relay_listener;
 mod driver;
 mod relay;
 
+pub use backend_relay::BackendRelaySession;
+pub use backend_relay_listener::BackendRelay;
 pub use driver::ClientFacingDriver;
 
 /// The most datagrams one client's queue may hold.

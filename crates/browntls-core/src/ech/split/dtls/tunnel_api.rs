@@ -52,6 +52,12 @@ impl BackendTunnel {
         self.inner.is_ready()
     }
 
+    /// Bytes currently allocated for incomplete inner datagram reassembly.
+    /// Adapters use this to enforce an aggregate budget across tunnels.
+    pub fn reassembly_bytes(&self) -> usize {
+        self.inner.reassembly_bytes()
+    }
+
     /// Queues one complete inner UDP datagram. Before authentication it
     /// remains bounded in memory and cannot be transmitted as 0-RTT data.
     pub fn send_inner_datagram(&mut self, data: &[u8]) -> Result<(), Error> {

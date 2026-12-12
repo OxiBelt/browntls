@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Instant;
 
-use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient};
+use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient, recv_wait};
 use super::{Report, Shared, State, drain};
 use crate::ech::split::SplitLimits;
 use crate::error::Error;
@@ -81,13 +81,8 @@ impl Relay {
             else {
                 return why;
             };
-            if let Err(err) = self
-                .backend
-                .set_read_timeout(Some(left.clamp(MIN_WAIT, POLL)))
-            {
-                return Some(socket_error(&err));
-            }
-            let len = match self.backend.recv(&mut buf) {
+            let wait = Some(left.clamp(MIN_WAIT, POLL));
+            let len = match recv_wait::recv(&self.backend, &mut buf, wait) {
                 // Perhaps the server's wake-up (see `split::stop`).
                 _ if self.shared.stop.load(Ordering::Acquire) => continue,
                 Ok(len) => len,

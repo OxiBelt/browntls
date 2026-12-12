@@ -32,3 +32,8 @@ becomes the notes of its GitHub release; see the
   ([x86-64-v3 baseline](docs/Platforms.md#x86-64-v3-baseline)). Soft-float
   targets without SSE2 (`x86_64-unknown-none`, `x86_64-unknown-uefi`) are
   exempt.
+- On Windows the blocking DTLS adapters (`dtls::UdpClient`,
+  `dtls::UdpServer` and the ECH split forwarder) wait for datagrams with
+  `WSAPoll` instead of receiving under a read timeout, which on Windows
+  leaves a socket in an indeterminate state; `browntls-core` depends on
+  `rustix` there for it.

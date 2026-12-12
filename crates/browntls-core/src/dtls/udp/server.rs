@@ -401,9 +401,8 @@ impl UdpServer {
             let expired = deadline.is_some_and(|deadline| deadline <= now);
             let timer = self.timers.peek().map(|Reverse((due, _))| *due);
             let reports = self.split_poll().map(|poll| now.saturating_add(poll));
-            self.socket
-                .set_read_timeout(wait_until(now, [timer, deadline, reports]))?;
-            match self.socket.recv_from(&mut self.buf) {
+            let wait = wait_until(now, [timer, deadline, reports]);
+            match super::recv_wait::recv_from(&self.socket, &mut self.buf, wait) {
                 Ok((len, peer)) => {
                     self.handle_datagram(peer, len);
                     if expired {

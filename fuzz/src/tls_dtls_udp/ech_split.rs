@@ -3,6 +3,9 @@
 //! events), with a back-end `UdpServer` (`ech_backend`) in a thread of its
 //! own that echoes application data.
 //!
+//! Header bit 4 selects [`relay_session`] instead: one protected relay
+//! session driven directly, with no input after the header.
+//!
 //! Input after the header (bit 0: RustCrypto for both sides, bit 2: connection
 //! ID routing, bit 3 with it: the back-end server changes routing keys before
 //! serving, `set_connection_id_routing`, and the client-facing server holds
@@ -53,7 +56,8 @@ use std::time::{Duration, Instant};
 use browntls_core::dtls::{ClientConnection, ServerEvent, UdpClient, UdpServer};
 use browntls_core::ech::EchStatus;
 use browntls_core::ech::split::dtls::{
-    BackendRelay, BackendRoute, BackendTunnelClientConfig, BackendTunnelServerConfig,
+    BackendRelay, BackendRelaySession, BackendRoute, BackendTunnelClientConfig,
+    BackendTunnelServerConfig,
 };
 use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
 use browntls_core::pki_types::DnsName;
@@ -61,6 +65,7 @@ use browntls_core::server::ProducesTickets;
 
 use super::{BUDGET, loopback, reached};
 use crate::input::Input;
+use crate::tls_dtls::backend_session;
 use crate::tls_dtls::setup::{self, EchOffer};
 use crate::tls_dtls::shape;
 
@@ -228,7 +233,50 @@ impl Expect {
     }
 }
 
+/// A protected relay session over a mutual-certificate tunnel, driven
+/// directly (`BackendRelaySession`): an inner datagram from the
+/// client-facing server's end reaches a loopback back-end socket from the
+/// session's own address (`local_addr`), whose answer the session polls
+/// (`poll_inner`) and seals back; then a deadline (`handle_timeout`). The
+/// reassembly budget's accessors are checked too.
+fn relay_session() {
+    backend_session::budget();
+    let now = Duration::from_secs(1000);
+    let (mut client, tunnel) = backend_session::authenticated_pair(now);
+    let backend = loopback();
+    backend.set_read_timeout(Some(BUDGET)).expect("timeout");
+    let mut session = BackendRelaySession::new(tunnel, backend.local_addr().expect("address"))
+        .expect("relay session");
+    let local = session.local_addr().expect("session address");
+    assert!(!session.poll_inner(now).expect("nothing queued yet"));
+    client.send_inner_datagram(b"ping").expect("inner datagram");
+    while let Some(datagram) = client.take_outer_datagram(now).expect("client output") {
+        session.read_outer(&datagram, now).expect("relay input");
+    }
+    let mut buf = [0; 64];
+    let (len, from) = backend.recv_from(&mut buf).expect("inner datagram");
+    assert_eq!((&buf[..len], from), (&b"ping"[..], local));
+    backend.send_to(b"pong", local).expect("answer");
+    let deadline = Instant::now() + BUDGET;
+    while !session.poll_inner(now).expect("answer read") {
+        assert!(Instant::now() < deadline, "the answer did not arrive");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    while let Some(datagram) = session.take_outer(now).expect("relay output") {
+        client
+            .read_outer_datagram(&datagram, now)
+            .expect("client input");
+    }
+    assert_eq!(client.take_inner_datagram().as_deref(), Some(&b"pong"[..]));
+    let at = session.next_timeout().unwrap_or(now).max(now);
+    session.handle_timeout(at).expect("deadline");
+    reached("split relay session");
+}
+
 pub(super) fn exercise(header: u8, input: &mut Input) {
+    if header & 0x10 != 0 {
+        return relay_session();
+    }
     let rustcrypto = header & 1 != 0;
     let routed = header & 4 != 0;
     let rotated = routed && header & 8 != 0;

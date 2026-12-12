@@ -416,17 +416,30 @@ fn ech_split_copied_connection_ids_move_nothing_and_hold_no_address() {
     set_limits(copied_path_limits);
     let spoof = client_socket(front_addr);
     let spoof_addr = spoof.local_addr().unwrap();
-    spoof
-        .set_read_timeout(Some(Duration::from_millis(1500)))
-        .unwrap();
     forged_with_id(&spoof, &id);
     forged_with_id(&spoof, &id);
-    let mut buf = [0; 256];
-    let err = spoof.recv(&mut buf).unwrap_err();
-    assert!(matches!(
-        err.kind(),
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-    ));
+    #[cfg(windows)]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+
+        // A timed receive leaves a Windows UDP socket indeterminate. Keep
+        // this socket usable for the second client's handshake below.
+        let wait = Timespec::try_from(Duration::from_millis(1500)).unwrap();
+        let mut fds = [PollFd::new(&spoof, PollFlags::IN)];
+        assert_eq!(poll(&mut fds, Some(&wait)).unwrap(), 0);
+    }
+    #[cfg(not(windows))]
+    {
+        spoof
+            .set_read_timeout(Some(Duration::from_millis(1500)))
+            .unwrap();
+        let mut buf = [0; 256];
+        let err = spoof.recv(&mut buf).unwrap_err();
+        assert!(matches!(
+            err.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ));
+    }
     echo(&mut client, b"two");
 
     // A copy just before a handshake from that address does not keep the

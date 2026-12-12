@@ -50,7 +50,10 @@ impl Options {
             {
                 Err("PEM bundles require shared mode or a client-facing server".into())
             }
-            "dtls-server" | "dtls-client" | "ech-keygen" if pem || retry => {
+            "dtls-server" | "dtls-client" | "dtls-client-facing" | "dtls-backend-relay"
+            | "ech-keygen"
+                if pem || retry =>
+            {
                 Err("ECH PEM input is available for TLS clients and servers".into())
             }
             _ => Ok(()),

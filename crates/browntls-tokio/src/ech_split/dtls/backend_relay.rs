@@ -267,13 +267,18 @@ mod tests {
         };
         let sender = UdpSocket::bind("[::1]:0").await.unwrap();
         let oversized = vec![0xa5; RECEIVE_LEN];
-        assert_eq!(
-            sender
-                .send_to(&oversized, receiver.local_addr().unwrap())
-                .await
-                .unwrap(),
-            oversized.len()
-        );
+        let sent = match sender
+            .send_to(&oversized, receiver.local_addr().unwrap())
+            .await
+        {
+            Ok(sent) => sent,
+            // Darwin rejects this size before a receiver can observe it.
+            Err(error) if cfg!(target_os = "macos") && error.raw_os_error() == Some(40) => {
+                return;
+            }
+            Err(error) => panic!("could not send oversized IPv6 datagram: {error}"),
+        };
+        assert_eq!(sent, oversized.len());
         let mut receive = vec![0; RECEIVE_LEN];
         let (len, _) =
             tokio::time::timeout(Duration::from_secs(2), receiver.recv_from(&mut receive))

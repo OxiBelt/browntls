@@ -581,12 +581,18 @@ fn validate_target(target: SocketAddr) -> io::Result<()> {
     }
 }
 
+/// Socket errors that leave the public socket usable: nothing to read, an
+/// interruption, or an ICMP report of an earlier send. Windows reports an
+/// ICMP port unreachable on the next receive of an unconnected UDP socket
+/// as a connection reset (WSAECONNRESET), for example once a tunnel peer
+/// closed its socket while the relay still sent it a retransmission.
 fn transient_receive(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::Interrupted
             | io::ErrorKind::WouldBlock
             | io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
             | io::ErrorKind::HostUnreachable
             | io::ErrorKind::NetworkUnreachable
     )
@@ -682,6 +688,37 @@ mod tests {
                 io::ErrorKind::InvalidInput
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_send_to_a_closed_port_leaves_the_public_socket_usable() {
+        // A port that was just closed: an ICMP port unreachable answers
+        // what is sent there.
+        let closed = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let outer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let peer = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        outer.send_to(b"retransmission", closed_addr).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        peer.send_to(b"next", outer.local_addr().unwrap())
+            .await
+            .unwrap();
+        let mut buf = [0; 64];
+        // Linux and macOS report nothing on an unconnected socket; Windows
+        // reports a reset first. Either way the datagram behind it arrives.
+        let received = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                match outer.recv_from(&mut buf).await {
+                    Ok(received) => return received,
+                    Err(error) => assert!(transient_receive(&error), "{error:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(received, (4, peer.local_addr().unwrap()));
+        assert_eq!(&buf[..4], b"next");
     }
 
     #[tokio::test]

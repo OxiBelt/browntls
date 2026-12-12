@@ -3,6 +3,9 @@
 //! relayed to a back-end event server with `ech_backend`, and local clients
 //! on the low-level driver over their datagram pipe.
 //!
+//! Flag bit 4 selects [`relay_session`] instead: one protected relay session
+//! driven directly, with no operations.
+//!
 //! Flag bit 0 picks RustCrypto for both sides, bit 2 connection ID routing: the
 //! back-end server issues its connection IDs under a routing key that the
 //! client-facing server holds too, and runs return routability checks (RFC
@@ -57,11 +60,12 @@ use browntls_core::ech::split::dtls::{BackendTunnelClientConfig, BackendTunnelSe
 use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
 use browntls_tokio::dtls::low_level::ServerDriver;
 use browntls_tokio::ech_split::dtls::{
-    BackendRelay, ClientFacingListener, Decided, Forward, QueueLimits,
+    BackendRelay, BackendRelaySession, ClientFacingListener, Decided, Forward, QueueLimits,
 };
 use tokio::task::JoinHandle;
 
 use super::*;
+use crate::tls_dtls::backend_session;
 use crate::tls_dtls::setup::EchOffer;
 use crate::tls_dtls::shape;
 
@@ -194,7 +198,53 @@ fn check(forward: &Forward, from: SocketAddr) {
     assert_eq!(forward.ech_status(), EchStatus::Accepted);
 }
 
+/// A protected relay session over a mutual-certificate tunnel, driven
+/// directly (`BackendRelaySession`): an inner datagram from the
+/// client-facing server's end reaches a loopback back-end socket from the
+/// session's own address (`local_addr`), whose answer the session awaits
+/// (`recv_inner`) and seals back; then a deadline (`handle_timeout`).
+async fn relay_session() {
+    backend_session::budget();
+    let now = Duration::from_secs(1000);
+    let (mut client, tunnel) = backend_session::authenticated_pair(now);
+    let backend = socket().await;
+    let mut session = bounded(BackendRelaySession::new(
+        tunnel,
+        backend.local_addr().expect("address"),
+    ))
+    .await
+    .expect("relay session");
+    let local = session.local_addr().expect("session address");
+    client.send_inner_datagram(b"ping").expect("inner datagram");
+    while let Some(datagram) = client.take_outer_datagram(now).expect("client output") {
+        bounded(session.read_outer(&datagram, now))
+            .await
+            .expect("relay input");
+    }
+    let mut buf = [0; 64];
+    let (len, from) = bounded(backend.recv_from(&mut buf))
+        .await
+        .expect("inner datagram");
+    assert_eq!((&buf[..len], from), (&b"ping"[..], local));
+    bounded(backend.send_to(b"pong", local))
+        .await
+        .expect("answer");
+    bounded(session.recv_inner(now)).await.expect("answer read");
+    while let Some(datagram) = session.take_outer(now).expect("relay output") {
+        client
+            .read_outer_datagram(&datagram, now)
+            .expect("client input");
+    }
+    assert_eq!(client.take_inner_datagram().as_deref(), Some(&b"pong"[..]));
+    let at = session.next_timeout().unwrap_or(now).max(now);
+    session.handle_timeout(at).expect("deadline");
+    reached("split relay session");
+}
+
 pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
+    if flags & 0x10 != 0 {
+        return relay_session().await;
+    }
     let rustcrypto = flags & 1 != 0;
     let routed = flags & 4 != 0;
     let rotated = routed && flags & 8 != 0;

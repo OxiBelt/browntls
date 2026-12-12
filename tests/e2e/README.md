@@ -143,6 +143,17 @@ allows it, with browntls as server against the peer's client:
   reads the request (through `ReadHalf::early_data_reader` on the resumed
   connection) and its write half sends the reply; both connections must also
   report `"split":true`;
+- `buffered-half-rtt-refresh` and
+  `buffered-half-rtt-refresh-flush-control` run two browntls
+  peers in separate containers with one fresh 32-byte external PSK in the
+  run-owned Docker volume. The server accepts early data, wraps its TCP
+  transport in a 32 KiB Tokio `BufWriter`, reads the 0-RTT request, queues a
+  half-RTT reply and refreshes traffic keys. The low-level client withholds
+  EndOfEarlyData and Finished until it has verified that reply. The harness
+  checks the event order, completion of the refresh after Finished, and a
+  protected post-handshake reply. The control explicitly flushes the queued
+  reply before refreshing keys. The PSK stays out of command output and logs;
+  the run's labeled volume is removed with the other run resources;
 - a KeyUpdate that browntls sends after the TLS 1.3 handshake, asking the
   peer to update too (RFC 9846 §4.7.3), through the blocking streams
   (`tls13-key-update`) and the buffered and unbuffered streams of

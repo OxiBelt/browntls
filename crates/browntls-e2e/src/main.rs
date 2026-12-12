@@ -393,7 +393,15 @@ fn main() {
         Some((cmd, rest)) if cmd == "ech-keygen" => {
             Options::parse(rest, cmd).and_then(|o| ech_options::keygen(&o))
         }
-        Some((cmd, rest)) if matches!(cmd.as_str(), "early-data-server" | "early-data-client") => {
+        Some((cmd, rest))
+            if matches!(
+                cmd.as_str(),
+                "early-data-server"
+                    | "early-data-client"
+                    | "half-rtt-refresh-server"
+                    | "half-rtt-refresh-client"
+            ) =>
+        {
             early_data::run(cmd, rest)
         }
         Some((cmd, rest)) if cmd == "info" && rest.is_empty() => {
@@ -404,7 +412,8 @@ fn main() {
             "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
             " | dtls-server | dtls-client | quic-server | quic-client | quic-client-facing",
             " | svcb-client",
-            " | early-data-server | early-data-client [OPTIONS]"
+            " | early-data-server | early-data-client",
+            " | half-rtt-refresh-server | half-rtt-refresh-client [OPTIONS]"
         )
         .into()),
     };

@@ -565,6 +565,9 @@ class Scenario:
     # A TLS 1.2 PSK suite (RFC 4279): both sides hold TLS12_PSK_KEY, the
     # server has no certificate, and browntls reports the key's identity.
     tls12_psk: bool = False
+    # Focused two-container regression for buffered 0.5-RTT output followed
+    # by a traffic-key refresh while the client still owes Finished.
+    half_rtt_refresh: str | None = None
 
     @property
     def refused(self) -> bool:
@@ -582,6 +585,8 @@ class Scenario:
         return ("EncryptThenMacExtensionRequired", "NoCipherSuitesInCommon")
 
     def applies_to(self, suite: Suite) -> bool:
+        if self.half_rtt_refresh is not None:
+            return suite.name == "browntls"
         if "heartbeat-only" in suite.features and not self.heartbeat:
             return False
         if self.quic is not None:
@@ -1066,6 +1071,24 @@ SCENARIOS: tuple[Scenario, ...] = (
         unbuffered_io=True,
         early_data=True,
         split_io=True,
+    ),
+    # The server's transport buffers 32 KiB. It queues a half-RTT reply and
+    # immediately refreshes keys while the low-level client withholds Finished.
+    _tls13(
+        "buffered-half-rtt-refresh",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        roles=("client",),
+        half_rtt_refresh="buffered",
+    ),
+    _tls13(
+        "buffered-half-rtt-refresh-flush-control",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        roles=("client",),
+        half_rtt_refresh="flush-control",
     ),
     # A KeyUpdate that browntls sends after the handshake, through the
     # blocking, buffered Tokio and unbuffered Tokio streams. Two browntls
@@ -1629,6 +1652,24 @@ class Run:
                 timeout=300,
             )
 
+    def generate_half_rtt_refresh_psk(self) -> None:
+        """Create a fresh 32-byte external PSK inside this run's volume."""
+        docker(
+            "run",
+            "--rm",
+            *self.label(),
+            "-v",
+            f"{self.volume}:/pki",
+            "--entrypoint",
+            "openssl",
+            self.peer,
+            "rand",
+            "-out",
+            "/pki/half-rtt-refresh-psk",
+            "32",
+            timeout=30,
+        )
+
     def _common(self, name: str, browntls: bool) -> list[str]:
         args = ["--name", name, *self.label(), "--network", self.network]
         args += ["-v", f"{self.volume}:/pki:ro"]
@@ -1840,6 +1881,8 @@ class Result:
 
 def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> Result:
     """Runs `sc` with browntls in `role` against the suite's peer."""
+    if sc.half_rtt_refresh is not None:
+        return run_half_rtt_refresh(run, sc, role, artifacts)
     impl = run.suite.implementation
     start = time.monotonic()
     env = peer_env(sc, impl)
@@ -1913,6 +1956,81 @@ def run_scenario(run: Run, sc: Scenario, role: str, artifacts: Path | None) -> R
             (d / f"{who}.stderr").write_text(c.stderr)
         (d / "problems.txt").write_text("\n".join(problems) + ("\n" if problems else ""))
     return Result(sc.name, role, not problems, seconds, negotiated, problems)
+
+
+def run_half_rtt_refresh(
+    run: Run, sc: Scenario, role: str, artifacts: Path | None
+) -> Result:
+    """Runs the client and server peers in separate browntls containers."""
+    start = time.monotonic()
+    mode = sc.half_rtt_refresh
+    server = run.start_server(
+        run.image,
+        ["half-rtt-refresh-server", f"0.0.0.0:{PORT}", "/pki/half-rtt-refresh-psk", mode],
+        {},
+    )
+    problems: list[str] = []
+    if not run.wait_for_log(server, '"event":"listening"', CONNECT_WAIT):
+        problems.append("half-RTT refresh server did not start listening")
+        client = Container("-")
+    else:
+        client = run.run_client(
+            run.image,
+            ["half-rtt-refresh-client", f"{SERVER_ALIAS}:{PORT}",
+             "/pki/half-rtt-refresh-psk", mode],
+            {},
+        )
+    server = run.finish_server(server, wait=SCENARIO_TIMEOUT)
+    client_events = events(client.stdout)
+    server_events = events(server.stdout)
+    errors = [e.get("message", "") for e in client_events + server_events
+              if e.get("event") == "error"]
+    problems.extend(f"half-RTT refresh peer error: {message}" for message in errors)
+    client_names = [e.get("event") for e in client_events]
+    server_names = [e.get("event") for e in server_events]
+    expected_client = [
+        "half_rtt_reply_before_finished",
+        "client_finished_sent",
+        "post_handshake_reply_verified",
+    ]
+    if not _ordered(client_names, expected_client):
+        problems.append("client did not verify half-RTT data before Finished and protected reply")
+    expected_server = [
+        "early_request_read",
+        "half_rtt_reply_queued",
+        "refresh_complete_after_finished",
+        "post_handshake_reply_sent",
+    ]
+    if mode == "flush-control":
+        expected_server.insert(2, "control_reply_flushed")
+    if not _ordered(server_names, expected_server):
+        problems.append("server did not complete the early-data and refresh phases in order")
+    for who, container in (("client", client), ("server", server)):
+        if container.exit_code != 0:
+            problems.append(f"half-RTT refresh {who} exit status {container.exit_code}")
+    if mode not in {"buffered", "flush-control"}:
+        problems.append("unknown half-RTT refresh flush mode")
+    containers = {"server": server, "client": client}
+    if artifacts is not None:
+        directory = artifacts / f"{sc.name}--browntls-{role}"
+        directory.mkdir(parents=True, exist_ok=True)
+        for who, container in containers.items():
+            (directory / f"{who}.stdout").write_text(container.stdout)
+            (directory / f"{who}.stderr").write_text(container.stderr)
+        (directory / "problems.txt").write_text("\n".join(problems) + ("\n" if problems else ""))
+    return Result(sc.name, role, not problems, time.monotonic() - start,
+                  "TLS 1.3 external PSK; half-RTT and post-handshake data", problems)
+
+
+def _ordered(actual: list[str | None], expected: list[str]) -> bool:
+    """Whether all expected event names occur in order."""
+    position = 0
+    for event in actual:
+        if event == expected[position]:
+            position += 1
+            if position == len(expected):
+                return True
+    return False
 
 
 
@@ -2730,6 +2848,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     with Run(arch, suite, image) as run:
         print(f"run {run.id}: generating certificates")
         run.generate_pki()
+        if any(sc.half_rtt_refresh is not None for sc in chosen):
+            print(f"run {run.id}: generating half-RTT refresh external PSK")
+            run.generate_half_rtt_refresh_psk()
         if any(sc.ech is not None or (sc.quic and sc.quic.ech) for sc in chosen):
             print(f"run {run.id}: generating ECH keys")
             run.generate_ech_keys()

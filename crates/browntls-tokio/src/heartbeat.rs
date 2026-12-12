@@ -89,7 +89,8 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> server::TlsStream<IO> {
     /// Sends a HeartbeatRequest and flushes it; see
     /// [`client::TlsStream::send_heartbeat_request`]. A stream returned
     /// before its handshake completed (see [`TlsAcceptor::early_data`])
-    /// completes the handshake first, as for a flush.
+    /// sends buffered 0.5-RTT data before waiting for Finished, as a flush
+    /// does. The heartbeat request follows the completed handshake.
     ///
     /// [`TlsAcceptor::early_data`]: crate::TlsAcceptor::early_data
     pub async fn send_heartbeat_request(

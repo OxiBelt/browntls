@@ -98,7 +98,8 @@ impl TlsAcceptor {
     ///
     /// - [`TlsStream::early_data`] reads the early data as it arrives;
     /// - an ordinary read, a flush or a shutdown completes the handshake
-    ///   first, and ordinary reads never return early data;
+    ///   first, and ordinary reads never return early data; a flush or
+    ///   shutdown sends buffered 0.5-RTT data before waiting for Finished;
     /// - a write waits for the handshake too, unless
     ///   [`ServerConfig::send_half_rtt_data`] is set: it is then sent at
     ///   once, ahead of the client's Finished (0.5-RTT data).
@@ -560,7 +561,8 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO> {
 
     /// Ends the early phase for a write-side operation, which may take over
     /// the transport registration of a read waiting in the phase while it
-    /// drives the handshake. It registers both tasks, so that the read is
+    /// drives the handshake. It flushes buffered 0.5-RTT output before
+    /// waiting for Finished. It registers both tasks, so that the read is
     /// woken even if this operation is dropped before it ends the phase.
     pub(crate) fn poll_finish_early_for_write(
         &mut self,
@@ -569,6 +571,12 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO> {
         let Some(early) = &self.early else {
             return Poll::Ready(Ok(()));
         };
+        if early.half_rtt() {
+            // A prior write may have left its encrypted response solely in a
+            // buffering transport. The handshake must flush it before it
+            // waits for the client's Finished, as an ordinary flush does.
+            self.st.need_flush = true;
+        }
         let joint = common::joint_waker(cx.waker(), early.read_waker());
         let poll = self.poll_finish_early(&mut Context::from_waker(&joint));
         self.st.track(cx, poll)

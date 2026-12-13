@@ -148,6 +148,8 @@ pub(crate) struct Options {
     pub(crate) openpgp_key: Option<String>,
     pub(crate) openpgp_peer: Option<String>,
     pub(crate) openpgp_user_id: Option<String>,
+    /// A test fixture's version 4 OpenPGP creation time, in Unix seconds.
+    pub(crate) openpgp_created_at: Option<u64>,
     pub(crate) openpgp_send_fingerprint: bool,
     /// RFC 9261 exported authenticators (`--ea MODE`, `--ea-cert`,
     /// `--ea-key`, `--ea-scheme`, `--ea-empty-context`); see
@@ -370,6 +372,13 @@ impl Options {
                     o.openpgp_peer = Some(value);
                 }
                 "--user-id" if command == "openpgp-cert" => o.openpgp_user_id = Some(value),
+                "--openpgp-created-at" if command == "openpgp-cert" => {
+                    o.openpgp_created_at = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("invalid --openpgp-created-at {value:?}"))?,
+                    );
+                }
                 "--ea" if matches!(command, "client" | "server") => o.ea = Some(value),
                 "--ea-cert" if matches!(command, "client" | "server") => o.ea_cert = Some(value),
                 "--ea-key" if matches!(command, "client" | "server") => o.ea_key = Some(value),

@@ -771,6 +771,17 @@ messages (7 bytes short for a key, 12 bytes long for a fingerprint) and
 does not see subpackets marked critical; browntls accepts those two
 lengths and builds certificates without critical subpackets (see
 [Architecture][openpgp]).
+GnuTLS 3.5 can also reject a GnuPG-valid version 4 RSA self-signature whose
+canonical MPI occupies fewer octets than the 2048-bit modulus. Before these
+scenarios,
+the harness makes fresh certificates with both Direct Key and User ID
+self-signatures, requires GnuPG to verify both, and checks each with the
+exact GnuTLS peer. Only its known `INVALID | SIGNATURE_FAILURE` result with
+a short RSA signature permits another candidate creation time, for at most
+eight candidates. Other failures stop the run; exhaustion reports the public
+certificate for diagnosis. This tests the subset of valid builder output
+that the obsolete GnuTLS peer accepts. It does not establish interoperability
+of every valid OpenPGP certificate the builder can produce.
 
 [openpgp]: ../../docs/Architecture.md#openpgp-certificates-rfc-6091
 

@@ -239,6 +239,34 @@ class ExtInteropTest(unittest.TestCase):
         gnutls_sends = cases["openpgp-mutual-browntls-server-fingerprint-from-gnutls"]
         self.assertTrue(gnutls_sends.marker.endswith("own key sent as its fingerprint"))
 
+    def test_openpgp_preflight_only_retries_the_known_short_rsa_case(self):
+        def packet(tag, body):
+            length = len(body)
+            if length < 192:
+                prefix = bytes([length])
+            else:
+                offset = length - 192
+                prefix = bytes([192 + (offset >> 8), offset & 255])
+            return bytes([0xc0 | tag]) + prefix + body
+
+        primary = packet(6, b"\x04\x00\x00\x00\x00\x01\x08\x00" + b"\x80" + b"\x00" * 255)
+        def signature(kind, bits):
+            size = (bits + 7) // 8
+            body = bytes([4, kind, 1, 8]) + b"\x00" * 6
+            return packet(2, body + bits.to_bytes(2, "big") + b"\x40" + b"\x00" * (size - 1))
+
+        cert = primary + signature(0x1f, 2039) + packet(13, b"tls-server.test") \
+            + signature(0x13, 2047)
+        modulus, widths = ext_interop.openpgp_rsa_mpi_widths(cert)
+        self.assertEqual((modulus, widths), (256, (255, 256)))
+        self.assertTrue(ext_interop.retry_gnutls_fixture(10, modulus, widths))
+        self.assertFalse(ext_interop.retry_gnutls_fixture(1, modulus, widths))
+        self.assertFalse(ext_interop.retry_gnutls_fixture(10, modulus, (256, 256)))
+        for invalid in (cert[:-1], primary + packet(2, b"\x04\x10") + packet(13, b"uid")
+                        + signature(0x13, 2047)):
+            with self.assertRaisesRegex(ext_interop.DockerError, "OpenPGP fixture"):
+                ext_interop.openpgp_rsa_mpi_widths(invalid)
+
     def test_delegated_credential_server_and_its_control(self):
         cases = {sc.name: sc for sc in ext_interop.SCENARIOS if sc.peer == "tlslite-dc"}
         sc = cases["delegated-credential-server"]

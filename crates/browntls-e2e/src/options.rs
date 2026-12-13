@@ -88,6 +88,14 @@ pub(crate) struct Options {
     pub(crate) key_update: bool,
     pub(crate) external_psk_file: Option<String>,
     pub(crate) external_psk_identity: Option<String>,
+    /// Authentication and relay identity for the DTLS ECH split test tools.
+    pub(crate) tunnel_server_name: Option<String>,
+    pub(crate) tunnel_psk_file: Option<String>,
+    pub(crate) tunnel_psk_identity: Option<String>,
+    pub(crate) tunnel_cert: Option<String>,
+    pub(crate) tunnel_key: Option<String>,
+    pub(crate) tunnel_ca: Option<String>,
+    pub(crate) tunnel_client_ca: Option<String>,
     /// The key is used only through the RFC 9258 importer with this
     /// context (`--external-psk-import-context`).
     pub(crate) external_psk_import_context: Option<String>,
@@ -418,10 +426,34 @@ impl Options {
                         .ok_or_else(|| format!("{flag} needs NAME=HOST:PORT"))?;
                     o.backends.push((name.into(), addr.into()));
                 }
+                "--tunnel-server-name" if command.starts_with("dtls-") => {
+                    o.tunnel_server_name = Some(value);
+                }
+                "--tunnel-psk-file" if command.starts_with("dtls-") => {
+                    o.tunnel_psk_file = Some(value);
+                }
+                "--tunnel-psk-identity" if command.starts_with("dtls-") => {
+                    o.tunnel_psk_identity = Some(value);
+                }
+                "--tunnel-cert" if command.starts_with("dtls-") => {
+                    o.tunnel_cert = Some(value);
+                }
+                "--tunnel-key" if command.starts_with("dtls-") => {
+                    o.tunnel_key = Some(value);
+                }
+                "--tunnel-ca" if command == "dtls-client-facing" => {
+                    o.tunnel_ca = Some(value);
+                }
+                "--tunnel-client-ca" if command == "dtls-backend-relay" => {
+                    o.tunnel_client_ca = Some(value);
+                }
                 _ => return Err(format!("unknown option {flag}")),
             }
         }
         o.validate_ech_options(command)?;
+        if matches!(command, "dtls-client-facing" | "dtls-backend-relay") {
+            crate::dtls_split::validate_options(&o, command)?;
+        }
         crate::exported_auth::check(&o, command)?;
         crate::rsa_pkcs1_legacy::check(&o, command)?;
         if o.zstd_cert_compression && !cfg!(feature = "zstd") {

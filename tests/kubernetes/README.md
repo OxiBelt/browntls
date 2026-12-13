@@ -205,3 +205,31 @@ Service target through cluster DNS. TLS and DTLS each exchange application
 data with a certificate for the original origin. A separate fixture for
 each transport requires certificate-name rejection when the application
 supplies the wrong origin. Only the server mounts the private key.
+
+## Protected DTLS ECH split forwarding
+
+Build the E2E peer with DTLS split support, then qualify it against an
+existing minikube profile:
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:dtls-split-amd64
+DOCKER_HOST=unix:///var/run/docker.sock python3 -B tests/kubernetes/dtls_split.py \
+  --image browntls-e2e:dtls-split-amd64 --profile PROFILE
+python3 -B -m unittest discover -s tests/kubernetes -p 'test_dtls_split.py'
+```
+
+The runner covers PSK and mutual-certificate tunnel authentication with both
+blocking and Tokio adapters. A client pod connects over a UDP Service to the
+front pod. The front uses a second UDP Service to reach a relay sidecar; that
+sidecar shares a pod network namespace with the existing DTLS ECH backend and
+targets it through loopback. Each case verifies the client and backend JSON
+reports for DTLS 1.3, accepted ECH, the expected inner name, and the exact
+request and reply. The client additionally must report an authenticated peer
+certificate; Tokio cases must identify the Tokio DTLS adapter.
+
+When `--profile` is omitted, the runner creates a unique Calico-enabled
+minikube profile using Docker and deletes only that profile after the run. To
+reuse a profile, pass its name; the runner leaves its lifecycle to the caller.
+It tags and loads a unique copy of the input image, then removes that tag and
+the per-run namespace. Random PSK and test certificate material are mounted
+from namespace-scoped Secrets. The profile must be running when supplied.

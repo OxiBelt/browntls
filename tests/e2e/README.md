@@ -1424,3 +1424,47 @@ ECH acceptance and a reply. A trusted certificate for a different origin
 must fail the second attempt.
 The CI job `DNS records and Zstandard interoperability` runs all three
 steps.
+
+## Protected DTLS ECH split mode
+
+Build the browntls E2E image and run the split-mode qualification on a Linux
+Docker host:
+
+```sh
+python3 -B -m unittest discover -s tests/e2e -p 'test_dtls_split.py'
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:dtls-split-local
+python3 -B tests/e2e/dtls_split.py --image browntls-e2e:dtls-split-local
+```
+
+The harness runs protected ECH forwarding with PSK and mutual-certificate
+tunnel authentication, each through the blocking and Tokio adapters. A
+run-owned Docker volume contains the generated ECH keys, certificates and
+PSK. The backend server binds only to loopback and shares a network namespace
+with the relay, which uses that fixed loopback destination. An Alpine UDP
+proxy sits between the front and
+relay and observes the client-facing datagrams. In the negative case, a second
+observer in the backend network namespace records the inner retry and returned
+cookie on the loopback hop. Neither observer mounts the credential volume.
+Only containers, network and volume bearing the run label are removed.
+
+The negative case forwards the protected tunnel handshake and retry, then
+identifies ClientHello 2 by matching its cookie to the client-visible retry.
+The loopback observer independently confirms that the backend sent that
+retry and received the same cookie. When the front forwards ClientHello 2,
+the adversarial proxy injects a raw epoch-zero ServerHello fragment from the
+exact tuple used by the front's connected tunnel socket. It also replays a
+protected datagram, mutates one and drops later relay replies. The harness
+requires the front to remain
+unvalidated and measures bytes entering and leaving the client-facing proxy
+leg against the 3x pre-validation cap. The proxy checks observed outer UDP
+packets for the known inner-name and application-message plaintext markers,
+and for clear epoch-zero handshake records after protected records begin.
+This is bounded packet observation: the adversarial proxy cannot decrypt the
+tunnel, and the trusted loopback observer logs only cookie digests. The attack
+sequence is a Docker qualification case, not a fuzzing campaign.
+
+The proxy image reuses the digest-pinned Alpine base from
+[`peer/alpine.Dockerfile`](peer/alpine.Dockerfile) and pins its Python package
+version. The harness rebuilds it by default; `--skip-proxy-build` requires the
+image `browntls-e2e-dtls-split-proxy:local` to exist already. The suite runs
+in the amd64 Docker E2E CI job and is outside the cross-architecture matrix.

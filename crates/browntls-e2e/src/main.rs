@@ -107,6 +107,20 @@
 //! each at once through `refresh_traffic_keys`; the data that follows keeps
 //! the old keys until the peer acknowledges it (RFC 9147 §8).
 //!
+//! `dtls-client-facing` and `dtls-backend-relay` run the authenticated,
+//! multi-container DTLS ECH split test topology. The front takes
+//! `--listen`, `--ech-config`, `--ech-key`, repeatable
+//! `--backend INNER_NAME=RELAY_ADDR`, and `--tunnel-server-name`. It also
+//! takes `--cert`/`--key` for the shared-mode public-name service. The
+//! protected tunnel uses either `--tunnel-psk-file` plus
+//! `--tunnel-psk-identity`, or `--tunnel-cert`/`--tunnel-key`/
+//! `--tunnel-ca` for mutual certificates. The relay takes `--listen`, a
+//! loopback `--connect` target, the same `--tunnel-server-name`, and either
+//! the same PSK pair or `--tunnel-cert`/`--tunnel-key`/
+//! `--tunnel-client-ca`. `--async` selects the Tokio adapters. These split
+//! commands disable 0-RTT, resumption, and key logging; run the backend with
+//! `dtls-server --ech-backend` and the client with `dtls-client`.
+//!
 //! `server --early-data` (with `--unbuffered`) issues tickets that allow
 //! 0-RTT data and sends application data ahead of the client's Finished
 //! (`send_half_rtt_data`). On a connection that accepted early data it reads
@@ -219,6 +233,7 @@ mod certificate_url;
 mod client_facing;
 mod client_facing_tokio;
 mod dtls;
+mod dtls_split;
 mod dtls_srtp;
 mod early_data;
 mod ech_options;
@@ -374,6 +389,12 @@ fn main() {
         Some((cmd, rest)) if cmd == "dtls-client" => {
             Options::parse(rest, cmd).and_then(|o| dtls::client(&o))
         }
+        Some((cmd, rest)) if cmd == "dtls-client-facing" => {
+            Options::parse(rest, cmd).and_then(|o| dtls_split::client_facing(&o))
+        }
+        Some((cmd, rest)) if cmd == "dtls-backend-relay" => {
+            Options::parse(rest, cmd).and_then(|o| dtls_split::backend_relay(&o))
+        }
         Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
         Some((cmd, rest)) if cmd == "quic-server" => {
             Options::parse(rest, cmd).and_then(|o| quic_peer::server(&o))
@@ -410,7 +431,8 @@ fn main() {
         }
         _ => Err(concat!(
             "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
-            " | dtls-server | dtls-client | quic-server | quic-client | quic-client-facing",
+            " | dtls-server | dtls-client | dtls-client-facing | dtls-backend-relay",
+            " | quic-server | quic-client | quic-client-facing",
             " | svcb-client",
             " | early-data-server | early-data-client",
             " | half-rtt-refresh-server | half-rtt-refresh-client [OPTIONS]"

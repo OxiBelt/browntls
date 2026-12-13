@@ -3655,6 +3655,10 @@ Negotiation (RFC 6091 §3.1, §3.2):
   plain SRP or TLS-PWD suite is accepted either way. An RFC 7924 `cached_info`
   answer beside OpenPGP is `illegal_parameter`: the server side never
   offers cached information under OpenPGP.
+- A client that changes to `offer_x509 = false` does not offer a stored
+  X.509-authenticated TLS 1.2 session for resumption. The next handshake
+  must authenticate with OpenPGP, or fail if the server cannot select it.
+  Certificate-free PSK and SRP suites retain their separate rules.
 - TLS 1.3 never uses the type (RFC 9846 §4.4.2 reserves it): a TLS 1.3
   server ignores `cert_type`, and in a TLS 1.3 server message it is
   `illegal_parameter`. DTLS 1.2 could carry it on the wire but is not

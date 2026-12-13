@@ -593,6 +593,8 @@ pub enum ClientHelloPadding {
 /// server certificate verifier and client certificate resolver objects of
 /// the configuration that established it, and only a configuration using
 /// those same objects resumes it; another one makes a full handshake.
+/// A TLS 1.2 X.509 session is also not resumed after switching to an
+/// OpenPGP-only certificate policy.
 #[derive(Clone, Debug)]
 pub struct Resumption {
     pub(super) store: Arc<dyn ClientSessionStore>,

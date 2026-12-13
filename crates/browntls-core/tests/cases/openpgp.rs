@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use browntls_core::client::{Resumption, Tls12Resumption};
 use browntls_core::openpgp::{
     Fingerprint, KeyId, OpenPgpCertificate, OpenPgpCertificateBuilder, OpenPgpClientConfig,
     OpenPgpCredential, OpenPgpServerConfig, PinnedOpenPgpVerifier, PublicKeyAlgorithm,
@@ -28,6 +29,7 @@ use common::*;
 
 /// `cert_type` (RFC 6091).
 const EXT_CERT_TYPE: u16 = 9;
+const EXT_SESSION_TICKET: u16 = 35;
 const ALERT_HANDSHAKE_FAILURE: u8 = 40;
 const ALERT_UNSUPPORTED_CERTIFICATE: u8 = 43;
 const ALERT_ILLEGAL_PARAMETER: u8 = 47;
@@ -724,6 +726,86 @@ fn openpgp_sessions_are_not_resumed() {
     for _ in 0..2 {
         let mut client = ClientConnection::new(client_config.clone(), server_name()).unwrap();
         let mut server = ServerConnection::new(server_config.clone()).unwrap();
+        do_handshake(&mut client, &mut server).unwrap();
+        assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+        assert!(client.peer_openpgp().is_some());
+    }
+}
+
+#[test]
+fn x509_session_cannot_resume_after_openpgp_only_policy_change() {
+    init_logging();
+    let setup = Setup::new(KeyType::EcdsaP256);
+    for tickets in [false, true] {
+        let mut config = setup.client(&TLS12, Some(setup.client_openpgp()));
+        config.resumption = Resumption::in_memory_sessions(4).tls12_resumption(if tickets {
+            Tls12Resumption::SessionIdOrTickets
+        } else {
+            Tls12Resumption::SessionIdOnly
+        });
+        let config = Arc::new(config);
+        let mut server_config = setup.server(&TLS12, None, None);
+        if tickets {
+            server_config.ticketer = prov::Ticketer::new().unwrap();
+            server_config.session_storage =
+                Arc::new(browntls_core::server::NoServerSessionStorage {});
+        }
+        let server_config = Arc::new(server_config);
+
+        for expected in [HandshakeKind::Full, HandshakeKind::Resumed] {
+            let mut client = ClientConnection::new(config.clone(), server_name()).unwrap();
+            let mut server = ServerConnection::new(server_config.clone()).unwrap();
+            let hello = take_flight(&mut client);
+            if expected == HandshakeKind::Resumed {
+                if tickets {
+                    assert!(
+                        hello_extensions(&hello, true)
+                            .iter()
+                            .any(|(typ, body)| { *typ == EXT_SESSION_TICKET && !body.is_empty() })
+                    );
+                } else {
+                    assert!(!hello_session_id(&hello).is_empty());
+                }
+            }
+            give(&mut server, &hello);
+            do_handshake(&mut client, &mut server).unwrap();
+            assert_eq!(client.handshake_kind(), Some(expected));
+            assert_eq!(server.handshake_kind(), Some(expected));
+            assert!(client.peer_certificates().is_some());
+            assert!(client.peer_openpgp().is_none());
+        }
+
+        let mut changed = (*config).clone();
+        let mut openpgp = changed.openpgp.as_ref().unwrap().as_ref().clone();
+        openpgp.offer_x509 = false;
+        changed.openpgp = Some(Arc::new(openpgp));
+        let changed = Arc::new(changed);
+        let mut client = ClientConnection::new(changed.clone(), server_name()).unwrap();
+        let mut server = ServerConnection::new(server_config).unwrap();
+        let hello = take_flight(&mut client);
+        assert!(hello_session_id(&hello).is_empty());
+        let extensions = hello_extensions(&hello, true);
+        assert!(
+            extensions
+                .iter()
+                .all(|(typ, body)| { *typ != EXT_SESSION_TICKET || body.is_empty() })
+        );
+        assert!(extensions.contains(&(EXT_CERT_TYPE, vec![1, 1])));
+        give(&mut server, &hello);
+        let (client_err, server_err) = failure(&mut client, &mut server);
+        assert_eq!(
+            client_err,
+            Error::PeerIncompatible(PeerIncompatible::IncorrectCertificateTypeExtension)
+        );
+        assert_eq!(server_err, alert(ALERT_UNSUPPORTED_CERTIFICATE));
+
+        let mut client = ClientConnection::new(changed, server_name()).unwrap();
+        let mut server = ServerConnection::new(Arc::new(setup.server(
+            &TLS12,
+            None,
+            Some(setup.server_openpgp()),
+        )))
+        .unwrap();
         do_handshake(&mut client, &mut server).unwrap();
         assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
         assert!(client.peer_openpgp().is_some());

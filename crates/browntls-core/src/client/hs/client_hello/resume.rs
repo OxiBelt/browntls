@@ -115,6 +115,21 @@ pub(super) fn find_session(
         debug!("Not resuming session: authentication policy differs");
         return None;
     }
+    // OpenPGP sessions are not stored. A certificate-bearing TLS 1.2
+    // session here was authenticated with X.509 and cannot be offered when
+    // this ClientHello requires OpenPGP, even with a shared session store.
+    #[cfg(feature = "tls12")]
+    if let ClientSessionValue::Tls12(inner) = &found.value
+        && crate::client::tls12::openpgp::blocks_x509_resumption(
+            config,
+            !cx.common.is_dtls(),
+            cx.data.service_identity.is_some(),
+            inner.suite(),
+        )
+    {
+        debug!("Not resuming X.509 session: OpenPGP-only policy");
+        return None;
+    }
     // RFC 5054 §2.5.1.1: an SRP session resumes only for the user name it
     // was established with.
     #[cfg(feature = "tls12")]

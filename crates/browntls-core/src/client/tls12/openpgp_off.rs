@@ -18,6 +18,16 @@ use crate::msgs::handshake::{CertificateRequestPayload, ServerHelloPayload};
 use crate::msgs::message::Message;
 use crate::tls12::Tls12CipherSuite;
 
+/// No OpenPGP policy is active without the feature.
+pub(in crate::client) fn blocks_x509_resumption(
+    _config: &ClientConfig,
+    _stream_tls: bool,
+    _explicit_service_identity: bool,
+    _suite: &Tls12CipherSuite,
+) -> bool {
+    false
+}
+
 fn not_negotiated(common: &CommonState) -> Error {
     match common.openpgp.as_deref() {
         Some(state) => match *state {},

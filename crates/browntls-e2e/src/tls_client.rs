@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use browntls::client::ClientHelloPadding;
 use browntls::pki_types::ServerName;
-use browntls::{ClientConfig, ClientConnection, Error, StreamOwned};
+use browntls::{ClientConfig, ClientConnection, Error, PeerIncompatible, StreamOwned};
 
 #[cfg(feature = "zstd")]
 use super::observed_zstd;
@@ -153,6 +153,25 @@ pub(super) fn client(o: &Options) -> Result<()> {
         let reply = match reply {
             Ok(reply) => reply,
             Err(e) => match tls_error(&mut tls.conn) {
+                Some(Error::PeerIncompatible(
+                    PeerIncompatible::IncorrectCertificateTypeExtension,
+                )) if o.openpgp_only_after_first && index == 1 => {
+                    emit(&[
+                        ("event", "openpgp-policy-rejected".into()),
+                        ("index", Value::Num(index)),
+                        ("error", "IncorrectCertificateTypeExtension".into()),
+                        (
+                            "resumption_control",
+                            if o.disable_resumption_after_first {
+                                "disabled"
+                            } else {
+                                "shared-store"
+                            }
+                            .into(),
+                        ),
+                    ]);
+                    return Ok(());
+                }
                 Some(Error::RejectedEch(rejected)) => {
                     emit(&[
                         ("event", "ech-rejected".into()),
@@ -221,6 +240,21 @@ pub(super) fn client(o: &Options) -> Result<()> {
             ));
         }
         index += 1;
+        if o.openpgp_only_after_first && index == 1 {
+            let mut changed = (*config).clone();
+            let mut openpgp = changed
+                .openpgp
+                .as_ref()
+                .ok_or("--openpgp-only-after-first needs OpenPGP client settings")?
+                .as_ref()
+                .clone();
+            openpgp.offer_x509 = false;
+            changed.openpgp = Some(Arc::new(openpgp));
+            if o.disable_resumption_after_first {
+                changed.resumption = browntls::client::Resumption::disabled();
+            }
+            config = Arc::new(changed);
+        }
     }
     Ok(())
 }

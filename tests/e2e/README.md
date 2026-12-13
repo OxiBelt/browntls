@@ -751,6 +751,29 @@ scenarios, gpg makes the peer's RSA key
 keys of the PKI (`OpenPgpCertificateBuilder`, user IDs
 `tls-server.test` and `tls-client`).
 
+The focused `openpgp_policy.py` regression runs on amd64 with the
+browntls-only peer suite:
+
+```sh
+python3 -B tests/e2e/openpgp_policy.py --image browntls-e2e:amd64
+```
+
+It creates a pinned OpenPGP certificate from the run's RSA key in the
+run-owned PKI volume, then uses one X.509-only browntls server for four
+connections. In the attack case, the test-only client option
+`--openpgp-only-after-first` requires `--openpgp-peer`, TLS 1.2 only and two
+connections: the first completes a full mixed-policy X.509 exchange, and the
+second clones the client configuration and changes it to OpenPGP-only while
+sharing the session store. The second connection must fail with
+`IncorrectCertificateTypeExtension`; the server must report
+`UnsupportedCertificate`, and neither side may report a second application
+data exchange. A second two-connection control uses
+`--disable-resumption-after-first` to begin the changed policy with disabled
+resumption and expects the same rejection. The CLI flags are test-tool
+options, not options of the published `browntls` command. The CI hook runs
+this script in the amd64 `browntls` E2E job. This scenario covers these
+container and policy combinations only.
+
 - `openpgp-mutual-browntls-*`: GnuTLS allows the OpenPGP type alone, so
   both sides authenticate with OpenPGP keys. GnuTLS verifies the browntls
   key against a keyring that holds only it (and, as a client, the user

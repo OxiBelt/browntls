@@ -243,8 +243,9 @@ def openpgp_rsa_mpi_widths(cert: bytes) -> tuple[int, tuple[int, int]]:
 
 
 def retry_gnutls_fixture(result: int, modulus: int, widths: tuple[int, int]) -> bool:
-    """Retry only the old peer's known rejection of a short RSA signature."""
-    return result == 10 and any(width < modulus for width in widths)
+    """Retry only the old peer's known short Direct Key or User ID failure."""
+    return ((result == 10 and widths[0] < modulus)
+            or (result == 11 and widths[1] < modulus))
 
 
 def openpgp_keys(run: Run) -> None:

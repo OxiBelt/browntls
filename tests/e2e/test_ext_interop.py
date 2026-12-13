@@ -261,6 +261,9 @@ class ExtInteropTest(unittest.TestCase):
         self.assertEqual((modulus, widths), (256, (255, 256)))
         self.assertTrue(ext_interop.retry_gnutls_fixture(10, modulus, widths))
         self.assertFalse(ext_interop.retry_gnutls_fixture(1, modulus, widths))
+        self.assertFalse(ext_interop.retry_gnutls_fixture(11, modulus, widths))
+        self.assertTrue(ext_interop.retry_gnutls_fixture(11, modulus, (256, 255)))
+        self.assertFalse(ext_interop.retry_gnutls_fixture(10, modulus, (256, 255)))
         self.assertFalse(ext_interop.retry_gnutls_fixture(10, modulus, (256, 256)))
         for invalid in (cert[:-1], primary + packet(2, b"\x04\x10") + packet(13, b"uid")
                         + signature(0x13, 2047)):

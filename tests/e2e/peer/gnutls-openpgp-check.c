@@ -1,6 +1,6 @@
 /* Preflight a generated public OpenPGP fixture with the GnuTLS 3.5 peer.
- * Exit 10 only for its known self-signature rejection; any other error is
- * a hard test failure. The input is a public test certificate, not a key.
+ * Exit 10 or 11 only for the known Direct Key or User ID self-signature
+ * rejections; any other error is hard. The input is a public certificate.
  */
 #include <gnutls/gnutls.h>
 #include <gnutls/openpgp.h>
@@ -62,8 +62,17 @@ int main(int argc, char **argv)
     if (self < 0 || trusted < 0 || ring_status != 0 || self_status != 0) {
         fprintf(stderr, "OpenPGP fixture self=%d/0x%x ring=%d/0x%x\n",
                 self, self_status, trusted, ring_status);
-        result = self == 0 && trusted == 0 && ring_status == 0 &&
-            self_status == (GNUTLS_CERT_INVALID | GNUTLS_CERT_SIGNATURE_FAILURE) ? 10 : 1;
+        if (self == 0 && ring_status == 0 &&
+            self_status == (GNUTLS_CERT_INVALID | GNUTLS_CERT_SIGNATURE_FAILURE)) {
+            if (trusted == 0)
+                result = 10;
+            else if (trusted == GNUTLS_E_INTERNAL_ERROR)
+                result = 11;
+            else
+                result = 1;
+        } else {
+            result = 1;
+        }
     }
     if (ring_init >= 0)
         gnutls_openpgp_keyring_deinit(ring);

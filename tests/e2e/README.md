@@ -776,9 +776,11 @@ canonical MPI occupies fewer octets than the 2048-bit modulus. Before these
 scenarios,
 the harness makes fresh certificates with both Direct Key and User ID
 self-signatures, requires GnuPG to verify both, and checks each with the
-exact GnuTLS peer. Only its known `INVALID | SIGNATURE_FAILURE` result with
-a short RSA signature permits another candidate creation time, for at most
-eight candidates. Other failures stop the run; exhaustion reports the public
+exact GnuTLS peer. Only `INVALID | SIGNATURE_FAILURE` with a short Direct
+Key MPI and successful keyring check, or the same self-signature result with
+a short User ID MPI and GnuTLS's internal keyring error, permits another
+candidate creation time, for at most eight candidates. Other failures stop
+the run; exhaustion reports the public
 certificate for diagnosis. This tests the subset of valid builder output
 that the obsolete GnuTLS peer accepts. It does not establish interoperability
 of every valid OpenPGP certificate the builder can produce.

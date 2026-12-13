@@ -4,6 +4,7 @@
 //! ```text
 //! browntls-e2e info
 //! browntls-e2e openpgp-cert --key FILE --user-id UID --out FILE
+//!     [--openpgp-created-at UNIX_SECONDS] (test fixture only)
 //! browntls-e2e ech-keygen --out DIR --public-name NAME [--config-id N]
 //!                        [--ech-pem [--ech-kem KEM]]
 //! browntls-e2e server --listen ADDR [--cert FILE --key FILE] [--client-ca FILE]

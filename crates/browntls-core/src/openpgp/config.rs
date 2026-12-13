@@ -134,6 +134,9 @@ impl OpenPgpCredential {
 /// With them, a client that offers TLS 1.2 (not over DTLS, and not with
 /// raw public keys) sends `cert_type` with OpenPGP first and, when
 /// `offer_x509`, X.509 second.
+/// An explicit [`ClientServerIdentity`](crate::ClientServerIdentity) does not
+/// offer OpenPGP: it uses X.509 when allowed, or excludes TLS 1.2 under an
+/// OpenPGP-only policy. TLS 1.3 remains eligible.
 ///
 /// The signature schemes the ClientHello offers are those of the
 /// configuration's X.509 verifier

@@ -15,10 +15,12 @@ tests/e2e/README.md describes the peers and what each scenario shows.
 from __future__ import annotations
 
 import argparse
+import base64
 import dataclasses
 import hashlib
 import shlex
 import sys
+import time
 
 from collections.abc import Callable
 
@@ -162,16 +164,136 @@ PGP = "/pki/openpgp"
 # browntls's certificates: the RSA keys of gen-pki.sh, user ID the name the
 # role answers to (the GnuTLS client checks the server's).
 BROWNTLS_PGP = {"server": ("server", SERVER_NAME), "client": ("client", "tls-client")}
+OPENPGP_FIXTURE_ATTEMPTS = 8
+
+# A temporary GnuPG keyring checks both signatures of each generated public
+# certificate before the obsolete GnuTLS peer is allowed to reject it.
+GPG_OPENPGP_CHECK = """
+set -eu
+cert=$1
+pgp_home=$(mktemp -d)
+trap 'gpgconf --kill gpg-agent >/dev/null 2>&1 || :; rm -rf "$pgp_home"' EXIT
+chmod 700 "$pgp_home"
+GNUPGHOME=$pgp_home
+export GNUPGHOME
+gpg --batch --quiet --import "$cert" >/dev/null
+gpg --batch --with-colons --check-sigs > "$pgp_home/signatures"
+awk -F: '
+    $1 == "sig" { count++; if ($2 != "!") bad = 1 }
+    END { if (count != 2 || bad) exit 1 }
+' "$pgp_home/signatures"
+"""
+
+
+def openpgp_rsa_mpi_widths(cert: bytes) -> tuple[int, tuple[int, int]]:
+    """The modulus and two self-signature MPI widths of this v4 RSA fixture."""
+    def packet(at: int) -> tuple[int, bytes, int]:
+        if at + 2 > len(cert) or cert[at] & 0xc0 != 0xc0:
+            raise DockerError("unexpected OpenPGP fixture packet header")
+        tag, length, body = cert[at] & 0x3f, cert[at + 1], at + 2
+        if 192 <= length < 224:
+            if body >= len(cert):
+                raise DockerError("truncated OpenPGP fixture packet length")
+            length = ((length - 192) << 8) + cert[body] + 192
+            body += 1
+        elif length == 255:
+            if body + 4 > len(cert):
+                raise DockerError("truncated OpenPGP fixture packet length")
+            length = int.from_bytes(cert[body:body + 4], "big")
+            body += 4
+        elif length >= 224:
+            raise DockerError("partial OpenPGP fixture packet length")
+        end = body + length
+        if end > len(cert):
+            raise DockerError("truncated OpenPGP fixture packet")
+        return tag, cert[body:end], end
+
+    parts = []
+    at = 0
+    while at < len(cert):
+        tag, body, at = packet(at)
+        parts.append((tag, body))
+    if [tag for tag, _ in parts] != [6, 2, 13, 2]:
+        raise DockerError("unexpected OpenPGP fixture certificate layout")
+    primary = parts[0][1]
+    if len(primary) < 8 or primary[0] != 4 or primary[5] != 1:
+        raise DockerError("expected a version 4 RSA OpenPGP fixture")
+    modulus = (int.from_bytes(primary[6:8], "big") + 7) // 8
+    if modulus != 256:
+        raise DockerError("expected a 2048-bit OpenPGP fixture key")
+
+    def signature_width(body: bytes, kind: int) -> int:
+        if len(body) < 10 or body[:3] != bytes([4, kind, 1]):
+            raise DockerError("unexpected OpenPGP fixture signature")
+        hashed = int.from_bytes(body[4:6], "big")
+        at = 6 + hashed
+        if at + 2 > len(body):
+            raise DockerError("truncated OpenPGP fixture signature")
+        unhashed = int.from_bytes(body[at:at + 2], "big")
+        at += 2 + unhashed + 2  # unhashed subpackets and digest prefix.
+        if at + 2 > len(body):
+            raise DockerError("truncated OpenPGP fixture signature MPI")
+        width = (int.from_bytes(body[at:at + 2], "big") + 7) // 8
+        if at + 2 + width != len(body):
+            raise DockerError("malformed OpenPGP fixture signature MPI")
+        return width
+
+    return modulus, (signature_width(parts[1][1], 0x1f),
+                     signature_width(parts[3][1], 0x13))
+
+
+def retry_gnutls_fixture(result: int, modulus: int, widths: tuple[int, int]) -> bool:
+    """Retry only the old peer's known short Direct Key or User ID failure."""
+    return ((result == 10 and widths[0] < modulus)
+            or (result == 11 and widths[1] < modulus))
 
 
 def openpgp_keys(run: Run) -> None:
     """The GnuTLS peer's gpg key, then browntls's two certificates."""
     docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki", "--entrypoint",
            "gnutls-openpgp-keygen", run.peer, PGP, timeout=300)
+    base_created = int(time.time()) - 3600
     for role, (key, user_id) in BROWNTLS_PGP.items():
-        docker("run", "--rm", *run.label(), "--user", "0:0", "-v", f"{run.volume}:/pki",
-               run.image, "openpgp-cert", "--key", f"{RSA}/{key}.key", "--user-id", user_id,
-               "--out", f"{PGP}/browntls-{role}.pgp", timeout=300)
+        path = f"{PGP}/browntls-{role}.pgp"
+        for attempt in range(OPENPGP_FIXTURE_ATTEMPTS):
+            docker("run", "--rm", *run.label(), "--user", "0:0", "-v", f"{run.volume}:/pki",
+                   run.image, "openpgp-cert", "--key", f"{RSA}/{key}.key", "--user-id", user_id,
+                   "--out", path, "--openpgp-created-at", str(base_created - attempt),
+                   timeout=300)
+            encoded = docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki:ro",
+                             "--entrypoint", "base64", run.peer, "-w0", path).stdout
+            certificate = base64.b64decode(encoded, validate=True)
+            digest = hashlib.sha256(certificate).hexdigest()
+            gpg = docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki:ro",
+                         "--entrypoint", "sh", run.peer, "-ec", GPG_OPENPGP_CHECK,
+                         "check-openpgp", path, check=False, timeout=30)
+            if gpg.returncode != 0:
+                raise DockerError(f"GnuPG rejected {role} fixture {digest}: {gpg.stderr.strip()}; "
+                                  f"public certificate base64={encoded}")
+            modulus, widths = openpgp_rsa_mpi_widths(certificate)
+            checked = docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki:ro",
+                             "--entrypoint", "gnutls-openpgp-check", run.peer, path,
+                             check=False, timeout=30)
+            if checked.returncode == 0:
+                confirmed = docker("run", "--rm", *run.label(), "-v", f"{run.volume}:/pki:ro",
+                                   "--entrypoint", "gnutls-openpgp-check", run.peer, path,
+                                   check=False, timeout=30)
+                if confirmed.returncode != 0:
+                    raise DockerError(f"GnuTLS fixture check changed for {role} {digest}: "
+                                      f"exit {confirmed.returncode}, {confirmed.stderr.strip()}; "
+                                      f"public certificate base64={encoded}")
+                break
+            if retry_gnutls_fixture(checked.returncode, modulus, widths):
+                print(f"GnuTLS 3.5 rejected GnuPG-valid {role} fixture {digest} "
+                      f"with RSA signature widths {widths}; retry {attempt + 1}", flush=True)
+                continue
+            raise DockerError(f"unexpected GnuTLS fixture result for {role} {digest}: "
+                              f"exit {checked.returncode}, RSA widths {widths}, "
+                              f"{checked.stderr.strip()}; public certificate base64={encoded}")
+        else:
+            raise DockerError(f"GnuTLS 3.5 rejected {OPENPGP_FIXTURE_ATTEMPTS} "
+                              f"GnuPG-valid {role} certificates; last digest {digest}, "
+                              f"RSA widths {widths}; public certificate base64={encoded}")
 
 
 # RFC 9345: a PKI whose end-entity certificates carry DelegationUsage.

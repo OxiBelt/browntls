@@ -771,6 +771,19 @@ messages (7 bytes short for a key, 12 bytes long for a fingerprint) and
 does not see subpackets marked critical; browntls accepts those two
 lengths and builds certificates without critical subpackets (see
 [Architecture][openpgp]).
+GnuTLS 3.5 can also reject a GnuPG-valid version 4 RSA self-signature whose
+canonical MPI occupies fewer octets than the 2048-bit modulus. Before these
+scenarios,
+the harness makes fresh certificates with both Direct Key and User ID
+self-signatures, requires GnuPG to verify both, and checks each with the
+exact GnuTLS peer. Only `INVALID | SIGNATURE_FAILURE` with a short Direct
+Key MPI and successful keyring check, or the same self-signature result with
+a short User ID MPI and GnuTLS's internal keyring error, permits another
+candidate creation time, for at most eight candidates. Other failures stop
+the run; exhaustion reports the public
+certificate for diagnosis. This tests the subset of valid builder output
+that the obsolete GnuTLS peer accepts. It does not establish interoperability
+of every valid OpenPGP certificate the builder can produce.
 
 [openpgp]: ../../docs/Architecture.md#openpgp-certificates-rfc-6091
 
@@ -1398,6 +1411,32 @@ trusts the generated certificate and requires an unrelated DNS reference to
 fail authentication. Run-owned containers, network, and volume are cleaned
 up; the shared OpenSSL image is retained. The CI job `Single-peer
 interoperability` runs it with the amd64 matrix image.
+
+## TLS 1.2 certificate-free suites and explicit service identities
+
+The focused runner uses separate browntls containers to test PSK through
+buffered, Tokio, and unbuffered TLS and Tokio DTLS 1.2, plus plain SRP and
+TLS-PWD. Each mode first completes a certificate-free exchange without an
+explicit identity, then requires an explicit-identity client to fail before
+ClientHello with `NoCertificateAuthenticatedCipherSuites`. An Alpine TCP/UDP
+observer confirms zero wire bytes for each such refusal. Certificate-backed
+SRP-RSA must accept a matching identity and reject a mismatched one. The
+runner checks both peers' application-data events. Generated keys stay in its
+run-owned Docker volume; its PSK and password are public test data.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64
+python3 -B tests/e2e/e2e.py build-peer --suite browntls
+python3 -B tests/e2e/tls12_service_identity.py
+python3 -B -m unittest discover -s tests/e2e \
+  -p 'test_tls12_service_identity.py'
+```
+
+The runner compares the image's revision label with checkout HEAD. Build from
+a clean checkout to establish exact-revision provenance. The amd64
+`browntls` Docker E2E job runs it after the main matrix scenarios. The
+OpenPGP variant has native and RustCrypto core regressions. The Kubernetes
+revocation suite does not exercise this authentication policy.
 
 ## HTTPS/SVCB wire records and DNS-provided ECH
 

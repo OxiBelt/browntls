@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! browntls-e2e openpgp-cert --key KEY --user-id UID --out FILE
+//!     [--openpgp-created-at UNIX_SECONDS] (test fixture only)
 //! client|server --openpgp-cert FILE --openpgp-key KEY   (own credential)
 //!               --openpgp-peer FILE                     (trusted peer)
 //!               --openpgp-send-fingerprint
@@ -60,7 +61,14 @@ pub(super) fn make_certificate(o: &Options) -> Result<()> {
     let (Some(key), Some(user_id), Some(out)) = (&o.key, &o.openpgp_user_id, &o.out) else {
         return Err("openpgp-cert needs --key, --user-id and --out".into());
     };
-    let created = UnixTime::since_unix_epoch(Duration::from_secs(UnixTime::now().as_secs() - 60));
+    let now = UnixTime::now().as_secs();
+    let created_at = o.openpgp_created_at.unwrap_or(now.saturating_sub(60));
+    if created_at > now.saturating_sub(60) || created_at > u64::from(u32::MAX) {
+        return Err(
+            "--openpgp-created-at must be a version 4 time at least 60 seconds in the past".into(),
+        );
+    }
+    let created = UnixTime::since_unix_epoch(Duration::from_secs(created_at));
     let cert = OpenPgpCertificateBuilder::new(signing_key(key, o)?, created)
         .user_id(user_id.as_bytes())
         .build(&native::OPENPGP_HASHES)

@@ -37,6 +37,9 @@
 //! signs its ServerKeyExchange with an RSA certificate key that the client
 //! verifies as for ECDHE_RSA (RFC 5054 §2.5.2, §2.7). The 3DES suites
 //! (64-bit block, RFC 9325 §4.1) and the DSS suites are not implemented.
+//! An explicit [`ClientServerIdentity`](crate::ClientServerIdentity) excludes
+//! plain SRP because its password proof supplies no certificate identity.
+//! SRP_RSA remains eligible and its certificate must match that identity.
 //! They are TLS 1.2 only, never offered or accepted over DTLS, QUIC or in
 //! an Encrypted Client Hello, and use the AES-CBC record protection of the
 //! ECDHE CBC suites: Encrypt-then-MAC unless `allow_mac_then_encrypt`. They

@@ -11,6 +11,13 @@ use crate::verify::CertificateIdentity;
 /// from trusted application inputs and do not change DNS resolution, SNI or
 /// ALPN. Include a DNS-ID in the reference set explicitly if the application
 /// permits that fallback.
+/// Certificate-free TLS 1.2 PSK, plain SRP, and TLS-PWD suites cannot
+/// authenticate this identity. If no certificate-authenticated suite remains,
+/// connection creation fails with
+/// [`Error::NoCertificateAuthenticatedCipherSuites`] before ClientHello.
+/// TLS 1.2 OpenPGP authentication also does not match this reference set:
+/// the client uses X.509 when allowed, or excludes TLS 1.2 while retaining
+/// an eligible TLS 1.3 path.
 #[derive(Clone, Debug)]
 pub struct ClientServerIdentity {
     routing_name: ServerName<'static>,

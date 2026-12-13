@@ -293,6 +293,11 @@ fn is_certless(suite: &Tls12CipherSuite) -> bool {
         || suite.kx == KeyExchangeAlgorithm::ECCPWD
 }
 
+/// Whether a TLS 1.2 suite can authenticate an explicit certificate identity.
+pub(super) fn authenticates_server_certificate(suite: &Tls12CipherSuite) -> bool {
+    suite.psk.is_none() && !is_certless(suite)
+}
+
 /// Refuses an SRP or TLS-PWD suite we did not offer: one we have no
 /// credentials for, or any in a build without SRP and TLS-PWD.
 fn check_srp_selected(

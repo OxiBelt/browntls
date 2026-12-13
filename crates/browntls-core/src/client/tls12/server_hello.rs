@@ -147,6 +147,7 @@ impl CompleteServerHelloHandling {
             server_hello,
             suite,
             resuming,
+            cx.data.service_identity.is_some(),
         )?;
         // RFC 7924 §4: which messages the server replaces by fingerprints.
         cached_info::process_server_hello(

@@ -95,6 +95,30 @@ fn tls12_psk_suites_on_the_unbuffered_path() {
     );
 }
 
+#[test]
+fn explicit_identity_refuses_psk_before_unbuffered_output() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::{ClientServerIdentity, ReferenceIdentifier, ServiceIdentity};
+
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (config, _) = tls12_psk_configs_with(
+        &chain,
+        b"unbuffered-psk",
+        &prov::TLS12_PSK_CIPHER_SUITES[..1],
+    );
+    let identity = ClientServerIdentity::new(
+        server_name(),
+        ServiceIdentity::new(vec![ReferenceIdentifier::Dns(
+            DnsName::try_from("localhost").unwrap(),
+        )])
+        .unwrap(),
+    );
+    assert!(matches!(
+        UnbufferedClientConnection::new_with_identity(config, identity),
+        Err(Error::NoCertificateAuthenticatedCipherSuites)
+    ));
+}
+
 /// The ChaCha20-Poly1305 suites (RFC 7905, no explicit nonce) and the
 /// RFC 6655 AES-CCM suites, one at a time, fed whole and byte by byte.
 #[test]

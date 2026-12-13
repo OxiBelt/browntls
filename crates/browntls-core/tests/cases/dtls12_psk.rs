@@ -96,6 +96,29 @@ mod dtls12_psk_cases {
         }
     }
 
+    #[test]
+    fn explicit_identity_refuses_psk_before_dtls_output() {
+        use browntls_core::pki_types::DnsName;
+        use browntls_core::{ClientServerIdentity, ReferenceIdentifier, ServiceIdentity};
+
+        let (client, _) = configs(prov::TLS12_PSK_CIPHER_SUITES[0]);
+        let identity = ClientServerIdentity::new(
+            server_name(),
+            ServiceIdentity::new(vec![ReferenceIdentifier::Dns(
+                DnsName::try_from("localhost").unwrap(),
+            )])
+            .unwrap(),
+        );
+        assert!(matches!(
+            dtls::ClientConnection::new_with_identity_and_settings(
+                client,
+                identity,
+                dtls::Settings::default().with_versions(dtls::Versions::V1_2),
+            ),
+            Err(Error::NoCertificateAuthenticatedCipherSuites)
+        ));
+    }
+
     /// How a handshake with `client_key` ends.
     fn outcome(
         suite: browntls_core::SupportedCipherSuite,

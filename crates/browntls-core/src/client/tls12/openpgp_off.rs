@@ -30,6 +30,7 @@ pub(in crate::client) fn offer(
     _config: &ClientConfig,
     _offers_tls12: bool,
     _stream_tls: bool,
+    _explicit_service_identity: bool,
 ) -> Option<Payload<'static>> {
     None
 }
@@ -43,6 +44,7 @@ pub(super) fn process_server_hello(
     _server_hello: &ServerHelloPayload,
     _suite: &Tls12CipherSuite,
     _resuming: bool,
+    _explicit_service_identity: bool,
 ) -> Result<(), Error> {
     Ok(())
 }

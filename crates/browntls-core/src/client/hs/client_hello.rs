@@ -66,6 +66,14 @@ pub(in crate::client) fn start_handshake(
             .dtls
             .as_ref()
             .is_none_or(|d| d.allows(ProtocolVersion::TLSv1_3));
+    if super::explicit_identity_disallows_tls12_openpgp(
+        &config,
+        cx.data.service_identity.is_some(),
+        !cx.common.is_dtls(),
+    ) && !supports_tls13
+    {
+        return Err(Error::NoCertificateAuthenticatedCipherSuites);
+    }
     #[cfg_attr(not(feature = "tls12"), allow(unused_mut))]
     let mut resuming = find_session(&server_name, &config, cx);
 
@@ -208,6 +216,11 @@ pub(super) fn emit_client_hello_for_retry(
     let supports_tls12 = !quic
         && config.supports_version(ProtocolVersion::TLSv1_2)
         && !ech_tls13_only
+        && !super::explicit_identity_disallows_tls12_openpgp(
+            config,
+            cx.data.service_identity.is_some(),
+            !dtls,
+        )
         && cx
             .common
             .dtls
@@ -569,6 +582,7 @@ pub(super) fn emit_client_hello_for_retry(
     // RFC 6520 §2: the same mode in every ClientHello.
     crate::heartbeat::handshake::client_offer(config.heartbeat, cx.common, &mut exts);
 
+    let explicit_service_identity = cx.data.service_identity.is_some();
     let mut cipher_suites: Vec<CipherSuite> = config
         .provider
         .cipher_suites
@@ -581,11 +595,16 @@ pub(super) fn emit_client_hello_for_retry(
         .filter(|cs| !dtls || cs.usable_for_dtls())
         // RFC 5054: SRP suites only with credentials.
         .filter(|cs| srp::permits(config, cs))
-        .filter(|cs| super::may_offer_suite(config, &input.server_name, cs))
+        .filter(|cs| {
+            super::may_offer_suite(config, &input.server_name, explicit_service_identity, cs)
+        })
         // RFC 8492: TLS-PWD suites only with credentials, never in DTLS.
         .filter(|cs| pwd::permits(config, cs, dtls))
         .map(|cs| cs.suite())
         .collect();
+    if explicit_service_identity && cipher_suites.is_empty() {
+        return Err(Error::NoCertificateAuthenticatedCipherSuites);
+    }
     srp::offer(config, &cipher_suites, &mut exts);
     pwd::offer(
         config,
@@ -616,7 +635,12 @@ pub(super) fn emit_client_hello_for_retry(
         }
         exts.cached_info = input.hello.cached_info.as_ref().and_then(|c| c.extension());
         // RFC 6091 §3.1: OpenPGP certificates, when configured.
-        exts.cert_type = super::super::tls12::openpgp::offer(config, supports_tls12, !dtls);
+        exts.cert_type = super::super::tls12::openpgp::offer(
+            config,
+            supports_tls12,
+            !dtls,
+            explicit_service_identity,
+        );
     }
 
     // What the server's choices are checked against: never a GREASE value.

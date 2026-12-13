@@ -171,6 +171,100 @@ pub(crate) fn exchange(client: &mut ClientConnection, server: &mut ServerConnect
 }
 
 #[test]
+fn explicit_identity_excludes_plain_srp() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::{ClientServerIdentity, ReferenceIdentifier, ServiceIdentity};
+
+    let chain = server_chain(KeyType::EcdsaP256);
+    let plain = plain_suites()[0];
+    let identity = || {
+        ClientServerIdentity::new(
+            server_name(),
+            ServiceIdentity::new(vec![ReferenceIdentifier::Dns(
+                DnsName::try_from("localhost").unwrap(),
+            )])
+            .unwrap(),
+        )
+    };
+    let config = client(&chain, &[plain], Some((USER, PASSWORD)));
+    assert!(matches!(
+        ClientConnection::new_with_identity(Arc::new(config), identity()),
+        Err(Error::NoCertificateAuthenticatedCipherSuites)
+    ));
+
+    let cert = ecdhe_suites()[0];
+    let config = client(&chain, &[plain, cert], Some((USER, PASSWORD)));
+    let mut connection = ClientConnection::new_with_identity(Arc::new(config), identity()).unwrap();
+    let hello = hello_wire::take_flight(&mut connection);
+    let offered = hello_wire::client_hello_cipher_suites(&hello);
+    assert!(!offered.contains(&u16::from(plain.suite())));
+    assert!(offered.contains(&u16::from(cert.suite())));
+    assert!(!hello_wire::hello_extension_types(&hello, true).contains(&12)); // SRP user name.
+
+    let (mut ordinary, mut peer) = connect(
+        client(&chain, &[plain], Some((USER, PASSWORD))),
+        server(&[plain], Some(srp_config(Group::Srp2048)), None),
+    );
+    hello_wire::give(&mut peer, &hello_wire::take_flight(&mut ordinary));
+    peer.process_new_packets().unwrap();
+    let peer_flight = hello_wire::take_flight(&mut peer);
+    let config = client(&chain, &[plain, cert], Some((USER, PASSWORD)));
+    let mut forced = ClientConnection::new_with_identity(Arc::new(config), identity()).unwrap();
+    let _ = hello_wire::take_flight(&mut forced);
+    hello_wire::give(&mut forced, &peer_flight);
+    assert_eq!(
+        forced.process_new_packets().map(|_| ()),
+        Err(Error::NoCertificatesPresented)
+    );
+    assert_eq!(
+        hello_wire::fatal_alert(&hello_wire::take_flight(&mut forced)),
+        Some(u8::from(AlertDescription::HandshakeFailure))
+    );
+}
+
+#[test]
+fn explicit_identity_allows_certificate_backed_srp() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::{
+        ClientServerIdentity, ReferenceIdentifier, RootCertStore, ServiceIdentity,
+    };
+
+    let chain = server_chain(KeyType::Rsa2048);
+    let suite = rsa_suites()[0];
+    let mut roots = RootCertStore::empty();
+    roots.add(chain.ca.clone()).unwrap();
+    let mut config = ClientConfig::builder_with_provider(provider_with(&[suite]))
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    config.srp = Some(SrpCredentials::new(USER, PASSWORD).unwrap());
+    let identity = ClientServerIdentity::new(
+        server_name(),
+        ServiceIdentity::new(vec![ReferenceIdentifier::Dns(
+            DnsName::try_from("localhost").unwrap(),
+        )])
+        .unwrap(),
+    );
+    let mut client = ClientConnection::new_with_identity(Arc::new(config), identity).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server(
+        &[suite],
+        Some(srp_config(Group::Srp2048)),
+        Some(&chain),
+    )))
+    .unwrap();
+    do_handshake(&mut client, &mut server).unwrap();
+    assert_eq!(client.negotiated_cipher_suite(), Some(suite));
+    assert!(client.peer_certificates().is_some());
+    assert_eq!(
+        client.matched_service_identity(),
+        Some(&ReferenceIdentifier::Dns(
+            DnsName::try_from("localhost").unwrap()
+        ))
+    );
+}
+
+#[test]
 fn plain_srp_handshakes_in_every_group() {
     let chain = server_chain(KeyType::EcdsaP256);
     for group in Group::ALL {

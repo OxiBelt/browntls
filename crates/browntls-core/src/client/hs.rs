@@ -427,12 +427,27 @@ impl State<ClientConnectionData> for ExpectServerHello {
                     PeerMisbehaved::SelectedUnofferedCipherSuite,
                 )
             })?;
+        #[cfg(feature = "tls12")]
+        if cx.data.service_identity.is_some()
+            && let SupportedCipherSuite::Tls12(inner) = suite
+            && !tls12::authenticates_server_certificate(inner)
+        {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                Error::NoCertificatesPresented,
+            ));
+        }
         // RFC 9001 §5.3: on QUIC only the suites we offered, those with a
         // header protection scheme, may be selected; on DTLS only those
         // usable there (RFC 9147 §4.5.3), which we offered.
         if (cx.common.is_quic() && !suite.usable_for_quic())
             || (cx.common.is_dtls() && !suite.usable_for_dtls())
-            || !may_offer_suite(config, &self.input.server_name, &suite)
+            || !may_offer_suite(
+                config,
+                &self.input.server_name,
+                cx.data.service_identity.is_some(),
+                &suite,
+            )
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::IllegalParameter,
@@ -856,24 +871,28 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
     }
 }
 
-/// Whether a ClientHello to `server_name` may offer `suite`: a TLS 1.2 PSK
-/// suite only with a key usable there and strong enough for the suite
-/// (see [`crate::psk::tls12`]); another TLS 1.2 suite only without
-/// `require_external_psk`, which it could not meet; every TLS 1.3 suite.
+/// Whether a ClientHello to `server_name` may offer `suite`. An explicit
+/// service identity requires certificate authentication; otherwise a TLS 1.2
+/// PSK suite needs a usable, strong enough key, and `require_external_psk`
+/// excludes the other TLS 1.2 suites. Every TLS 1.3 suite is eligible here.
 pub(super) fn may_offer_suite(
     config: &ClientConfig,
     server_name: &ServerName<'_>,
+    explicit_service_identity: bool,
     suite: &SupportedCipherSuite,
 ) -> bool {
     #[cfg(feature = "tls12")]
     if let SupportedCipherSuite::Tls12(inner) = suite {
+        if explicit_service_identity && !tls12::authenticates_server_certificate(inner) {
+            return false;
+        }
         return match inner.psk {
             Some(_) => crate::psk::tls12::client_key(&config.tls12_psks, server_name)
                 .is_some_and(|psk| psk.strong_enough_for(inner)),
             None => !config.require_external_psk,
         };
     }
-    let _ = (config, server_name, suite);
+    let _ = (config, server_name, explicit_service_identity, suite);
     true
 }
 

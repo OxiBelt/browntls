@@ -250,3 +250,97 @@ fn external_psk_selection_requires_a_certificate_for_explicit_identity() {
     handshake(&mut accepted, &Arc::new(server)).unwrap();
     assert_eq!(accepted.matched_service_identity(), Some(&uri("example")));
 }
+
+#[cfg(feature = "tls12")]
+#[test]
+fn tls12_psk_cannot_authenticate_an_explicit_identity() {
+    use browntls_core::AlertDescription;
+    use browntls_core::psk::Tls12Psk;
+
+    let chain = service_chain();
+    let psk_suite = prov::TLS12_PSK_CIPHER_SUITES[0];
+    let mut provider = prov::default_provider();
+    provider.cipher_suites.insert(0, psk_suite);
+    let provider = Arc::new(provider);
+    let key = Arc::new(Tls12Psk::new(b"service-psk".to_vec(), vec![0x5a; 32]).unwrap());
+    let mut roots = RootCertStore::empty();
+    roots.add(chain.ca.clone()).unwrap();
+    let mut client = ClientConfig::builder_with_provider(provider.clone())
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    client.tls12_psks.push(key.clone());
+    let client = Arc::new(client);
+    let mut server = ServerConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(chain.cert_chain(), chain.private_key())
+        .unwrap();
+    server.tls12_psks = Some(Arc::new(vec![key]));
+    let server = Arc::new(server);
+    let policy = ServiceIdentity::new(vec![uri("example")]).unwrap();
+
+    let mut offered =
+        ClientConnection::new_with_identity(client.clone(), routed(policy.clone())).unwrap();
+    let suites = hello_wire::client_hello_cipher_suites(&hello_wire::take_flight(&mut offered));
+    assert!(!suites.contains(&u16::from(psk_suite.suite())));
+    assert!(suites.len() > 1); // A certificate suite remains alongside SCSV.
+
+    let mut certified =
+        ClientConnection::new_with_identity(client.clone(), routed(policy.clone())).unwrap();
+    handshake(&mut certified, &server).unwrap();
+    assert!(certified.peer_certificates().is_some());
+    assert_eq!(certified.external_psk_identity(), None);
+    assert_eq!(certified.matched_service_identity(), Some(&uri("example")));
+
+    let mut ordinary = ClientConnection::new(
+        client.clone(),
+        ServerName::try_from("edge.example").unwrap(),
+    )
+    .unwrap();
+    let mut peer = ServerConnection::new(server).unwrap();
+    hello_wire::give(&mut peer, &hello_wire::take_flight(&mut ordinary));
+    peer.process_new_packets().unwrap();
+    assert_eq!(peer.negotiated_cipher_suite(), Some(psk_suite));
+    let peer_flight = hello_wire::take_flight(&mut peer);
+    let mut forced = ClientConnection::new_with_identity(client, routed(policy)).unwrap();
+    let _ = hello_wire::take_flight(&mut forced);
+    hello_wire::give(&mut forced, &peer_flight);
+    assert_eq!(
+        forced.process_new_packets().map(|_| ()),
+        Err(Error::NoCertificatesPresented)
+    );
+    assert_eq!(
+        hello_wire::fatal_alert(&hello_wire::take_flight(&mut forced)),
+        Some(u8::from(AlertDescription::HandshakeFailure))
+    );
+    assert!(forced.peer_certificates().is_none());
+    assert!(forced.matched_service_identity().is_none());
+    assert!(forced.external_psk_identity().is_none());
+}
+
+#[cfg(feature = "tls12")]
+#[test]
+fn explicit_identity_with_only_tls12_psk_suites_fails_before_client_hello() {
+    use browntls_core::psk::Tls12Psk;
+
+    let mut provider = prov::default_provider();
+    provider.cipher_suites = vec![prov::TLS12_PSK_CIPHER_SUITES[0]];
+    let mut client = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&version::TLS12])
+        .unwrap()
+        .with_root_certificates(RootCertStore::empty())
+        .with_no_client_auth();
+    client.tls12_psks = vec![Arc::new(
+        Tls12Psk::new(b"service-psk".to_vec(), vec![0x5a; 32]).unwrap(),
+    )];
+    let client = Arc::new(client);
+    let policy = ServiceIdentity::new(vec![uri("example")]).unwrap();
+    assert!(matches!(
+        ClientConnection::new_with_identity(client.clone(), routed(policy)),
+        Err(Error::NoCertificateAuthenticatedCipherSuites)
+    ));
+    assert!(ClientConnection::new(client, ServerName::try_from("edge.example").unwrap()).is_ok());
+}

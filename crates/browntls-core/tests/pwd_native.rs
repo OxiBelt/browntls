@@ -179,6 +179,67 @@ fn exchange(client: &mut ClientConnection, server: &mut ServerConnection) {
     assert_eq!(send_and_receive(server, client, &data), data);
 }
 
+#[test]
+fn explicit_identity_excludes_tls_pwd() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::{ClientServerIdentity, ReferenceIdentifier, ServiceIdentity};
+
+    let pwd = pwd_suites()[0];
+    let identity = || {
+        ClientServerIdentity::new(
+            server_name(),
+            ServiceIdentity::new(vec![ReferenceIdentifier::Dns(
+                DnsName::try_from("localhost").unwrap(),
+            )])
+            .unwrap(),
+        )
+    };
+    let config = client(&[pwd], &[Curve::P256], Some(credentials(USER, PASSWORD)));
+    assert!(matches!(
+        ClientConnection::new_with_identity(Arc::new(config), identity()),
+        Err(Error::NoCertificateAuthenticatedCipherSuites)
+    ));
+
+    let cert = ecdhe_suites()[0];
+    let config = client(
+        &[pwd, cert],
+        &[Curve::P256],
+        Some(credentials(USER, PASSWORD)),
+    );
+    let mut connection = ClientConnection::new_with_identity(Arc::new(config), identity()).unwrap();
+    let hello = hello_wire::take_flight(&mut connection);
+    let offered = hello_wire::client_hello_cipher_suites(&hello);
+    assert!(!offered.contains(&u16::from(pwd.suite())));
+    assert!(offered.contains(&u16::from(cert.suite())));
+    let extensions = hello_wire::hello_extension_types(&hello, true);
+    assert!(!extensions.contains(&0x001d)); // pwd_protect.
+    assert!(!extensions.contains(&0x001e)); // pwd_clear.
+
+    let (mut ordinary, mut peer) = connect(
+        client(&[pwd], &[Curve::P256], Some(credentials(USER, PASSWORD))),
+        server(&[pwd], Some(pwd_config()), None),
+    );
+    hello_wire::give(&mut peer, &hello_wire::take_flight(&mut ordinary));
+    peer.process_new_packets().unwrap();
+    let peer_flight = hello_wire::take_flight(&mut peer);
+    let config = client(
+        &[pwd, cert],
+        &[Curve::P256],
+        Some(credentials(USER, PASSWORD)),
+    );
+    let mut forced = ClientConnection::new_with_identity(Arc::new(config), identity()).unwrap();
+    let _ = hello_wire::take_flight(&mut forced);
+    hello_wire::give(&mut forced, &peer_flight);
+    assert_eq!(
+        forced.process_new_packets().map(|_| ()),
+        Err(Error::NoCertificatesPresented)
+    );
+    assert_eq!(
+        hello_wire::fatal_alert(&hello_wire::take_flight(&mut forced)),
+        Some(u8::from(AlertDescription::HandshakeFailure))
+    );
+}
+
 /// Fails with the client's Finished, as for a wrong password.
 fn assert_fails_at_finished(c: &mut ClientConnection, s: &mut ServerConnection) {
     let (client_res, server_res) = do_handshake_until_error(c, s);

@@ -569,6 +569,7 @@ pub(super) fn emit_client_hello_for_retry(
     // RFC 6520 §2: the same mode in every ClientHello.
     crate::heartbeat::handshake::client_offer(config.heartbeat, cx.common, &mut exts);
 
+    let explicit_service_identity = cx.data.service_identity.is_some();
     let mut cipher_suites: Vec<CipherSuite> = config
         .provider
         .cipher_suites
@@ -581,11 +582,16 @@ pub(super) fn emit_client_hello_for_retry(
         .filter(|cs| !dtls || cs.usable_for_dtls())
         // RFC 5054: SRP suites only with credentials.
         .filter(|cs| srp::permits(config, cs))
-        .filter(|cs| super::may_offer_suite(config, &input.server_name, cs))
+        .filter(|cs| {
+            super::may_offer_suite(config, &input.server_name, explicit_service_identity, cs)
+        })
         // RFC 8492: TLS-PWD suites only with credentials, never in DTLS.
         .filter(|cs| pwd::permits(config, cs, dtls))
         .map(|cs| cs.suite())
         .collect();
+    if explicit_service_identity && cipher_suites.is_empty() {
+        return Err(Error::NoCertificateAuthenticatedCipherSuites);
+    }
     srp::offer(config, &cipher_suites, &mut exts);
     pwd::offer(
         config,

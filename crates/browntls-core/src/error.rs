@@ -40,6 +40,10 @@ pub enum Error {
     /// The peer sent no certificates where one was required.
     NoCertificatesPresented,
 
+    /// No offered suite can authenticate a certificate for the explicit
+    /// service identity. Connection creation fails before ClientHello.
+    NoCertificateAuthenticatedCipherSuites,
+
     /// The configured server name type is not supported (e.g. an IP address
     /// with SNI).
     UnsupportedNameType,
@@ -532,6 +536,9 @@ impl fmt::Display for Error {
                 write!(f, "invalid certificate revocation list: {e:?}")
             }
             Self::NoCertificatesPresented => f.write_str("peer sent no certificates"),
+            Self::NoCertificateAuthenticatedCipherSuites => {
+                f.write_str("no certificate-authenticated cipher suites for service identity")
+            }
             Self::UnsupportedNameType => f.write_str("presented server name type wasn't supported"),
             Self::DecryptError => f.write_str("cannot decrypt peer's message"),
             Self::EncryptError => f.write_str("cannot encrypt message"),

@@ -20,8 +20,8 @@ use browntls_core::server::danger::ClientCertVerifier;
 use browntls_core::sign::SigningKey;
 use browntls_core::{
     AlertDescription, ClientConfig, ClientConnection, Error, HandshakeKind, PeerIncompatible,
-    ProtocolVersion, ServerConfig, ServerConnection, SignatureAlgorithm, SupportedProtocolVersion,
-    version,
+    PeerMisbehaved, ProtocolVersion, ServerConfig, ServerConnection, SignatureAlgorithm,
+    SupportedProtocolVersion, version,
 };
 use common::hello_wire::*;
 use common::*;
@@ -180,6 +180,131 @@ fn failure(client: &mut ClientConnection, server: &mut ServerConnection) -> (Err
 
 fn alert(description: u8) -> Error {
     Error::AlertReceived(AlertDescription::from(description))
+}
+
+#[test]
+fn explicit_service_identity_uses_x509_instead_of_openpgp() {
+    use browntls_core::pki_types::DnsName;
+    use browntls_core::{
+        ClientServerIdentity, ReferenceIdentifier, RootCertStore, ServiceIdentity,
+    };
+
+    let setup = Setup::new(KeyType::EcdsaP256);
+    let reference = ReferenceIdentifier::Dns(DnsName::try_from("localhost").unwrap());
+    let identity = || {
+        ClientServerIdentity::new(
+            server_name(),
+            ServiceIdentity::new(vec![reference.clone()]).unwrap(),
+        )
+    };
+    let client_config = |versions: &[&'static SupportedProtocolVersion], offer_x509| {
+        let mut roots = RootCertStore::empty();
+        roots.add(setup.x509.ca.clone()).unwrap();
+        let mut config = ClientConfig::builder_with_provider(provider())
+            .with_protocol_versions(versions)
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        let mut openpgp = setup.client_openpgp();
+        openpgp.offer_x509 = offer_x509;
+        config.openpgp = Some(Arc::new(openpgp));
+        config
+    };
+
+    assert!(matches!(
+        ClientConnection::new_with_identity(Arc::new(client_config(&TLS12, false)), identity()),
+        Err(Error::NoCertificateAuthenticatedCipherSuites)
+    ));
+
+    let client = Arc::new(client_config(&TLS12, true));
+    let mut offered = ClientConnection::new_with_identity(client.clone(), identity()).unwrap();
+    let hello = take_flight(&mut offered);
+    assert!(!hello_extension_types(&hello, true).contains(&EXT_CERT_TYPE));
+    let mut accepted = ClientConnection::new_with_identity(client.clone(), identity()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(setup.server(
+        &TLS12,
+        None,
+        Some(setup.server_openpgp()),
+    )))
+    .unwrap();
+    do_handshake(&mut accepted, &mut server).unwrap();
+    assert!(accepted.peer_openpgp().is_none());
+    assert!(accepted.peer_certificates().is_some());
+    assert_eq!(accepted.matched_service_identity(), Some(&reference));
+
+    let mut ordinary = ClientConnection::new(client.clone(), server_name()).unwrap();
+    let mut peer = ServerConnection::new(Arc::new(setup.server(
+        &TLS12,
+        None,
+        Some(setup.server_openpgp()),
+    )))
+    .unwrap();
+    give(&mut peer, &take_flight(&mut ordinary));
+    peer.process_new_packets().unwrap();
+    let peer_flight = take_flight(&mut peer);
+    assert!(
+        hello_extension_types(&first_handshake_message(&peer_flight), false)
+            .contains(&EXT_CERT_TYPE)
+    );
+    let mut forced = ClientConnection::new_with_identity(client, identity()).unwrap();
+    let _ = take_flight(&mut forced);
+    give(&mut forced, &peer_flight);
+    assert_eq!(
+        forced.process_new_packets().map(|_| ()),
+        Err(Error::PeerMisbehaved(
+            PeerMisbehaved::UnsolicitedServerHelloExtension
+        ))
+    );
+    assert_eq!(
+        fatal_alert(&take_flight(&mut forced)),
+        Some(ALERT_UNSUPPORTED_EXTENSION)
+    );
+    assert!(forced.peer_openpgp().is_none());
+    assert!(forced.matched_service_identity().is_none());
+
+    // Leave a TLS 1.2 session bound to this identity in the shared cache,
+    // then switch to OpenPGP-only TLS 1.2 policy while keeping TLS 1.3.
+    let mut config = client_config(&BOTH, true);
+    let mut first =
+        ClientConnection::new_with_identity(Arc::new(config.clone()), identity()).unwrap();
+    let mut first_server = ServerConnection::new(Arc::new(setup.server(
+        &TLS12,
+        None,
+        Some(setup.server_openpgp()),
+    )))
+    .unwrap();
+    do_handshake(&mut first, &mut first_server).unwrap();
+    assert_eq!(first.protocol_version(), Some(ProtocolVersion::TLSv1_2));
+    let mut openpgp = setup.client_openpgp();
+    openpgp.offer_x509 = false;
+    config.openpgp = Some(Arc::new(openpgp));
+    let client = Arc::new(config);
+    let mut offered = ClientConnection::new_with_identity(client.clone(), identity()).unwrap();
+    let hello = take_flight(&mut offered);
+    let suites = client_hello_cipher_suites(&hello);
+    for suite in prov::ALL_CIPHER_SUITES
+        .iter()
+        .filter(|s| s.tls13().is_none())
+    {
+        assert!(!suites.contains(&u16::from(suite.suite())));
+    }
+    let versions = hello_extensions(&hello, true)
+        .into_iter()
+        .find(|(typ, _)| *typ == 43)
+        .unwrap()
+        .1;
+    assert_eq!(versions, [2, 3, 4]);
+    assert!(!hello_extension_types(&hello, true).contains(&35)); // No TLS 1.2 ticket.
+    let mut accepted = ClientConnection::new_with_identity(client, identity()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(setup.server(
+        &BOTH,
+        None,
+        Some(setup.server_openpgp()),
+    )))
+    .unwrap();
+    do_handshake(&mut accepted, &mut server).unwrap();
+    assert_eq!(accepted.protocol_version(), Some(ProtocolVersion::TLSv1_3));
+    assert_eq!(accepted.matched_service_identity(), Some(&reference));
 }
 
 #[test]

@@ -36,7 +36,12 @@ pub(super) fn find_session(
             .common
             .dtls
             .as_ref()
-            .is_some_and(|d| !d.allows(ProtocolVersion::TLSv1_2));
+            .is_some_and(|d| !d.allows(ProtocolVersion::TLSv1_2))
+        || super::super::explicit_identity_disallows_tls12_openpgp(
+            config,
+            cx.data.service_identity.is_some(),
+            !cx.common.is_dtls(),
+        );
     // RFC 9849 §6.1: an ECH offer is TLS 1.3 only and may not resume a
     // TLS 1.2 session. Such a session is not even looked up: its session
     // ID went out in the clear next to the hidden server name, so any use

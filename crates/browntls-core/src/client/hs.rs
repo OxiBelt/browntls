@@ -430,7 +430,8 @@ impl State<ClientConnectionData> for ExpectServerHello {
         #[cfg(feature = "tls12")]
         if cx.data.service_identity.is_some()
             && let SupportedCipherSuite::Tls12(inner) = suite
-            && !tls12::authenticates_server_certificate(inner)
+            && (!tls12::authenticates_server_certificate(inner)
+                || explicit_identity_disallows_tls12_openpgp(config, true, !cx.common.is_dtls()))
         {
             return Err(cx.common.send_fatal_alert(
                 AlertDescription::HandshakeFailure,
@@ -894,6 +895,26 @@ pub(super) fn may_offer_suite(
     }
     let _ = (config, server_name, explicit_service_identity, suite);
     true
+}
+
+/// OpenPGP-only TLS 1.2 policy cannot verify a service reference set. DTLS
+/// does not negotiate OpenPGP certificates, so this restriction is for TLS.
+pub(super) fn explicit_identity_disallows_tls12_openpgp(
+    config: &ClientConfig,
+    explicit_service_identity: bool,
+    stream_tls: bool,
+) -> bool {
+    #[cfg(feature = "openpgp")]
+    {
+        explicit_service_identity
+            && stream_tls
+            && config.openpgp.as_ref().is_some_and(|pgp| !pgp.offer_x509)
+    }
+    #[cfg(not(feature = "openpgp"))]
+    {
+        let _ = (config, explicit_service_identity, stream_tls);
+        false
+    }
 }
 
 /// The encoding of a handshake message, header included.

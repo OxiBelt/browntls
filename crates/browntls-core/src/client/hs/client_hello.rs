@@ -66,6 +66,14 @@ pub(in crate::client) fn start_handshake(
             .dtls
             .as_ref()
             .is_none_or(|d| d.allows(ProtocolVersion::TLSv1_3));
+    if super::explicit_identity_disallows_tls12_openpgp(
+        &config,
+        cx.data.service_identity.is_some(),
+        !cx.common.is_dtls(),
+    ) && !supports_tls13
+    {
+        return Err(Error::NoCertificateAuthenticatedCipherSuites);
+    }
     #[cfg_attr(not(feature = "tls12"), allow(unused_mut))]
     let mut resuming = find_session(&server_name, &config, cx);
 
@@ -208,6 +216,11 @@ pub(super) fn emit_client_hello_for_retry(
     let supports_tls12 = !quic
         && config.supports_version(ProtocolVersion::TLSv1_2)
         && !ech_tls13_only
+        && !super::explicit_identity_disallows_tls12_openpgp(
+            config,
+            cx.data.service_identity.is_some(),
+            !dtls,
+        )
         && cx
             .common
             .dtls
@@ -622,7 +635,12 @@ pub(super) fn emit_client_hello_for_retry(
         }
         exts.cached_info = input.hello.cached_info.as_ref().and_then(|c| c.extension());
         // RFC 6091 §3.1: OpenPGP certificates, when configured.
-        exts.cert_type = super::super::tls12::openpgp::offer(config, supports_tls12, !dtls);
+        exts.cert_type = super::super::tls12::openpgp::offer(
+            config,
+            supports_tls12,
+            !dtls,
+            explicit_service_identity,
+        );
     }
 
     // What the server's choices are checked against: never a GREASE value.

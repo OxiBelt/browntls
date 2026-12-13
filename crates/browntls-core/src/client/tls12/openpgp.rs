@@ -30,10 +30,12 @@ pub(in crate::client) fn offer(
     config: &ClientConfig,
     offers_tls12: bool,
     stream_tls: bool,
+    explicit_service_identity: bool,
 ) -> Option<Payload<'static>> {
     let ours = config.openpgp.as_ref()?;
     if !offers_tls12
         || !stream_tls
+        || explicit_service_identity
         || config.client_auth_cert_resolver.only_raw_public_keys()
         || config.verifier.requires_raw_public_keys()
     {
@@ -62,6 +64,7 @@ pub(super) fn process_server_hello(
     server_hello: &ServerHelloPayload,
     suite: &Tls12CipherSuite,
     resuming: bool,
+    explicit_service_identity: bool,
 ) -> Result<(), Error> {
     let Some(ours) = &config.openpgp else {
         return Ok(());
@@ -80,6 +83,11 @@ pub(super) fn process_server_hello(
         None => None,
     };
     match answer {
+        Some(CertificateType::OpenPgp) if explicit_service_identity => Err(common
+            .send_fatal_alert(
+                AlertDescription::HandshakeFailure,
+                Error::NoCertificatesPresented,
+            )),
         Some(CertificateType::OpenPgp)
             if !resuming
                 && suite.psk.is_none()

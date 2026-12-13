@@ -15,6 +15,9 @@ use crate::verify::CertificateIdentity;
 /// authenticate this identity. If no certificate-authenticated suite remains,
 /// connection creation fails with
 /// [`Error::NoCertificateAuthenticatedCipherSuites`] before ClientHello.
+/// TLS 1.2 OpenPGP authentication also does not match this reference set:
+/// the client uses X.509 when allowed, or excludes TLS 1.2 while retaining
+/// an eligible TLS 1.3 path.
 #[derive(Clone, Debug)]
 pub struct ClientServerIdentity {
     routing_name: ServerName<'static>,

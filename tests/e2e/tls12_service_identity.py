@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Exercise explicit TLS 1.2 service identity across Docker peers.
 
-The password is public test data. The PSK stays in the run-owned PKI volume.
-No case sends a credential or private key in its output.
+The password and PSK are public test data. Generated keys stay in the
+run-owned PKI volume. No case prints a credential or private key.
 """
 
 import argparse
@@ -15,6 +15,7 @@ IMAGE = "browntls-e2e:amd64"
 PASSWORD = "browntls-e2e-identity-only"
 REFERENCE = "dns:other-service.example"
 NO_CERTIFICATE_SUITES = "no certificate-authenticated cipher suites for service identity"
+OBSERVER_READY = "identity-observer-ready"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -150,6 +151,15 @@ def problems(case: Case, client: e2e.Container, server: e2e.Container) -> list[s
             failures.append("server exchanged application data")
         if not any(case.refused_for in error for error in errors):
             failures.append("client did not report the required identity error")
+        if case.refused_for == NO_CERTIFICATE_SUITES:
+            lines = [line.strip() for line in server.stdout.splitlines() if line.strip()]
+            if lines != [OBSERVER_READY, "0"]:
+                failures.append("observer did not confirm zero TLS/DTLS bytes")
+            timeout = case.version == "DTLSv1_2" and server.stderr.strip() == "nc: timeout"
+            if not (server.exit_code == 0 and not server.stderr.strip()) and not (
+                server.exit_code == 1 and timeout
+            ):
+                failures.append("observer did not exit after a valid read or UDP timeout")
         return failures
 
     failures = []
@@ -185,6 +195,15 @@ def problems(case: Case, client: e2e.Container, server: e2e.Container) -> list[s
     return failures
 
 
+def observer_command(case: Case) -> tuple[str, ...]:
+    protocol = "-u " if case.version == "DTLSv1_2" else ""
+    script = (
+        f"set -o pipefail; echo {OBSERVER_READY}; "
+        f"nc {protocol}-l -p {e2e.PORT} -w 3 | wc -c"
+    )
+    return ("sh", "-ec", script)
+
+
 def run(image: str, build_peer: bool) -> int:
     if not e2e.image_exists(image):
         raise RuntimeError(f"missing browntls image {image}")
@@ -197,7 +216,7 @@ def run(image: str, build_peer: bool) -> int:
         '{{ index .Config.Labels "org.opencontainers.image.revision" }}', image,
     ).stdout.strip()
     if image_revision != revision:
-        raise RuntimeError(f"{image} was not built from the checked-out HEAD")
+        raise RuntimeError(f"{image} revision label differs from checkout HEAD")
     peer = e2e.peer_image_tag(e2e.SUITES["browntls"].peer_image)
     if build_peer:
         e2e.build_peer_image(e2e.SUITES["browntls"].peer_image)
@@ -208,12 +227,20 @@ def run(image: str, build_peer: bool) -> int:
     with e2e.Run(e2e.ARCHES["amd64"], e2e.SUITES["browntls"], image) as run_state:
         run_state.generate_pki()
         for case in cases():
-            server = run_state.start_server(image, case.server, {})
-            if not run_state.wait_for_log(server, '"event":"listening"', e2e.CONNECT_WAIT):
+            observed = case.refused_for == NO_CERTIFICATE_SUITES
+            server = run_state.start_server(
+                peer if observed else image,
+                observer_command(case) if observed else case.server,
+                {},
+            )
+            ready = OBSERVER_READY if observed else '"event":"listening"'
+            if not run_state.wait_for_log(server, ready, e2e.CONNECT_WAIT):
                 run_state.finish_server(server, 1)
                 raise RuntimeError(f"{case.name}: server did not start listening")
             client = run_state.run_client(image, case.client, {})
-            server = run_state.finish_server(server, 1 if case.refused_for else 20)
+            server = run_state.finish_server(
+                server, 7 if observed else 1 if case.refused_for else 20
+            )
             issues = problems(case, client, server)
             print(f"{'FAIL' if issues else 'ok  '} {case.name}", flush=True)
             for issue in issues:

@@ -437,10 +437,11 @@ The client caches the matched identity with certificate-authenticated
 sessions and requires the original reference policy, routing name and
 configuration binding before resuming or offering early data. A custom
 certificate verifier must explicitly support the new verification hook to
-authenticate a reference set. TLS 1.2 PSK, plain SRP, TLS-PWD, and raw-key
-authentication do not supply a certificate identity. Clients with an explicit
-reference policy do not offer the certificate-free TLS 1.2 suites; a
-configuration with no remaining certificate suite fails before ClientHello.
+authenticate a reference set. TLS 1.2 PSK, plain SRP, TLS-PWD, OpenPGP and
+raw-key authentication do not supply that X.509 identity. Clients with an
+explicit reference policy omit the certificate-free TLS 1.2 suites and
+OpenPGP `cert_type`. An OpenPGP-only policy excludes TLS 1.2, leaving TLS 1.3
+eligible; a configuration with no suitable suite fails before ClientHello.
 
 ### Certificate inspection
 

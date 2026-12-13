@@ -50,6 +50,10 @@ class ServiceIdentityRunnerTest(unittest.TestCase):
             self.assertIn(f"{mode}-explicit", names)
         self.assertIn("srp-rsa-matching-identity", names)
         self.assertIn("srp-rsa-wrong-identity", names)
+        tcp = next(case for case in cases if case.name == "psk-buffered-explicit")
+        udp = next(case for case in cases if case.name == "psk-dtls-explicit")
+        self.assertNotIn("-u", service_identity.observer_command(tcp)[-1])
+        self.assertIn("nc -u -l", service_identity.observer_command(udp)[-1])
 
     def test_positive_requires_both_peers_to_exchange_data_and_authenticate(self):
         for name in ("psk-buffered-control", "srp-control", "pwd-control",
@@ -64,12 +68,26 @@ class ServiceIdentityRunnerTest(unittest.TestCase):
         case = next(case for case in service_identity.cases()
                     if case.name == "psk-buffered-explicit")
         client = e2e.Container("client", 1, event(event="error", message=case.refused_for))
-        server = e2e.Container("server", 137, event(event="listening"))
+        server = e2e.Container("server", 0, f"{service_identity.OBSERVER_READY}\n0\n")
         self.assertEqual(service_identity.problems(case, client, server), [])
+        server.stdout = f"{service_identity.OBSERVER_READY}\n4\n"
+        self.assertIn("zero TLS/DTLS bytes", " ".join(service_identity.problems(case, client, server)))
+        server.stdout = f"{service_identity.OBSERVER_READY}\n0\n"
         client.stdout = event(event="error", message="connection refused")
         self.assertIn("required identity error", " ".join(service_identity.problems(case, client, server)))
         client.stdout = event(event="error", message=case.refused_for) + success(case)[0].stdout
         self.assertIn("client accepted", " ".join(service_identity.problems(case, client, server)))
+
+    def test_udp_observer_accepts_only_a_bounded_zero_byte_timeout(self):
+        case = next(case for case in service_identity.cases()
+                    if case.name == "psk-dtls-explicit")
+        client = e2e.Container("client", 1, event(event="error", message=case.refused_for))
+        server = e2e.Container(
+            "server", 1, f"{service_identity.OBSERVER_READY}\n0\n", "nc: timeout\n"
+        )
+        self.assertEqual(service_identity.problems(case, client, server), [])
+        server.stderr = "nc: failed to bind\n"
+        self.assertIn("observer did not exit", " ".join(service_identity.problems(case, client, server)))
 
 
 if __name__ == "__main__":

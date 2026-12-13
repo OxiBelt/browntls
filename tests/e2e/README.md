@@ -1405,10 +1405,11 @@ The focused runner uses separate browntls containers to test PSK through
 buffered, Tokio, and unbuffered TLS and Tokio DTLS 1.2, plus plain SRP and
 TLS-PWD. Each mode first completes a certificate-free exchange without an
 explicit identity, then requires an explicit-identity client to fail before
-ClientHello with `NoCertificateAuthenticatedCipherSuites`. Certificate-backed
+ClientHello with `NoCertificateAuthenticatedCipherSuites`. An Alpine TCP/UDP
+observer confirms zero wire bytes for each such refusal. Certificate-backed
 SRP-RSA must accept a matching identity and reject a mismatched one. The
-runner checks both peers' application-data events. Certificates and the test
-PSK stay in its run-owned Docker volume; its password is public test data.
+runner checks both peers' application-data events. Generated keys stay in its
+run-owned Docker volume; its PSK and password are public test data.
 
 ```sh
 python3 -B tests/e2e/e2e.py build --arch amd64
@@ -1418,9 +1419,11 @@ python3 -B -m unittest discover -s tests/e2e \
   -p 'test_tls12_service_identity.py'
 ```
 
-The runner requires an image built from the exact checkout HEAD. The amd64
+The runner compares the image's revision label with checkout HEAD. Build from
+a clean checkout to establish exact-revision provenance. The amd64
 `browntls` Docker E2E job runs it after the main matrix scenarios. The
-Kubernetes revocation suite does not exercise this authentication policy.
+OpenPGP variant has native and RustCrypto core regressions. The Kubernetes
+revocation suite does not exercise this authentication policy.
 
 ## HTTPS/SVCB wire records and DNS-provided ECH
 

@@ -1399,6 +1399,29 @@ fail authentication. Run-owned containers, network, and volume are cleaned
 up; the shared OpenSSL image is retained. The CI job `Single-peer
 interoperability` runs it with the amd64 matrix image.
 
+## TLS 1.2 certificate-free suites and explicit service identities
+
+The focused runner uses separate browntls containers to test PSK through
+buffered, Tokio, and unbuffered TLS and Tokio DTLS 1.2, plus plain SRP and
+TLS-PWD. Each mode first completes a certificate-free exchange without an
+explicit identity, then requires an explicit-identity client to fail before
+ClientHello with `NoCertificateAuthenticatedCipherSuites`. Certificate-backed
+SRP-RSA must accept a matching identity and reject a mismatched one. The
+runner checks both peers' application-data events. Certificates and the test
+PSK stay in its run-owned Docker volume; its password is public test data.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64
+python3 -B tests/e2e/e2e.py build-peer --suite browntls
+python3 -B tests/e2e/tls12_service_identity.py
+python3 -B -m unittest discover -s tests/e2e \
+  -p 'test_tls12_service_identity.py'
+```
+
+The runner requires an image built from the exact checkout HEAD. The amd64
+`browntls` Docker E2E job runs it after the main matrix scenarios. The
+Kubernetes revocation suite does not exercise this authentication policy.
+
 ## HTTPS/SVCB wire records and DNS-provided ECH
 
 Both harnesses use the official ISC BIND 9 image, pinned by digest in

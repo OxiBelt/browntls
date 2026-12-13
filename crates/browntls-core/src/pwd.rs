@@ -7,6 +7,10 @@
 //! password nor anything an eavesdropper could test guesses against
 //! crosses the wire: an attacker gets one guess per active handshake
 //! (RFC 8492 §1.2, §7). No certificate is involved.
+//! An explicit [`ClientServerIdentity`](crate::ClientServerIdentity) excludes
+//! TLS-PWD suites because they cannot authenticate a certificate identity.
+//! A TLS-PWD-only client then fails before sending ClientHello with
+//! [`Error::NoCertificateAuthenticatedCipherSuites`](crate::Error::NoCertificateAuthenticatedCipherSuites).
 //!
 //! The arithmetic is [`browntls_crypto::pwd`]: P-256, P-384 and P-521,
 //! constant-time hunting and pecking with at least 40 rounds and blinded

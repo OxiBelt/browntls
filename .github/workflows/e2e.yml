@@ -459,6 +459,10 @@ jobs:
             --skip-peer-build \
             --artifact-dir "${RUNNER_TEMP}/browntls-e2e-logs"
 
+      - name: Require certificate identity for TLS 1.2 clients
+        if: matrix.arch == 'amd64' && matrix.suite == 'browntls'
+        run: python3 -B tests/e2e/tls12_service_identity.py
+
       - name: Upload diagnostics
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

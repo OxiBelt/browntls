@@ -437,8 +437,10 @@ The client caches the matched identity with certificate-authenticated
 sessions and requires the original reference policy, routing name and
 configuration binding before resuming or offering early data. A custom
 certificate verifier must explicitly support the new verification hook to
-authenticate a reference set. PSK-only and raw-key authentication do not
-supply a certificate identity.
+authenticate a reference set. TLS 1.2 PSK, plain SRP, TLS-PWD, and raw-key
+authentication do not supply a certificate identity. Clients with an explicit
+reference policy do not offer the certificate-free TLS 1.2 suites; a
+configuration with no remaining certificate suite fails before ClientHello.
 
 ### Certificate inspection
 

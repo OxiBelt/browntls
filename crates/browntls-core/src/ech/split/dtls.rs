@@ -153,12 +153,20 @@ use crate::msgs::handshake::{
 };
 use crate::msgs::message::{MAX_PLAINTEXT_LEN, Message, MessagePayload};
 
+#[cfg(feature = "std")]
+mod backend_relay;
+#[cfg(feature = "std")]
+mod backend_relay_listener;
 mod records;
 mod tunnel;
 mod tunnel_api;
 mod tunnel_config;
 mod tunnel_frame;
 
+#[cfg(feature = "std")]
+pub use backend_relay::BackendRelaySession;
+#[cfg(feature = "std")]
+pub use backend_relay_listener::BackendRelay;
 pub use tunnel_api::{BackendTunnel, BackendTunnelAccepted, BackendTunnelAcceptor};
 pub use tunnel_config::{BackendTunnelClientConfig, BackendTunnelServerConfig};
 

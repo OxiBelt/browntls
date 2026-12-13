@@ -230,6 +230,10 @@ impl FrameCodec {
             .min()
     }
 
+    pub(super) fn reassembly_bytes(&self) -> usize {
+        self.allocated
+    }
+
     fn remove(&mut self, index: usize) {
         let entry = self.incomplete.remove(index);
         self.allocated -= entry.allocation;

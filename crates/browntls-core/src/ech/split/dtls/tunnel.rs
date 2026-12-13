@@ -180,6 +180,10 @@ impl Tunnel {
         self.ready && self.failed.is_none()
     }
 
+    pub(super) fn reassembly_bytes(&self) -> usize {
+        self.codec.reassembly_bytes()
+    }
+
     /// Queues one whole inner datagram. It is sealed only after the outer
     /// DTLS connection has completed the required authenticated handshake.
     pub(super) fn send_inner(&mut self, datagram: Vec<u8>) -> Result<(), Error> {

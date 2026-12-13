@@ -29,7 +29,7 @@
 //! [`ClientServerIdentity`](crate::ClientServerIdentity) never offers these
 //! certificate-free suites; if no certificate suite remains,
 //! connection creation returns
-//! [`Error::NoCertificateAuthenticatedCipherSuites`](crate::Error::NoCertificateAuthenticatedCipherSuites).
+//! [`Error::NoCertificateAuthenticatedCipherSuites`].
 //!
 //! - A client offers the PSK suites only when it has a key usable for the
 //!   server name (never with ECH, which offers TLS 1.3 only). It uses the

@@ -53,7 +53,9 @@ class ServiceIdentityRunnerTest(unittest.TestCase):
         tcp = next(case for case in cases if case.name == "psk-buffered-explicit")
         udp = next(case for case in cases if case.name == "psk-dtls-explicit")
         self.assertNotIn("-u", service_identity.observer_command(tcp)[-1])
+        self.assertIn("-w 12", service_identity.observer_command(tcp)[-1])
         self.assertIn("nc -u -l", service_identity.observer_command(udp)[-1])
+        self.assertIn("-w 3", service_identity.observer_command(udp)[-1])
 
     def test_positive_requires_both_peers_to_exchange_data_and_authenticate(self):
         for name in ("psk-buffered-control", "srp-control", "pwd-control",

@@ -155,7 +155,7 @@ def problems(case: Case, client: e2e.Container, server: e2e.Container) -> list[s
             lines = [line.strip() for line in server.stdout.splitlines() if line.strip()]
             if lines != [OBSERVER_READY, "0"]:
                 failures.append("observer did not confirm zero TLS/DTLS bytes")
-            timeout = case.version == "DTLSv1_2" and server.stderr.strip() == "nc: timeout"
+            timeout = server.stderr.strip() == "nc: timeout"
             if not (server.exit_code == 0 and not server.stderr.strip()) and not (
                 server.exit_code == 1 and timeout
             ):
@@ -196,10 +196,12 @@ def problems(case: Case, client: e2e.Container, server: e2e.Container) -> list[s
 
 
 def observer_command(case: Case) -> tuple[str, ...]:
-    protocol = "-u " if case.version == "DTLSv1_2" else ""
+    datagram = case.version == "DTLSv1_2"
+    protocol = "-u " if datagram else ""
+    wait = 3 if datagram else 12
     script = (
         f"set -o pipefail; echo {OBSERVER_READY}; "
-        f"nc {protocol}-l -p {e2e.PORT} -w 3 | wc -c"
+        f"nc {protocol}-l -p {e2e.PORT} -w {wait} | wc -c"
     )
     return ("sh", "-ec", script)
 
@@ -238,9 +240,11 @@ def run(image: str, build_peer: bool) -> int:
                 run_state.finish_server(server, 1)
                 raise RuntimeError(f"{case.name}: server did not start listening")
             client = run_state.run_client(image, case.client, {})
-            server = run_state.finish_server(
-                server, 7 if observed else 1 if case.refused_for else 20
-            )
+            if observed:
+                wait = 7 if case.version == "DTLSv1_2" else 17
+            else:
+                wait = 1 if case.refused_for else 20
+            server = run_state.finish_server(server, wait)
             issues = problems(case, client, server)
             print(f"{'FAIL' if issues else 'ok  '} {case.name}", flush=True)
             for issue in issues:

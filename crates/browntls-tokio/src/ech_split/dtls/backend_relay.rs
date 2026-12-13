@@ -101,9 +101,35 @@ impl BackendRelaySession {
         Ok(())
     }
 
+    /// Tries to receive one datagram after the socket reported readability.
+    /// Readiness may be a false positive: `WouldBlock` returns `false`, so a
+    /// multi-peer driver can resume servicing its other input channels.
+    pub fn try_recv_inner(&mut self) -> io::Result<bool> {
+        let result = (|| {
+            let received = match self
+                .inner
+                .as_ref()
+                .ok_or_else(closed_error)?
+                .try_recv(&mut self.receive)
+            {
+                Ok(received) => received,
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(error) => return Err(error),
+            };
+            self.tunnel
+                .as_mut()
+                .ok_or_else(closed_error)?
+                .send_inner_datagram(&self.receive[..received])
+                .map_err(tunnel_io_error)?;
+            Ok(true)
+        })();
+        self.close_on_error(result)
+    }
+
     /// Awaits one datagram from the connected local backend and queues it for
-    /// authenticated delivery through the tunnel. Any socket or tunnel error
-    /// closes this session.
+    /// authenticated delivery through the tunnel. Use [`Self::try_recv_inner`]
+    /// after a separate readiness wait in an event loop. Any socket or tunnel
+    /// error closes this session.
     pub async fn recv_inner(&mut self, _now: Duration) -> io::Result<()> {
         let result = self.recv_inner_inner().await;
         self.close_on_error(result)

@@ -64,7 +64,7 @@ mod pem;
 mod seeds;
 mod service_binding;
 mod split;
-mod split_dtls;
+pub(crate) mod split_dtls;
 mod split_tokio;
 
 pub use self::seeds::seeds;

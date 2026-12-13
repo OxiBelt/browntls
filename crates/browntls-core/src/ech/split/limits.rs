@@ -9,8 +9,8 @@ use alloc::string::String;
 use crate::error::Error;
 
 /// The most forwards [`SplitLimits::validate`] allows: each one holds a
-/// socket of its own toward the back-end server (and, in the blocking
-/// adapter, a thread).
+/// socket of its own toward the authenticated back-end relay (and, in the
+/// blocking adapter, a thread).
 const MAX_FORWARDS: usize = 4096;
 
 /// The most paths [`SplitLimits::validate`] allows per forward.
@@ -27,11 +27,12 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// keeps, and for how long; see the [`dtls`](super::dtls) module.
 ///
 /// Each first ClientHello whose ECH offer decrypts costs an HPKE
-/// decryption, a forward, a socket toward the back-end server and a
-/// connection there ([`dtls::Accepted::EchRetry`]) before anything checked
-/// the client's address. A forward is *unvalidated* until
-/// [`DtlsClientFacing::is_address_validated`]: the back-end server's
-/// cookie came back from the client's address. The defaults:
+/// decryption, a forward and a protected relay socket before anything checks
+/// the client's address. The relay opens its loopback connection after outer
+/// authentication. A forward is *unvalidated* until the authenticated
+/// back-end cookie matches the decrypted second inner ClientHello and a
+/// complete ServerHello arrives ([`DtlsClientFacing::is_address_validated`]).
+/// The defaults:
 ///
 /// | Field | Default |
 /// |---|---|
@@ -61,7 +62,6 @@ const MAX_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 /// [`SplitLimits::default`] with struct update syntax, which keeps working
 /// when a field with a default is added (before a first release).
 ///
-/// [`dtls::Accepted::EchRetry`]: crate::dtls::Accepted::EchRetry
 /// [`DtlsClientFacing::is_address_validated`]: super::DtlsClientFacing::is_address_validated
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SplitLimits {
@@ -83,9 +83,10 @@ pub struct SplitLimits {
     /// How long a forward may stay unvalidated after it was created.
     pub unvalidated_timeout: Duration,
     /// How long a forward may take, from its creation, until it only
-    /// relays ([`DtlsClientFacing::is_relaying`]).
+    /// relays the inner DTLS handshake
+    /// ([`DtlsClientFacing::is_inner_relaying`]).
     ///
-    /// [`DtlsClientFacing::is_relaying`]: super::DtlsClientFacing::is_relaying
+    /// [`DtlsClientFacing::is_inner_relaying`]: super::DtlsClientFacing::is_inner_relaying
     pub handshake_timeout: Duration,
     /// How long a forward that only relays may go without a datagram from
     /// either side. The client-facing server cannot read the protected
@@ -93,7 +94,7 @@ pub struct SplitLimits {
     /// ends.
     pub idle_timeout: Duration,
     /// The most client addresses (paths) one forward relays at once, its
-    /// first included, each with a socket of its own toward the back-end
+    /// first included, each with a protected tunnel toward the back-end
     /// server (and, in the blocking adapter, a thread), when forwards are
     /// found by connection ID too
     /// ([`DtlsClientFacingAcceptor::with_connection_id_routing`]): a
@@ -119,7 +120,7 @@ pub struct SplitLimits {
     /// [`max_paths`](Self::max_paths)): a datagram from a further address
     /// of a forward that opened a path less than this long ago is dropped,
     /// and the client's next datagram from there tries again. Each path
-    /// costs a socket toward the back-end server (and, in the blocking
+    /// costs a socket toward the protected relay (and, in the blocking
     /// adapter, a thread), and anyone who saw one of a forward's
     /// connection IDs can send from new addresses: this bounds how fast
     /// one forward's paths are opened and replaced. The cost: when a copy

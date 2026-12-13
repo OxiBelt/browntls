@@ -20,7 +20,7 @@ use super::MIN_WAIT;
 /// `wait` (`None`: without a limit; a wait shorter than [`MIN_WAIT`] waits
 /// [`MIN_WAIT`]). If nothing arrives within the wait, fails with
 /// [`io::ErrorKind::TimedOut`] or [`io::ErrorKind::WouldBlock`].
-pub(super) fn recv(
+pub(crate) fn recv(
     socket: &UdpSocket,
     buf: &mut [u8],
     wait: Option<Duration>,
@@ -39,7 +39,7 @@ pub(super) fn recv(
 }
 
 /// [`recv`] for an unconnected `socket`, with the sender's address.
-pub(super) fn recv_from(
+pub(crate) fn recv_from(
     socket: &UdpSocket,
     buf: &mut [u8],
     wait: Option<Duration>,

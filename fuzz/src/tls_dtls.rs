@@ -50,6 +50,7 @@ use browntls_core::{CipherSuite, Error, HandshakeKind, PeerMisbehaved, ProtocolV
 
 use crate::input::Input;
 
+pub(crate) mod backend_session;
 mod cid_api;
 mod early;
 mod ech;

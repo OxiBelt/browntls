@@ -172,8 +172,9 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // then handshakes whose client's ID is copied from another address and
     // that move to a new socket (three paths; one path, so no move), on
     // both providers; a move after the back-end server changed keys
-    // (header bit 3); and moves under the new-path rate limits.
-    let split: [(u8, &[u8]); 8] = [
+    // (header bit 3); and moves under the new-path rate limits. Header bit
+    // 4: a protected relay session driven directly.
+    let split: [(u8, &[u8]); 9] = [
         // Every offer, a handshake, an expiry and junk.
         (
             0xa2,
@@ -206,6 +207,8 @@ pub fn seeds() -> Vec<Vec<u8>> {
         // per forward, then one new path a second in all.
         (0xa6, &[3, 3, 3, 7, 7, 14, 1, 0, 3, 0, 1]),
         (0xa7, &[3, 3, 3, 7, 7, 18, 1, 1, 3, 1, 2]),
+        // A protected relay session driven directly (header bit 4).
+        (0xb2, &[]),
     ];
     for (header, ops) in split {
         let mut seed = vec![header];

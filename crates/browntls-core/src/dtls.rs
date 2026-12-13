@@ -77,7 +77,7 @@ mod send;
 pub(crate) mod srtp;
 mod state;
 #[cfg(feature = "std")]
-mod udp;
+pub(crate) mod udp;
 #[cfg(feature = "tls12")]
 mod v12;
 mod versions;

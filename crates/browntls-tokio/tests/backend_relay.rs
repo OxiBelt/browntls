@@ -133,7 +133,7 @@ async fn protected_backend_relay_round_trips_inner_udp_and_cancels() {
         );
 
         let origin = Instant::now();
-        let payload = b"protected inner UDP echo";
+        let payload = vec![0x5a; 4096];
         let mut sent_inner = false;
         let mut received_echo = false;
         let mut packet = [0_u8; 65_507];
@@ -145,7 +145,7 @@ async fn protected_backend_relay_round_trips_inner_udp_and_cancels() {
             }
 
             if tunnel.is_authenticated() && !sent_inner {
-                tunnel.send_inner_datagram(payload).unwrap();
+                tunnel.send_inner_datagram(&payload).unwrap();
                 sent_inner = true;
                 continue;
             }

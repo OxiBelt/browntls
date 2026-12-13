@@ -51,13 +51,14 @@
 //!
 //! Over DTLS 1.3, [`DtlsClientFacingAcceptor`] classifies the first
 //! datagram of a client address without keeping anything, and a
-//! [`DtlsClientFacing`] forwards the inner ClientHellos as DTLS handshake
-//! fragments and relays the other datagrams; the back-end server is a DTLS
-//! server with [`ServerConfig::ech_backend`] and its cookie exchange, which
-//! validates the client's address and is required. See the [`dtls`]
-//! module. With `std`, `dtls::UdpServer::set_ech_split` runs it over a
-//! blocking UDP socket, and `browntls-tokio` over a Tokio one; both bound
-//! their forwards with [`SplitLimits`].
+//! [`DtlsUnroutedClientFacing`] chooses a protected back-end route before
+//! becoming a [`DtlsClientFacing`]. Its outer DTLS 1.3 tunnel authenticates
+//! the relay and hides the back-end cookie on that network path; the relay
+//! forwards inner datagrams to a fixed loopback back-end. An exact cookie
+//! return in the decrypted second ClientHello and a complete ServerHello
+//! validate the client's address. See the [`dtls`] module. With `std`,
+//! `dtls::UdpServer::set_ech_split` runs over a blocking UDP socket, and
+//! `browntls-tokio` over a Tokio one; both bound forwards with [`SplitLimits`].
 //!
 //! Over QUIC, [`QuicClientFacing`] makes the same decisions on the CRYPTO
 //! data of Initial packets, and the back-end server is a QUIC server with
@@ -74,7 +75,9 @@ pub mod dtls;
 mod limits;
 mod quic;
 
-pub use dtls::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor};
+pub use dtls::{
+    DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor, DtlsUnroutedClientFacing,
+};
 pub use limits::SplitLimits;
 pub use quic::QuicClientFacing;
 

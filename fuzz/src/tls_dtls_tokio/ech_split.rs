@@ -3,6 +3,9 @@
 //! relayed to a back-end event server with `ech_backend`, and local clients
 //! on the low-level driver over their datagram pipe.
 //!
+//! Flag bit 4 selects [`relay_session`] instead: one protected relay session
+//! driven directly, with no operations.
+//!
 //! Flag bit 0 picks RustCrypto for both sides, bit 2 connection ID routing: the
 //! back-end server issues its connection IDs under a routing key that the
 //! client-facing server holds too, and runs return routability checks (RFC
@@ -33,7 +36,10 @@
 //! 4. junk: whether from a new address, then one shaped datagram.
 //!
 //! Then the listener and every forward are dropped, and the driver must
-//! end. No task is spawned: the driver is polled alongside each operation.
+//! end. One backend relay task serves accepted forwards; op 3 starts at most
+//! one temporary relay task for its silent-target timeout check. Each task
+//! is aborted with its own socket after use. The driver is polled alongside
+//! each operation.
 //!
 //! Checked properties: nothing panics; the driver runs until the end and
 //! then ends without an error; a forward is decided only for an accepted
@@ -50,11 +56,16 @@ use std::pin::Pin;
 
 use browntls_core::dtls::{ClientConnection, Settings};
 use browntls_core::ech::EchStatus;
+use browntls_core::ech::split::dtls::{BackendTunnelClientConfig, BackendTunnelServerConfig};
 use browntls_core::ech::split::{DtlsClientFacingAcceptor, SplitLimits};
 use browntls_tokio::dtls::low_level::ServerDriver;
-use browntls_tokio::ech_split::dtls::{ClientFacingListener, Decided, Forward, QueueLimits};
+use browntls_tokio::ech_split::dtls::{
+    BackendRelay, BackendRelaySession, ClientFacingListener, Decided, Forward, QueueLimits,
+};
+use tokio::task::JoinHandle;
 
 use super::*;
+use crate::tls_dtls::backend_session;
 use crate::tls_dtls::setup::EchOffer;
 use crate::tls_dtls::shape;
 
@@ -76,6 +87,58 @@ const MOVES_BUDGET: Duration = Duration::from_secs(1);
 const MIN_PEER_QUEUE: usize = 10;
 
 type Run = Pin<Box<dyn Future<Output = io::Result<()>>>>;
+
+/// Owns a relay task created by this harness. Dropping it cannot leave the
+/// task or its UDP socket running in the current-thread runtime.
+struct RelayTask(JoinHandle<io::Result<()>>);
+
+impl Drop for RelayTask {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl RelayTask {
+    async fn abort_and_wait(&mut self) {
+        self.0.abort();
+        let _ = (&mut self.0).await;
+    }
+}
+
+async fn start_relay(
+    config: &BackendTunnelServerConfig,
+    target: SocketAddr,
+) -> (SocketAddr, RelayTask) {
+    let outer = socket().await;
+    let address = outer.local_addr().expect("relay address");
+    let relay = BackendRelay::new(config, outer, target).expect("backend relay");
+    let task = tokio::spawn(relay.run(std::future::pending::<()>()));
+    (address, RelayTask(task))
+}
+
+fn tunnel_configs(rustcrypto: bool) -> (Arc<BackendTunnelClientConfig>, BackendTunnelServerConfig) {
+    let provider = Arc::new(setup::provider(rustcrypto).clone());
+    let name = browntls_pki::DnsName::try_from("relay.local")
+        .expect("fixed tunnel name")
+        .to_owned();
+    let identity = b"browntls-fuzz-relay".to_vec();
+    let key = vec![0x5a; 32];
+    let client = BackendTunnelClientConfig::with_psk(
+        provider.clone(),
+        name.clone(),
+        identity.clone(),
+        key.clone(),
+    )
+    .expect("tunnel client config");
+    let server = BackendTunnelServerConfig::with_psks(
+        provider,
+        name,
+        vec![(identity, key)],
+        browntls_core::crypto::rustcrypto::Ticketer::new().expect("tunnel cookie sealer"),
+    )
+    .expect("tunnel server config");
+    (Arc::new(client), server)
+}
 
 /// Polls `operation` to completion while the driver runs too.
 async fn with_driver<T>(run: &mut Run, operation: impl Future<Output = T>) -> T {
@@ -135,7 +198,53 @@ fn check(forward: &Forward, from: SocketAddr) {
     assert_eq!(forward.ech_status(), EchStatus::Accepted);
 }
 
+/// A protected relay session over a mutual-certificate tunnel, driven
+/// directly (`BackendRelaySession`): an inner datagram from the
+/// client-facing server's end reaches a loopback back-end socket from the
+/// session's own address (`local_addr`), whose answer the session awaits
+/// (`recv_inner`) and seals back; then a deadline (`handle_timeout`).
+async fn relay_session() {
+    backend_session::budget();
+    let now = Duration::from_secs(1000);
+    let (mut client, tunnel) = backend_session::authenticated_pair(now);
+    let backend = socket().await;
+    let mut session = bounded(BackendRelaySession::new(
+        tunnel,
+        backend.local_addr().expect("address"),
+    ))
+    .await
+    .expect("relay session");
+    let local = session.local_addr().expect("session address");
+    client.send_inner_datagram(b"ping").expect("inner datagram");
+    while let Some(datagram) = client.take_outer_datagram(now).expect("client output") {
+        bounded(session.read_outer(&datagram, now))
+            .await
+            .expect("relay input");
+    }
+    let mut buf = [0; 64];
+    let (len, from) = bounded(backend.recv_from(&mut buf))
+        .await
+        .expect("inner datagram");
+    assert_eq!((&buf[..len], from), (&b"ping"[..], local));
+    bounded(backend.send_to(b"pong", local))
+        .await
+        .expect("answer");
+    bounded(session.recv_inner(now)).await.expect("answer read");
+    while let Some(datagram) = session.take_outer(now).expect("relay output") {
+        client
+            .read_outer_datagram(&datagram, now)
+            .expect("client input");
+    }
+    assert_eq!(client.take_inner_datagram().as_deref(), Some(&b"pong"[..]));
+    let at = session.next_timeout().unwrap_or(now).max(now);
+    session.handle_timeout(at).expect("deadline");
+    reached("split relay session");
+}
+
 pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
+    if flags & 0x10 != 0 {
+        return relay_session().await;
+    }
     let rustcrypto = flags & 1 != 0;
     let routed = flags & 4 != 0;
     let rotated = routed && flags & 8 != 0;
@@ -158,6 +267,7 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
         false => UdpServer::new(setup::ech_backend_config(rustcrypto), socket().await),
     }
     .expect("back end");
+    let (tunnel_client, tunnel_server) = tunnel_configs(rustcrypto);
     let second = setup::second_routing_key(rustcrypto);
     if rotated {
         backend
@@ -169,6 +279,7 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     backend.set_path_selection(browntls_core::dtls::rrc::Selection::Basic);
     backend.set_read_timeout(Some(Duration::from_millis(50)));
     let backend_addr = backend.socket().local_addr().unwrap();
+    let (relay_addr, mut relay_task) = start_relay(&tunnel_server, backend_addr).await;
     let public = socket().await;
     let server = public.local_addr().unwrap();
     let acceptor = match routed {
@@ -259,9 +370,12 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
                     &mut run,
                     &mut listener,
                     &mut backend,
-                    (server, backend_addr),
-                    routed,
-                    started.elapsed() < MOVES_BUDGET,
+                    (server, relay_addr),
+                    &tunnel_client,
+                    ForwardOptions {
+                        routed,
+                        in_time: started.elapsed() < MOVES_BUDGET,
+                    },
                 )
                 .await;
                 moves_to.extend(moved);
@@ -273,11 +387,18 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
             3 => {
                 for forward in kept.drain(..) {
                     let silent = socket().await;
-                    let backend = connected_socket(silent.local_addr().unwrap()).await;
+                    let (silent_relay_addr, mut silent_relay_task) =
+                        start_relay(&tunnel_server, silent.local_addr().unwrap()).await;
+                    let backend = connected_socket(silent_relay_addr).await;
                     let ended = with_driver(&mut run, async {
-                        timeout(Duration::from_millis(300), forward.relay(backend)).await
+                        timeout(
+                            Duration::from_millis(300),
+                            forward.relay(backend, tunnel_client.clone()),
+                        )
+                        .await
                     })
                     .await;
+                    silent_relay_task.abort_and_wait().await;
                     if let Ok(Err(error)) = ended {
                         assert!(
                             matches!(
@@ -305,6 +426,7 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
     }
     drop((listener, kept));
     bounded(run).await.expect("the driver ends");
+    relay_task.abort_and_wait().await;
     reached("split driver ended");
 }
 
@@ -312,14 +434,19 @@ pub(super) async fn exercise(flags: u8, mut input: Input<'_>) {
 /// then, with routing, copies of the client's connection ID and its move.
 /// Returns the address the client moved to, if it tried, and whether the
 /// move worked.
+struct ForwardOptions {
+    routed: bool,
+    in_time: bool,
+}
+
 async fn forward(
     input: &mut Input<'_>,
     run: &mut Run,
     listener: &mut ClientFacingListener,
     backend: &mut UdpServer,
-    (server, backend_addr): (SocketAddr, SocketAddr),
-    routed: bool,
-    in_time: bool,
+    (server, relay_addr): (SocketAddr, SocketAddr),
+    tunnel_client: &Arc<BackendTunnelClientConfig>,
+    ForwardOptions { routed, in_time }: ForwardOptions,
 ) -> (Option<SocketAddr>, bool) {
     let socket = socket_from(input, server).await;
     let from = socket.local_addr().unwrap();
@@ -344,13 +471,13 @@ async fn forward(
     let mut client =
         UdpClient::new_with_settings(config, setup::localhost(), socket, settings).expect("client");
     client.set_timeout(Some(Duration::from_millis(1500)));
-    let relayed = connected_socket(backend_addr).await;
+    let relayed = connected_socket(relay_addr).await;
     let front = async {
         let Ok(Decided::Forward(forward)) = listener.accept().await else {
             return Err(io::Error::other("no forward"));
         };
         check(&forward, from);
-        forward.relay(relayed).await
+        forward.relay(relayed, tunnel_client.clone()).await
     };
     let back = async {
         loop {

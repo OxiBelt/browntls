@@ -4,8 +4,9 @@
 //! The datagram twin of [`ClientFacing`](super::ClientFacing), without
 //! I/O: [`DtlsClientFacingAcceptor::accept`] classifies the first datagram
 //! of a client address without keeping anything, and a
-//! [`DtlsClientFacing`] then relays the datagrams between that client and
-//! the back-end server chosen by [`DtlsClientFacing::server_name`]:
+//! [`DtlsUnroutedClientFacing`] then chooses a [`BackendRoute`] and becomes
+//! a [`DtlsClientFacing`] that relays the client's inner DTLS datagrams
+//! through a protected back-end tunnel:
 //!
 //! 1. Give the first datagram from a client address the caller has no
 //!    forward for to [`DtlsClientFacingAcceptor::accept`].
@@ -16,16 +17,24 @@
 //!    completes the handshake as the public name and sends the retry
 //!    configurations (§7.1). It decrypts the offer again and reaches the
 //!    same result.
-//! 3. On [`DtlsAccepted::Forward`], send to the back-end server, from a
-//!    socket of its own for this client, every datagram
-//!    [`DtlsClientFacing::take_for_backend`] returns, and to the client
-//!    every one [`DtlsClientFacing::take_for_client`] returns; feed the
-//!    client's datagrams to [`DtlsClientFacing::read_client`] and the
-//!    back-end server's to [`DtlsClientFacing::read_backend`].
+//! 3. On [`DtlsAccepted::Forward`], select a relay using the decrypted
+//!    [`DtlsUnroutedClientFacing::server_name`] and call
+//!    [`DtlsUnroutedClientFacing::connect_backend`] with its tunnel config.
+//!    Use a dedicated connected UDP socket for the protected relay, feed
+//!    its datagrams to [`DtlsClientFacing::read_backend_tunnel`] with a
+//!    monotonic clock, and send what
+//!    [`DtlsClientFacing::take_for_backend_tunnel`] returns to it. Feed
+//!    the client's datagrams to [`DtlsClientFacing::read_client`] and send
+//!    [`DtlsClientFacing::take_for_client`] output to that client. Drive
+//!    [`DtlsClientFacing::next_backend_timeout`] and
+//!    [`DtlsClientFacing::handle_backend_timeout`] too.
 //!
-//! The ClientHelloInner goes to the back-end server as unprotected
-//! epoch-0 DTLS handshake fragments under the client's `message_seq` and
+//! The ClientHelloInner goes from the relay to its same-host loopback
+//! back-end as epoch-0 DTLS fragments under the client's `message_seq` and
 //! record numbers, sized to [`DtlsClientFacingAcceptor::with_backend_mtu`].
+//! On the network path to the relay, an outer authenticated DTLS 1.3
+//! connection protects every inner datagram, including after the inner
+//! handshake completes. A new active client path gets a separate tunnel.
 //! The ClientHelloOuter, which carries the encrypted offer, never reaches
 //! the back-end server. Its HelloRetryRequest is relayed to the client,
 //! the second ClientHelloOuter is reassembled, decrypted with the HPKE
@@ -44,12 +53,12 @@
 //! `Err`) is not answered, as the [`dtls::Acceptor`] does not answer a
 //! broken first ClientHello. The back-end server's cookie checks the
 //! address instead. The back-end server keeps the cookie of its
-//! HelloRetryRequest (32 random bytes) with the connection of the socket
-//! the caller opened for this client, and this server relays it to the
-//! client's address only: a second ClientHello that brings it back, from
-//! that address, was sent by someone who received what was sent there.
-//! [`DtlsClientFacing::is_address_validated`] holds once the back-end
-//! server answered that second ClientHello with its ServerHello. Until
+//! HelloRetryRequest with its connection. The protected tunnel hides and
+//! authenticates that retry on the back-end network path, and this server
+//! relays it to the client's address only. It requires the decrypted second
+//! ClientHelloInner to repeat the exact cookie, then a complete parsed
+//! ServerHello from the authenticated back-end, before
+//! [`DtlsClientFacing::is_address_validated`] holds. Until
 //! then the client is sent at most three times the bytes it sent (RFC 9147
 //! §5.1); the back-end server's datagrams over that are dropped, and it
 //! retransmits them later.
@@ -58,7 +67,7 @@
 //! exchange: a back-end server that answers the first inner ClientHello
 //! with its ServerHello, or with a HelloRetryRequest without a cookie, ends
 //! the forward with an `internal_error` alert to both sides, and
-//! [`DtlsClientFacing::read_backend`] returns [`Error::General`]. The
+//! [`DtlsClientFacing::read_backend_tunnel`] returns [`Error::General`]. The
 //! 0-RTT that skips the cookie exchange
 //! ([`dtls::Settings::with_early_data_without_cookie`]) cannot be used
 //! through a client-facing server.
@@ -75,9 +84,10 @@
 //! forward ends when the caller drops it.
 //!
 //! The I/O adapters, `dtls::UdpServer::set_ech_split` (with `std`) and
-//! `browntls_tokio::ech_split::dtls`, keep one socket toward the back-end
-//! server per forward and bound the forwards with [`SplitLimits`]. A
-//! caller of its own bounds how many forwards it keeps, how many of them
+//! `browntls_tokio::ech_split::dtls`, keep one protected tunnel per active
+//! path and bound the forwards with [`SplitLimits`]. The separate back-end
+//! relay forwards decrypted inner datagrams only to a fixed loopback target.
+//! A caller of its own bounds how many forwards it keeps, how many of them
 //! have not validated their address, and how long they live: each first
 //! datagram with an offer that decrypts costs an HPKE decryption and a
 //! forward before its address is checked, and the back-end server keeps a
@@ -96,9 +106,9 @@
 //! and a DTLS 1.3 datagram from an address with no forward whose connection
 //! ID names that route ([`DtlsClientFacingAcceptor::connection_id_route`])
 //! belongs to it: the adapters give such a client address a path of its
-//! own, with a socket of its own toward the back-end server, so that the
-//! back-end server sees the client's move (RFC 9853) as a move between two
-//! of the client-facing server's sockets and validates the new path with
+//! own, with a tunnel of its own to the relay and a distinct loopback
+//! socket from there to the back-end server. The back-end sees the client's
+//! move (RFC 9853) as a move between two relay sockets and validates it with
 //! its own return routability check. An observer sees unlinkable
 //! connection IDs: without the key, the route is hidden. Anyone who saw
 //! one can still copy it: the route only steers a datagram, which the
@@ -146,29 +156,35 @@ use crate::dtls::{
     ConnectionIdRoute, ConnectionIdRoutingKey, DEFAULT_MTU, MAX_MTU, MIN_MTU, RoutingKeys,
 };
 use crate::enums::{AlertDescription, ContentType, HandshakeType, ProtocolVersion};
-use crate::error::{Error, InvalidMessage};
+use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::key_log::{KeyLog, NoKeyLog};
-use crate::msgs::handshake::{
-    HELLO_RETRY_REQUEST_RANDOM, HandshakeMessagePayload, HandshakePayload,
-};
+use crate::msgs::handshake::{HandshakeMessagePayload, HandshakePayload};
 use crate::msgs::message::{MAX_PLAINTEXT_LEN, Message, MessagePayload};
 
+mod backend_hello;
 #[cfg(feature = "std")]
 mod backend_relay;
 #[cfg(feature = "std")]
 mod backend_relay_listener;
+mod protected_path;
+mod reassembly_budget;
 mod records;
+mod route;
 mod tunnel;
 mod tunnel_api;
 mod tunnel_config;
 mod tunnel_frame;
+mod unrouted;
 
 #[cfg(feature = "std")]
 pub use backend_relay::BackendRelaySession;
 #[cfg(feature = "std")]
 pub use backend_relay_listener::BackendRelay;
+pub use reassembly_budget::{TunnelReassemblyBudget, TunnelReassemblyLease};
+pub use route::BackendRoute;
 pub use tunnel_api::{BackendTunnel, BackendTunnelAccepted, BackendTunnelAcceptor};
 pub use tunnel_config::{BackendTunnelClientConfig, BackendTunnelServerConfig};
+pub use unrouted::DtlsUnroutedClientFacing;
 
 /// The default of [`DtlsClientFacingAcceptor::with_max_second_hello`].
 const DEFAULT_MAX_SECOND_HELLO: usize = 16 * 1024;
@@ -189,8 +205,6 @@ fn route_reassembler() -> Reassembler {
 /// RFC 9147 §5.1: what an unvalidated address may be sent, as a multiple
 /// of what it sent.
 const AMPLIFICATION: u64 = 3;
-/// `legacy_version` and `random` of a ServerHello.
-const VERSION_AND_RANDOM: usize = 2 + 32;
 /// Classifies the first datagram of client addresses for the client-facing
 /// server of ECH split mode over DTLS; see the [module documentation](self).
 pub struct DtlsClientFacingAcceptor {
@@ -208,12 +222,10 @@ pub enum DtlsAccepted {
     /// Nothing was kept: give the datagram to a shared-mode
     /// [`dtls::Acceptor`](crate::dtls::Acceptor) with the same ECH keys.
     Local,
-    /// A first ClientHello whose ECH offer decrypted: the forward to the
-    /// back-end server named by [`DtlsClientFacing::server_name`], with the
-    /// inner ClientHello waiting in
-    /// [`DtlsClientFacing::take_for_backend`]. Keep it for the client's
-    /// address.
-    Forward(Box<DtlsClientFacing>),
+    /// A first ClientHello whose ECH offer decrypted. Choose a protected
+    /// back-end route by its inner name, then call
+    /// [`DtlsUnroutedClientFacing::connect_backend`] before forwarding.
+    Forward(DtlsUnroutedClientFacing),
 }
 
 impl DtlsClientFacingAcceptor {
@@ -414,6 +426,8 @@ impl DtlsClientFacingAcceptor {
             client_seq: 0,
             second: None,
             backend_hellos: Some(Reassembler::new(MAX_BACKEND_HELLO, MAX_BACKEND_HELLO)),
+            backend_cookie: None,
+            cookie_returned: false,
             validated: false,
             received: datagram.len() as u64,
             sent: 0,
@@ -423,13 +437,16 @@ impl DtlsClientFacingAcceptor {
             routing: self.routing.clone(),
             route: None,
             route_hello: (!self.routing.is_empty()).then(route_reassembler),
+            tunnel: None,
         };
         let base = walked.fragments.iter().map(|f| f.record_seq).min();
         // The inner ClientHello fits where the outer one did.
         let mtu = forward.backend_mtu.max(datagram.len());
         forward.forward_hello(&inner, 0, base.unwrap_or(0), mtu);
         forward.pass_to_backend(datagram, &walked);
-        Ok(DtlsAccepted::Forward(Box::new(forward)))
+        Ok(DtlsAccepted::Forward(DtlsUnroutedClientFacing {
+            inner: Box::new(forward),
+        }))
     }
 }
 
@@ -494,6 +511,10 @@ pub struct DtlsClientFacing {
     second: Option<Reassembler>,
     /// The back-end server's hello messages being reassembled.
     backend_hellos: Option<Reassembler>,
+    /// The complete authenticated back-end retry's cookie until its
+    /// second ClientHello and complete ServerHello have been checked.
+    backend_cookie: Option<Vec<u8>>,
+    cookie_returned: bool,
     validated: bool,
     /// UDP payload bytes received from, and queued for, the client.
     received: u64,
@@ -510,6 +531,8 @@ pub struct DtlsClientFacing {
     /// connection ID, with a routing key, until the route is known or the
     /// forward relays.
     route_hello: Option<Reassembler>,
+    /// None only while held by [`DtlsUnroutedClientFacing`].
+    tunnel: Option<BackendTunnel>,
 }
 
 impl DtlsClientFacing {
@@ -544,11 +567,18 @@ impl DtlsClientFacing {
     ///
     /// A fatal error in the second ClientHello, whose alerts are then in
     /// [`take_for_client`](Self::take_for_client) and
-    /// [`take_for_backend`](Self::take_for_backend); a fatal alert the
-    /// client sent before its handshake keys, relayed to the back-end
+    /// [`take_for_backend_tunnel`](Self::take_for_backend_tunnel); a fatal
+    /// alert the client sent before its handshake keys, relayed to the back-end
     /// server ([`Error::AlertReceived`]). Every later call returns the
     /// same error: send what is queued, then drop the forward.
     pub fn read_client(&mut self, datagram: &[u8]) -> Result<(), Error> {
+        let result = self.read_client_inner(datagram);
+        let flushed = self.flush_to_tunnel();
+        result?;
+        flushed
+    }
+
+    fn read_client_inner(&mut self, datagram: &[u8]) -> Result<(), Error> {
         self.check_failed()?;
         self.received = self.received.saturating_add(datagram.len() as u64);
         let walked = Walked::new(datagram, true);
@@ -559,7 +589,7 @@ impl DtlsClientFacing {
             self.stage = Stage::Established;
             self.cache = Vec::new();
             // The client has the whole ServerHello, which came through
-            // `read_backend` first.
+            // `read_backend_tunnel` first.
             self.route_hello = None;
         }
         let mut resend = false;
@@ -593,17 +623,8 @@ impl DtlsClientFacing {
         }
     }
 
-    /// Processes a datagram received from the back-end server.
-    ///
-    /// # Errors
-    ///
-    /// An earlier fatal error; an unprotected fatal alert from the
-    /// back-end server, relayed to the client ([`Error::AlertReceived`]);
-    /// [`Error::General`] when the back-end server answers the first
-    /// ClientHello without the cookie exchange, which validates the
-    /// client's address: its answer is not relayed, and an
-    /// `internal_error` alert goes to both sides instead.
-    pub fn read_backend(&mut self, datagram: &[u8]) -> Result<(), Error> {
+    /// Processes an inner datagram released by the authenticated tunnel.
+    fn read_backend_inner(&mut self, datagram: &[u8]) -> Result<(), Error> {
         self.check_failed()?;
         if matches!(self.stage, Stage::Handshake | Stage::Established) {
             if self.route_hello.is_some() {
@@ -631,32 +652,24 @@ impl DtlsClientFacing {
         }
     }
 
-    /// The next datagram to send to the back-end server.
-    pub fn take_for_backend(&mut self) -> Option<Vec<u8>> {
-        self.to_backend.pop()
-    }
-
     /// The next datagram to send to the client.
     pub fn take_for_client(&mut self) -> Option<Vec<u8>> {
         self.to_client.pop()
     }
 
-    /// Whether the back-end server's cookie validated the client's
-    /// address: a HelloRetryRequest that carried a cookie was relayed and
-    /// the back-end server answered the second ClientHello with its
-    /// ServerHello. Until then the client is sent at most three times what
-    /// it sent.
+    /// Whether the authenticated back-end server's complete cookie was
+    /// returned in the decrypted second inner ClientHello, and that server
+    /// answered with a complete ServerHello. Until then the client is sent
+    /// at most three times what it sent.
     pub fn is_address_validated(&self) -> bool {
         self.validated
     }
 
-    /// Whether the forward only relays: the address is validated, and the
-    /// client sends protected records, so nothing is inspected, kept or
-    /// limited any more. From then on, once the queued datagrams are sent,
-    /// the caller may copy datagrams between the client and the back-end
-    /// server without this object.
-    pub fn is_relaying(&self) -> bool {
-        self.stage == Stage::Established
+    /// Whether the inner DTLS handshake no longer needs inspection. Every
+    /// back-end datagram still passes through the protected outer tunnel;
+    /// callers must never copy raw datagrams around this object.
+    pub fn is_inner_relaying(&self) -> bool {
+        self.validated && self.stage == Stage::Established
     }
 
     /// Whether a fatal error ended the forward; the queued datagrams (the
@@ -679,6 +692,8 @@ impl DtlsClientFacing {
         self.cache = Vec::new();
         self.second = None;
         self.backend_hellos = None;
+        self.backend_cookie = None;
+        self.cookie_returned = false;
         self.route_hello = None;
         self.error = Some(error.clone());
         error
@@ -755,6 +770,27 @@ impl DtlsClientFacing {
         };
         match inner {
             Ok(inner) => {
+                let Some(expected) = self.backend_cookie.as_deref() else {
+                    return Err(self.end(Error::General(String::from(
+                        "ECH split: missing authenticated back-end cookie",
+                    ))));
+                };
+                let returned = client_hello(&inner)
+                    .and_then(|(hello, _)| hello.extensions.cookie.as_ref())
+                    .map(|cookie| cookie.0.as_slice());
+                let Some(returned) = returned else {
+                    return Err(self.fail(Fatal(
+                        AlertDescription::MissingExtension,
+                        Error::PeerMisbehaved(PeerMisbehaved::MissingCookieInSecondClientHello),
+                    )));
+                };
+                if !crate::ct::constant_time_eq(expected, returned) {
+                    return Err(self.fail(Fatal(
+                        AlertDescription::IllegalParameter,
+                        Error::PeerMisbehaved(PeerMisbehaved::InvalidHelloRetryRequestCookie),
+                    )));
+                }
+                self.cookie_returned = true;
                 self.forward_hello(&inner, 1, record_seq, self.backend_mtu);
                 self.stage = Stage::AwaitServerHello;
                 Ok(())
@@ -846,97 +882,6 @@ impl DtlsClientFacing {
             // for the real one (or the end of the hello exchange).
             self.route_hello = Some(route_reassembler());
         }
-    }
-
-    /// Classifies the back-end server's hello messages.
-    fn backend_fragment(&mut self, f: &HelloFragment<'_>) -> Result<(), Error> {
-        // A ServerHello is told apart by its random alone.
-        if f.header.fragment_offset == 0
-            && f.bytes.len() >= VERSION_AND_RANDOM
-            && f.bytes[2..VERSION_AND_RANDOM] != HELLO_RETRY_REQUEST_RANDOM.0
-        {
-            return self.server_hello(f.header.message_seq);
-        }
-        let Some(hellos) = &mut self.backend_hellos else {
-            return Ok(());
-        };
-        if hellos.push(&f.header, f.bytes, 0) == Fragment::Accepted {
-            return self.drain_backend_hellos();
-        }
-        Ok(())
-    }
-
-    /// Classifies the back-end server's complete hello messages.
-    fn drain_backend_hellos(&mut self) -> Result<(), Error> {
-        loop {
-            let Some(hellos) = &mut self.backend_hellos else {
-                return Ok(());
-            };
-            let Some((_, bytes)) = hellos.peek() else {
-                return Ok(());
-            };
-            let seq = hellos.next_receive_seq();
-            let parsed = parse_hello(bytes).ok().map(|m| match m.payload {
-                MessagePayload::Handshake {
-                    parsed: HandshakeMessagePayload(HandshakePayload::HelloRetryRequest(hrr)),
-                    ..
-                } => Some(hrr.extensions.cookie.is_some()),
-                _ => None,
-            });
-            hellos.pop();
-            match parsed {
-                Some(Some(cookie)) => self.hello_retry_request(seq, cookie)?,
-                Some(None) => self.server_hello(seq)?,
-                None => {}
-            }
-        }
-    }
-
-    /// The back-end server's HelloRetryRequest with `message_seq` `seq`,
-    /// which carries a `cookie` or not.
-    fn hello_retry_request(&mut self, seq: u16, cookie: bool) -> Result<(), Error> {
-        if self.stage != Stage::AwaitBackendHello || seq != 0 {
-            // A repetition, or a second one, which the client refuses.
-            return Ok(());
-        }
-        if !cookie {
-            return Err(self.without_cookie());
-        }
-        self.stage = Stage::SecondHello;
-        let mut second = Reassembler::new(self.max_second_hello, self.max_second_hello);
-        second.set_next_receive_seq(1);
-        self.second = Some(second);
-        Ok(())
-    }
-
-    /// The back-end server's ServerHello with `message_seq` `seq`.
-    fn server_hello(&mut self, seq: u16) -> Result<(), Error> {
-        match (self.stage, seq) {
-            (Stage::AwaitBackendHello, 0) => return Err(self.without_cookie()),
-            // The cookie of the HelloRetryRequest came back from the
-            // client's address.
-            (Stage::AwaitServerHello, 1) => self.validated = true,
-            // A repetition, or one that answers nothing forwarded.
-            _ => return Ok(()),
-        }
-        self.stage = Stage::Handshake;
-        self.accepted = None;
-        self.second = None;
-        self.backend_hellos = None;
-        Ok(())
-    }
-
-    /// Ends the forward of a back-end server that answered the first
-    /// ClientHello without the cookie exchange: nothing would ever
-    /// validate the client's address.
-    fn without_cookie(&mut self) -> Error {
-        self.fail(Fatal(
-            AlertDescription::InternalError,
-            Error::General(String::from(
-                "ECH client-facing server: the back-end server answered without \
-                 the cookie exchange that validates the client's address",
-            )),
-        ))
     }
 }
 

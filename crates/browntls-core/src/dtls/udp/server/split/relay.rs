@@ -10,7 +10,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 use super::super::super::{MAX_DATAGRAM, MIN_WAIT, is_transient, recv_wait};
-use super::{Report, Shared, State, drain};
+use super::{Report, Shared, State, budget_error, drain};
 use crate::ech::split::SplitLimits;
 use crate::error::Error;
 use crate::sync::Arc;
@@ -73,15 +73,41 @@ impl Relay {
             if self.shared.stop.load(Ordering::Acquire) {
                 return self.shared.lock().reason.take();
             }
-            let now = Instant::now();
+            let wall_now = Instant::now();
             let (due, why) = self.deadline(&self.shared.lock());
-            let Some(left) = due
-                .checked_duration_since(now)
-                .filter(|left| !left.is_zero())
-            else {
+            let elapsed = wall_now.duration_since(self.created);
+            let left = due.checked_duration_since(wall_now);
+            if left.is_none_or(|left| left.is_zero()) {
                 return why;
-            };
-            let wait = Some(left.clamp(MIN_WAIT, POLL));
+            }
+            let mut wait_for = left.unwrap_or(POLL);
+            {
+                let mut state = self.shared.lock();
+                if state
+                    .engine
+                    .next_backend_timeout()
+                    .is_some_and(|timeout| timeout <= elapsed)
+                {
+                    let result = state.engine.handle_backend_timeout(elapsed);
+                    let actual = state.engine.backend_reassembly_bytes();
+                    if !state.lease.settle(actual) {
+                        return Some(budget_error());
+                    }
+                    if let Err(err) = result {
+                        return Some(err);
+                    }
+                    if let Err(err) =
+                        drain(&mut state, &self.backend, &self.public, self.peer, elapsed)
+                    {
+                        return Some(err);
+                    }
+                    continue;
+                }
+                if let Some(timeout) = state.engine.next_backend_timeout() {
+                    wait_for = wait_for.min(timeout.saturating_sub(elapsed));
+                }
+            }
+            let wait = Some(wait_for.clamp(MIN_WAIT, POLL));
             let len = match recv_wait::recv(&self.backend, &mut buf, wait) {
                 // Perhaps the server's wake-up (see `split::stop`).
                 _ if self.shared.stop.load(Ordering::Acquire) => continue,
@@ -90,10 +116,19 @@ impl Relay {
                 Err(err) if is_transient(&err) => continue,
                 Err(err) => return Some(socket_error(&err)),
             };
+            let elapsed = Instant::now().duration_since(self.created);
             let mut state = self.shared.lock();
             state.last = Instant::now();
-            let result = state.engine.read_backend(&buf[..len]);
-            drain(&mut state.engine, &self.backend, &self.public, self.peer);
+            let current = state.engine.backend_reassembly_bytes();
+            if !state.lease.reserve_growth(current) {
+                return Some(budget_error());
+            }
+            let result = state.engine.read_backend_tunnel(&buf[..len], elapsed);
+            let actual = state.engine.backend_reassembly_bytes();
+            if !state.lease.settle(actual) {
+                return Some(budget_error());
+            }
+            let drained = drain(&mut state, &self.backend, &self.public, self.peer, elapsed);
             let validated = state.engine.is_address_validated();
             let route = state.engine.connection_id_route().filter(|_| !routed);
             drop(state);
@@ -104,7 +139,7 @@ impl Relay {
             if validated && !self.shared.validated.swap(true, Ordering::AcqRel) {
                 let _ = self.reports.send(Report::Validated(self.peer));
             }
-            if let Err(err) = result {
+            if let Err(err) = result.and(drained) {
                 return Some(err);
             }
         }
@@ -120,7 +155,7 @@ impl Relay {
                 self.created + unvalidated,
                 timeout("the client's address was not validated in time"),
             )
-        } else if !state.engine.is_relaying() {
+        } else if !state.engine.is_inner_relaying() {
             (
                 self.created + limits.handshake_timeout,
                 timeout("the handshake timed out"),

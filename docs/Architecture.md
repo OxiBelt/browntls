@@ -4430,7 +4430,7 @@ hides.
 |---|---|
 | Client | Once, when the ClientHello carrying a real offer is on its way, whatever the server answers. Never for a handshake that fails before that, never for GREASE, and not again for a second ClientHello. |
 | Server, shared mode | Once, for an offer it accepts: the payload opened, the outer name matched the public name where that is checked, and the inner ClientHello decoded. The configuration is that of the key that decrypted. Nothing for a candidate that fails (another key, trial decryption, GREASE) or for a second ClientHello. |
-| Client-facing server, split mode | Only after `ech::split::ClientFacing::with_key_log` (over DTLS, `DtlsClientFacingAcceptor::with_key_log`: once per first ClientHello it turns into a forward, not for retransmissions it answers itself), and only for a connection it forwards. It has no configuration and reads no environment variable, so without that call it logs nothing. It never holds a TLS secret of the connection. |
+| Client-facing server, split mode | Only after `ech::split::ClientFacing::with_key_log` (over DTLS, `DtlsClientFacingAcceptor::with_key_log`: once per first ClientHello it turns into a forward, not for retransmissions it answers itself), and only for a connection it forwards. It has no key-log file configuration and reads no environment variable, so without that call it logs nothing. It never holds the inner connection's traffic secrets; over DTLS it does hold credentials and traffic keys for its separate authenticated outer tunnel. |
 | Back-end server, split mode | Never. Its TLS secrets are identified by the inner ClientHello's random. |
 
 The secret leaves the HPKE implementation only when three things hold: the
@@ -5253,8 +5253,9 @@ the handshake limit, its eviction rule and the full handshake timeout.
 `crates/browntls-tokio/tests/dtls_ech.rs`, and the ECH programs of the
 `tls_dtls_udp` and `tls_dtls_tokio` fuzz targets.
 
-Split mode over DTLS 1.3 has the same two roles; the core is sans-I/O,
-and a blocking and a Tokio adapter drive it over UDP (below).
+Split mode over DTLS 1.3 has the same two ECH roles; the core is sans-I/O.
+Blocking and Tokio adapters drive the client-facing role over UDP, and a
+separate relay carries authenticated traffic to the back-end server (below).
 
 - Back-end server: a `dtls::ServerConnection` or `dtls::Acceptor` with
   `ServerConfig::ech_backend`, which confirms acceptance with the `dtls13`
@@ -5266,9 +5267,9 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   brings a stateless cookie with an inner extension is `illegal_parameter`
   (`EchChangedOnRetry`). Each forwarded client is such a retry, so its
   `set_max_ech_retries` bound should match the client-facing server's
-  forwards, and the back-end server should be reachable from the
-  client-facing server only: anyone who can reach it directly keeps a
-  retry per forged inner ClientHello, within those bounds.
+  forwards. Run the back-end service on the relay's fixed same-host or
+  same-pod loopback target; direct local access can keep a retry per forged
+  inner ClientHello, within those bounds.
 - Client-facing server (`ech::split::DtlsClientFacingAcceptor`,
   `DtlsClientFacing`): `accept` classifies the first datagram of a client
   address statelessly. Only a whole first ClientHello in that one datagram
@@ -5279,63 +5280,94 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   configurations, decrypting a rejected or GREASE offer a second time.
   A fatal error in that first ClientHello is returned without an alert,
   since the address is not verified, as the `dtls::Acceptor` does. A
-  forward sends the inner ClientHello as unprotected epoch-0 handshake
-  fragments under the client's `message_seq` and record numbers, sized to
-  `with_backend_mtu` (1200 bytes by default, records of at most 2^14
-  bytes; the first one may take a datagram as large as the client's, since
-  a back-end server behind a `dtls::Acceptor` reads a first ClientHello
+  `Forward` is initially unrouted. The blocking adapter requires a
+  `BackendRoute` with a relay address and authenticated tunnel
+  configuration; the sans-I/O and Tokio callers select the same protected
+  route before forwarding. A forward puts the inner ClientHello into the
+  protected tunnel as inner epoch-0 handshake fragments under the client's
+  `message_seq` and record numbers, sized to `with_backend_mtu` (1200 bytes
+  by default, records of at most 2^14 bytes; the first one may take a
+  datagram as large as the client's, since a back-end server behind a
+  `dtls::Acceptor` reads a first ClientHello
   only whole in one datagram and the inner ClientHello is not larger than
   the outer one), and keeps those datagrams: a client's retransmitted
   ClientHello (its fragment at offset 0) is answered from them, at most 16
-  times, without decrypting or logging again. It classifies the back-end
-  server's first handshake message by its random (a HelloRetryRequest is
-  reassembled to see whether it carries a cookie), reassembles the second
-  ClientHelloOuter (at most `with_max_second_hello`, 16 KiB by default),
-  opens it with the first one's HPKE context (§7.1.1) and forwards its
-  inner ClientHello with `message_seq` 1, in records numbered after those
+  times, without decrypting or logging again. It reassembles and parses the
+  back-end server's first complete handshake message, including the
+  HelloRetryRequest cookie, then reassembles the second ClientHelloOuter
+  (at most `with_max_second_hello`, 16 KiB by default), opens it with the
+  first one's HPKE context (§7.1.1) and forwards its inner ClientHello
+  with `message_seq` 1, in records numbered after those
   it already wrote. Fragments of a second ClientHello over the bound are
   dropped, as anyone could forge them. Its errors (as in shared mode) send
   an unprotected fatal alert to both sides; the back-end server
   accepts it before it authenticated its peer and so releases its kept
   connection. Other client records (alerts, ACKs, every unified-header
-  record, also with a connection ID) go to the back-end server unmodified,
-  in a datagram of their own when they shared one with ClientHello
-  fragments; the client's unprotected handshake records never do, so no
-  outer ClientHello reaches the back-end server; an epoch-0 handshake
-  record whose fragments cannot be delimited ends the walk of its
-  datagram, and nothing after it is passed on. The back-end server's
-  datagrams reach the client unmodified, but for its epoch-0 ACKs before
-  its ServerHello, which number the records the client-facing server wrote.
+  record, also with a connection ID) retain their inner bytes and travel
+  through the tunnel to the back-end server, in a datagram of their own
+  when they shared one with ClientHello fragments; the client's
+  unprotected handshake records never do, so no outer ClientHello reaches
+  the back-end server; an epoch-0 handshake record whose fragments cannot
+  be delimited ends the walk of its
+  datagram, and nothing after it is passed on. The back-end server's inner
+  datagrams reach the client after tunnel authentication, unmodified but
+  for its epoch-0 ACKs before its ServerHello, which number the records
+  the client-facing server wrote.
   Once the back-end server's ServerHello has come and a client record of
   epoch 2 or later arrives, nothing is kept for retransmissions.
 - Address validation: the client-facing server cannot issue a cookie of its
   own (§7.1.1), so the back-end server's does the work. The back-end server
-  keeps its cookie, 32 random bytes, with the connection of the socket the
-  client-facing server uses for this client, and the client-facing server
-  relays it to that client's address only. With one such socket per client
-  address (a strict one-to-one mapping, never one shared back-end socket)
-  the cookie is a secret only that address receives, so a ServerHello that
-  answers the second ClientHello from that address shows that the client
-  received the cookie there (`is_address_validated`). Until then the
-  client is sent at most three times the bytes it sent (RFC 9147 §5.1):
-  back-end datagrams over that are dropped, and the back-end server
-  retransmits them. Split mode over DTLS therefore requires the back-end
-  server's cookie exchange: a back-end server that answers the first inner
-  ClientHello with its ServerHello, or with a HelloRetryRequest without a
-  cookie, ends the forward with `internal_error` to both sides (and
-  `Error::General` from `read_backend`), rather than leaving the client
-  limited, and losing data, for the whole connection. The 0-RTT that skips
+  keeps its cookie, 32 random bytes, with the connection of the relay's
+  dedicated loopback socket for this client. The authenticated outer tunnel
+  carries its complete HelloRetryRequest to the client-facing server,
+  which relays it to that client's address only. With one relay loopback
+  socket per path, the front sends the cookie only to that address.
+  The decrypted second inner ClientHello must return that exact cookie;
+  a missing one raises `missing_extension`, and a different one raises
+  `illegal_parameter`. Only after a complete parsed ServerHello answers it
+  through the authenticated tunnel does `is_address_validated` hold. Until
+  then the client is sent at most three times the bytes it sent
+  (RFC 9147 §5.1): back-end datagrams over that are dropped, and the
+  back-end server retransmits them. Split mode over DTLS therefore requires
+  the back-end server's cookie exchange: a back-end server that answers
+  the first inner ClientHello with its ServerHello, or with a
+  HelloRetryRequest without a cookie, ends the forward with
+  `internal_error` to both sides and `Error::General` from
+  `read_backend_tunnel`, rather than leaving the client limited and losing
+  data for the whole connection. The 0-RTT that skips
   the cookie exchange (`Settings::with_early_data_without_cookie`) cannot
-  be used through a client-facing server. `is_relaying` holds once the
-  client sends protected records after the validating ServerHello; the
-  caller may then copy datagrams itself. The `Debug` output of a forward
-  hides the inner server name.
+  be used through a client-facing server. `is_inner_relaying` holds once
+  the client sends protected records after the validating ServerHello;
+  it ends inner handshake inspection, while every back-end datagram still
+  passes through the authenticated tunnel. There is no raw-copy or
+  plaintext fallback. The `Debug` output of a forward hides the inner
+  server name.
+- Protected relay: each active client path uses a distinct outer DTLS 1.3
+  tunnel to a relay, configured with an explicit external PSK (at least
+  32 bytes) or mutual certificate authentication. The tunnel uses the fixed
+  `browntls-ech-dtls-tunnel/1` ALPN, disables resumption and 0-RTT, and
+  requires a server cookie sealer. The PSK is bound to the relay's DNS name
+  and ALPN; mutual certificates verify both peers against configured roots.
+  Inner datagrams wait for tunnel authentication. The tunnel frames complete
+  inner UDP datagrams in application records; the relay forwards them only
+  to its configured same-host or same-pod loopback UDP target. The peer
+  cannot choose that target. The relay has a dedicated connected loopback
+  socket per tunnel and keeps separate pending and active peer bounds.
+  Provision and rotate tunnel PSKs or certificate chains and trust roots,
+  as well as cookie-sealing keys, without allowing a plaintext fallback.
+  The PSK server accepts multiple distinct identities for overlap during
+  rotation; retire old credentials after existing tunnels drain.
 - Resources: each first datagram whose offer decrypts costs an HPKE
   decryption and a forward before its address is checked. A forward keeps
   at most one inner ClientHello's datagrams, one second ClientHello, one
-  back-end hello of 16 KiB and 128 KiB queued per direction. The adapters
-  bound the rest with `ech::split::SplitLimits` (checked by `validate`):
-  at most `max_forwards` forwards (256 by default, at most 4096), of which
+  back-end hello of 16 KiB and 128 KiB queued per direction. The tunnel
+  bounds pending inner data at 128 KiB, sealed output at 256 KiB, and
+  incomplete datagrams at 128 KiB per tunnel; the client-facing adapters
+  share a 16 MiB incomplete-datagram budget across tunnels. The back-end
+  relay also bounds pending peers (64), active peers (256), and aggregate
+  reassembly (16 MiB). The adapters bound the rest with
+  `ech::split::SplitLimits` (checked by `validate`): at most `max_forwards`
+  forwards (256 by default, at most 4096), of which
   `max_unvalidated` (64) have not validated their address, a new one over
   either bound replacing the oldest unvalidated forward;
   `max_unvalidated_per_source` (4) of them per source, an IPv4 address or
@@ -5358,8 +5390,8 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   forward (which answers it as a retransmission), never to a new one.
   Every end of a forward (an error or alert of either side, a timeout, an
   eviction, a socket error, cancellation) releases its state and its
-  back-end socket. An eviction sends the back-end server nothing, so its
-  own state for that forward (an ECH retry, say) lasts until its own
+  protected relay socket. An eviction sends the back-end server nothing,
+  so its own state for that forward (an ECH retry, say) lasts until its own
   timeout.
 - Connection IDs and migration: forwards are found by client address, and
   connection IDs pass through untouched. Without more, a datagram from a new
@@ -5383,18 +5415,20 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   address, whose first record has a unified header with a connection ID that
   names a forward's route, and that no local connection claims, goes to that
   forward once it relays, on a new path: the adapters give the address a
-  back-end socket of its own, connected to the same back-end server, and relay
-  what comes back on it to that address. The back-end server thus sees the
-  client's move as a move from one of the client-facing server's sockets to
-  another, and runs its own return routability check (RFC 9853) before it sends
-  there or moves: the route is only a hint, which anyone who saw an ID can copy,
-  and the back-end server's record protection, replay window and path validation
-  are what authenticate the move. Paths per forward are bounded by
+  connected socket and distinct authenticated tunnel to the same protected
+  relay. That relay gives the path a separate connected loopback socket;
+  only authenticated inner replies return to the new address. The back-end
+  server thus sees the client's move as a move from one relay loopback
+  socket to another, and runs its own return routability check (RFC 9853)
+  before it sends there or moves: the route is only a hint, which anyone
+  who saw an ID can copy, and the back-end server's record protection,
+  replay window and path validation are what authenticate the move. Paths
+  per forward are bounded by
   `SplitLimits::max_paths` (3 by default, the first address included); a new one
   replaces the oldest path the back-end server never answered, or else the one
   quiet for longest (the oldest in the Tokio adapter), so that copies of an ID
   sent from other addresses replace only each other while the client's answered
-  path stays. A path the back-end server sends nothing on within
+  path stays. A path with no authenticated inner reply within
   `unvalidated_timeout` (a copied datagram the back-end server drops) ends, and
   so does one without a datagram either way for `idle_timeout`; there are at
   most `max_forwards` paths in all (so as many threads and sockets more in the
@@ -5433,10 +5467,11 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   must reach the client-facing server at least `handshake_timeout` before the
   back-end servers issue under it. During a rotation an observer can tell the
   connections of the old key from those of the new one. The route is learnt from
-  the first complete back-end message numbered 1 that is a ServerHello with a
-  routed ID; anything else under that number is dropped and the next one
-  awaited. Routed IDs are browntls's own format, so the back-end servers must be
-  browntls (or follow it); the client needs nothing beyond RFC 9146 and
+  the first complete back-end message numbered 1 that parses as a
+  ServerHello with a routed ID after tunnel authentication; anything else
+  under that number is dropped and the next one awaited. Routed IDs are
+  browntls's own format, so the back-end servers must be browntls (or
+  follow it); the client needs nothing beyond RFC 9146 and
   RFC 9853. DTLS 1.2 records (whose connection ID length the client-facing
   server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
@@ -5449,24 +5484,25 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   forward go to the forward before anything else; the first datagram of an
   unknown address (without a connection ID) goes to the
   `DtlsClientFacingAcceptor` first. A route callback maps the inner server
-  name to the back-end server's address (`None` drops the ClientHello).
-  Each forward gets its own socket, bound to an ephemeral port and
-  connected to that address, and one relay thread that blocks on it: the
-  thread reads the back-end server's datagrams into the forward (behind a
-  mutex), sends what it queues to the client through a clone of the public
+  name to a `BackendRoute`: the protected relay's address and tunnel
+  credentials (`None` drops the ClientHello). Each forward gets its own
+  socket, bound to an ephemeral port and connected to that relay, and one
+  thread that blocks on it: the thread authenticates the outer tunnel
+  datagrams before feeding inner replies to the forward (behind a mutex),
+  sends what it queues to the client through a clone of the public
   socket, enforces the forward's timeouts and reports validation and the
   end over a channel, which `next_event` drains at least every 50
   milliseconds while forwards exist. The server's thread feeds the
   client's datagrams to the forward. Threads were chosen over polling the
-  back-end sockets from `next_event`: `std` offers no readiness wait over
-  several sockets without `unsafe`, and polling them would delay every
+  protected relay sockets from `next_event`: `std` offers no readiness wait
+  over several sockets without `unsafe`, and polling them would delay every
   back-end datagram by the polling period and cost a system call per
   forward per period, while a blocked thread costs nothing until a
   datagram arrives. A forward the server's thread ends (an eviction, or
   an error in a client's datagram; the timeouts end in the relay thread)
   stops counting against `max_forwards` at once; its
-  thread is woken by an empty datagram the back-end socket, connected to
-  itself, sends to itself (nothing more reaches the back-end server), and
+  thread is woken by an empty datagram the relay socket, connected to
+  itself, sends to itself (nothing more reaches the protected relay), and
   looks at its stop flag every 100 milliseconds should that fail. At most
   `max_unvalidated` such forwards may wait for their thread, beyond which
   new ClientHellos are dropped, so there are at most `max_forwards +
@@ -5474,11 +5510,11 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   the pages used are committed); dropping the server wakes, stops and
   joins them. A new forward's thread starts before
   anything else, so that a failed start evicts no one. A forward's ended
-  ephemeral port may serve a later forward to the same back-end server,
-  whose late datagram of the old handshake then reaches the new client,
-  which cannot authenticate it. A datagram with one of the server's own
-  connection IDs goes to its local association even from an address a
-  forward holds (a local client that migrated there).
+  ephemeral port may serve a later forward to the same relay; a late
+  outer datagram of the old tunnel cannot authenticate under the new one.
+  A datagram with one of the server's own connection IDs goes to its local
+  association even from an address a forward holds (a local client that
+  migrated there).
   As a defence in depth, the server completes no local handshake with ECH
   accepted (a ClientHello that only a back-end server may serve is
   dropped), and a ClientHello whose offer decrypts from the address of a
@@ -5499,13 +5535,14 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   answers the local cookie exchange of a shared-mode `dtls::Acceptor`
   itself (with `try_send_to`, never waiting), and hands out
   `Decided::Forward` and `Decided::Local` through a bounded accept queue.
-  `Forward::relay` takes a connected back-end socket (`InvalidInput`
-  otherwise) that the caller opens for this forward only, and relays
-  until an error, an alert during the
-  hello exchange, a timeout (`TimedOut`; `Ok` for the idle timeout), the
-  driver dropping it (`ConnectionAborted`: an eviction, or the driver
-  gone) or cancellation. `Local` holds the connection after the cookie
-  exchange and a `DatagramPipe`, a `low_level::DatagramTransport` on which
+  `Forward::relay` takes a socket connected to the protected relay
+  (`InvalidInput` otherwise) and its tunnel configuration, selected for
+  this forward only. It authenticates and relays until an error, an alert
+  during the hello exchange, a timeout (`TimedOut`; `Ok` for the idle
+  timeout), the driver dropping it (`ConnectionAborted`: an eviction, or
+  the driver gone), a tunnel or reassembly-budget failure, or cancellation.
+  `Local` holds the connection after the cookie exchange and a
+  `DatagramPipe`, a `low_level::DatagramTransport` on which
   `low_level::DtlsDriver` runs it (`into_driver`); `max_local` bounds the
   local clients, which last until their pipe is dropped. The driver
   forgets a client when its forward or pipe is dropped, and drops a
@@ -5515,12 +5552,14 @@ and a blocking and a Tokio adapter drive it over UDP (below).
   its route, with its forward, once the engine learnt it, and the driver takes
   it up only for that same forward) gets an entry that shares the forward's
   queue and byte budget and a path state shared with the relay (answered,
-  ended), and `Forward::relay` opens the new path's back-end socket (bound to
-  port 0 of the application's back-end socket's local address, connected to the
-  same back-end server) and polls it with the forward's. The driver keeps at
-  most `max_paths - 1` extra addresses per forward, gives a new one the place of
-  the oldest unanswered path or else the oldest, keeps at most `max_forwards`
-  paths in all, and frees the address of a path the relay ended (or that the
+  ended), and `Forward::relay` opens the new path's socket (bound to port 0
+  of the application's relay socket's local address, connected to the same
+  protected relay) and a distinct tunnel, then polls it with the forward's.
+  The back-end relay gives this tunnel a distinct loopback socket. The
+  driver keeps at most `max_paths - 1` extra addresses per forward, gives
+  a new one the place of the oldest unanswered path or else the oldest,
+  keeps at most `max_forwards` paths in all, and frees the address of a path
+  the relay ended (or that the
   back-end server never answered, when a ClientHello comes from it) for
   classification.
 
@@ -5565,6 +5604,13 @@ extension from the client, a forged oversized second ClientHello dropped,
 back-end servers without the cookie exchange refused, the back-end
 checks, the key log, connection IDs), and the `tls_ech` (client-facing
 server) and `tls_dtls` (back-end server) fuzz targets.
+
+The loopback adapter cases use an authenticated relay with a fixed
+loopback back-end target. The simulated core cases also cover a changed
+cookie from another authenticated retry and an incomplete ServerHello
+that cannot lift the 3x amplification cap. Docker E2E and minikube
+validation of the protected split topology remain pending; these source
+tests alone do not establish production readiness.
 
 Over QUIC (RFC 9001), `ech::split::QuicClientFacing` makes the same
 decisions on the CRYPTO data of Initial packets: it frames each handshake

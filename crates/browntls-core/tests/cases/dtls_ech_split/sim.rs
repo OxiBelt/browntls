@@ -12,28 +12,69 @@ fn split_backend_config(certs: &EchCerts, keys: &Arc<EchServerConfig>) -> Arc<Se
     Arc::new(config)
 }
 
+const TUNNEL_PEER: &[u8] = b"127.0.0.1:8443";
+const TUNNEL_ID: &[u8] = b"ech-split-test";
+const TUNNEL_PSK: &[u8] = b"0123456789abcdef0123456789abcdef";
+
+fn split_tunnel_configs() -> (BackendTunnelClientConfig, BackendTunnelServerConfig) {
+    let provider = || Arc::new(prov::default_provider());
+    let name = || DnsName::try_from("relay.example").unwrap().to_owned();
+    let client = BackendTunnelClientConfig::with_psk(
+        provider(),
+        name(),
+        TUNNEL_ID.to_vec(),
+        TUNNEL_PSK.to_vec(),
+    )
+    .unwrap();
+    let server = BackendTunnelServerConfig::with_psks(
+        provider(),
+        name(),
+        vec![(TUNNEL_ID.to_vec(), TUNNEL_PSK.to_vec())],
+        prov::Ticketer::new().unwrap(),
+    )
+    .unwrap();
+    (client, server)
+}
+
 /// A back-end server as the simulation drives it: a `dtls::Acceptor` until
 /// it keeps a connection (`EchRetry`), or a connection from the start.
 struct SplitBackend {
     acceptor: Option<dtls::Acceptor>,
     conn: Option<dtls::ServerConnection>,
+    tunnel_acceptor: BackendTunnelAcceptor,
+    tunnel: Option<BackendTunnel>,
     replies: VecDeque<Vec<u8>>,
+    inner_replies: VecDeque<Vec<u8>>,
+    inner_received: Vec<Vec<u8>>,
+    inner_sent: Vec<Vec<u8>>,
 }
 
 impl SplitBackend {
     fn accepting(config: Arc<ServerConfig>) -> Self {
+        let (_, tunnel_config) = split_tunnel_configs();
         Self {
             acceptor: Some(dtls::Acceptor::new(config).unwrap()),
             conn: None,
+            tunnel_acceptor: tunnel_config.acceptor().unwrap(),
+            tunnel: None,
             replies: VecDeque::new(),
+            inner_replies: VecDeque::new(),
+            inner_received: Vec::new(),
+            inner_sent: Vec::new(),
         }
     }
 
     fn connected(conn: dtls::ServerConnection) -> Self {
+        let (_, tunnel_config) = split_tunnel_configs();
         Self {
             acceptor: None,
             conn: Some(conn),
+            tunnel_acceptor: tunnel_config.acceptor().unwrap(),
+            tunnel: None,
             replies: VecDeque::new(),
+            inner_replies: VecDeque::new(),
+            inner_received: Vec::new(),
+            inner_sent: Vec::new(),
         }
     }
 
@@ -48,41 +89,101 @@ impl Endpoint for SplitBackend {
             out.extend_from_slice(&reply);
             return true;
         }
-        self.conn
-            .as_mut()
-            .is_some_and(|conn| conn.write_datagram(out, now).unwrap())
+        let Some(tunnel) = &mut self.tunnel else {
+            return false;
+        };
+        if let Some(datagram) = tunnel.take_outer_datagram(now).unwrap() {
+            out.extend_from_slice(&datagram);
+            return true;
+        }
+        let mut inner = Vec::new();
+        if let Some(reply) = self.inner_replies.pop_front() {
+            inner = reply;
+        } else {
+            let Some(conn) = &mut self.conn else {
+                return false;
+            };
+            if !conn.write_datagram(&mut inner, now).unwrap() {
+                return false;
+            }
+        }
+        self.inner_sent.push(inner.clone());
+        tunnel.send_inner_datagram(&inner).unwrap();
+        if let Some(datagram) = tunnel.take_outer_datagram(now).unwrap() {
+            out.extend_from_slice(&datagram);
+            true
+        } else {
+            false
+        }
     }
 
     fn read(&mut self, datagram: &mut [u8], now: Duration) -> Result<Vec<Vec<u8>>, Error> {
-        if let Some(conn) = &mut self.conn {
-            return Endpoint::read(&mut **conn, datagram, now);
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.read_outer_datagram(datagram, now)?;
+        } else {
+            let mut out = Vec::new();
+            match self
+                .tunnel_acceptor
+                .accept(datagram, TUNNEL_PEER, &mut out, now)?
+            {
+                BackendTunnelAccepted::Retry => self.replies.push_back(out),
+                BackendTunnelAccepted::Connection(tunnel) => {
+                    self.tunnel = Some(*tunnel);
+                    if !out.is_empty() {
+                        self.replies.push_back(out);
+                    }
+                }
+                BackendTunnelAccepted::Ignored | BackendTunnelAccepted::Rejected => {}
+                _ => {}
+            }
         }
-        let acceptor = self.acceptor.as_ref().expect("an acceptor");
-        let mut out = Vec::new();
-        match acceptor.accept(datagram, PEER, &mut out, now)? {
-            dtls::Accepted::EchRetry(conn) => self.conn = Some(*conn),
-            dtls::Accepted::Connection(conn) => self.conn = Some(*conn),
-            _ => {}
+        let mut data = Vec::new();
+        if let Some(tunnel) = &mut self.tunnel {
+            while let Some(mut inner) = tunnel.take_inner_datagram() {
+                self.inner_received.push(inner.clone());
+                if let Some(conn) = &mut self.conn {
+                    data.extend(Endpoint::read(&mut **conn, &mut inner, now)?);
+                } else {
+                    let acceptor = self.acceptor.as_ref().expect("an acceptor");
+                    let mut out = Vec::new();
+                    match acceptor.accept(&mut inner, PEER, &mut out, now)? {
+                        dtls::Accepted::EchRetry(conn) => self.conn = Some(*conn),
+                        dtls::Accepted::Connection(conn) => self.conn = Some(*conn),
+                        _ => {}
+                    }
+                    if !out.is_empty() {
+                        self.inner_replies.push_back(out);
+                    }
+                }
+            }
         }
-        if !out.is_empty() {
-            self.replies.push_back(out);
-        }
-        Ok(Vec::new())
+        Ok(data)
     }
 
     fn timeout(&self) -> Option<Duration> {
-        self.conn.as_ref().and_then(|conn| conn.next_timeout())
+        self.conn
+            .as_ref()
+            .and_then(|conn| conn.next_timeout())
+            .into_iter()
+            .chain(self.tunnel.as_ref().and_then(BackendTunnel::next_timeout))
+            .min()
     }
 
     fn on_timeout(&mut self, now: Duration) -> Result<(), Error> {
-        match &mut self.conn {
-            Some(conn) => conn.handle_timeout(now),
-            None => Ok(()),
+        if let Some(conn) = &mut self.conn {
+            conn.handle_timeout(now)?;
         }
+        if let Some(tunnel) = &mut self.tunnel {
+            tunnel.handle_timeout(now)?;
+        }
+        Ok(())
     }
 
     fn handshaking(&self) -> bool {
-        self.conn.as_ref().is_none_or(|conn| conn.is_handshaking())
+        self.tunnel
+            .as_ref()
+            .is_none_or(|tunnel| !tunnel.is_authenticated())
+            || self.conn.as_ref().is_none_or(|conn| conn.is_handshaking())
     }
 }
 
@@ -153,9 +254,15 @@ impl SplitSim {
         self.client_bytes += datagram.len();
         let result = match &mut self.front {
             Front::Accepting(acceptor) => match acceptor.accept(datagram) {
-                Ok(DtlsAccepted::Forward(forward)) => {
-                    self.front = Front::Forward(forward);
-                    Ok(())
+                Ok(DtlsAccepted::Forward(unrouted)) => {
+                    let (client_config, _) = split_tunnel_configs();
+                    match unrouted.connect_backend(&client_config) {
+                        Ok(forward) => {
+                            self.front = Front::Forward(forward);
+                            Ok(())
+                        }
+                        Err(error) => Err(error),
+                    }
                 }
                 Ok(_) => {
                     self.locals += 1;
@@ -172,7 +279,7 @@ impl SplitSim {
 
     fn backend_sent(&mut self, datagram: &[u8]) {
         if let Front::Forward(forward) = &mut self.front
-            && let Err(err) = forward.read_backend(datagram)
+            && let Err(err) = forward.read_backend_tunnel(datagram, self.now)
         {
             self.front_error.get_or_insert(err);
         }
@@ -185,10 +292,19 @@ impl SplitSim {
             return false;
         };
         let mut moved = false;
-        while let Some(datagram) = forward.take_for_backend() {
-            self.to_backend.push(datagram.clone());
-            self.f2b.send(datagram);
-            moved = true;
+        loop {
+            match forward.take_for_backend_tunnel(self.now) {
+                Ok(Some(datagram)) => {
+                    self.to_backend.push(datagram.clone());
+                    self.f2b.send(datagram);
+                    moved = true;
+                }
+                Ok(None) => break,
+                Err(error) => {
+                    self.front_error.get_or_insert(error);
+                    break;
+                }
+            }
         }
         while let Some(datagram) = forward.take_for_client() {
             self.sent_to_client += datagram.len();
@@ -257,13 +373,23 @@ impl SplitSim {
             if until(client, backend) {
                 return Ok(());
             }
-            let next = match (client.timeout(), backend.timeout()) {
-                (Some(a), Some(b)) => a.min(b),
-                (a, b) => a.or(b).ok_or(Failure::Stalled)?,
+            let front_timeout = match &self.front {
+                Front::Forward(forward) => forward.next_backend_timeout(),
+                Front::Accepting(_) => None,
             };
+            let next = [client.timeout(), backend.timeout(), front_timeout]
+                .into_iter()
+                .flatten()
+                .min()
+                .ok_or(Failure::Stalled)?;
             self.now = self.now.max(next);
             client.on_timeout(self.now).map_err(Failure::Client)?;
             backend.on_timeout(self.now).map_err(Failure::Server)?;
+            if let Front::Forward(forward) = &mut self.front {
+                forward
+                    .handle_backend_timeout(self.now)
+                    .map_err(Failure::Server)?;
+            }
         }
         panic!("the simulation did not settle");
     }
@@ -287,7 +413,13 @@ impl SplitSim {
         client.send(b"to the back-end", &mut out).unwrap();
         self.c2f.inbox.push_back(std::mem::take(&mut out));
         backend.conn().send(b"to the client", &mut out).unwrap();
-        self.b2f.inbox.push_back(out);
+        backend.inner_sent.push(out.clone());
+        backend
+            .tunnel
+            .as_mut()
+            .expect("an authenticated back-end tunnel")
+            .send_inner_datagram(&out)
+            .unwrap();
         self.run(&mut **client, backend, settled).unwrap();
         assert!(self.backend_received.contains(&b"to the back-end".to_vec()));
         assert!(self.client_received.contains(&b"to the client".to_vec()));
@@ -428,20 +560,110 @@ fn edit_hello(datagram: &[u8], edit: impl FnOnce(&mut Vec<(u16, Vec<u8>)>)) -> V
     out
 }
 
-/// The datagrams the client-facing server queued for the back-end server.
-fn for_backend(forward: &mut DtlsClientFacing) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| forward.take_for_backend()).collect()
+/// One routed forward and its back-end tunnel endpoint for tests that
+/// exercise individual handshake datagrams outside `SplitSim`.
+struct ProtectedForward {
+    front: Box<DtlsClientFacing>,
+    backend: Option<BackendTunnel>,
+    acceptor: BackendTunnelAcceptor,
+    now: Duration,
 }
 
-fn for_client(forward: &mut DtlsClientFacing) -> Vec<Vec<u8>> {
-    std::iter::from_fn(|| forward.take_for_client()).collect()
-}
-
-fn forwarded(accepted: Result<DtlsAccepted, Error>) -> Box<DtlsClientFacing> {
-    match accepted {
-        Ok(DtlsAccepted::Forward(forward)) => forward,
+fn forwarded(accepted: Result<DtlsAccepted, Error>) -> ProtectedForward {
+    let unrouted = match accepted {
+        Ok(DtlsAccepted::Forward(unrouted)) => unrouted,
         other => panic!("{other:?}"),
+    };
+    let (client_config, server_config) = split_tunnel_configs();
+    let front = unrouted.connect_backend(&client_config).unwrap();
+    ProtectedForward {
+        front,
+        backend: None,
+        acceptor: server_config.acceptor().unwrap(),
+        now: Duration::from_secs(1000),
     }
+}
+
+impl ProtectedForward {
+    /// Completes cookie admission and the protected tunnel handshake before
+    /// exposing any inner datagrams to the test back-end.
+    fn authenticate(&mut self) {
+        for _ in 0..256 {
+            while let Some(datagram) = self.front.take_for_backend_tunnel(self.now).unwrap() {
+                if let Some(backend) = &mut self.backend {
+                    backend.read_outer_datagram(&datagram, self.now).unwrap();
+                } else {
+                    let mut datagram = datagram;
+                    let mut out = Vec::new();
+                    match self
+                        .acceptor
+                        .accept(&mut datagram, TUNNEL_PEER, &mut out, self.now)
+                        .unwrap()
+                    {
+                        BackendTunnelAccepted::Retry => {
+                            self.front.read_backend_tunnel(&out, self.now).unwrap();
+                        }
+                        BackendTunnelAccepted::Connection(backend) => {
+                            self.backend = Some(*backend);
+                            if !out.is_empty() {
+                                self.front.read_backend_tunnel(&out, self.now).unwrap();
+                            }
+                        }
+                        other => panic!("unexpected tunnel admission: {other:?}"),
+                    }
+                }
+            }
+            let mut progressed = false;
+            if let Some(backend) = &mut self.backend {
+                while let Some(datagram) = backend.take_outer_datagram(self.now).unwrap() {
+                    if !self.front.is_failed() {
+                        self.front.read_backend_tunnel(&datagram, self.now).unwrap();
+                    }
+                    progressed = true;
+                }
+                if backend.is_authenticated() {
+                    return;
+                }
+            }
+            if !progressed {
+                self.now += Duration::from_millis(1);
+            }
+        }
+        panic!("protected tunnel handshake did not settle")
+    }
+
+    fn take_for_backend(&mut self) -> Vec<Vec<u8>> {
+        self.authenticate();
+        let backend = self.backend.as_mut().unwrap();
+        let mut out = Vec::new();
+        while let Some(datagram) = backend.take_inner_datagram() {
+            out.push(datagram);
+        }
+        out
+    }
+
+    fn read_backend(&mut self, datagram: &[u8]) -> Result<(), Error> {
+        self.authenticate();
+        let backend = self.backend.as_mut().unwrap();
+        backend.send_inner_datagram(datagram).unwrap();
+        while let Some(outer) = backend.take_outer_datagram(self.now).unwrap() {
+            self.front.read_backend_tunnel(&outer, self.now)?;
+        }
+        Ok(())
+    }
+
+    fn take_for_client(&mut self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| self.front.take_for_client()).collect()
+    }
+}
+
+/// The datagrams released by the authenticated tunnel to the back-end.
+fn for_backend(forward: &mut ProtectedForward) -> Vec<Vec<u8>> {
+    forward.take_for_backend()
+}
+
+fn for_client(forward: &mut ProtectedForward) -> Vec<Vec<u8>> {
+    forward.take_for_client()
 }
 
 /// An unprotected fatal alert record: its description.

@@ -85,6 +85,7 @@ fn seeds_reach_every_operation() {
         "split copies unanswered",
         "split moved",
         "split moved after a key change",
+        "split relay session",
         "early accepted",
         "early without the setting",
         "early from another address",

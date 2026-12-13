@@ -19,7 +19,12 @@ use std::time::Instant;
 use super::{ServerEvent, UdpServer};
 use crate::dtls::{Accepted, ConnectionIdRoute};
 use crate::ech::EchStatus;
-use crate::ech::split::{DtlsAccepted, DtlsClientFacing, DtlsClientFacingAcceptor, SplitLimits};
+use crate::ech::split::SplitLimits;
+use crate::ech::split::dtls::{
+    BackendRoute, BackendTunnelClientConfig, DtlsAccepted, DtlsClientFacing,
+    DtlsClientFacingAcceptor, DtlsUnroutedClientFacing, TunnelReassemblyBudget,
+    TunnelReassemblyLease,
+};
 use crate::error::Error;
 use crate::log::debug;
 use crate::sync::Arc;
@@ -27,22 +32,23 @@ use crate::sync::Arc;
 mod path;
 mod relay;
 
-use path::Path;
+use path::{Path, PathPolicy};
 
 /// How often [`UdpServer::next_event`] looks for what the relay threads
 /// report while forwards exist.
 pub(super) const REPORT_POLL: Duration = Duration::from_millis(50);
 
-/// The route of [`UdpServer::set_ech_split`]: the address of the back-end
-/// server for an inner server name (`None` when the inner ClientHello has
-/// none), or `None` to drop the ClientHello.
-pub type SplitRoute = Box<dyn FnMut(Option<&str>) -> Option<SocketAddr> + Send>;
+/// The protected relay route for an inner server name (`None` when the
+/// inner ClientHello has none), or `None` to drop the ClientHello.
+pub type SplitRoute = Box<dyn FnMut(Option<&str>) -> Option<BackendRoute> + Send>;
 
 /// The split mode of a [`UdpServer`].
 pub(super) struct Split {
     acceptor: DtlsClientFacingAcceptor,
     route: SplitRoute,
     limits: SplitLimits,
+    /// Shared by every protected forward and migration path of this split.
+    budget: Arc<TunnelReassemblyBudget>,
     forwards: HashMap<SocketAddr, Forward>,
     /// The further client addresses of forwards (their paths), to the
     /// forward's first address.
@@ -61,6 +67,8 @@ pub(super) struct Split {
 struct Forward {
     shared: Arc<Shared>,
     backend: Arc<UdpSocket>,
+    tunnel_config: Arc<BackendTunnelClientConfig>,
+    route_address: SocketAddr,
     thread: Option<JoinHandle<()>>,
     created: Instant,
     /// Told to stop: it no longer counts against the limits and takes no
@@ -84,6 +92,7 @@ struct Shared {
 
 struct State {
     engine: Box<DtlsClientFacing>,
+    lease: TunnelReassemblyLease,
     /// When the last datagram of either side arrived.
     last: Instant,
     /// Why the server's thread stopped the forward.
@@ -112,10 +121,27 @@ impl Shared {
 }
 
 /// Sends what `engine` queued for either side.
-fn drain(engine: &mut DtlsClientFacing, backend: &UdpSocket, public: &UdpSocket, peer: SocketAddr) {
-    while let Some(datagram) = engine.take_for_backend() {
-        if let Err(err) = backend.send(&datagram) {
-            debug!("ECH split: could not send to a back-end server: {err}");
+fn drain(
+    state: &mut State,
+    backend: &UdpSocket,
+    public: &UdpSocket,
+    peer: SocketAddr,
+    now: Duration,
+) -> Result<(), Error> {
+    let engine = &mut state.engine;
+    let mut tunnel_error = None;
+    loop {
+        match engine.take_for_backend_tunnel(now) {
+            Ok(Some(datagram)) => {
+                if let Err(err) = backend.send(&datagram) {
+                    debug!("ECH split: could not send to a protected back-end relay: {err}");
+                }
+            }
+            Ok(None) => break,
+            Err(err) => {
+                tunnel_error = Some(err);
+                break;
+            }
         }
     }
     while let Some(datagram) = engine.take_for_client() {
@@ -123,6 +149,17 @@ fn drain(engine: &mut DtlsClientFacing, backend: &UdpSocket, public: &UdpSocket,
             debug!("ECH split: could not send to a client: {err}");
         }
     }
+    let actual = engine.backend_reassembly_bytes();
+    if !state.lease.settle(actual) {
+        return Err(budget_error());
+    }
+    tunnel_error.map_or(Ok(()), Err)
+}
+
+pub(super) fn budget_error() -> Error {
+    Error::General(String::from(
+        "ECH split: protected back-end reassembly budget exhausted",
+    ))
 }
 
 /// Whether `datagram` starts with an unprotected ClientHello record (RFC
@@ -146,17 +183,14 @@ impl UdpServer {
     ///
     /// The first datagram from an address the server knows nothing of goes
     /// to `acceptor` first. A first ClientHello whose ECH offer decrypts
-    /// becomes a forward: `route` maps its inner server name to the
-    /// back-end server's address (`None` drops the ClientHello), and the
-    /// forward gets a socket of its own, bound to an ephemeral port and
-    /// connected to that address, and a thread that reads it. Every later
-    /// datagram from the client's address goes to that forward, and only
-    /// what the back-end server sends to that socket goes back to the
-    /// client: the client's address and the socket are tied one to one,
-    /// which the back-end server's cookie relies on to validate the
-    /// client's address. The back-end server must therefore run its cookie
-    /// exchange (a DTLS server with [`ServerConfig::ech_backend`] and
-    /// `hello_retry_cookies`), or every forward ends.
+    /// becomes a forward: `route` maps its inner server name to a protected
+    /// relay address and tunnel credentials (`None` drops the ClientHello).
+    /// The forward gets an ephemeral connected socket to that relay and a
+    /// thread that carries every back-end datagram through the authenticated
+    /// tunnel for the lifetime of the forward. The back-end server must
+    /// run its cookie exchange (a DTLS server with
+    /// [`ServerConfig::ech_backend`] and `hello_retry_cookies`), or every
+    /// forward ends.
     /// [`ServerEvent::Forwarded`], [`ServerEvent::ForwardValidated`] and
     /// [`ServerEvent::ForwardEnded`] report each forward; they reach
     /// [`Self::next_event`] within 50 milliseconds, which it waits at most
@@ -181,8 +215,9 @@ impl UdpServer {
     /// datagram from an unknown address, with no connection of this server's
     /// own for its connection ID, whose ID names the route of a forward that
     /// has validated its client and relays goes to that forward on a new path:
-    /// a socket of its own toward the back-end server and a thread that relays
-    /// what comes back to the new address, so that the back-end server
+    /// a socket of its own toward the protected relay and a path-specific
+    /// authenticated tunnel that carries datagrams to and from the new
+    /// address, so that the back-end server
     /// validates the move itself (see
     /// [`ech::split::dtls`](crate::ech::split::dtls#migration)). A forward
     /// keeps at most [`SplitLimits::max_paths`] addresses, its first one
@@ -245,6 +280,7 @@ impl UdpServer {
             acceptor,
             route,
             limits: SplitLimits::default(),
+            budget: TunnelReassemblyBudget::new(),
             forwards: HashMap::new(),
             paths: HashMap::new(),
             routes: HashMap::new(),
@@ -387,9 +423,15 @@ impl UdpServer {
         // A first ClientHello from this address again is the forward's: it
         // answers a retransmission and ignores anything else.
         let result = state.engine.read_client(&self.buf[..len]);
-        drain(&mut state.engine, &forward.backend, &split.public, source);
+        let drained = drain(
+            &mut state,
+            &forward.backend,
+            &split.public,
+            source,
+            forward.created.elapsed(),
+        );
         drop(state);
-        if let Err(err) = result {
+        if let Err(err) = result.and(drained) {
             debug!("ECH split: a client's datagram ended its forward: {err}");
             stop(forward, Some(err));
         }
@@ -423,7 +465,7 @@ impl UdpServer {
         if forward.stopping
             || split.limits.max_paths <= 1
             || !forward.shared.validated.load(Ordering::Acquire)
-            || !forward.shared.lock().engine.is_relaying()
+            || !forward.shared.lock().engine.is_inner_relaying()
         {
             return true;
         }
@@ -442,20 +484,16 @@ impl UdpServer {
         {
             return true;
         }
-        let target = match forward.backend.peer_addr() {
-            Ok(target) => target,
-            Err(err) => {
-                debug!("ECH split: no back-end address for a new path: {err}");
-                return true;
-            }
-        };
         let path = match Path::open(
-            first,
-            source,
-            target,
+            (first, source),
+            BackendRoute::new(forward.route_address, forward.tunnel_config.clone()),
+            &self.buf[..len],
+            PathPolicy {
+                budget: split.budget.clone(),
+                limits: split.limits,
+            },
             forward.shared.clone(),
             split.public.clone(),
-            split.limits,
             split.reports_tx.clone(),
         ) {
             Ok(path) => path,
@@ -470,7 +508,6 @@ impl UdpServer {
             split.paths.remove(&old.client());
             old.end();
         }
-        path.send_to_backend(&self.buf[..len]);
         forward.paths.push(path);
         forward.last_path = Some(now);
         split.paths.insert(source, first);
@@ -524,10 +561,14 @@ impl UdpServer {
 }
 
 impl Split {
-    /// Admits `engine` for `peer` under the limits: opens its back-end
-    /// socket and starts its thread. Returns its inner server name, or
+    /// Admits `unrouted` for `peer` under the limits: opens its protected
+    /// tunnel and starts its thread. Returns its inner server name, or
     /// `None` when it was dropped.
-    fn admit(&mut self, peer: SocketAddr, engine: Box<DtlsClientFacing>) -> Option<Option<String>> {
+    fn admit(
+        &mut self,
+        peer: SocketAddr,
+        unrouted: DtlsUnroutedClientFacing,
+    ) -> Option<Option<String>> {
         let limits = self.limits;
         let (mut live, mut stopping) = (0, 0);
         let (mut count, mut same, mut oldest) = (0, 0, None::<(Instant, SocketAddr)>);
@@ -565,12 +606,20 @@ impl Split {
             debug!("ECH split: too many forwards");
             return None;
         }
-        let name = engine.server_name().map(String::from);
-        let Some(target) = (self.route)(name.as_deref()) else {
-            debug!("ECH split: no back-end server for this name");
+        let name = unrouted.server_name().map(String::from);
+        let Some(route) = (self.route)(name.as_deref()) else {
+            debug!("ECH split: no protected back-end route for this name");
             return None;
         };
-        let backend = match connect(target) {
+        let lease = self.budget.lease();
+        let engine = match unrouted.connect_backend(&route.tunnel) {
+            Ok(engine) => engine,
+            Err(err) => {
+                debug!("ECH split: could not start the protected back-end tunnel: {err}");
+                return None;
+            }
+        };
+        let backend = match connect(route.address) {
             Ok(backend) => Arc::new(backend),
             Err(err) => {
                 debug!("ECH split: could not open a back-end socket: {err}");
@@ -581,12 +630,23 @@ impl Split {
         let shared = Arc::new(Shared {
             state: Mutex::new(State {
                 engine,
+                lease,
                 last: now,
                 reason: None,
             }),
             stop: AtomicBool::new(false),
             validated: AtomicBool::new(false),
         });
+        if let Err(err) = drain(
+            &mut shared.lock(),
+            &backend,
+            &self.public,
+            peer,
+            now.elapsed(),
+        ) {
+            debug!("ECH split: could not queue the protected back-end tunnel: {err}");
+            return None;
+        }
         let relay = relay::Relay {
             peer,
             shared: shared.clone(),
@@ -612,12 +672,13 @@ impl Split {
             let reason = "ECH split: a newer unvalidated forward replaced this one";
             stop(forward, Some(Error::General(String::from(reason))));
         }
-        drain(&mut shared.lock().engine, &backend, &self.public, peer);
         self.forwards.insert(
             peer,
             Forward {
                 shared,
                 backend,
+                tunnel_config: route.tunnel,
+                route_address: route.address,
                 thread: Some(thread),
                 created: now,
                 stopping: false,

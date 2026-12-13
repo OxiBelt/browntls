@@ -1,5 +1,5 @@
-//! [`Forward::relay`]: the datagrams between a client and the back-end
-//! server it was forwarded to.
+//! [`Forward::relay`]: the protected datagrams between a client and the
+//! selected back-end relay.
 
 use std::future::{Future, poll_fn};
 use std::io;
@@ -10,7 +10,10 @@ use std::sync::atomic::Ordering;
 use std::task::Poll;
 
 use browntls_core::Error;
-use browntls_core::ech::split::DtlsClientFacing;
+use browntls_core::ech::split::dtls::{
+    BackendTunnel, BackendTunnelClientConfig, DtlsClientFacing, TunnelReassemblyBudget,
+    TunnelReassemblyLease,
+};
 use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, sleep_until};
@@ -25,32 +28,32 @@ enum Input {
     /// A datagram from the client (from one of its addresses, and on which
     /// path), or `None` once the driver forgot it.
     Client(Option<(Vec<u8>, SocketAddr, Option<Arc<PathState>>)>),
-    /// A datagram from the back-end server, of this length.
+    /// A datagram from the primary protected relay.
     Backend(io::Result<usize>),
-    /// A datagram from the back-end server on the socket of a further
-    /// path, of this length.
+    /// A datagram from a path's protected relay.
     Path(usize, io::Result<usize>),
     /// A path's time is up.
     PathDue,
     Timeout,
 }
 
-/// A further address of the client (RFC 9853), with a socket of its own
-/// toward the back-end server. Dropping it frees the address in the
-/// driver.
+/// A further address of the client (RFC 9853), with an independent
+/// authenticated tunnel and connected socket.
 struct Path {
     client: SocketAddr,
     state: Arc<PathState>,
     backend: UdpSocket,
+    tunnel: BackendTunnel,
+    reassembly: TunnelReassemblyLease,
     created: Instant,
-    /// Whether the back-end server sent on this path.
+    /// Whether the path tunnel authenticated.
     heard: bool,
     /// When a datagram last went either way on it.
     last: Instant,
 }
 
 impl Path {
-    /// When this path ends: unconfirmed by the back-end server, or quiet.
+    /// When this path ends: unconfirmed by the relay, or quiet.
     fn due(&self, limits: &browntls_core::ech::split::SplitLimits) -> Instant {
         match self.heard {
             false => self.created + limits.unvalidated_timeout,
@@ -58,7 +61,11 @@ impl Path {
         }
     }
 
-    /// Whether the path goes on at `now`.
+    fn tunnel_due(&self, origin: Instant) -> Option<Instant> {
+        self.tunnel.next_timeout().map(|due| origin + due)
+    }
+
+    /// Whether this path goes on at `now`.
     fn lives(&self, limits: &browntls_core::ech::split::SplitLimits, now: Instant) -> bool {
         !self.state.ended.load(Ordering::Acquire) && self.due(limits) > now
     }
@@ -71,76 +78,74 @@ impl Drop for Path {
 }
 
 impl Forward {
-    /// Relays this client's datagrams to the back-end server over
-    /// `backend`, and the back-end server's to the client, until the
-    /// forward ends; dropping the future ends it too.
+    /// Relays this client's datagrams through an authenticated DTLS tunnel
+    /// to the selected protected relay until the forward ends. Dropping
+    /// the future ends the relay and its sockets.
     ///
-    /// `backend` must be connected to the back-end server and serve this
-    /// forward only: what arrives on it goes to this client, and the
-    /// back-end server's cookie validates the client's address only
-    /// through that tie. It sends the inner ClientHello first.
+    /// `backend` must be connected to the selected protected relay and
+    /// serve this forward only. `tunnel` authenticates that relay. Every
+    /// inner DTLS datagram, including after the inner handshake completes,
+    /// passes through the tunnel; the adapter never copies raw datagrams to
+    /// or from the UDP socket.
     ///
     /// Resolves to `Ok(())` when the forward relayed and then went without
     /// a datagram from either side for the idle timeout of its
-    /// [`SplitLimits`](browntls_core::ech::split::SplitLimits): the
-    /// client-facing server cannot see the protected `close_notify`. Fails
-    /// with `TimedOut` when the client's address was not validated, or the
-    /// forward did not reach relaying, within their timeouts; with
-    /// `InvalidData`, wrapping the [`browntls_core::Error`], on a protocol
-    /// error or an unprotected fatal alert of either side during the
-    /// hello exchange (the alerts that report it are sent to both sides
-    /// first), or when the back-end server answered without its cookie
-    /// exchange; with `ConnectionAborted` when the driver dropped the
-    /// forward (a newer forward replaced it, it stayed unvalidated too
-    /// long, or the driver is gone); with `InvalidInput`, before anything
-    /// is sent, when `backend` is not connected; and with a socket error
-    /// of `backend`. ICMP reports are ignored.
+    /// [`SplitLimits`](browntls_core::ech::split::SplitLimits). Fails with
+    /// `TimedOut` when the client's address was not validated, or the
+    /// inner handshake did not complete, within their timeouts; with
+    /// `InvalidData`, wrapping a [`browntls_core::Error`], on a protocol or
+    /// tunnel error; with `ConnectionAborted` when the driver dropped the
+    /// forward; with `OutOfMemory` when the shared tunnel reassembly budget
+    /// refuses growth; and with a socket error from `backend`. ICMP reports
+    /// are ignored.
     ///
     /// With [`DtlsClientFacingAcceptor::with_connection_id_routing`], a
-    /// datagram from another address whose connection ID names the
-    /// back-end server's route, once the forward relays, is the client on
-    /// a new path (RFC 9853): the relay opens a socket of its own for it,
-    /// bound to an ephemeral port and connected to `backend`'s back-end
-    /// server, so that the back-end server sees a new address too and
-    /// validates it with its own return routability checks; what it sends
-    /// on that socket goes to that address. The path's socket is bound to
-    /// port 0 of `backend`'s local address, with no other option of
-    /// `backend`'s. There are at most [`SplitLimits::max_paths`]
-    /// addresses: the driver gives a further one the place of the oldest
-    /// path the back-end server never answered, or else of the oldest. A
-    /// path the back-end server sends nothing on within the unvalidated
-    /// timeout, such as one opened by a copied datagram, ends, and so does
-    /// one without a datagram either way for the idle timeout; the forward
-    /// is idle only once all its paths are. A path whose socket fails
-    /// ends; the forward goes on. An ended path's address is free again:
-    /// a ClientHello from it is a new client's, and so is one from a path
-    /// the back-end server never answered.
+    /// datagram from another address whose connection ID names this
+    /// forward, once the inner handshake relays, opens a separate socket
+    /// and authenticated tunnel using the same configuration. Client
+    /// datagrams on that path are encrypted into its tunnel, and only
+    /// decrypted inner replies are sent to the client. The path is bound
+    /// to port 0 of `backend`'s local address. Existing path count, rate,
+    /// queue, return-routability and cancellation bounds still apply.
     ///
-    /// [`DtlsClientFacingAcceptor::with_connection_id_routing`]: browntls_core::ech::split::DtlsClientFacingAcceptor::with_connection_id_routing
-    /// [`SplitLimits::max_paths`]: browntls_core::ech::split::SplitLimits::max_paths
-    pub async fn relay(self, backend: UdpSocket) -> io::Result<()> {
+    /// [`DtlsClientFacingAcceptor::with_connection_id_routing`]:
+    ///     browntls_core::ech::split::DtlsClientFacingAcceptor::with_connection_id_routing
+    pub async fn relay(
+        self,
+        backend: UdpSocket,
+        tunnel_config: Arc<BackendTunnelClientConfig>,
+    ) -> io::Result<()> {
         if backend.peer_addr().is_err() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "an ECH split forward needs a connected back-end socket",
+                "an ECH split forward needs a connected protected relay socket",
             ));
         }
         let Self {
-            mut engine,
+            engine,
+            reassembly,
             mut link,
             shared,
             routed,
             limits,
             created,
         } = self;
+        let mut engine = engine
+            .connect_backend(&tunnel_config)
+            .map_err(invalid_data)?;
+        let mut primary_lease = reassembly.lease();
+        if !primary_lease.settle(engine.backend_reassembly_bytes()) {
+            return Err(budget_error());
+        }
+        let origin = Instant::now();
         let mut buf = vec![0; MAX_DATAGRAM];
         let mut last = Instant::now();
         let mut client_first = true;
+        let mut backend_cursor = 0usize;
         let mut paths: Vec<Path> = Vec::new();
         let mut route_sent = false;
+
         loop {
-            // Before the client sees the answer: the driver evicts no
-            // validated forward.
             if engine.is_address_validated() {
                 shared.validated.store(true, Ordering::Release);
             }
@@ -151,10 +156,11 @@ impl Forward {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .push((link.peer, route, shared.clone()));
             }
-            if engine.is_relaying() {
+            if engine.is_inner_relaying() {
                 shared.relaying.store(true, Ordering::Release);
             }
-            flush(&mut engine, &backend, &link).await?;
+            flush(&mut engine, &mut primary_lease, &backend, &link, origin).await?;
+
             let now = Instant::now();
             paths.retain(|path| path.lives(&limits, now));
             let (due, timeout) = if !engine.is_address_validated() {
@@ -162,7 +168,7 @@ impl Forward {
                     created + limits.unvalidated_timeout,
                     "the address was not validated",
                 )
-            } else if !engine.is_relaying() {
+            } else if !engine.is_inner_relaying() {
                 (
                     created + limits.handshake_timeout,
                     "the handshake did not complete",
@@ -171,12 +177,29 @@ impl Forward {
                 (last + limits.idle_timeout, "")
             };
             let path_due = paths.iter().map(|path| path.due(&limits)).min();
+            let tunnel_due = engine
+                .next_backend_timeout()
+                .map(|at| origin + at)
+                .into_iter()
+                .chain(paths.iter().filter_map(|path| path.tunnel_due(origin)))
+                .min();
+            let wake_due = [Some(due), path_due, tunnel_due]
+                .into_iter()
+                .flatten()
+                .min()
+                .unwrap_or(due);
             client_first = !client_first;
             let input = {
-                let mut sleep = pin!(sleep_until(due));
-                let mut path_sleep = pin!(sleep_until(path_due.unwrap_or(due)));
+                let mut sleep = pin!(sleep_until(wake_due));
                 let (rx, buf, paths) = (&mut link.rx, &mut buf, &paths);
                 poll_fn(|cx| {
+                    let now = Instant::now();
+                    if path_due.is_some_and(|at| at <= now) {
+                        return Poll::Ready(Input::PathDue);
+                    }
+                    if wake_due <= now {
+                        return Poll::Ready(Input::Timeout);
+                    }
                     for client in [client_first, !client_first] {
                         if client {
                             if let Poll::Ready(queued) = rx.poll_recv(cx) {
@@ -185,22 +208,28 @@ impl Forward {
                                 ));
                             }
                         } else {
-                            let mut read = ReadBuf::new(buf);
-                            if let Poll::Ready(result) = backend.poll_recv(cx, &mut read) {
-                                let len = read.filled().len();
-                                return Poll::Ready(Input::Backend(result.map(|()| len)));
-                            }
-                            for (at, path) in paths.iter().enumerate() {
+                            let sources = paths.len() + 1;
+                            for offset in 0..sources {
+                                let source = (backend_cursor + offset) % sources;
                                 let mut read = ReadBuf::new(buf);
-                                if let Poll::Ready(result) = path.backend.poll_recv(cx, &mut read) {
-                                    let len = read.filled().len();
-                                    return Poll::Ready(Input::Path(at, result.map(|()| len)));
+                                if source == 0 {
+                                    if let Poll::Ready(result) = backend.poll_recv(cx, &mut read) {
+                                        let len = read.filled().len();
+                                        backend_cursor = (source + 1) % sources;
+                                        return Poll::Ready(Input::Backend(result.map(|()| len)));
+                                    }
+                                } else {
+                                    let at = source - 1;
+                                    if let Poll::Ready(result) =
+                                        paths[at].backend.poll_recv(cx, &mut read)
+                                    {
+                                        let len = read.filled().len();
+                                        backend_cursor = (source + 1) % sources;
+                                        return Poll::Ready(Input::Path(at, result.map(|()| len)));
+                                    }
                                 }
                             }
                         }
-                    }
-                    if path_due.is_some() && path_sleep.as_mut().poll(cx).is_ready() {
-                        return Poll::Ready(Input::PathDue);
                     }
                     match sleep.as_mut().poll(cx) {
                         Poll::Ready(()) => Poll::Ready(Input::Timeout),
@@ -209,6 +238,7 @@ impl Forward {
                 })
                 .await
             };
+
             let result = match input {
                 Input::Client(None) => {
                     return Err(io::Error::new(
@@ -221,13 +251,22 @@ impl Forward {
                     engine.read_client(&datagram)
                 }
                 Input::Client(Some((datagram, from, Some(state)))) => {
-                    // Copies on a path the back-end server never answered
-                    // do not keep the forward alive.
                     if state.answered.load(Ordering::Acquire) {
                         last = Instant::now();
                     }
-                    if engine.is_relaying() && limits.max_paths > 1 {
-                        to_path(&mut paths, &backend, from, state, &datagram, &limits).await;
+                    if engine.is_inner_relaying() && limits.max_paths > 1 {
+                        to_path(
+                            &mut paths,
+                            &backend,
+                            &tunnel_config,
+                            &reassembly,
+                            from,
+                            state,
+                            &datagram,
+                            &limits,
+                            origin,
+                        )
+                        .await;
                     } else {
                         state.ended.store(true, Ordering::Release);
                     }
@@ -236,19 +275,50 @@ impl Forward {
                 Input::Client(Some(_)) => Ok(()),
                 Input::Backend(Ok(len)) => {
                     last = Instant::now();
-                    engine.read_backend(&buf[..len])
+                    if !primary_lease.reserve_growth(engine.backend_reassembly_bytes()) {
+                        return Err(budget_error());
+                    }
+                    let result = engine.read_backend_tunnel(&buf[..len], origin.elapsed());
+                    if !primary_lease.settle(engine.backend_reassembly_bytes()) {
+                        return Err(budget_error());
+                    }
+                    result
                 }
                 Input::Path(at, Ok(len)) if at < paths.len() => {
-                    let now = Instant::now();
-                    last = now;
+                    let now = origin.elapsed();
                     let path = &mut paths[at];
-                    path.heard = true;
-                    path.state.answered.store(true, Ordering::Release);
-                    path.last = now;
-                    // A datagram the public socket cannot send is as good
-                    // as lost.
-                    let _ = link.socket.send_to(&buf[..len], path.client).await;
-                    Ok(())
+                    if !path
+                        .reassembly
+                        .reserve_growth(path.tunnel.reassembly_bytes())
+                    {
+                        paths.swap_remove(at);
+                        continue;
+                    }
+                    let result = path.tunnel.read_outer_datagram(&buf[..len], now);
+                    if !path.reassembly.settle(path.tunnel.reassembly_bytes()) {
+                        paths.swap_remove(at);
+                        continue;
+                    }
+                    match result {
+                        Ok(()) => {
+                            if flush_path(path, origin).await.is_err() {
+                                paths.swap_remove(at);
+                                continue;
+                            }
+                            while let Some(inner) = path.tunnel.take_inner_datagram() {
+                                path.heard = true;
+                                path.state.answered.store(true, Ordering::Release);
+                                path.last = Instant::now();
+                                last = path.last;
+                                let _ = link.socket.send_to(&inner, path.client).await;
+                            }
+                            Ok(())
+                        }
+                        Err(_) => {
+                            paths.swap_remove(at);
+                            Ok(())
+                        }
+                    }
                 }
                 Input::Path(at, Err(error)) if at < paths.len() && !transient(&error) => {
                     paths.swap_remove(at);
@@ -257,38 +327,79 @@ impl Forward {
                 Input::Path(..) | Input::PathDue => Ok(()),
                 Input::Backend(Err(error)) if transient(&error) => Ok(()),
                 Input::Backend(Err(error)) => return Err(error),
-                Input::Timeout if timeout.is_empty() => return Ok(()),
                 Input::Timeout => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::TimedOut,
-                        format!("ECH split: {timeout} in time"),
-                    ));
+                    let now = origin.elapsed();
+                    if engine.next_backend_timeout().is_some_and(|at| at <= now) {
+                        let result = engine.handle_backend_timeout(now);
+                        if !primary_lease.settle(engine.backend_reassembly_bytes()) {
+                            return Err(budget_error());
+                        }
+                        if let Err(error) = result {
+                            flush(&mut engine, &mut primary_lease, &backend, &link, origin).await?;
+                            return Err(invalid_data(error));
+                        }
+                    }
+                    let mut at = 0;
+                    while at < paths.len() {
+                        if paths[at]
+                            .tunnel
+                            .next_timeout()
+                            .is_some_and(|due| due <= now)
+                        {
+                            let result = paths[at].tunnel.handle_timeout(now);
+                            let actual = paths[at].tunnel.reassembly_bytes();
+                            let settled = paths[at].reassembly.settle(actual);
+                            if !settled
+                                || result.is_err()
+                                || flush_path(&mut paths[at], origin).await.is_err()
+                            {
+                                paths.swap_remove(at);
+                            } else {
+                                at += 1;
+                            }
+                        } else {
+                            at += 1;
+                        }
+                    }
+                    let now = Instant::now();
+                    paths.retain(|path| path.lives(&limits, now));
+                    if now >= due {
+                        if timeout.is_empty() {
+                            return Ok(());
+                        }
+                        return Err(io::Error::new(
+                            io::ErrorKind::TimedOut,
+                            format!("ECH split: {timeout} in time"),
+                        ));
+                    }
+                    continue;
                 }
             };
+
             if let Err(error) = result {
-                // The alerts reporting it.
-                flush(&mut engine, &backend, &link).await?;
+                // Send any client-facing alerts before returning.
+                flush(&mut engine, &mut primary_lease, &backend, &link, origin).await?;
                 return Err(invalid_data(error));
             }
         }
     }
 }
 
-/// Sends `datagram`, from the client's further address `client`, to the
-/// back-end server on the socket of the path `state`, opening it first if
-/// there is none: the driver chose the path, and ended the one it
-/// replaces.
+/// Sends client inner datagrams through a path's independent tunnel,
+/// opening the socket and tunnel first when needed.
+#[allow(clippy::too_many_arguments)]
 async fn to_path(
     paths: &mut Vec<Path>,
     backend: &UdpSocket,
+    config: &BackendTunnelClientConfig,
+    reassembly: &Arc<TunnelReassemblyBudget>,
     client: SocketAddr,
     state: Arc<PathState>,
     datagram: &[u8],
     limits: &browntls_core::ech::split::SplitLimits,
+    origin: Instant,
 ) {
     let now = Instant::now();
-    // An ended path goes; so does any other at this address, which the
-    // driver gave up.
     paths.retain(|path| {
         path.lives(limits, now) && (path.client != client || Arc::ptr_eq(&path.state, &state))
     });
@@ -302,7 +413,6 @@ async fn to_path(
         Some(at) => at,
         None => {
             if paths.len() + 1 >= limits.max_paths {
-                // Not one the driver made room for: as many as it allows.
                 state.ended.store(true, Ordering::Release);
                 return;
             }
@@ -310,10 +420,21 @@ async fn to_path(
                 state.ended.store(true, Ordering::Release);
                 return;
             };
+            let Ok(tunnel) = BackendTunnel::client(config) else {
+                state.ended.store(true, Ordering::Release);
+                return;
+            };
+            let mut lease = reassembly.lease();
+            if !lease.settle(tunnel.reassembly_bytes()) {
+                state.ended.store(true, Ordering::Release);
+                return;
+            }
             paths.push(Path {
                 client,
                 state,
                 backend: socket,
+                tunnel,
+                reassembly: lease,
                 created: now,
                 heard: false,
                 last: now,
@@ -323,16 +444,13 @@ async fn to_path(
     };
     let path = &mut paths[at];
     path.last = now;
-    match path.backend.send(datagram).await {
-        Err(error) if !transient(&error) => {
-            paths.swap_remove(at);
-        }
-        _ => {}
+    if path.tunnel.send_inner_datagram(datagram).is_err() || flush_path(path, origin).await.is_err()
+    {
+        paths.swap_remove(at);
     }
 }
 
-/// A socket for a new path: bound to port 0 of `backend`'s local address
-/// and connected to its back-end server.
+/// Opens a path socket from the primary tunnel socket's local address.
 async fn open_path(backend: &UdpSocket) -> Option<UdpSocket> {
     let target = backend.peer_addr().ok()?;
     let mut local = backend.local_addr().ok()?;
@@ -342,23 +460,60 @@ async fn open_path(backend: &UdpSocket) -> Option<UdpSocket> {
     Some(socket)
 }
 
-/// Sends what `engine` queued for either side.
-async fn flush(engine: &mut DtlsClientFacing, backend: &UdpSocket, link: &Link) -> io::Result<()> {
-    while let Some(datagram) = engine.take_for_backend() {
-        match backend.send(&datagram).await {
-            Err(error) if !transient(&error) => return Err(error),
-            _ => {}
+/// Sends all outer datagrams queued by a migration path tunnel.
+async fn flush_path(path: &mut Path, origin: Instant) -> io::Result<()> {
+    let result = async {
+        while let Some(datagram) = path
+            .tunnel
+            .take_outer_datagram(origin.elapsed())
+            .map_err(invalid_data)?
+        {
+            match path.backend.send(&datagram).await {
+                Err(error) if !transient(&error) => return Err(error),
+                _ => {}
+            }
         }
+        Ok(())
     }
-    while let Some(datagram) = engine.take_for_client() {
-        // A datagram the public socket cannot send is as good as lost.
-        let _ = link.socket.send_to(&datagram, link.peer).await;
+    .await;
+    // Taking output can expire an incomplete frame too.
+    if !path.reassembly.settle(path.tunnel.reassembly_bytes()) {
+        return Err(budget_error());
     }
-    Ok(())
+    result
 }
 
-/// Errors that leave a socket usable: ICMP reports, which anyone can
-/// forge, and interruptions.
+/// Sends outer tunnel datagrams and client-facing inner datagrams.
+async fn flush(
+    engine: &mut DtlsClientFacing,
+    reassembly: &mut TunnelReassemblyLease,
+    backend: &UdpSocket,
+    link: &Link,
+    origin: Instant,
+) -> io::Result<()> {
+    let result = async {
+        while let Some(datagram) = engine
+            .take_for_backend_tunnel(origin.elapsed())
+            .map_err(invalid_data)?
+        {
+            match backend.send(&datagram).await {
+                Err(error) if !transient(&error) => return Err(error),
+                _ => {}
+            }
+        }
+        while let Some(datagram) = engine.take_for_client() {
+            let _ = link.socket.send_to(&datagram, link.peer).await;
+        }
+        Ok(())
+    }
+    .await;
+    if !reassembly.settle(engine.backend_reassembly_bytes()) {
+        return Err(budget_error());
+    }
+    result
+}
+
+/// Errors that leave a socket usable: ICMP reports and interruptions.
 fn transient(error: &io::Error) -> bool {
     matches!(
         error.kind(),
@@ -371,4 +526,11 @@ fn transient(error: &io::Error) -> bool {
 
 fn invalid_data(error: Error) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, error)
+}
+
+fn budget_error() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::OutOfMemory,
+        "ECH split tunnel reassembly budget exhausted",
+    )
 }

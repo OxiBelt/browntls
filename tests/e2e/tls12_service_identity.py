@@ -8,6 +8,7 @@ run-owned PKI volume. No case prints a credential or private key.
 import argparse
 import dataclasses
 import subprocess
+import time
 
 import e2e
 
@@ -15,7 +16,7 @@ IMAGE = "browntls-e2e:amd64"
 PASSWORD = "browntls-e2e-identity-only"
 REFERENCE = "dns:other-service.example"
 NO_CERTIFICATE_SUITES = "no certificate-authenticated cipher suites for service identity"
-OBSERVER_READY = "identity-observer-ready"
+OBSERVER_READY = "listening on"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -153,10 +154,12 @@ def problems(case: Case, client: e2e.Container, server: e2e.Container) -> list[s
             failures.append("client did not report the required identity error")
         if case.refused_for == NO_CERTIFICATE_SUITES:
             lines = [line.strip() for line in server.stdout.splitlines() if line.strip()]
-            if lines != [OBSERVER_READY, "0"]:
+            if lines != ["0"]:
                 failures.append("observer did not confirm zero TLS/DTLS bytes")
-            timeout = server.stderr.strip() == "nc: timeout"
-            if not (server.exit_code == 0 and not server.stderr.strip()) and not (
+            if OBSERVER_READY not in server.stderr:
+                failures.append("observer did not confirm its listening socket")
+            timeout = server.stderr.strip().splitlines()[-1:] == ["nc: timeout"]
+            if not (server.exit_code == 0) and not (
                 server.exit_code == 1 and timeout
             ):
                 failures.append("observer did not exit after a valid read or UDP timeout")
@@ -199,11 +202,21 @@ def observer_command(case: Case) -> tuple[str, ...]:
     datagram = case.version == "DTLSv1_2"
     protocol = "-u " if datagram else ""
     wait = 3 if datagram else 12
-    script = (
-        f"set -o pipefail; echo {OBSERVER_READY}; "
-        f"nc {protocol}-l -p {e2e.PORT} -w {wait} | wc -c"
-    )
+    script = f"set -o pipefail; nc -v {protocol}-l -p {e2e.PORT} -w {wait} | wc -c"
     return ("sh", "-ec", script)
+
+
+def wait_for_observer(server: e2e.Container) -> bool:
+    deadline = time.monotonic() + e2e.CONNECT_WAIT
+    while time.monotonic() < deadline:
+        logs = e2e.docker("logs", server.name, check=False)
+        if OBSERVER_READY in logs.stderr:
+            return True
+        state = e2e.docker("inspect", "-f", "{{.State.Running}}", server.name, check=False)
+        if state.stdout.strip() == "false":
+            return False
+        time.sleep(0.2)
+    return False
 
 
 def run(image: str, build_peer: bool) -> int:
@@ -235,8 +248,11 @@ def run(image: str, build_peer: bool) -> int:
                 observer_command(case) if observed else case.server,
                 {},
             )
-            ready = OBSERVER_READY if observed else '"event":"listening"'
-            if not run_state.wait_for_log(server, ready, e2e.CONNECT_WAIT):
+            ready = (
+                wait_for_observer(server) if observed
+                else run_state.wait_for_log(server, '"event":"listening"', e2e.CONNECT_WAIT)
+            )
+            if not ready:
                 run_state.finish_server(server, 1)
                 raise RuntimeError(f"{case.name}: server did not start listening")
             client = run_state.run_client(image, case.client, {})

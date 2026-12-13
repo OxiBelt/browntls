@@ -154,6 +154,13 @@ use crate::msgs::handshake::{
 use crate::msgs::message::{MAX_PLAINTEXT_LEN, Message, MessagePayload};
 
 mod records;
+mod tunnel;
+mod tunnel_api;
+mod tunnel_config;
+mod tunnel_frame;
+
+pub use tunnel_api::{BackendTunnel, BackendTunnelAccepted, BackendTunnelAcceptor};
+pub use tunnel_config::{BackendTunnelClientConfig, BackendTunnelServerConfig};
 
 /// The default of [`DtlsClientFacingAcceptor::with_max_second_hello`].
 const DEFAULT_MAX_SECOND_HELLO: usize = 16 * 1024;

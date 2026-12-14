@@ -142,6 +142,16 @@ jobs:
           BROWNTLS_KTLS_REQUIRED: '1'
         run: cargo test --workspace --all-features --locked
 
+      # The all-features run enables TLS 1.2, which hides feature-dependent
+      # failures in the RustCrypto default-policy target.
+      - name: Test RustCrypto defaults without TLS 1.2
+        if: matrix.name == 'x86-64-v3'
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: >-
+          cargo test -p browntls-core --no-default-features
+          --features std,rustcrypto --test default_policy --locked
+
       # OpenPGP certificates (RFC 6091) are off by default, and the target
       # that checks the wire without them is built only then.
       - name: Test without the openpgp feature

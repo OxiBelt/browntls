@@ -158,7 +158,7 @@ fn the_defaults_are_tls13_three_aead_suites_and_x25519mlkem768() {
     assert_eq!(groups, [NamedGroup::X25519MLKEM768]);
     assert_eq!(prov::DEFAULT_KX_GROUPS.len(), 1);
 
-    // The opt-in lists keep everything else.
+    // The opt-in group list keeps classical groups available.
     let compat: Vec<_> = prov::COMPAT_KX_GROUPS.iter().map(|g| g.name()).collect();
     assert_eq!(
         compat[..4],
@@ -169,7 +169,11 @@ fn the_defaults_are_tls13_three_aead_suites_and_x25519mlkem768() {
             NamedGroup::secp384r1,
         ]
     );
-    assert!(prov::ALL_CIPHER_SUITES.len() > DEFAULT_SUITES.len());
+    let all_suites: Vec<_> = prov::ALL_CIPHER_SUITES.iter().map(|s| s.suite()).collect();
+    assert!(all_suites.starts_with(&DEFAULT_SUITES));
+    if cfg!(feature = "tls12") {
+        assert!(all_suites.len() > DEFAULT_SUITES.len());
+    }
 }
 
 // -------------------------------------------------------- what is sent

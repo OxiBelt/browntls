@@ -222,12 +222,16 @@ increases), revocation entries without reason codes, and a `nextUpdate`
 `--ca-cert`, that the CA has a key usage extension including cRLSign
 (RFC 10007 requires it of CRL issuers; `browntls-pki` still lets a trust
 anchor without one sign CRLs, since an anchor carries no key usage, but
-the tool does not tell a root apart from another CA), and that
-certificates given with `--revoke-cert` were issued by it (their serial
-numbers are copied exactly as encoded, since relying parties compare the
-octets); the result is parsed back and its signature verified before it
-is written. The `cert verify` report says which revocation policy was
-applied.
+the tool does not tell a root apart from another CA). For each
+`--revoke-cert` certificate it checks the issuer name and verifies the
+certificate's signature with `--ca-cert` under the native provider's
+certificate-signature policy before copying its serial exactly as encoded.
+Expired certificates remain eligible for revocation; this check does not
+authenticate the requester's authority to revoke a serial. The explicit
+`--revoke` option takes a serial without a certificate, so operators must
+confirm issuance and authorization separately when using it. The result is
+parsed back and its signature verified before it is written. The `cert verify`
+report says which revocation policy was applied.
 
 ## OCSP
 

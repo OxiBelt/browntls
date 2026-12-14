@@ -46,7 +46,7 @@ pub(crate) struct CreateArgs {
     /// repeat the option or separate them with commas.
     #[arg(long, value_name = "SERIAL", value_delimiter = ',')]
     revoke: Vec<String>,
-    /// Certificates to list as revoked; repeatable.
+    /// Certificates signed by --ca-cert to list as revoked; repeatable.
     #[arg(long, value_name = "CERT")]
     revoke_cert: Vec<PathBuf>,
     /// Days until nextUpdate.
@@ -135,6 +135,7 @@ fn create(args: &CreateArgs) -> Result<()> {
     }
 
     let now = UnixTime::now().as_secs();
+    let provider = browntls::crypto::native::default_provider();
     let mut serials: Vec<Vec<u8>> = args
         .revoke
         .iter()
@@ -150,6 +151,17 @@ fn create(args: &CreateArgs) -> Result<()> {
                     path.display()
                 )));
             }
+            cert.signed_data()
+                .verify_signature(
+                    provider.signature_verification_algorithms.all,
+                    ca.subject_public_key_info().as_ref(),
+                )
+                .map_err(|e| {
+                    Error::new(format!(
+                        "certificate signature does not verify with --ca-cert: {e}"
+                    ))
+                })
+                .context(path.display())?;
             // Kept as encoded, even a negative or non-minimal serial that
             // the parser accepts: relying parties compare the octets.
             serials.push(cert.serial().to_vec());
@@ -184,7 +196,6 @@ fn create(args: &CreateArgs) -> Result<()> {
     let parsed = BorrowedCertRevocationList::from_der(&der)
         .map(CertRevocationList::from)
         .map_err(|e| Error::new(format!("internal error: the CRL does not parse: {e}")))?;
-    let provider = browntls::crypto::native::default_provider();
     parsed
         .verify_signature(provider.signature_verification_algorithms.all, &own_spki)
         .map_err(|e| {

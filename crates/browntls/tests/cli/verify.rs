@@ -7,6 +7,10 @@ mod common;
 use std::path::Path;
 
 use common::{TempDir, fails, ok, text};
+use rcgen::{
+    BasicConstraints, CertificateParams, DistinguishedName, DnType, ExtendedKeyUsagePurpose, IsCa,
+    Issuer, KeyPair, KeyUsagePurpose, SerialNumber, date_time_ymd,
+};
 
 /// Writes the standard output of `line` to `name` in `dir`.
 fn ok_to(dir: &Path, name: &str, line: &str) {
@@ -216,6 +220,126 @@ fn revocation() {
 }
 
 #[test]
+fn crl_revoke_cert_requires_ca_signature() {
+    let tmp = TempDir::new("crl-input-signature");
+    let dir = tmp.dir();
+
+    let ca_params = || {
+        let mut params = CertificateParams::new(Vec::<String>::new()).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        params
+            .distinguished_name
+            .push(DnType::CommonName, "Target-CA");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        params
+    };
+    let target_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    std::fs::write(dir.join("target.key"), target_key.serialize_pem()).unwrap();
+    let target_ca = ca_params().self_signed(&target_key).unwrap();
+    std::fs::write(dir.join("target.pem"), target_ca.pem()).unwrap();
+    let target_issuer = Issuer::new(ca_params(), target_key);
+
+    let attacker_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let attacker_ca = ca_params().self_signed(&attacker_key).unwrap();
+    std::fs::write(dir.join("attacker.pem"), attacker_ca.pem()).unwrap();
+    let attacker_issuer = Issuer::new(ca_params(), attacker_key);
+
+    let serial = SerialNumber::from_slice(&[0x53, 0xa0, 0x0e, 0x91]);
+    let leaf_params = |name: &str, serial: SerialNumber| {
+        let mut params = CertificateParams::new(vec![name.to_owned()]).unwrap();
+        params.distinguished_name = DistinguishedName::new();
+        params.distinguished_name.push(DnType::CommonName, name);
+        params.serial_number = Some(serial);
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params
+    };
+    let victim_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    std::fs::write(dir.join("victim.key"), victim_key.serialize_pem()).unwrap();
+    let victim = leaf_params("victim.example", serial.clone())
+        .signed_by(&victim_key, &target_issuer)
+        .unwrap();
+    std::fs::write(dir.join("victim.pem"), victim.pem()).unwrap();
+    let forged_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let forged = leaf_params("attacker.example", serial)
+        .signed_by(&forged_key, &attacker_issuer)
+        .unwrap();
+    std::fs::write(dir.join("forged.pem"), forged.pem()).unwrap();
+
+    ok(dir, "cert verify victim.pem --roots target.pem");
+    ok(dir, "cert verify forged.pem --roots attacker.pem");
+    let err = fails(dir, "cert verify forged.pem --roots target.pem", 1);
+    assert!(err.contains("InvalidSignatureForPublicKey"), "{err}");
+    let command = "crl create --ca-cert target.pem --ca-key target.key";
+    let err = fails(
+        dir,
+        &format!("{command} --revoke-cert forged.pem -o forged.crl"),
+        2,
+    );
+    assert!(
+        err.contains("forged.pem") && err.contains("InvalidSignatureForPublicKey"),
+        "{err}"
+    );
+    assert!(!dir.join("forged.crl").exists());
+
+    let mut tampered = victim.der().as_ref().to_vec();
+    *tampered.last_mut().unwrap() ^= 1;
+    std::fs::write(dir.join("tampered.der"), tampered).unwrap();
+    let err = fails(
+        dir,
+        &format!("{command} --revoke-cert tampered.der -o tampered.crl"),
+        2,
+    );
+    assert!(err.contains("InvalidSignatureForPublicKey"), "{err}");
+    assert!(!dir.join("tampered.crl").exists());
+
+    std::fs::write(
+        dir.join("mixed.pem"),
+        format!("{}{}", victim.pem(), forged.pem()),
+    )
+    .unwrap();
+    fails(
+        dir,
+        &format!("{command} --revoke-cert mixed.pem -o mixed.crl"),
+        2,
+    );
+    assert!(!dir.join("mixed.crl").exists());
+
+    ok(
+        dir,
+        "cert unsigned -k victim.key -s CN=Target-CA -o unsigned.pem",
+    );
+    let err = fails(
+        dir,
+        &format!("{command} --revoke-cert unsigned.pem -o unsigned.crl"),
+        2,
+    );
+    assert!(err.contains("UnsupportedSignatureAlgorithm"), "{err}");
+    assert!(!dir.join("unsigned.crl").exists());
+
+    let mut expired_params = leaf_params(
+        "expired.example",
+        SerialNumber::from_slice(&[0x35, 0x10, 0x78, 0x25]),
+    );
+    expired_params.not_before = date_time_ymd(2010, 1, 1);
+    expired_params.not_after = date_time_ymd(2011, 1, 1);
+    let expired = expired_params
+        .signed_by(&victim_key, &target_issuer)
+        .unwrap();
+    std::fs::write(dir.join("expired.pem"), expired.pem()).unwrap();
+    let err = fails(dir, "cert verify expired.pem --roots target.pem", 1);
+    assert!(err.contains("CertExpired"), "{err}");
+    ok(
+        dir,
+        &format!("{command} --revoke-cert victim.pem --revoke-cert expired.pem -o valid.crl"),
+    );
+    let report = text(ok(dir, "crl inspect valid.crl --ca-cert target.pem"));
+    assert!(report.contains("Serial: 53:A0:0E:91"), "{report}");
+    assert!(report.contains("Serial: 35:10:78:25"), "{report}");
+}
+
+#[test]
 fn every_signature_algorithm_verifies() {
     let tmp = TempDir::new("algs");
     let dir = tmp.dir();
@@ -247,6 +371,10 @@ fn every_signature_algorithm_verifies() {
         ok(
             dir,
             "cert verify leaf.pem --roots ca.pem --hostname a.example",
+        );
+        ok(
+            dir,
+            "crl create --ca-cert ca.pem --ca-key ca.key --revoke-cert leaf.pem -o ca.crl --force",
         );
         // RSA keys sign with PSS as well.
         if alg == "rsa" {

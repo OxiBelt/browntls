@@ -1417,6 +1417,27 @@ The Docker resources are named and removed as for the RFC 9973 cases. These
 opt-in cases are not added to the architecture matrix; the CI job
 `Single-peer interoperability` runs them with the amd64 matrix image.
 
+## CRL certificate authentication
+
+Build the statically linked CLI and run the focused amd64 Docker check against
+the pinned OpenSSL peer image:
+
+```sh
+cargo build --release --locked -p browntls --features cli \
+  --target x86_64-unknown-linux-musl
+python3 -B tests/e2e/crl_signature.py \
+  --cli target/x86_64-unknown-linux-musl/release/browntls --build-peer
+```
+
+The run generates two CAs with the same name and different keys, then checks
+that `crl create --revoke-cert` rejects a foreign-signed certificate without
+writing a CRL. A genuine certificate still produces a valid CRL. A real
+OpenSSL TLS handshake accepts that certificate without the CRL and rejects it
+when the CRL is used. Keys and certificates exist only in a temporary Docker
+container; the run-specific image and container are removed afterwards. This
+amd64 job does not establish cross-architecture coverage or revocation-request
+authorization.
+
 ## RFC 9525 service identity references
 
 Build the browntls image and pinned OpenSSL 3.5 peer, then qualify DNS, IP,

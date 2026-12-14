@@ -76,6 +76,30 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  crl-signature:
+    name: CRL certificate authentication with OpenSSL
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: scripts/ci/install-rust.sh x86_64-unknown-linux-musl
+
+      - name: Build the browntls CLI
+        run: cargo build --release --locked -p browntls --features cli --target x86_64-unknown-linux-musl
+
+      - name: Check CRL input signatures and TLS revocation
+        run: |
+          python3 -B tests/e2e/crl_signature.py \
+            --cli target/x86_64-unknown-linux-musl/release/browntls \
+            --build-peer
+
   dtls:
     name: DTLS interoperability
     needs: image

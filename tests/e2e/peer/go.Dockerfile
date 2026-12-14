@@ -3,7 +3,7 @@
 # 9001) client and server through its QUIC API, built from go/ with the
 # standard library only. The runtime stage is Ubuntu 24.04 for gen-pki.sh,
 # which needs the OpenSSL command-line tool.
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
+FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS build
 WORKDIR /src
 COPY go/go.mod go/main.go go/quic.go go/quicprot.go ./
 # selftest checks the peer's own QUIC packet protection against RFC 9001

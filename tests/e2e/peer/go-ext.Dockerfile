@@ -13,7 +13,7 @@
 # Certificate Transparency logs' artifacts for the run's certificate. The
 # runtime stage is Ubuntu 26.04 for gen-pki.sh and ct-logs.py, which need
 # the OpenSSL command-line tool and Python.
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go
+FROM golang:1.27-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS go
 
 # The Go image has no patch tool: apply the patches to a copy of crypto/tls.
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS patched

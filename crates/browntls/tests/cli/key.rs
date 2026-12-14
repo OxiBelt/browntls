@@ -244,7 +244,8 @@ fn digest_escapes_manifest_filenames() {
     }
 }
 
-#[cfg(unix)]
+// macOS rejects non-UTF-8 filenames before the CLI can read them.
+#[cfg(target_os = "linux")]
 #[test]
 fn digest_preserves_non_utf8_filename_bytes() {
     use std::ffi::OsString;

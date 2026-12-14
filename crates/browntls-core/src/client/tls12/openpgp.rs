@@ -18,6 +18,7 @@ use crate::msgs::base::Payload;
 use crate::msgs::enums::{ClientCertificateType, ExtensionType};
 use crate::msgs::handshake::{CertificateRequestPayload, ServerHelloPayload};
 use crate::msgs::message::Message;
+use crate::openpgp::OpenPgpClientConfig;
 use crate::openpgp::state::OpenPgpState;
 use crate::openpgp::wire::{self, Acceptance, OpenPgpCertificatePayload};
 use crate::tls12::Tls12CipherSuite;
@@ -26,12 +27,12 @@ use crate::verify::HandshakeSignatureValid;
 /// The `cert_type` list to offer (RFC 6091 §3.1): OpenPGP first, then
 /// X.509 if still acceptable. Only with OpenPGP settings, a TLS 1.2 offer
 /// over TCP, and no RFC 7250 raw public keys in either direction.
-pub(in crate::client) fn offer(
+fn eligible_config(
     config: &ClientConfig,
     offers_tls12: bool,
     stream_tls: bool,
     explicit_service_identity: bool,
-) -> Option<Payload<'static>> {
+) -> Option<&OpenPgpClientConfig> {
     let ours = config.openpgp.as_ref()?;
     if !offers_tls12
         || !stream_tls
@@ -41,6 +42,28 @@ pub(in crate::client) fn offer(
     {
         return None;
     }
+    Some(ours)
+}
+
+/// An X.509 session cannot authenticate a certificate-bearing handshake
+/// after the client has stopped offering X.509.
+pub(in crate::client) fn blocks_x509_resumption(
+    config: &ClientConfig,
+    stream_tls: bool,
+    explicit_service_identity: bool,
+    suite: &Tls12CipherSuite,
+) -> bool {
+    eligible_config(config, true, stream_tls, explicit_service_identity)
+        .is_some_and(|ours| !ours.offer_x509 && super::authenticates_server_certificate(suite))
+}
+
+pub(in crate::client) fn offer(
+    config: &ClientConfig,
+    offers_tls12: bool,
+    stream_tls: bool,
+    explicit_service_identity: bool,
+) -> Option<Payload<'static>> {
+    let ours = eligible_config(config, offers_tls12, stream_tls, explicit_service_identity)?;
     Some(wire::encode_offer(match ours.offer_x509 {
         true => &[CertificateType::OpenPgp, CertificateType::X509],
         false => &[CertificateType::OpenPgp],
@@ -107,7 +130,7 @@ pub(super) fn process_server_hello(
             Ok(())
         }
         None if suite.psk.is_some() || is_certless(suite) => Ok(()),
-        Some(CertificateType::X509) | None if ours.offer_x509 || resuming => Ok(()),
+        Some(CertificateType::X509) | None if ours.offer_x509 => Ok(()),
         Some(CertificateType::X509) | None => Err(common.send_fatal_alert(
             AlertDescription::UnsupportedCertificate,
             PeerIncompatible::IncorrectCertificateTypeExtension,

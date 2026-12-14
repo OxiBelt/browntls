@@ -155,7 +155,8 @@ pub struct OpenPgpClientConfig {
     /// Hashes for fingerprints and signatures.
     pub hashes: OpenPgpHashes,
     /// Whether X.509 stays acceptable (offered after OpenPGP). Without it,
-    /// a server that does not select OpenPGP is refused.
+    /// a server that does not select OpenPGP is refused. Previously saved
+    /// X.509 sessions are not resumed under this policy.
     pub offer_x509: bool,
     /// Whether the credential is sent as its fingerprint only
     /// (`subkey_cert_fingerprint`, RFC 6091 §3.3), for a server known to

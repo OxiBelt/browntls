@@ -151,6 +151,12 @@ pub(crate) struct Options {
     /// A test fixture's version 4 OpenPGP creation time, in Unix seconds.
     pub(crate) openpgp_created_at: Option<u64>,
     pub(crate) openpgp_send_fingerprint: bool,
+    /// Test-only TLS 1.2 policy transition from mixed certificate types to
+    /// OpenPGP-only on the second client connection.
+    pub(crate) openpgp_only_after_first: bool,
+    /// Test-only control: use disabled session resumption after the first
+    /// connection in `--openpgp-only-after-first` mode.
+    pub(crate) disable_resumption_after_first: bool,
     /// RFC 9261 exported authenticators (`--ea MODE`, `--ea-cert`,
     /// `--ea-key`, `--ea-scheme`, `--ea-empty-context`); see
     /// `exported_auth.rs`.
@@ -243,6 +249,12 @@ impl Options {
                 }
                 "--openpgp-send-fingerprint" if matches!(command, "client" | "server") => {
                     Some(&mut o.openpgp_send_fingerprint)
+                }
+                "--openpgp-only-after-first" if command == "client" => {
+                    Some(&mut o.openpgp_only_after_first)
+                }
+                "--disable-resumption-after-first" if command == "client" => {
+                    Some(&mut o.disable_resumption_after_first)
                 }
                 "--external-binding-required" if matches!(command, "client" | "server") => {
                     Some(&mut o.external_binding.required)
@@ -465,6 +477,22 @@ impl Options {
         }
         crate::exported_auth::check(&o, command)?;
         crate::rsa_pkcs1_legacy::check(&o, command)?;
+        if o.openpgp_only_after_first {
+            if command != "client" {
+                return Err("--openpgp-only-after-first is client-only".into());
+            }
+            if o.openpgp_peer.is_none() {
+                return Err("--openpgp-only-after-first needs --openpgp-peer".into());
+            }
+            if o.versions.len() != 1 || o.versions[0].version != version::TLS12.version {
+                return Err("--openpgp-only-after-first needs --tls 1.2 only".into());
+            }
+            if o.connections != 2 {
+                return Err("--openpgp-only-after-first needs --connections 2".into());
+            }
+        } else if o.disable_resumption_after_first {
+            return Err("--disable-resumption-after-first needs --openpgp-only-after-first".into());
+        }
         if o.zstd_cert_compression && !cfg!(feature = "zstd") {
             return Err("--zstd-cert-compression requires a build with the zstd feature".into());
         }

@@ -257,8 +257,18 @@ architecture's image needs QEMU user-mode emulation registered with
 python3 tests/e2e/e2e.py build --arch amd64
 python3 tests/e2e/e2e.py run --arch amd64 --suite openssl
 python3 tests/e2e/e2e.py run --arch amd64 --suite gnutls --scenario tls13-client-auth
+python3 -B tests/e2e/kernel_handoff.py
 python3 -B -m unittest discover -s tests/e2e -p 'test_*.py'
 ```
+
+On Linux amd64, `kernel_handoff.py` builds the unbuffered Tokio handoff test
+for musl and runs its trailing control-record case over TCP loopback inside
+a restricted Docker container. It verifies that handoff does not need
+another byte from a silent peer and that protected traffic works after the
+boundary. Its offload target is a simulated kernel; the check does not
+install Linux kernel TLS keys. The runner mounts the built test executable,
+so it needs a local Docker daemon and `x86_64-linux-musl-gcc` for the test
+dependencies (Ubuntu packages `musl-dev` and `musl-tools`).
 
 `run` builds the suite's peer image first (`--skip-peer-build` uses an existing
 one, for example one built by `build-peer --suite S`, which can also `--save`

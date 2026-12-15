@@ -14,7 +14,9 @@ mod common;
 mod sim;
 
 use std::io;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use browntls_core::client::UnbufferedClientConnection;
@@ -25,7 +27,9 @@ use browntls_tokio::unbuffered::{TlsAcceptor, TlsConnector, TlsStream};
 use common::gated::*;
 use common::*;
 use sim::Offloaded;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, duplex};
+use tokio::io::{
+    AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream, ReadBuf, duplex,
+};
 use tokio::time::timeout;
 
 const LIMIT: Duration = Duration::from_secs(30);
@@ -304,6 +308,165 @@ async fn a_trailing_nonrequesting_key_update_needs_no_further_record() {
     server.write_all(b"down").await.unwrap();
     server.flush().await.unwrap();
     assert_eq!(kernel.receive().await, b"down");
+}
+
+/// Consolidate exactly two TLS records read from TCP into one adapter read.
+/// This makes the handoff's read-ahead precondition independent of TCP packet
+/// boundaries and leaves no hidden bytes below the TLS adapter at handoff.
+struct CoalescingTcp {
+    socket: tokio::net::TcpStream,
+    buffered: Vec<u8>,
+}
+
+impl CoalescingTcp {
+    async fn read_two_records(&mut self) -> io::Result<()> {
+        for _ in 0..2 {
+            let mut header = [0u8; 5];
+            self.socket.read_exact(&mut header).await?;
+            assert_eq!(header[0], 23, "expected protected TLS traffic");
+            let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
+            assert!(length <= 16 * 1024 + 256, "oversized TLS test record");
+            let at = self.buffered.len();
+            self.buffered.extend_from_slice(&header);
+            self.buffered.resize(at + 5 + length, 0);
+            self.socket.read_exact(&mut self.buffered[at + 5..]).await?;
+        }
+        Ok(())
+    }
+}
+
+impl AsyncRead for CoalescingTcp {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let this = self.get_mut();
+        if !this.buffered.is_empty() {
+            if buf.remaining() < this.buffered.len() {
+                return Poll::Ready(Err(io::Error::other(
+                    "TLS adapter read buffer is too small for two records",
+                )));
+            }
+            buf.put_slice(&this.buffered);
+            this.buffered.clear();
+            return Poll::Ready(Ok(()));
+        }
+        Pin::new(&mut this.socket).poll_read(cx, buf)
+    }
+}
+
+impl AsyncWrite for CoalescingTcp {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.get_mut().socket).poll_write(cx, buf)
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_flush(cx)
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.get_mut().socket).poll_shutdown(cx)
+    }
+}
+
+/// Exercise the same record boundary over a real TCP socket, as the focused
+/// Docker check does. The simulated kernel must start after the KeyUpdate.
+#[tokio::test]
+async fn a_trailing_nonrequesting_key_update_hands_off_over_tcp() {
+    let pki = Pki::new();
+    let mut client_config = pki.client_config(&browntls_core::version::TLS13);
+    let mut server_config = pki.server_config(&browntls_core::version::TLS13);
+    client_config.enable_secret_extraction = true;
+    server_config.enable_secret_extraction = true;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let (client_socket, server_socket) =
+        tokio::join!(tokio::net::TcpStream::connect(address), listener.accept(),);
+    let client_socket = client_socket.unwrap();
+    let server_socket = server_socket.unwrap().0;
+    client_socket.set_nodelay(true).unwrap();
+    server_socket.set_nodelay(true).unwrap();
+    let gate = Gate::new();
+    let client_socket = Gated {
+        inner: CoalescingTcp {
+            socket: client_socket,
+            buffered: Vec::new(),
+        },
+        gate: gate.clone(),
+    };
+    let (client, server) = tokio::join!(
+        TlsConnector::from(Arc::new(client_config)).connect(localhost(), client_socket),
+        TlsAcceptor::from(Arc::new(server_config)).accept(server_socket),
+    );
+    let (mut client, mut server) = (client.unwrap(), server.unwrap());
+    server.write_all(b"!").await.unwrap();
+    server.flush().await.unwrap();
+    let mut mark = [0u8; 1];
+    client.read_exact(&mut mark).await.unwrap();
+    assert_eq!(&mark, b"!");
+
+    server.refresh_traffic_keys().await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), client.read(&mut [0u8; 1]))
+            .await
+            .is_err()
+    );
+    server.write_all(b"x").await.unwrap();
+    server.flush().await.unwrap();
+    server.refresh_traffic_keys().await.unwrap();
+    timeout(LIMIT, client.get_mut().0.inner.read_two_records())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut app = [0u8; 1];
+    client.read_exact(&mut app).await.unwrap();
+    assert_eq!(&app, b"x");
+    assert!(client.get_ref().0.inner.buffered.is_empty());
+
+    gate.allow_read(Some(0));
+    gate.reset_when_spent();
+    let handoff = timeout(Duration::from_secs(2), client.into_kernel_handoff())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(handoff.get_ref().1.kernel_handoff_blocker(), None);
+    let (io, conn, received) = handoff.into_parts();
+    assert!(received.is_empty());
+    let (secrets, conn) = conn.dangerous_into_kernel_connection().unwrap();
+    let mut kernel = Kernel {
+        io,
+        sim: Offloaded::new(conn, secrets),
+    };
+
+    gate.allow_read(None);
+    kernel.send(b"up").await;
+    let mut up = [0u8; 2];
+    timeout(LIMIT, server.read_exact(&mut up))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&up, b"up");
+    server.write_all(b"down").await.unwrap();
+    server.flush().await.unwrap();
+    let down = timeout(LIMIT, async {
+        loop {
+            let data = kernel.receive().await;
+            if !data.is_empty() {
+                break data;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(down, b"down");
+    assert_eq!(kernel.sim.rx_rekeys, 0, "KeyUpdate reached the kernel");
 }
 
 /// A server stream is handed over the same way.

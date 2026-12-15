@@ -2,7 +2,7 @@
 //! `sha256sum` and its siblings.
 
 use std::io::Read as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use browntls_crypto::hash::DynHash;
 use clap::Args;
@@ -31,19 +31,54 @@ pub(crate) fn run(args: &DigestArgs) -> Result<()> {
     } else {
         &args.files[..]
     };
-    let mut out = String::new();
+    let mut out = Vec::new();
     for path in files {
+        let name = filename_bytes(path)?;
         let digest = digest_file(args.algorithm, path)?;
-        out.push_str(&encoding::hex(&digest));
-        out.push_str("  ");
-        out.push_str(&path.display().to_string());
-        out.push('\n');
+        append_record(&mut out, &digest, name);
     }
-    io::write_stdout(out.as_bytes())
+    io::write_stdout(&out)
+}
+
+/// The filename bytes to place in a checksum record.
+#[cfg(unix)]
+fn filename_bytes(path: &Path) -> Result<&[u8]> {
+    use std::os::unix::ffi::OsStrExt as _;
+
+    Ok(path.as_os_str().as_bytes())
+}
+
+/// Other platforms have no portable raw-byte path representation.
+#[cfg(not(unix))]
+fn filename_bytes(path: &Path) -> Result<&[u8]> {
+    path.to_str().map(str::as_bytes).ok_or_else(|| {
+        crate::error::Error::new(format!(
+            "{}: filename cannot be represented in a digest manifest",
+            path.display()
+        ))
+    })
+}
+
+/// GNU checksum records escape these three filename bytes and mark the line.
+fn append_record(out: &mut Vec<u8>, digest: &[u8], name: &[u8]) {
+    if name.contains(&b'\\') || name.contains(&b'\n') || name.contains(&b'\r') {
+        out.push(b'\\');
+    }
+    out.extend_from_slice(encoding::hex(digest).as_bytes());
+    out.extend_from_slice(b"  ");
+    for &byte in name {
+        match byte {
+            b'\\' => out.extend_from_slice(b"\\\\"),
+            b'\n' => out.extend_from_slice(b"\\n"),
+            b'\r' => out.extend_from_slice(b"\\r"),
+            _ => out.push(byte),
+        }
+    }
+    out.push(b'\n');
 }
 
 /// The digest of the file at `path`, read in chunks.
-fn digest_file(algorithm: HashArg, path: &std::path::Path) -> Result<Vec<u8>> {
+fn digest_file(algorithm: HashArg, path: &Path) -> Result<Vec<u8>> {
     let mut input = io::open(path)?;
     let mut hash = DynHash::new(algorithm.algorithm());
     let mut buf = vec![0u8; 64 * 1024];

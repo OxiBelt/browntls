@@ -71,6 +71,12 @@ output.
 | `serve` | A TLS server that echoes, answers HTTP requests with a session report, or relays standard I/O |
 | `completions` | Completion scripts for bash, zsh, fish, PowerShell and Elvish |
 
+`digest` uses GNU checksum filename escaping: a filename containing a
+backslash, newline or carriage return is escaped as `\\`, `\n` or `\r`, and
+the record starts with a backslash. On Unix, the output preserves filename
+bytes even when they are not UTF-8. On other platforms, unrepresentable
+filenames are errors rather than lossy manifest entries.
+
 ## Keys
 
 `key generate --algorithm` takes `p256`, `p384`, `p521`, `ed25519`,

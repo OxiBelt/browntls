@@ -218,6 +218,71 @@ fn digest_vectors() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn digest_escapes_manifest_filenames() {
+    use std::process::Command;
+
+    let tmp = TempDir::new("digest-escaped");
+    let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+    let cases = [
+        (format!("a\n{sha256}  b"), format!("a\\n{sha256}  b")),
+        ("carriage\rreturn".into(), "carriage\\rreturn".into()),
+        ("back\\slash".into(), "back\\\\slash".into()),
+        ("mixed\n\r\\name".into(), "mixed\\n\\r\\\\name".into()),
+    ];
+    for (name, escaped) in cases {
+        std::fs::write(tmp.path(&name), b"abc").unwrap();
+        let out = Command::new(env!("CARGO_BIN_EXE_browntls"))
+            .arg("digest")
+            .arg(&name)
+            .current_dir(tmp.dir())
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{name:?}: {:?}", out.stderr);
+        assert_eq!(out.stdout, format!("\\{sha256}  {escaped}\n").as_bytes());
+    }
+}
+
+// macOS rejects non-UTF-8 filenames before the CLI can read them.
+#[cfg(target_os = "linux")]
+#[test]
+fn digest_preserves_non_utf8_filename_bytes() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+    use std::process::Command;
+
+    let tmp = TempDir::new("digest-non-utf8");
+    let name = OsString::from_vec(b"invalid-\xff".to_vec());
+    std::fs::write(tmp.dir().join(&name), b"abc").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_browntls"))
+        .arg("digest")
+        .arg(&name)
+        .current_dir(tmp.dir())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{:?}", out.stderr);
+    let mut expected =
+        b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  invalid-".to_vec();
+    expected.extend_from_slice(b"\xff\n");
+    assert_eq!(out.stdout, expected);
+}
+
+#[test]
+fn digest_does_not_write_partial_manifest_after_input_error() {
+    use std::process::Command;
+
+    let tmp = TempDir::new("digest-error");
+    std::fs::write(tmp.path("valid"), b"abc").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_browntls"))
+        .args(["digest", "valid", "missing"])
+        .current_dir(tmp.dir())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+}
+
 #[test]
 fn rand_encodings() {
     let tmp = TempDir::new("rand");

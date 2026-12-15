@@ -267,7 +267,8 @@ a restricted Docker container. It verifies that handoff does not need
 another byte from a silent peer and that protected traffic works after the
 boundary. Its offload target is a simulated kernel; the check does not
 install Linux kernel TLS keys. The runner mounts the built test executable,
-so it needs a local Docker daemon.
+so it needs a local Docker daemon and `x86_64-linux-musl-gcc` for the test
+dependencies (Ubuntu packages `musl-dev` and `musl-tools`).
 
 `run` builds the suite's peer image first (`--skip-peer-build` uses an existing
 one, for example one built by `build-peer --suite S`, which can also `--save`

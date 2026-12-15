@@ -261,6 +261,51 @@ async fn a_key_update_in_flight_is_answered_before_the_handover() {
     assert_eq!(got, up);
 }
 
+/// A complete KeyUpdate that asks for no answer must not make handoff read
+/// another record header from an otherwise silent peer.
+#[tokio::test]
+async fn a_trailing_nonrequesting_key_update_needs_no_further_record() {
+    let Ends {
+        mut client,
+        mut server,
+        gate,
+    } = connect(&browntls_core::version::TLS13, |_, _| ()).await;
+
+    // The client answers this request, but the server deliberately does not
+    // read that answer. Its next refresh must therefore not request another.
+    server.refresh_traffic_keys().await.unwrap();
+    assert!(
+        timeout(Duration::from_millis(100), client.read(&mut [0u8; 1]))
+            .await
+            .is_err()
+    );
+    server.write_all(b"x").await.unwrap();
+    server.flush().await.unwrap();
+    server.refresh_traffic_keys().await.unwrap();
+    let mut app = [0u8; 1];
+    client.read_exact(&mut app).await.unwrap();
+    assert_eq!(&app, b"x");
+
+    // The complete control record is already buffered behind that app read.
+    // Any transport read from here is unnecessary and fails the test.
+    gate.allow_read(Some(0));
+    gate.reset_when_spent();
+    let (mut kernel, received) = timeout(LIMIT, client_kernel(client)).await.unwrap();
+    assert!(received.is_empty());
+
+    gate.allow_read(None);
+    kernel.send(b"up").await;
+    let mut up = [0u8; 2];
+    timeout(LIMIT, server.read_exact(&mut up))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&up, b"up");
+    server.write_all(b"down").await.unwrap();
+    server.flush().await.unwrap();
+    assert_eq!(kernel.receive().await, b"down");
+}
+
 /// A server stream is handed over the same way.
 #[tokio::test]
 async fn a_server_stream_is_handed_over() {

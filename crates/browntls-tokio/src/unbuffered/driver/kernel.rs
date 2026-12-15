@@ -140,8 +140,13 @@ where
                 }
                 match self.read_step()? {
                     Step::Progress | Step::Plaintext | Step::Transmit => {}
-                    // Part of a record: its rest, and no byte beyond it.
+                    // A complete control record can also need no more input.
+                    // Recheck the blocker before reading another header.
                     Step::NeedInput => {
+                        if self.incoming.unprocessed().is_empty() {
+                            continue;
+                        }
+                        // Part of a record: its rest, and no byte beyond it.
                         if ready!(self.poll_read_record_part(cx))? == 0 {
                             return Poll::Ready(Err(io::Error::new(
                                 io::ErrorKind::UnexpectedEof,

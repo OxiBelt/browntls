@@ -74,12 +74,12 @@ impl Gate {
 /// A transport whose reads stop after a byte budget and whose writes can be
 /// held back, to leave a connection with a part of a record or with
 /// records it could not write.
-pub struct Gated {
-    pub inner: DuplexStream,
+pub struct Gated<IO = DuplexStream> {
+    pub inner: IO,
     pub gate: Gate,
 }
 
-impl AsyncRead for Gated {
+impl<IO: AsyncRead + Unpin> AsyncRead for Gated<IO> {
     fn poll_read(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
@@ -112,7 +112,7 @@ impl AsyncRead for Gated {
     }
 }
 
-impl AsyncWrite for Gated {
+impl<IO: AsyncWrite + Unpin> AsyncWrite for Gated<IO> {
     fn poll_write(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,

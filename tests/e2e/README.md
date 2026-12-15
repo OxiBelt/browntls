@@ -1417,6 +1417,24 @@ The Docker resources are named and removed as for the RFC 9973 cases. These
 opt-in cases are not added to the architecture matrix; the CI job
 `Single-peer interoperability` runs them with the amd64 matrix image.
 
+## Digest manifest filename boundaries
+
+Build the CLI and run the GNU checksum compatibility check in the pinned
+Ubuntu peer base image:
+
+```sh
+cargo build --release --locked -p browntls --features cli \
+  --target x86_64-unknown-linux-musl
+python3 -B tests/e2e/digest_manifest.py \
+  --cli target/x86_64-unknown-linux-musl/release/browntls
+```
+
+The network-isolated container checks that a newline-bearing filename cannot
+add a second record, and compares the CLI's output for newline, carriage
+return, backslash and non-UTF-8 names against GNU `sha256sum`. Strict checksum
+verification must accept one record per input. The CLI Docker CI job runs this
+check on amd64.
+
 ## CRL certificate authentication
 
 Build the statically linked CLI and run the focused amd64 Docker check against

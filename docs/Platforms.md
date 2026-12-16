@@ -11,7 +11,7 @@ accelerated backend uses are in
 |---|---|---|---|
 | Linux x86-64 | `x86_64-unknown-linux-gnu`, `-musl` | Supported | Clippy, tests (v3 and portable-only), QEMU, Docker end-to-end, kernel TLS, fuzzing, entropy; musl: native Clippy, tests and crate packages in Alpine, release preflight |
 | Linux aarch64 | `aarch64-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests, Docker end-to-end, kernel TLS; musl: native Clippy, tests and crate packages in Alpine, release preflight |
-| Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests (RISE), QEMU vector profiles, Docker end-to-end; musl: native Clippy, tests and crate packages in Alpine (RISE) |
+| Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests (RISE), QEMU vector profiles, Docker end-to-end; musl: native tests and crate packages in Alpine (RISE) |
 | Windows 11 / Server 2025, x86-64 | `x86_64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-2025` |
 | Windows 11, arm64 | `aarch64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-11-arm` |
 | macOS 27, Apple silicon | `aarch64-apple-darwin` | Supported | Native Clippy and tests on `xcode-27` |
@@ -55,7 +55,9 @@ support, so the pinned toolchain runs natively on them. The `test-musl` jobs
 of the Rust workflow run on the x86-64, Arm and RISE runners inside an
 Alpine Linux container of the runner's architecture
 (`scripts/ci/musl-container.sh`, image `scripts/ci/musl.Dockerfile`): Clippy
-with every target and feature, the workspace tests (OpenSSL interoperability
+with every target and feature (x86-64 and aarch64; riscv64, where the tests
+alone take about three hours, relies on the glibc cross Clippy), the
+workspace tests (OpenSSL interoperability
 against Alpine's OpenSSL; kernel TLS through the runner's kernel, required on
 x86-64 and aarch64), and the crate packages built from their archives. The
 release preflight stages the tagged crates again in that container on x86-64

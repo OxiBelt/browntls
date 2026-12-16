@@ -307,6 +307,80 @@ jobs:
       - name: Test
         run: cargo test --workspace --all-features --locked
 
+  # The musl Linux targets, all three Tier 2 with host tools, built and tested
+  # natively on each architecture's runner inside an Alpine Linux container
+  # (scripts/ci/musl-container.sh), whose C library is musl: Clippy, the
+  # workspace tests with the OpenSSL interoperability tests against Alpine's
+  # OpenSSL, and the crate packages built from their archives the way a
+  # release builds them (the `packages` job does that on glibc).
+  test-musl:
+    name: Test ${{ matrix.target }} (Alpine)
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: ${{ matrix.timeout }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-26.04
+            timeout: 60
+            ktls: '1'
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-26.04-arm
+            timeout: 60
+            ktls: '1'
+          # The RISE runner (RV64GC, no vector extensions) runs Alpine's
+          # riscv64 userland, which, unlike Ubuntu 25.10 and later, does not
+          # require RVA23. Its kernel TLS is not required, as in
+          # `test-riscv64`.
+          - target: riscv64gc-unknown-linux-musl
+            runner: ubuntu-24.04-riscv
+            timeout: 240
+            ktls: ''
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The container shares the runner's kernel.
+      - name: Load the kernel TLS module
+        if: matrix.ktls == '1'
+        run: sudo modprobe tls
+
+      - name: Start the Alpine container and install Rust
+        run: scripts/ci/musl-container.sh start
+
+      - name: Check the toolchain host
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          scripts/ci/musl-container.sh exec rustc --version --verbose | grep -x "host: ${TARGET}"
+
+      - name: Clippy
+        run: scripts/ci/musl-container.sh exec cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+      - name: Test
+        env:
+          # Alpine's OpenSSL is installed in the image: interop tests must
+          # not skip.
+          BROWNTLS_OPENSSL_INTEROP: require
+          BROWNTLS_KTLS_REQUIRED: ${{ matrix.ktls }}
+        run: scripts/ci/musl-container.sh exec cargo test --workspace --all-features --locked
+
+      - name: Stage, package and build the published crates
+        run: |
+          scripts/ci/musl-container.sh exec python3 -B scripts/release/release_contract.py package-check \
+            --stage-dir /tmp/release-stage \
+            --target-dir /tmp/crate-target \
+            --digest-output /tmp/crates.sha256
+
+      - name: Remove the container
+        if: always()
+        run: scripts/ci/musl-container.sh stop
+
   test-qemu:
     name: Test under QEMU (${{ matrix.profile }})
     runs-on: ubuntu-26.04

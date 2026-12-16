@@ -268,8 +268,13 @@ def verify_archive(archive: Path, stage: Path, crate: str, version: str) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def stage_release(stage: Path, target: Path, dev: str, version: str, verify: bool) -> str:
-    """Stage, package and check the crates; return a `sha256sum` listing."""
+def stage_release(stage: Path, target: Path, dev: str, version: str, verify: bool,
+                  build_target: str | None = None) -> str:
+    """Stage, package and check the crates; return a `sha256sum` listing.
+
+    `build_target`, a target triple, builds the archives for that target
+    instead of the host; the archives themselves do not depend on it.
+    """
     if (stage.exists() or stage.is_relative_to(ROOT)
             or target.is_relative_to(ROOT) or target.is_relative_to(stage)):
         raise ValueError("use a fresh stage and a target directory outside both checkouts")
@@ -281,6 +286,8 @@ def stage_release(stage: Path, target: Path, dev: str, version: str, verify: boo
         command += ["--package", crate]
     if verify:
         command.append("--all-features")
+        if build_target is not None:
+            command += ["--target", build_target]
     else:
         command.append("--no-verify")
     subprocess.run(command, cwd=stage, check=True)
@@ -312,6 +319,9 @@ def main() -> int:
         sub.add_argument("--digest-output", type=Path, required=True)
         sub.add_argument("--no-verify", action="store_true",
                          help="package without building each crate from its archive")
+        if name == "package-check":
+            sub.add_argument("--build-target", metavar="TRIPLE",
+                             help="build the archives for this target instead of the host")
     args = parser.parse_args()
     try:
         if args.command == "check-dev":
@@ -325,7 +335,8 @@ def main() -> int:
             check_dev(git("rev-parse", "HEAD"))
             notes, version = None, PACKAGE_CHECK
         digests = stage_release(args.stage_dir.resolve(), args.target_dir.resolve(),
-                                dev_text, version, verify=not args.no_verify)
+                                dev_text, version, verify=not args.no_verify,
+                                build_target=getattr(args, "build_target", None))
         args.digest_output.write_text(digests)
         if notes is not None:
             args.notes_output.write_text(notes)

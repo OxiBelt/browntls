@@ -23,10 +23,15 @@ rustup target add "${target}"
 export CC_riscv64gc_unknown_linux_musl=clang
 export CFLAGS_riscv64gc_unknown_linux_musl="--target=riscv64-unknown-linux-musl -march=rv64gc -mabi=lp64d"
 export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+# The musl of the Rust target leaves new threads' stacks misaligned on
+# riscv64; scripts/ci/musl-riscv64-clone-align.s explains and fixes it.
+clone_align=/tmp/musl-riscv64-clone-align.o
+clang --target=riscv64-unknown-linux-musl -march=rv64gc -mabi=lp64d \
+  -c scripts/ci/musl-riscv64-clone-align.s -o "${clone_align}"
 # Without symbols the executables shrink tenfold (from about 18 GB), which
 # the artifact for the RISE runner needs; a failing test still reports its
 # name and the file and line of the panic.
-export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C strip=symbols"
+export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C strip=symbols -C link-arg=--wrap=__clone -C link-arg=${clone_align}"
 
 cargo test --workspace --all-features --locked --no-run --target "${target}" \
   --message-format=json-render-diagnostics > /tmp/riscv64-tests.json

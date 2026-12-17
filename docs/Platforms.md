@@ -68,6 +68,17 @@ runs them inside an Alpine Linux container of the runner's architecture
   and Clippy for riscv64 musl are left to the jobs above and the glibc
   cross Clippy.
 
+The musl that ships with Rust's riscv64 musl target (1.2.5) starts new
+threads with the stack pointer only 8-byte aligned whenever the executable's
+thread-local storage makes it so; the RISC-V psABI requires 16 bytes, and
+LLVM's code relies on it. Code running in such a thread can silently write
+to the wrong stack bytes: in these tests, ring produced wrong AES-GCM tags
+for rustls. musl 1.2.6 fixes `__clone`; until the Rust target ships it,
+`build-musl-riscv64` links `scripts/ci/musl-riscv64-clone-align.s` with
+`--wrap=__clone`. Applications built for `riscv64gc-unknown-linux-musl`
+with that musl, browntls among them, need the same fix or a C library
+that has it.
+
 The release preflight stages the tagged crates again in that container on
 x86-64 and aarch64 and requires the same archive bytes as its glibc staging,
 which are the bytes that get published; riscv64 is covered there by the

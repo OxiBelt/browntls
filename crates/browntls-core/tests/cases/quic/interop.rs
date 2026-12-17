@@ -34,20 +34,26 @@ fn r_client_config(chain: &Chain) -> Arc<rustls::ClientConfig> {
 }
 
 // rustls 0.23.48 deprecates the ring provider for lacking post-quantum
-// groups; these tests use it as the classical rustls oracle.
+// groups; these tests use it as the classical rustls oracle. Since rustls
+// 0.23.49 a server ranks secp384r1 above X25519 whatever key shares the
+// client sent, which would add a HelloRetryRequest to the level sequences
+// these tests check: the server keeps to the groups whose share browntls
+// sends.
 #[allow(deprecated)]
 fn r_server_config(chain: &Chain) -> Arc<rustls::ServerConfig> {
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
         chain.end_entity_key.clone(),
     ));
-    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_protocol_versions(&[&rustls::version::TLS13])
-    .unwrap()
-    .with_no_client_auth()
-    .with_single_cert(r_certs(chain), key)
-    .unwrap();
+    let mut provider = rustls::crypto::ring::default_provider();
+    provider
+        .kx_groups
+        .retain(|g| g.name() != rustls::NamedGroup::secp384r1);
+    let mut config = rustls::ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(r_certs(chain), key)
+        .unwrap();
     config.alpn_protocols = vec![ALPN.to_vec()];
     config.max_early_data_size = u32::MAX;
     Arc::new(config)

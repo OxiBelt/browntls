@@ -351,26 +351,37 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
         (0, 2, 0, 2, false),
         (1, 2 | 4, 0, 1, false),
     ];
-    let mut seeds = Vec::new();
-    for &(mode, flags, group, damage, bytewise) in configs {
-        let mut seed = vec![5, mode, flags, group];
-        put_short_field(&mut seed, b"\x01\x04\x80\x00\xea\x60");
-        put_short_field(&mut seed, b"\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00");
-        seed.push(damage);
-        if damage != 0 {
-            seed.extend_from_slice(&[0, 9, 0x40]);
-        }
-        let delivery: &[u8] = if bytewise { &[1; 64] } else { &[0; 8] };
-        put_field(&mut seed, delivery);
-        put_short_field(&mut seed, b"EXPORTER-test");
-        put_short_field(&mut seed, b"ctx");
-        seed.push(0x41);
-        seed.extend_from_slice(&7u64.to_be_bytes());
-        put_short_field(&mut seed, b"");
-        put_field(&mut seed, b"stream data");
-        seeds.push(seed);
-    }
+    let params = b"\x01\x04\x80\x00\xea\x60";
+    let mut seeds: Vec<_> = configs.iter().map(|&config| seed(config, params)).collect();
+    // A split handshake whose client transport parameters spell the public
+    // name (in an unknown parameter): the inner ClientHello forwarded to
+    // the back-end server carries them too.
+    seeds.push(seed(
+        (0, 2, 0, 0, false),
+        b"\x01\x04\x80\x00\xea\x60\x21\x0epublic.example",
+    ));
     seeds
+}
+
+/// One ECH seed: `(mode, flags, group, damage, bytewise)` and the client's
+/// transport parameters.
+fn seed((mode, flags, group, damage, bytewise): (u8, u8, u8, u8, bool), params: &[u8]) -> Vec<u8> {
+    let mut out = vec![5, mode, flags, group];
+    put_short_field(&mut out, params);
+    put_short_field(&mut out, b"\x00\x08\x00\x00\x00\x00\x00\x00\x00\x00");
+    out.push(damage);
+    if damage != 0 {
+        out.extend_from_slice(&[0, 9, 0x40]);
+    }
+    let delivery: &[u8] = if bytewise { &[1; 64] } else { &[0; 8] };
+    put_field(&mut out, delivery);
+    put_short_field(&mut out, b"EXPORTER-test");
+    put_short_field(&mut out, b"ctx");
+    out.push(0x41);
+    out.extend_from_slice(&7u64.to_be_bytes());
+    put_short_field(&mut out, b"");
+    put_field(&mut out, b"stream data");
+    out
 }
 
 #[cfg(test)]

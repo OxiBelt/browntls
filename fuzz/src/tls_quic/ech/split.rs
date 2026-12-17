@@ -136,11 +136,16 @@ impl Split {
             if let Some((backend, true)) = &mut self.server {
                 let front = self.front.as_mut().expect("client-facing server");
                 let forwarded = front.take_for_backend();
-                if !forwarded.is_empty() {
+                // The inner ClientHello carries the client's transport
+                // parameters, which the input chooses and may spell the
+                // public name; only then can it appear in forwarded bytes.
+                if !forwarded.is_empty() && !contains(&self.client_params, PUBLIC.as_bytes()) {
                     assert!(
                         !contains(&forwarded, PUBLIC.as_bytes()),
                         "an outer ClientHello reached the back-end server"
                     );
+                }
+                if !forwarded.is_empty() {
                     backend.conn.read_hs(&forwarded).map_err(Failure::Server)?;
                 }
             }

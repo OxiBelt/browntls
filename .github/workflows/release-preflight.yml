@@ -129,3 +129,69 @@ jobs:
             cat "$RUNNER_TEMP/crates.sha256"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The tagged crates staged again in an Alpine Linux (musl) container
+  # (scripts/ci/musl-container.sh) on x86-64 and aarch64: every crate is built
+  # from its archive for the musl host, and the archives must be the bytes
+  # the glibc staging above produced, which are the bytes that get published.
+  # riscv64gc-unknown-linux-musl is left to the required main CI run
+  # (rust.yml `test-musl`, which packages the same commit), so that a release
+  # does not wait on the RISE runner pool.
+  musl:
+    name: Build the tagged crates on ${{ matrix.target }} (Alpine)
+    needs: preflight
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-26.04
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-26.04-arm
+    steps:
+      - name: Check out the exact tag commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Start the Alpine container and install Rust
+        run: scripts/ci/musl-container.sh start
+
+      - name: Check the toolchain host
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          scripts/ci/musl-container.sh exec rustc --version --verbose | grep -x "host: ${TARGET}"
+
+      # The container receives GITHUB_REPOSITORY and GITHUB_REF, which the
+      # release contract checks.
+      - name: Stage, package and build the tagged crates
+        env:
+          VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision }}
+        run: |
+          scripts/ci/musl-container.sh exec python3 -B scripts/release/release_contract.py \
+            stage "$VERSION" "$REVISION" \
+            --stage-dir /tmp/release-stage \
+            --target-dir /tmp/crate-target \
+            --notes-output /tmp/release-notes.md \
+            --digest-output /tmp/crates.sha256
+
+      - name: Compare the archives with the glibc staging
+        env:
+          EXPECTED_DIGESTS: ${{ needs.preflight.outputs.digests }}
+        run: |
+          set -euo pipefail
+          base64 -d <<< "$EXPECTED_DIGESTS" > "$RUNNER_TEMP/expected.sha256"
+          scripts/ci/musl-container.sh exec cat /tmp/crates.sha256 > "$RUNNER_TEMP/musl.sha256"
+          cmp "$RUNNER_TEMP/expected.sha256" "$RUNNER_TEMP/musl.sha256"
+
+      - name: Remove the container
+        if: always()
+        run: scripts/ci/musl-container.sh stop

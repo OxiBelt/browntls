@@ -323,8 +323,10 @@ crates from their archives the way a release does.
 4. The `Prepare release draft` workflow (`prepare-release-draft.yml`) runs
    the preflight (`release-preflight.yml`): GitHub must verify the tag's
    signature, the CI runs above must have passed, and the crates must
-   stage, package and build from their archives with all features. It then
-   creates a draft GitHub release with the changelog section; its job
+   stage, package and build from their archives with all features, on
+   glibc and again in Alpine Linux (musl) containers on x86-64 and
+   aarch64, where the archives must be byte for byte the glibc ones. It
+   then creates a draft GitHub release with the changelog section; its job
    summary lists the SHA-256 of every crate archive.
 5. Review the draft and publish it, then approve the `crates-io`
    deployment of the run that starts. Together they are the approval to

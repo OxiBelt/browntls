@@ -16,10 +16,11 @@ updates:
     schedule:
       interval: weekly
     open-pull-requests-limit: 5
-  # Base images of the Docker end-to-end peers and of the Kubernetes
-  # revocation test (pinned by digest).
+  # Base images of the Docker end-to-end peers, of the Kubernetes
+  # revocation test and of the musl CI container (pinned by digest).
   - package-ecosystem: docker
     directories:
+      - /scripts/ci
       - /tests/e2e/peer
       - /tests/kubernetes
     schedule:

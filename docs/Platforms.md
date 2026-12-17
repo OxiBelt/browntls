@@ -11,7 +11,7 @@ accelerated backend uses are in
 |---|---|---|---|
 | Linux x86-64 | `x86_64-unknown-linux-gnu`, `-musl` | Supported | Clippy, tests (v3 and portable-only), QEMU, Docker end-to-end, kernel TLS, fuzzing, entropy; musl: native Clippy, tests and crate packages in Alpine, release preflight |
 | Linux aarch64 | `aarch64-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests, Docker end-to-end, kernel TLS; musl: native Clippy, tests and crate packages in Alpine, release preflight |
-| Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), native tests (RISE), QEMU vector profiles, Docker end-to-end; musl: tests cross-built in Alpine on x86-64 and run in Alpine on RISE, crate packages built for riscv64 |
+| Linux riscv64 | `riscv64gc-unknown-linux-gnu`, `-musl` | Supported | Clippy (cross), tests cross-built on x86-64 (Ubuntu 24.04) and run on RISE, QEMU vector profiles, Docker end-to-end; musl: tests cross-built in Alpine on x86-64 and run in Alpine on RISE, crate packages built for riscv64 |
 | Windows 11 / Server 2025, x86-64 | `x86_64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-2025` |
 | Windows 11, arm64 | `aarch64-pc-windows-msvc` | Supported | Native Clippy and tests on `windows-11-arm` |
 | macOS 27, Apple silicon | `aarch64-apple-darwin` | Supported | Native Clippy and tests on `xcode-27` |
@@ -64,7 +64,7 @@ runs them inside an Alpine Linux container of the runner's architecture
   container (static, linked by rust-lld; Clang compiles ring, a test-only C
   dependency) and builds the crate packages for riscv64 from their archives,
   and `test-musl-riscv64` runs the test executables in a riscv64 Alpine
-  container on the RISE runner (`scripts/ci/musl-cross-tests.py`). Doctests
+  container on the RISE runner (`scripts/ci/cross-tests.py`). Doctests
   and Clippy for riscv64 musl are left to the jobs above and the glibc
   cross Clippy.
 

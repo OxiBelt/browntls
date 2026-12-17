@@ -3,7 +3,7 @@
 # GnuTLS 3.8 packages of Ubuntu 24.04 (checked) and Alpine (no
 # --enable-srp-authentication in its APKBUILD) are built without it; the
 # build fails below if this one has no SRP suites.
-FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+FROM ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 RUN apt-get update \
  && apt-get install -y --no-install-recommends gnutls-bin \
  && rm -rf /var/lib/apt/lists/* \

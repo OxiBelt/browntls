@@ -123,16 +123,17 @@ fn compat_configs_pick_tls13_and_post_quantum_free_group() {
         rustls::ServerConnection::new(Arc::new(r_server(&chain, 0, None, None))).unwrap();
     handshake_ok(&mut client, &mut server);
     assert_eq!(client.version(), Some(0x0304));
-    // browntls offered X25519MLKEM768 first; ring does not know it, so the
-    // handshake continues on the X25519 share also sent (no
-    // HelloRetryRequest).
+    // browntls offered X25519MLKEM768 first, which ring does not know, with
+    // an X25519 share also sent. Since rustls 0.23.49 a server ranks
+    // secp384r1 above X25519 whatever shares were sent, so it asks for a
+    // P-384 share by HelloRetryRequest.
     assert_eq!(
         client.handshake_kind(),
-        Some(browntls_core::HandshakeKind::Full)
+        Some(browntls_core::HandshakeKind::FullWithHelloRetryRequest)
     );
     assert_eq!(
         client.negotiated_key_exchange_group().unwrap().name(),
-        browntls_core::NamedGroup::X25519
+        browntls_core::NamedGroup::secp384r1
     );
 
     let mut client = r_connect_client(r_client(&chain, 0, None, None));

@@ -116,6 +116,19 @@ fn r_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 
+/// The rustls server provider: [`r_provider`] without secp384r1. Since
+/// rustls 0.23.49 a server ranks secp384r1 above X25519 whatever key shares
+/// the client sent, so it would ask a browntls client (X25519 share) for a
+/// P-384 share by HelloRetryRequest; these tests are about the signature
+/// schemes, with a single ClientHello.
+fn r_server_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let mut provider = Arc::unwrap_or_clone(r_provider());
+    provider
+        .kx_groups
+        .retain(|g| g.name() != rustls::NamedGroup::secp384r1);
+    Arc::new(provider)
+}
+
 static R_TLS13: [&rustls::SupportedProtocolVersion; 1] = [&rustls::version::TLS13];
 
 /// A rustls signing key that names `names` whatever it is offered, and
@@ -442,7 +455,7 @@ fn server_certificate_verify_with_a_legacy_scheme() {
             )),
             seen: Mutex::new(Vec::new()),
         });
-        let config = rustls::ServerConfig::builder_with_provider(r_provider())
+        let config = rustls::ServerConfig::builder_with_provider(r_server_provider())
             .with_protocol_versions(&R_TLS13)
             .unwrap()
             .with_no_client_auth()
@@ -493,7 +506,7 @@ fn rsa_server_still_authenticates_with_pss() {
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(
         rsa_server.end_entity_key.clone(),
     ));
-    let config = rustls::ServerConfig::builder_with_provider(r_provider())
+    let config = rustls::ServerConfig::builder_with_provider(r_server_provider())
         .with_protocol_versions(&R_TLS13)
         .unwrap()
         .with_no_client_auth()

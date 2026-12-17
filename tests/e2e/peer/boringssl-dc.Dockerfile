@@ -1,4 +1,4 @@
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc AS build
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e AS build
 RUN apk add --no-cache build-base cmake git go linux-headers ninja perl
 WORKDIR /build
 RUN git init boringssl \
@@ -14,7 +14,7 @@ RUN cc -std=c11 -O2 -Wall -Wextra -Werror \
       /build/boringssl-build/libssl.a \
       /build/boringssl-build/libcrypto.a -pthread -lstdc++ -o /build/boringssl-dc-server
 
-FROM alpine:3.25@sha256:69447917796609cfd4bc55d0e4989e311549510ca3c5ee4eb768e25dce5f78bc
+FROM alpine:3.25@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
 RUN apk add --no-cache openssl python3
 COPY --from=build /build/boringssl-dc-server /usr/local/bin/
 COPY boringssl-dc-pki.py /usr/local/share/browntls-e2e/

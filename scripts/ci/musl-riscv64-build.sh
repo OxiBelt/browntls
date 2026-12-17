@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build the riscv64gc-unknown-linux-musl workspace tests on x86-64, inside the
 # Alpine container of scripts/ci/musl-container.sh, and pack them for the
-# RISE riscv64 runner (scripts/ci/musl-cross-tests.py). Building on the RISE
+# RISE riscv64 runner (scripts/ci/cross-tests.py). Building on the RISE
 # runner itself takes longer than four hours.
 #
 # Usage (in the container, from /work): scripts/ci/musl-riscv64-build.sh <archive>
@@ -35,7 +35,7 @@ export CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+c
 
 cargo test --workspace --all-features --locked --no-run --target "${target}" \
   --message-format=json-render-diagnostics > /tmp/riscv64-tests.json
-python3 -B scripts/ci/musl-cross-tests.py pack /tmp/riscv64-tests.json "${archive}"
+python3 -B scripts/ci/cross-tests.py pack /tmp/riscv64-tests.json "${archive}"
 
 python3 -B scripts/release/release_contract.py package-check \
   --build-target "${target}" \

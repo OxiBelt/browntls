@@ -1,21 +1,27 @@
 """Pack cross-compiled test executables, and run them on the target machine.
 
-The riscv64gc-unknown-linux-musl tests are built on an x86-64 runner
+The riscv64 workspace tests are built on an x86-64 runner
 (`cargo test --no-run --message-format=json`) and run on the RISE riscv64
-runner, both inside the Alpine container of scripts/ci/musl-container.sh,
-whose checkout is at /work in both: the paths that the build bakes into the
-executables (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) are the same
-there.
+runner, where building them would take hours:
 
-    musl-cross-tests.py pack <cargo JSON messages> <archive>
-    musl-cross-tests.py run <archive>
+* riscv64gc-unknown-linux-gnu: on both runners' hosts, whose checkouts are
+  at the same path (`CROSS_TESTS_WORK=$GITHUB_WORKSPACE`);
+* riscv64gc-unknown-linux-musl: inside the Alpine container of
+  scripts/ci/musl-container.sh, whose checkout is at /work in both.
+
+The paths that the build bakes into the executables
+(`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) are thus the same where
+the tests run.
+
+    cross-tests.py pack <cargo JSON messages> <archive>
+    cross-tests.py run <archive>
 
 `pack` stores every executable that the build produced (test harnesses and
 the binaries the tests start) with a manifest naming, for each test
 harness, the package directory that `cargo test` would run it in. `run`
 unpacks them in place and runs each harness in turn, as `cargo test` does,
 and fails if any harness fails. Doctests are not cross-compiled; the native
-musl jobs run them.
+x86-64 and aarch64 jobs run them.
 """
 
 from __future__ import annotations
@@ -28,9 +34,9 @@ import sys
 import tarfile
 from pathlib import Path
 
-# The checkout in the container (MUSL_CROSS_WORK only for trying this out).
-WORK = Path(os.environ.get("MUSL_CROSS_WORK", "/work"))
-MANIFEST = "musl-cross-tests.json"
+# The checkout: /work in the musl container, else CROSS_TESTS_WORK.
+WORK = Path(os.environ.get("CROSS_TESTS_WORK", "/work"))
+MANIFEST = "cross-tests.json"
 
 
 def pack(messages: Path, archive: Path) -> None:
@@ -87,7 +93,8 @@ def main() -> int:
         return 0
     if len(sys.argv) == 3 and sys.argv[1] == "run":
         return run(Path(sys.argv[2]))
-    print(__doc__.split("\n\n")[2], file=sys.stderr)
+    usage = next(part for part in __doc__.split("\n\n") if "cross-tests.py pack" in part)
+    print(usage, file=sys.stderr)
     return 2
 
 

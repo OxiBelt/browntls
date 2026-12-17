@@ -473,8 +473,17 @@ async fn forward(
     client.set_timeout(Some(Duration::from_millis(1500)));
     let relayed = connected_socket(relay_addr).await;
     let front = async {
-        let Ok(Decided::Forward(forward)) = listener.accept().await else {
-            return Err(io::Error::other("no forward"));
+        // A forward decided for an earlier client of the input can come
+        // first: a late retransmission, or a ClientHello whose decision came
+        // after that client's operation stopped waiting for it. Skip those.
+        let forward = loop {
+            let Ok(Decided::Forward(forward)) = listener.accept().await else {
+                return Err(io::Error::other("no forward"));
+            };
+            if forward.peer_addr() == from {
+                break forward;
+            }
+            reached("split late forward skipped");
         };
         check(&forward, from);
         forward.relay(relayed, tunnel_client.clone()).await

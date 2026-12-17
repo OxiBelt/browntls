@@ -284,10 +284,15 @@ jobs:
           BROWNTLS_OPENSSL_INTEROP: require
         run: cargo test --workspace --all-features --locked
 
-  test-riscv64:
-    name: Test riscv64 (native, RISE)
-    runs-on: ubuntu-24.04-riscv
-    timeout-minutes: 180
+  # riscv64gc-unknown-linux-gnu: building the workspace tests on the RISE
+  # runner takes longer than its three-hour limit, so they are
+  # cross-compiled here, on the same Ubuntu release (24.04, glibc 2.39) as the
+  # RISE runner, and run natively in `test-riscv64`. Clippy for riscv64 runs
+  # in `lint`; doctests run on the other targets.
+  build-riscv64:
+    name: Build riscv64gc-unknown-linux-gnu tests (x86-64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:
@@ -296,16 +301,68 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install the riscv64 C toolchain
+        # ring (a test-only dependency, through rcgen) compiles C code, and
+        # the executables link against the riscv64 glibc.
+        run: |
+          sudo scripts/ci/apt-update.sh
+          sudo apt-get install -y -qq --no-install-recommends \
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross
+
       - name: Install Rust
-        run: scripts/ci/install-rust.sh
+        run: scripts/ci/install-rust.sh riscv64gc-unknown-linux-gnu
+
+      - name: Build the tests
+        env:
+          CC_riscv64gc_unknown_linux_gnu: riscv64-linux-gnu-gcc
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER: riscv64-linux-gnu-gcc
+          # Without symbols the executables shrink to a size the artifact
+          # for the RISE runner can carry; a failing test still reports its
+          # name and the file and line of the panic.
+          CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_RUSTFLAGS: -C strip=symbols
+          CROSS_TESTS_WORK: ${{ github.workspace }}
+        run: |
+          cargo test --workspace --all-features --locked --no-run \
+            --target riscv64gc-unknown-linux-gnu \
+            --message-format=json-render-diagnostics > "${RUNNER_TEMP}/riscv64-tests.json"
+          python3 -B scripts/ci/cross-tests.py pack "${RUNNER_TEMP}/riscv64-tests.json" "${RUNNER_TEMP}/riscv64-tests.tar"
+
+      - name: Upload the test executables
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: riscv64-tests
+          path: ${{ runner.temp }}/riscv64-tests.tar
+          retention-days: 1
+          if-no-files-found: error
+
+  test-riscv64:
+    name: Test riscv64 (native, RISE)
+    needs: build-riscv64
+    runs-on: ubuntu-24.04-riscv
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Report CPU
         run: |
           grep -m1 -E '^(isa|uarch|model name)' /proc/cpuinfo || true
           cat /sys/firmware/devicetree/base/compatible 2>/dev/null | tr '\0' ' ' || true
 
-      - name: Test
-        run: cargo test --workspace --all-features --locked
+      - name: Download the test executables
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: riscv64-tests
+          path: ${{ runner.temp }}/riscv64-tests
+
+      - name: Run the tests
+        env:
+          CROSS_TESTS_WORK: ${{ github.workspace }}
+        run: python3 -B scripts/ci/cross-tests.py run "${RUNNER_TEMP}/riscv64-tests/riscv64-tests.tar"
 
   # The musl Linux targets, all three Tier 2 with host tools, inside an
   # Alpine Linux container (scripts/ci/musl-container.sh), whose C library is
@@ -439,7 +496,7 @@ jobs:
         run: |
           scripts/ci/musl-container.sh copy-in "${RUNNER_TEMP}/musl-riscv64-tests/riscv64-tests.tar" /tmp/riscv64-tests.tar
           rm "${RUNNER_TEMP}/musl-riscv64-tests/riscv64-tests.tar"
-          scripts/ci/musl-container.sh exec python3 -B scripts/ci/musl-cross-tests.py run /tmp/riscv64-tests.tar
+          scripts/ci/musl-container.sh exec python3 -B scripts/ci/cross-tests.py run /tmp/riscv64-tests.tar
 
       - name: Remove the container
         if: always()

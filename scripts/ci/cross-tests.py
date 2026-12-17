@@ -1,21 +1,27 @@
 """Pack cross-compiled test executables, and run them on the target machine.
 
-The riscv64gc-unknown-linux-musl tests are built on an x86-64 runner
-(`cargo test --no-run --message-format=json`) and run on the RISE riscv64
-runner, both inside the Alpine container of scripts/ci/musl-container.sh,
-whose checkout is at /work in both: the paths that the build bakes into the
-executables (`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) are the same
-there.
+The riscv64 tests take longer than four hours to build on the RISE riscv64
+runner, so they are built on an x86-64 runner (`cargo test --no-run
+--message-format=json`) and run on the RISE runner:
 
-    musl-cross-tests.py pack <cargo JSON messages> <archive>
-    musl-cross-tests.py run <archive>
+- riscv64gc-unknown-linux-musl inside the Alpine container of
+  scripts/ci/musl-container.sh, whose checkout is at /work on both;
+- riscv64gc-unknown-linux-gnu directly on the Ubuntu 24.04 runners, whose
+  checkouts are both at `$GITHUB_WORKSPACE` (CROSS_TESTS_WORK).
+
+Either way the paths that the build bakes into the executables
+(`env!("CARGO_MANIFEST_DIR")`, `CARGO_BIN_EXE_*`) are the same where the
+tests run.
+
+    cross-tests.py pack <cargo JSON messages> <archive>
+    cross-tests.py run <archive>
 
 `pack` stores every executable that the build produced (test harnesses and
 the binaries the tests start) with a manifest naming, for each test
 harness, the package directory that `cargo test` would run it in. `run`
 unpacks them in place and runs each harness in turn, as `cargo test` does,
 and fails if any harness fails. Doctests are not cross-compiled; the native
-musl jobs run them.
+jobs of the other targets run them.
 """
 
 from __future__ import annotations
@@ -28,9 +34,9 @@ import sys
 import tarfile
 from pathlib import Path
 
-# The checkout in the container (MUSL_CROSS_WORK only for trying this out).
-WORK = Path(os.environ.get("MUSL_CROSS_WORK", "/work"))
-MANIFEST = "musl-cross-tests.json"
+# The checkout: CROSS_TESTS_WORK, or /work (the musl container's).
+WORK = Path(os.environ.get("CROSS_TESTS_WORK", "/work"))
+MANIFEST = "cross-tests.json"
 
 
 def pack(messages: Path, archive: Path) -> None:

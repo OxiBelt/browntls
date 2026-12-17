@@ -1,5 +1,5 @@
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index 981ea48..451d79d 100644
+index 8b0a380..e5fb140 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
 @@ -330,6 +330,15 @@ type ConnectionState struct {
@@ -18,7 +18,7 @@ index 981ea48..451d79d 100644
  	// ekm is a closure exposed via ExportKeyingMaterial.
  	ekm func(label string, context []byte, length int) ([]byte, error)
 
-@@ -908,6 +917,10 @@ type Config struct {
+@@ -915,6 +924,10 @@ type Config struct {
  	// clients, see the EncryptedClientHelloConfigList field.
  	EncryptedClientHelloKeys []EncryptedClientHelloKey
 
@@ -29,7 +29,7 @@ index 981ea48..451d79d 100644
  	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
  	mutex sync.RWMutex
  	// sessionTicketKeys contains zero or more ticket keys. If set, it means
-@@ -1045,6 +1058,7 @@ func (c *Config) Clone() *Config {
+@@ -1052,6 +1065,7 @@ func (c *Config) Clone() *Config {
  		EncryptedClientHelloConfigList:      c.EncryptedClientHelloConfigList,
  		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
  		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
@@ -332,10 +332,10 @@ index 0000000..3b3293e
 +	}
 +}
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 7438945..1dce799 100644
+index ad00a18..d59bd00 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -204,6 +204,10 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -196,6 +196,10 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  		}
  	}
 
@@ -346,7 +346,7 @@ index 7438945..1dce799 100644
  	return hello, keyShareKeys, ech, nil
  }
 
-@@ -927,6 +931,10 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+@@ -967,6 +971,10 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
  	}
  	c.clientProtocol = hs.serverHello.alpnProtocol
 
@@ -358,20 +358,20 @@ index 7438945..1dce799 100644
 
  	if !hs.serverResumedSession() {
 diff --git a/src/crypto/tls/handshake_client_tls13.go b/src/crypto/tls/handshake_client_tls13.go
-index f551506..16be0f9 100644
+index c2ce6de..9f129f1 100644
 --- a/src/crypto/tls/handshake_client_tls13.go
 +++ b/src/crypto/tls/handshake_client_tls13.go
-@@ -431,6 +431,9 @@ func (hs *clientHandshakeStateTLS13) processServerHello() error {
+@@ -429,6 +429,9 @@ func (hs *clientHandshakeStateTLS13) processServerHello() error {
  		c.sendAlert(alertIllegalParameter)
  		return errors.New("tls: server did not send a key share")
  	}
 +	if err := c.rejectExternalBindingInServerHello(hs.serverHello); err != nil {
 +		return err
 +	}
- 	if !slices.ContainsFunc(hs.hello.keyShares, func(ks keyShare) bool {
- 		return ks.group == hs.serverHello.serverShare.group
- 	}) {
-@@ -544,6 +547,10 @@ func (hs *clientHandshakeStateTLS13) readServerParameters() error {
+ 	if hs.keyShareKeys[hs.serverHello.serverShare.group] == nil {
+ 		c.sendAlert(alertIllegalParameter)
+ 		return errors.New("tls: server selected unsupported group")
+@@ -541,6 +544,10 @@ func (hs *clientHandshakeStateTLS13) readServerParameters() error {
  	}
  	c.clientProtocol = encryptedExtensions.alpnProtocol
 
@@ -383,7 +383,7 @@ index f551506..16be0f9 100644
  		if encryptedExtensions.quicTransportParameters == nil {
  			// RFC 9001 Section 8.2.
 diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
-index a05d6c8..e9a09d1 100644
+index c21edbe..7522820 100644
 --- a/src/crypto/tls/handshake_server.go
 +++ b/src/crypto/tls/handshake_server.go
 @@ -270,6 +270,12 @@ func (hs *serverHandshakeState) processClientHello() error {
@@ -400,7 +400,7 @@ index a05d6c8..e9a09d1 100644
  	if err != nil {
  		if err == errNoCertificates {
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index 2c96e24..7c76cb0 100644
+index 1aee3b9..0400992 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
 @@ -286,6 +286,11 @@ func (hs *serverHandshakeStateTLS13) processClientHello() error {
@@ -415,7 +415,7 @@ index 2c96e24..7c76cb0 100644
  	return nil
  }
 
-@@ -792,6 +797,8 @@ func (hs *serverHandshakeStateTLS13) sendServerParameters() error {
+@@ -796,6 +801,8 @@ func (hs *serverHandshakeStateTLS13) sendServerParameters() error {
  	if !hs.c.didResume && hs.clientHello.serverName != "" {
  		encryptedExtensions.serverNameAck = true
  	}
@@ -425,7 +425,7 @@ index 2c96e24..7c76cb0 100644
  	// If client sent ECH extension, but we didn't accept it,
  	// send retry configs, if available.
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index 64f6027..cc8d2d7 100644
+index 65a6aed..9f59b34 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {

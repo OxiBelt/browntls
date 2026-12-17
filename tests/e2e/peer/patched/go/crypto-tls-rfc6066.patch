@@ -332,7 +332,7 @@ index 0000000..9cee9f2
 +	}
 +}
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index 9ad5ffa..c3505fd 100644
+index 62a23a2..b86b39c 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
 @@ -350,6 +350,11 @@ type ConnectionState struct {
@@ -347,7 +347,7 @@ index 9ad5ffa..c3505fd 100644
  	// ekm is a closure exposed via ExportKeyingMaterial.
  	ekm func(label string, context []byte, length int) ([]byte, error)
 
-@@ -936,6 +941,11 @@ type Config struct {
+@@ -943,6 +948,11 @@ type Config struct {
  	// in TLS 1.2. See CachedInfo.
  	CachedInfo *CachedInfo
 
@@ -359,7 +359,7 @@ index 9ad5ffa..c3505fd 100644
  	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
  	mutex sync.RWMutex
  	// sessionTicketKeys contains zero or more ticket keys. If set, it means
-@@ -1075,6 +1085,7 @@ func (c *Config) Clone() *Config {
+@@ -1082,6 +1092,7 @@ func (c *Config) Clone() *Config {
  		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
  		ExternalBinding:                     c.ExternalBinding,
  		CachedInfo:                          c.CachedInfo,
@@ -402,10 +402,10 @@ index 6d5c12e..c16c5ed 100644
  }
 
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index baa154f..97c7ef3 100644
+index fb0b6f0..3e32ef0 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -208,6 +208,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -200,6 +200,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  		return nil, nil, nil, err
  	}
  	c.cachedInfoClientHello(hello, minVersion)
@@ -413,7 +413,7 @@ index baa154f..97c7ef3 100644
 
  	return hello, keyShareKeys, ech, nil
  }
-@@ -766,7 +767,12 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+@@ -802,7 +803,12 @@ func (hs *clientHandshakeState) doFullHandshake() error {
  	// If the server requested a certificate then we have to send a
  	// Certificate message, even if it's empty because we don't have a
  	// certificate to send.
@@ -427,7 +427,7 @@ index baa154f..97c7ef3 100644
  		certMsg = new(certificateMsg)
  		certMsg.certificates = chainToSend.Certificate
  		if _, err := hs.c.writeHandshakeRecord(certMsg, &hs.finishedHash); err != nil {
-@@ -805,7 +811,7 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+@@ -841,7 +847,7 @@ func (hs *clientHandshakeState) doFullHandshake() error {
  		return errors.New("tls: failed to write to key log: " + err.Error())
  	}
 
@@ -436,7 +436,7 @@ index baa154f..97c7ef3 100644
  		certVerify := &certificateVerifyMsg{}
 
  		key, ok := chainToSend.PrivateKey.(crypto.Signer)
-@@ -951,6 +957,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+@@ -991,6 +997,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
  	if err := c.processCachedInfoServerHello(hs.serverHello, hs.serverResumedSession()); err != nil {
  		return false, err
  	}
@@ -447,10 +447,10 @@ index baa154f..97c7ef3 100644
  	c.scts = hs.serverHello.scts
 
 diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
-index 71f65bf..aa72ace 100644
+index 60a97e1..f9d07d4 100644
 --- a/src/crypto/tls/handshake_server.go
 +++ b/src/crypto/tls/handshake_server.go
-@@ -626,6 +626,9 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -634,6 +634,9 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  	if err != nil {
  		return err
  	}
@@ -460,7 +460,7 @@ index 71f65bf..aa72ace 100644
 
  	if err := transcriptMsg(hs.clientHello, &hs.finishedHash); err != nil {
  		return err
-@@ -699,6 +702,10 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -707,6 +710,10 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  	// If we requested a client certificate, then the client must send a
  	// certificate message, even if it's empty.
  	if c.config.ClientAuth >= RequestClientCert {
@@ -472,7 +472,7 @@ index 71f65bf..aa72ace 100644
  		if !ok {
  			c.sendAlert(alertUnexpectedMessage)
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index ead20b4..151f361 100644
+index 868b048..ea124b2 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {

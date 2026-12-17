@@ -13,7 +13,7 @@
 # Certificate Transparency logs' artifacts for the run's certificate. The
 # runtime stage is Ubuntu 26.04 for gen-pki.sh and ct-logs.py, which need
 # the OpenSSL command-line tool and Python.
-FROM golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS go
+FROM golang:1.27-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d AS go
 
 # The Go image has no patch tool: apply the patches to a copy of crypto/tls.
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd AS patched
@@ -37,7 +37,7 @@ RUN go vet . && go build -trimpath -o /out/go-ext . && go version > /out/go-vers
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://go.googlesource.com/go"
-LABEL org.opencontainers.image.version="go1.27.4"
+LABEL org.opencontainers.image.version="go1.27.5"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl python3-minimal \
  && rm -rf /var/lib/apt/lists/*

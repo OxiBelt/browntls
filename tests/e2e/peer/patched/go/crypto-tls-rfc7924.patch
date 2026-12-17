@@ -441,7 +441,7 @@ index 0000000..52dd57d
 +	return b
 +}
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index 451d79d..9ad5ffa 100644
+index e5fb140..62a23a2 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
 @@ -339,6 +339,17 @@ type ConnectionState struct {
@@ -462,7 +462,7 @@ index 451d79d..9ad5ffa 100644
  	// ekm is a closure exposed via ExportKeyingMaterial.
  	ekm func(label string, context []byte, length int) ([]byte, error)
 
-@@ -921,6 +932,10 @@ type Config struct {
+@@ -928,6 +939,10 @@ type Config struct {
  	// external_session_id extensions of RFC 8844. See ExternalBinding.
  	ExternalBinding *ExternalBinding
 
@@ -473,7 +473,7 @@ index 451d79d..9ad5ffa 100644
  	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
  	mutex sync.RWMutex
  	// sessionTicketKeys contains zero or more ticket keys. If set, it means
-@@ -1059,6 +1074,7 @@ func (c *Config) Clone() *Config {
+@@ -1066,6 +1081,7 @@ func (c *Config) Clone() *Config {
  		EncryptedClientHelloRejectionVerify: c.EncryptedClientHelloRejectionVerify,
  		EncryptedClientHelloKeys:            c.EncryptedClientHelloKeys,
  		ExternalBinding:                     c.ExternalBinding,
@@ -517,10 +517,10 @@ index d7e6577..6d5c12e 100644
  }
 
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 1dce799..baa154f 100644
+index d59bd00..fb0b6f0 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -207,6 +207,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -199,6 +199,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  	if err := c.externalBindingClientHello(hello); err != nil {
  		return nil, nil, nil, err
  	}
@@ -528,7 +528,7 @@ index 1dce799..baa154f 100644
 
  	return hello, keyShareKeys, ech, nil
  }
-@@ -626,6 +627,10 @@ func (hs *clientHandshakeState) handshake() error {
+@@ -662,6 +663,10 @@ func (hs *clientHandshakeState) handshake() error {
  		return err
  	}
 
@@ -539,7 +539,7 @@ index 1dce799..baa154f 100644
  	c.ekm = ekmFromMasterSecret(c.vers, hs.suite, hs.masterSecret, hs.hello.random, hs.serverHello.random)
  	c.isHandshakeComplete.Store(true)
 
-@@ -646,6 +651,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+@@ -682,6 +687,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
  	c := hs.c
 
  	msg, err := c.readHandshake(&hs.finishedHash)
@@ -549,7 +549,7 @@ index 1dce799..baa154f 100644
  	if err != nil {
  		return err
  	}
-@@ -677,6 +685,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+@@ -713,6 +721,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
  		c.ocspResponse = cs.response
 
  		msg, err = c.readHandshake(&hs.finishedHash)
@@ -559,7 +559,7 @@ index 1dce799..baa154f 100644
  		if err != nil {
  			return err
  		}
-@@ -716,6 +727,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
+@@ -752,6 +763,9 @@ func (hs *clientHandshakeState) doFullHandshake() error {
  		}
 
  		msg, err = c.readHandshake(&hs.finishedHash)
@@ -569,7 +569,7 @@ index 1dce799..baa154f 100644
  		if err != nil {
  			return err
  		}
-@@ -934,6 +948,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+@@ -974,6 +988,9 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
  	if err := c.processExternalBinding(hs.serverHello.extraExtensions); err != nil {
  		return false, err
  	}
@@ -580,10 +580,10 @@ index 1dce799..baa154f 100644
  	c.scts = hs.serverHello.scts
 
 diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
-index e9a09d1..71f65bf 100644
+index 7522820..60a97e1 100644
 --- a/src/crypto/tls/handshake_server.go
 +++ b/src/crypto/tls/handshake_server.go
-@@ -614,6 +614,19 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -622,6 +622,19 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  		// certificates won't be used.
  		hs.finishedHash.discardHandshakeBuffer()
  	}
@@ -603,7 +603,7 @@ index e9a09d1..71f65bf 100644
  	if err := transcriptMsg(hs.clientHello, &hs.finishedHash); err != nil {
  		return err
  	}
-@@ -621,13 +634,15 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -629,13 +642,15 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  		return err
  	}
 
@@ -622,7 +622,7 @@ index e9a09d1..71f65bf 100644
  		return err
  	}
 
-@@ -655,27 +670,11 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -663,27 +678,11 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  		}
  	}
 
@@ -654,7 +654,7 @@ index e9a09d1..71f65bf 100644
  		if _, err := hs.c.writeHandshakeRecord(certReq, &hs.finishedHash); err != nil {
  			return err
  		}
-@@ -827,6 +826,30 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -835,6 +834,30 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  	return nil
  }
 
@@ -686,7 +686,7 @@ index e9a09d1..71f65bf 100644
  	c := hs.c
 
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index cc8d2d7..ead20b4 100644
+index 9f59b34..868b048 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -996,6 +996,8 @@ func TestCloneNonFuncFields(t *testing.T) {

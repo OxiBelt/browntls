@@ -5,8 +5,8 @@ tooling for the Docker end-to-end tests only: no browntls crate packages it,
 and no browntls library code is derived from it.
 
 - Upstream: Go, <https://go.googlesource.com/go>
-- Version: go1.27.4, the `src/crypto/tls` package of the image
-  `golang:1.27-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280`
+- Version: go1.27.5, the `src/crypto/tls` package of the image
+  `golang:1.27-alpine@sha256:5f45016684b61f62471a0fb44e9f5db16a4583df2cd2897c8e601123415c124d`
 - Licence: BSD-3-Clause ([`LICENSE`](LICENSE), the licence text of that
   Go distribution)
 - Copyright: Copyright 2009 The Go Authors (the licence text and the
@@ -34,7 +34,7 @@ and no browntls library code is derived from it.
   [`crypto-tls-rfc9162.patch`](crypto-tls-rfc9162.patch) (RFC 9162
   `transparency_info`, `Config.RequestTransparencyInfo` and
   `Certificate.TransparencyInfo`). Each feature is off unless its new
-  field is set, and its results are in `ConnectionState`. go1.27.4
+  field is set, and its results are in `ConnectionState`. go1.27.5
   implements none of the four extensions.
 
 The patches are a derivative work of the files they change and are

@@ -89,7 +89,7 @@ PEERS = {
                              "tlsattacker-pwd", frozenset()),
     "fizz": Suite("fizz", "Fizz v2026.12.07.00 exported authenticators and delegated credentials",
                   "fizz", "fizz", frozenset()),
-    "go-ext": Suite("go-ext", "Go 1.27.4 crypto/tls patched (RFC 8844, 7924, 6066 §5, 9162)",
+    "go-ext": Suite("go-ext", "Go 1.27.5 crypto/tls patched (RFC 8844, 7924, 6066 §5, 9162)",
                     "go", "go-ext", frozenset()),
     "boringssl-rfc9963": Suite("boringssl-rfc9963",
                                "BoringSSL 4764de15 legacy RSA client signatures (RFC 9963)",

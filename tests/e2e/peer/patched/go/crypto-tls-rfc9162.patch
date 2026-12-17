@@ -1,5 +1,5 @@
 diff --git a/src/crypto/tls/common.go b/src/crypto/tls/common.go
-index c3505fd..7c55fcc 100644
+index b86b39c..24a52a3 100644
 --- a/src/crypto/tls/common.go
 +++ b/src/crypto/tls/common.go
 @@ -355,6 +355,10 @@ type ConnectionState struct {
@@ -13,7 +13,7 @@ index c3505fd..7c55fcc 100644
  	// ekm is a closure exposed via ExportKeyingMaterial.
  	ekm func(label string, context []byte, length int) ([]byte, error)
 
-@@ -946,6 +950,12 @@ type Config struct {
+@@ -953,6 +957,12 @@ type Config struct {
  	// ClientCertificateURL.
  	ClientCertificateURL *ClientCertificateURL
 
@@ -26,7 +26,7 @@ index c3505fd..7c55fcc 100644
  	// mutex protects sessionTicketKeys and autoSessionTicketKeys.
  	mutex sync.RWMutex
  	// sessionTicketKeys contains zero or more ticket keys. If set, it means
-@@ -1086,6 +1096,7 @@ func (c *Config) Clone() *Config {
+@@ -1093,6 +1103,7 @@ func (c *Config) Clone() *Config {
  		ExternalBinding:                     c.ExternalBinding,
  		CachedInfo:                          c.CachedInfo,
  		ClientCertificateURL:                c.ClientCertificateURL,
@@ -34,7 +34,7 @@ index c3505fd..7c55fcc 100644
  		sessionTicketKeys:                   c.sessionTicketKeys,
  		autoSessionTicketKeys:               c.autoSessionTicketKeys,
  	}
-@@ -1693,6 +1704,12 @@ type Certificate struct {
+@@ -1715,6 +1726,12 @@ type Certificate struct {
  	// SignedCertificateTimestamps contains an optional list of Signed
  	// Certificate Timestamps which will be served to clients that request it.
  	SignedCertificateTimestamps [][]byte
@@ -70,10 +70,10 @@ index c16c5ed..93690d8 100644
  }
 
 diff --git a/src/crypto/tls/handshake_client.go b/src/crypto/tls/handshake_client.go
-index 97c7ef3..5c563a2 100644
+index 3e32ef0..35a5d12 100644
 --- a/src/crypto/tls/handshake_client.go
 +++ b/src/crypto/tls/handshake_client.go
-@@ -209,6 +209,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, *keySharePrivateKeys, *echCli
+@@ -201,6 +201,7 @@ func (c *Conn) makeClientHello() (*clientHelloMsg, map[CurveID]*keySharePrivateK
  	}
  	c.cachedInfoClientHello(hello, minVersion)
  	c.certificateURLClientHello(hello, minVersion)
@@ -81,7 +81,7 @@ index 97c7ef3..5c563a2 100644
 
  	return hello, keyShareKeys, ech, nil
  }
-@@ -960,6 +961,10 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
+@@ -1000,6 +1001,10 @@ func (hs *clientHandshakeState) processServerHello() (bool, error) {
  	if err := c.processCertificateURLServerHello(hs.hello, hs.serverHello); err != nil {
  		return false, err
  	}
@@ -93,10 +93,10 @@ index 97c7ef3..5c563a2 100644
  	c.scts = hs.serverHello.scts
 
 diff --git a/src/crypto/tls/handshake_client_tls13.go b/src/crypto/tls/handshake_client_tls13.go
-index 16be0f9..e187b7e 100644
+index 9f129f1..9fc3cd4 100644
 --- a/src/crypto/tls/handshake_client_tls13.go
 +++ b/src/crypto/tls/handshake_client_tls13.go
-@@ -639,6 +639,9 @@ func (hs *clientHandshakeStateTLS13) readServerCertificate() error {
+@@ -636,6 +636,9 @@ func (hs *clientHandshakeStateTLS13) readServerCertificate() error {
 
  	c.scts = certMsg.certificate.SignedCertificateTimestamps
  	c.ocspResponse = certMsg.certificate.OCSPStaple
@@ -168,10 +168,10 @@ index 420757e..33fe5f1 100644
  				// Ignore unknown extensions.
  				continue
 diff --git a/src/crypto/tls/handshake_server.go b/src/crypto/tls/handshake_server.go
-index aa72ace..cac3bd2 100644
+index f9d07d4..6650ffa 100644
 --- a/src/crypto/tls/handshake_server.go
 +++ b/src/crypto/tls/handshake_server.go
-@@ -629,6 +629,9 @@ func (hs *serverHandshakeState) doFullHandshake() error {
+@@ -637,6 +637,9 @@ func (hs *serverHandshakeState) doFullHandshake() error {
  	if err := c.certificateURLServerHello(hs); err != nil {
  		return err
  	}
@@ -182,10 +182,10 @@ index aa72ace..cac3bd2 100644
  	if err := transcriptMsg(hs.clientHello, &hs.finishedHash); err != nil {
  		return err
 diff --git a/src/crypto/tls/handshake_server_tls13.go b/src/crypto/tls/handshake_server_tls13.go
-index 7c76cb0..1cd054a 100644
+index 0400992..d7ae5e9 100644
 --- a/src/crypto/tls/handshake_server_tls13.go
 +++ b/src/crypto/tls/handshake_server_tls13.go
-@@ -858,6 +858,11 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
+@@ -862,6 +862,11 @@ func (hs *serverHandshakeStateTLS13) sendServerCertificate() error {
  	certMsg.certificate = *hs.cert
  	certMsg.scts = hs.clientHello.scts && len(hs.cert.SignedCertificateTimestamps) > 0
  	certMsg.ocspStapling = hs.clientHello.ocspStapling && len(hs.cert.OCSPStaple) > 0
@@ -198,7 +198,7 @@ index 7c76cb0..1cd054a 100644
  	if _, err := hs.c.writeHandshakeRecord(certMsg, hs.transcript); err != nil {
  		return err
 diff --git a/src/crypto/tls/tls_test.go b/src/crypto/tls/tls_test.go
-index 151f361..18ac5cf 100644
+index ea124b2..ab542c1 100644
 --- a/src/crypto/tls/tls_test.go
 +++ b/src/crypto/tls/tls_test.go
 @@ -978,7 +978,7 @@ func TestCloneNonFuncFields(t *testing.T) {

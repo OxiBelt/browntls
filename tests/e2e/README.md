@@ -558,7 +558,7 @@ Castle name the CertificateURL message only to refuse it) or RFC 8844
 `external_id_hash` and `external_session_id`; those run against Go
 `crypto/tls` with patches written for these tests
 ([below](#extension-interoperability)), as does RFC 9162
-`transparency_info`, which Go 1.27.4 lacks. RFC 9261 exported
+`transparency_info`, which Go 1.27.5 lacks. RFC 9261 exported
 authenticators and RFC 9345 §4.1.2 client delegated credentials, which
 none of them has either, run against Meta's Fizz ([below](#fizz-peer)),
 patched where it departs from RFC 9261. RFC 9963 legacy RSA client
@@ -934,7 +934,7 @@ Client delegated credentials (`client-delegated-credential-*`, on the
   the control `-not-requested` (a browntls server without
   `--delegated-credentials`) must get none.
 The Go peer ([image](peer/go-ext.Dockerfile), program in
-[`peer/go-ext/`](peer/go-ext/main.go)) is Go 1.27.4's `crypto/tls`, from the
+[`peer/go-ext/`](peer/go-ext/main.go)) is Go 1.27.5's `crypto/tls`, from the
 pinned `golang:1.27-alpine` image, with four extensions that no implementation
 the project could run offers, added by the patches in
 [`peer/patched/go/`](peer/patched/go/NOTICE.md). The patches were written from

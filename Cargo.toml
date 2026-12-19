@@ -38,6 +38,7 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 unreachable_pub = "warn"
 unused_qualifications = "warn"
 unexpected_cfgs = { level = "warn", check-cfg = [
+  'cfg(browntls_route_probe)',
   'cfg(browntls_force_soft)',
   'cfg(browntls_assume_riscv, values("v", "zvkned", "zvknha", "zvknhb", "zvkg", "zvbc", "zvbb", "zvkb", "zbb", "zbc", "zbkb", "zbkc", "zknh", "zkne", "zknd"))',
 ] }

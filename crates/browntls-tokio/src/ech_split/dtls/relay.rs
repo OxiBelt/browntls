@@ -413,6 +413,8 @@ async fn to_path(
         Some(at) => at,
         None => {
             if paths.len() + 1 >= limits.max_paths {
+                #[cfg(browntls_route_probe)]
+                super::route_probe::path_rejected();
                 state.ended.store(true, Ordering::Release);
                 return;
             }
@@ -439,6 +441,8 @@ async fn to_path(
                 heard: false,
                 last: now,
             });
+            #[cfg(browntls_route_probe)]
+            super::route_probe::path_opened();
             paths.len() - 1
         }
     };

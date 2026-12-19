@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import hashlib
 import json
 import os
 import secrets
@@ -2706,6 +2707,21 @@ def cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def e2e_source_digest():
+    """Bind an image to its Rust source, including uncommitted probe files."""
+    files = [REPO_ROOT / "Cargo.toml", REPO_ROOT / "Cargo.lock",
+             E2E_DIR / "e2e.py", E2E_DIR / "Dockerfile"]
+    files.extend((REPO_ROOT / "crates").rglob("*.rs"))
+    files.extend((REPO_ROOT / "crates").rglob("Cargo.toml"))
+    digest = hashlib.sha256()
+    for path in sorted(files):
+        digest.update(path.relative_to(REPO_ROOT).as_posix().encode())
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
 def cmd_build(args: argparse.Namespace) -> int:
     arch = ARCHES[args.arch]
     target = arch.rust_target
@@ -2713,12 +2729,14 @@ def cmd_build(args: argparse.Namespace) -> int:
     triple = target.upper().replace("-", "_")
     # Static musl binaries linked by rust-lld: no C cross toolchain needed.
     env[f"CARGO_TARGET_{triple}_LINKER"] = "rust-lld"
-    env[f"CARGO_TARGET_{triple}_RUSTFLAGS"] = " ".join(
-        ["-C", "target-feature=+crt-static", *arch.rustflags]
-    )
+    flags = ["-C", "target-feature=+crt-static", *arch.rustflags]
+    if args.route_probe:
+        flags.extend(("--cfg", "browntls_route_probe"))
+    env[f"CARGO_TARGET_{triple}_RUSTFLAGS"] = " ".join(flags)
     # Targets that share a triple differ in RUSTFLAGS: separate directories
     # keep them from rebuilding each other.
-    target_dir = Path(env.get("CARGO_TARGET_DIR", REPO_ROOT / "target")) / "e2e" / arch.name
+    profile = f"{arch.name}-route-probe" if args.route_probe else arch.name
+    target_dir = Path(env.get("CARGO_TARGET_DIR", REPO_ROOT / "target")) / "e2e" / profile
     env["CARGO_TARGET_DIR"] = str(target_dir)
     binary = target_dir / target / "release" / "browntls-e2e"
     cargo = ["cargo", "build", "--release", "--locked", "-p", "browntls-e2e", "--target", target]
@@ -2735,11 +2753,13 @@ def cmd_build(args: argparse.Namespace) -> int:
     revision = subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=REPO_ROOT, capture_output=True, text=True, check=False
     ).stdout.strip()
+    source_digest = e2e_source_digest()
     with tempfile.TemporaryDirectory(prefix="browntls-e2e-image-") as ctx:
         shutil.copy2(binary, Path(ctx) / "browntls-e2e")
         shutil.copy2(E2E_DIR / "Dockerfile", Path(ctx) / "Dockerfile")
         build = ["build", "--platform", arch.platform, "-t", tag]
         build += ["--label", f"org.opencontainers.image.revision={revision or 'unknown'}"]
+        build += ["--label", f"org.oxibelt.browntls-e2e.source-sha256={source_digest}"]
         build += ["--label", f"org.oxibelt.browntls-e2e.target-cpu={arch.label}"]
         print("+ docker", shlex.join(build + [ctx]), flush=True)
         docker(*build, ctx, timeout=600)
@@ -2897,6 +2917,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--save", metavar="TAR", help="also write the image to TAR")
     b.add_argument("--zstd", action="store_true", help="enable Zstandard certificate compression")
     b.add_argument("--key-log", action="store_true", help="enable diagnostic key logging in the peer")
+    b.add_argument("--route-probe", action="store_true",
+                   help="build the test-only DTLS CID route probe binary")
     b.set_defaults(func=cmd_build)
 
     bp = sub.add_parser("build-peer", help="build a suite's peer image")

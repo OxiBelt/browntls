@@ -696,13 +696,26 @@ fn settings(options: &Options) -> Result<dtls::Settings> {
     if let Some(srtp) = super::dtls_srtp::settings(options)? {
         settings = settings.with_srtp(srtp);
     }
-    if options.dtls_rebind.is_some() || options.dtls_cid {
-        let policy = dtls::ConnectionIdPolicy::new(8, true).map_err(|e| e.to_string())?;
-        Ok(if options.dtls_rebind.is_some() {
+    if options.dtls_rebind.is_some() || options.dtls_cid || options.dtls_cid_routing_key.is_some() {
+        let receive_len = if options.dtls_cid_routing_key.is_some() {
+            dtls::ConnectionIdRoutingKey::CID_LEN
+        } else {
+            8
+        };
+        let policy = dtls::ConnectionIdPolicy::new(receive_len, true).map_err(|e| e.to_string())?;
+        let settings = if options.dtls_rebind.is_some() || options.dtls_cid_routing_key.is_some() {
             settings.with_return_routability_checks(policy)
         } else {
             settings.with_connection_ids(policy)
-        })
+        };
+        if let Some(file) = &options.dtls_cid_routing_key {
+            let key =
+                dtls::ConnectionIdRoutingKey::new(&super::read_file(file)?, &options.provider())
+                    .map_err(|error| error.to_string())?;
+            Ok(settings.with_connection_id_routing(key))
+        } else {
+            Ok(settings)
+        }
     } else {
         Ok(settings)
     }

@@ -241,7 +241,11 @@ impl ClientFacingDriver {
             };
             match received {
                 None => self.tidy = true,
-                Some(Ok((peer, len))) => self.datagram(peer, len),
+                Some(Ok((peer, len))) => {
+                    #[cfg(browntls_route_probe)]
+                    super::route_probe::after_recv(peer);
+                    self.datagram(peer, len);
+                }
                 // ICMP reports, which anyone can forge, and interruptions.
                 Some(Err(error))
                     if matches!(

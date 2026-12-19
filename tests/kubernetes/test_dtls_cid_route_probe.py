@@ -2,7 +2,7 @@
 
 import json
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import dtls_cid_route_probe as probe
 
@@ -30,6 +30,12 @@ def transcript(mode="old-a"):
 
 
 class CidRouteProbeTests(unittest.TestCase):
+    def test_waits_for_namespace_default_service_account(self):
+        kubectl = Mock(side_effect=["", json.dumps({"metadata": {"name": "default"}})])
+        with patch.object(probe.time, "sleep"):
+            probe.wait_for_default_service_account(kubectl, timeout=1)
+        self.assertEqual(kubectl.call_count, 2)
+
     def test_partial_namespace_create_recovers_only_matching_owner_uid(self):
         minikube = Mock(return_value=json.dumps({"metadata": {
             "uid": "owned-uid", "labels": {probe.split.OWNER_LABEL: "owner"}}}))

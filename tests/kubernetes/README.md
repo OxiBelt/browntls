@@ -259,6 +259,8 @@ the path counters start fresh. No Service publishes a host port.
 The harness reads each Service's allocated ClusterIP before starting its
 client, avoiding a startup dependency on cluster DNS while still sending
 through the UDP and TCP Services.
+It also waits for the namespace's default ServiceAccount before creating
+Pods, because Kubernetes admission can race its creation in a fresh cluster.
 
 When `--profile` is omitted, the runner creates and removes a unique minikube
 profile. With `--profile`, it leaves that profile running. Run-owned image tags,

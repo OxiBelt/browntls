@@ -9,6 +9,7 @@ from pathlib import Path
 import secrets
 import sys
 import tempfile
+import time
 
 import dtls_split as split
 
@@ -75,6 +76,23 @@ def service_address(kubectl, name, port):
     except ValueError as error:
         raise RuntimeError(f"Service {name} has no usable ClusterIP") from error
     return f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
+
+
+def wait_for_default_service_account(kubectl, timeout=60):
+    """Wait for namespace admission to create its default ServiceAccount."""
+    deadline = time.monotonic() + timeout
+    while True:
+        value = kubectl("get", "serviceaccount", "default",
+                        "--ignore-not-found=true", "-o", "json",
+                        capture=True, seconds=12)
+        if value.strip():
+            data = json.loads(value)
+            if data.get("metadata", {}).get("name") != "default":
+                raise RuntimeError("unexpected default ServiceAccount response")
+            return
+        if time.monotonic() >= deadline:
+            raise RuntimeError("default ServiceAccount was not created")
+        time.sleep(0.2)
 
 
 def owned_namespace_uid(minikube, namespace, owner):
@@ -232,6 +250,7 @@ def main():
             route_key.chmod(0o600)
             namespace_attempted = True
             namespace_uid = split.create_namespace(kubectl, namespace, owner)
+            wait_for_default_service_account(kubectl)
             split.create_secret(kubectl, "client-trust", {
                 "ca.pem": pki / "ca.pem", "ech-config-list": directory / "ech-config-list"})
             split.create_secret(kubectl, "front-pki", {

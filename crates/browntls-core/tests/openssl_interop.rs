@@ -455,10 +455,9 @@ const BIND_ATTEMPTS: usize = 8;
 ///
 /// Finding a free port and binding it are separate steps, so a test running
 /// in parallel can take the port in between: a server that fails with
-/// `Address already in use` is retried on another port. `s_server` binds
-/// 127.0.0.1 itself, not the wildcard address: macOS lets a wildcard
-/// listener share a port with a listener on 127.0.0.1, which then takes
-/// the connections the test makes to 127.0.0.1.
+/// `Address in use` or `Address already in use` is retried on another port.
+/// `s_server` binds 127.0.0.1 itself, not the wildcard address. On macOS,
+/// a wildcard listener can share that port and take the test connections.
 fn start_s_server(
     openssl: &Path,
     args: &dyn Fn(&str) -> Vec<String>,
@@ -500,9 +499,20 @@ fn start_s_server(
         }
         let (_, out, err) = finish(child, Some(rx));
         last = format!("s_server did not start\n{out}\n{err}");
-        if !err.contains("Address already in use") {
+        if !bind_address_in_use(&err) {
             break;
         }
     }
     Err(last)
+}
+
+fn bind_address_in_use(stderr: &str) -> bool {
+    stderr.contains("Address in use") || stderr.contains("Address already in use")
+}
+
+#[test]
+fn retries_both_openssl_bind_collision_wordings() {
+    assert!(bind_address_in_use("BIO_bind:Address in use"));
+    assert!(bind_address_in_use("BIO_bind:Address already in use"));
+    assert!(!bind_address_in_use("BIO_bind:Permission denied"));
 }

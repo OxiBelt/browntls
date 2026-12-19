@@ -308,7 +308,7 @@ fn client(
         ),
     ]);
 
-    // Keep A's authenticated association in memory while releasing its UDP port.
+    // Keep A's authenticated association while releasing its UDP port.
     let (_a_connection, a_socket, _a_clock) = a.into_parts_with_clock();
     drop(a_socket);
     let rebound = UdpSocket::bind(a_address).map_err(|error| format!("reuse A port: {error}"))?;

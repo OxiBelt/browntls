@@ -174,6 +174,7 @@ mod backend_relay_listener;
 mod driver;
 mod relay;
 #[cfg(browntls_route_probe)]
+#[path = "dtls/tests/route_probe.rs"]
 pub mod route_probe;
 
 pub use backend_relay::BackendRelaySession;

@@ -233,3 +233,30 @@ reuse a profile, pass its name; the runner leaves its lifecycle to the caller.
 It tags and loads a unique copy of the input image, then removes that tag and
 the per-run namespace. Random PSK and test certificate material are mounted
 from namespace-scoped Secrets. The profile must be running when supplied.
+
+## Routed CID migration through Kubernetes Services
+
+Build the test-only routed CID probe image and run the isolated minikube
+qualification:
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --route-probe \
+  --tag browntls-e2e:dtls-cid-route-amd64
+python3 -B tests/kubernetes/dtls_cid_route_probe.py \
+  --image browntls-e2e:dtls-cid-route-amd64 --profile PROFILE
+python3 -B -m unittest discover -s tests/kubernetes \
+  -p 'test_dtls_cid_route_probe.py'
+```
+
+The runner creates one client pod for each old or mutated forged CID case.
+Within each pod, A and B complete authenticated DTLS 1.3 ECH sessions, B
+reuses A's UDP address, C sends a forged CID from another port, and B makes a
+final migration. Separate UDP and TCP ClusterIP Services reach the front's
+DTLS listener and test-only control listener. The runner requires the emitted
+stage sequence, Pod IP source address, address reuse, two opened paths, and a
+successful final migration. Each case gets its own front and backend pods so
+the path counters start fresh. No Service publishes a host port.
+
+When `--profile` is omitted, the runner creates and removes a unique minikube
+profile. With `--profile`, it leaves that profile running. Run-owned image tags,
+namespace resources, PSK, certificates, and routing key are isolated per run.

@@ -256,6 +256,9 @@ DTLS listener and test-only control listener. The runner requires the emitted
 stage sequence, Pod IP source address, address reuse, two opened paths, and a
 successful final migration. Each case gets its own front and backend pods so
 the path counters start fresh. No Service publishes a host port.
+The harness reads each Service's allocated ClusterIP before starting its
+client, avoiding a startup dependency on cluster DNS while still sending
+through the UDP and TCP Services.
 
 When `--profile` is omitted, the runner creates and removes a unique minikube
 profile. With `--profile`, it leaves that profile running. Run-owned image tags,

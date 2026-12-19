@@ -59,8 +59,9 @@ class CidRouteProbeTests(unittest.TestCase):
 
     def test_udp_and_tcp_cluster_services_and_loopback_backend(self):
         backend = probe.backend_pod("peer:image", "old-a")
-        front = probe.front_pod("peer:image", "old-a")
-        client = probe.client_pod("peer:image", "old-a")
+        front = probe.front_pod("peer:image", "old-a", "10.96.0.10:4434")
+        client = probe.client_pod("peer:image", "old-a", "10.96.0.11:4433",
+                                  "10.96.0.12:4448")
         relay, server = backend["spec"]["containers"]
         self.assertIn("127.0.0.1:4435", relay["args"])
         self.assertIn("127.0.0.1:4435", server["args"])
@@ -70,6 +71,10 @@ class CidRouteProbeTests(unittest.TestCase):
         self.assertIn("--async", front["spec"]["containers"][0]["args"])
         self.assertIn("--control", client["spec"]["containers"][0]["args"])
         self.assertIn("--forged-cid", client["spec"]["containers"][0]["args"])
+        self.assertIn(f"{probe.split.INNER}=10.96.0.10:4434",
+                      front["spec"]["containers"][0]["args"])
+        self.assertIn("10.96.0.11:4433", client["spec"]["containers"][0]["args"])
+        self.assertIn("10.96.0.12:4448", client["spec"]["containers"][0]["args"])
         udp = probe.split.service("front-route-old-a", front["metadata"]["labels"],
                                   probe.split.FRONT_PORT)
         tcp = probe.control_service(front["metadata"]["labels"], "old-a")
@@ -77,6 +82,15 @@ class CidRouteProbeTests(unittest.TestCase):
         self.assertEqual(tcp["spec"]["ports"][0]["protocol"], "TCP")
         self.assertEqual(tcp["spec"]["type"], "ClusterIP")
         self.assertEqual(udp["spec"]["selector"], tcp["spec"]["selector"])
+
+    def test_uses_allocated_cluster_ip_and_rejects_headless_service(self):
+        kubectl = Mock(return_value=json.dumps({"spec": {"clusterIP": "10.96.3.4"}}))
+        self.assertEqual(probe.service_address(kubectl, "relay", 4434), "10.96.3.4:4434")
+        kubectl.return_value = json.dumps({"spec": {"clusterIP": "2001:db8::4"}})
+        self.assertEqual(probe.service_address(kubectl, "relay", 4434), "[2001:db8::4]:4434")
+        kubectl.return_value = json.dumps({"spec": {"clusterIP": "None"}})
+        with self.assertRaisesRegex(RuntimeError, "no usable ClusterIP"):
+            probe.service_address(kubectl, "relay", 4434)
 
 
 if __name__ == "__main__":

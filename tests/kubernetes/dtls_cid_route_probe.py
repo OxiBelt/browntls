@@ -2,6 +2,7 @@
 """Qualify the routed-CID DTLS ECH migration probe through minikube Services."""
 
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -31,29 +32,29 @@ def backend_pod(image, cid_mode):
     return pod
 
 
-def front_pod(image, cid_mode):
+def front_pod(image, cid_mode, relay_address):
     pod = split.front_pod(image, "psk", True)
     pod["metadata"] = {"name": f"front-route-{cid_mode}",
                        "labels": {"role": "front-route", "mode": cid_mode}}
     args = pod["spec"]["containers"][0]["args"]
     backend_at = args.index("--backend") + 1
-    args[backend_at] = f"{split.INNER}=relay-route-{cid_mode}:{split.RELAY_PORT}"
+    args[backend_at] = f"{split.INNER}={relay_address}"
     args += ["--dtls-cid", "--dtls-cid-routing-key", "/front/route.key"]
     return pod
 
 
-def client_pod(image, cid_mode):
+def client_pod(image, cid_mode, front_address, control_address):
     pod = split.client_pod(image, "psk", False)
     pod["metadata"] = {"name": f"client-{cid_mode}",
                        "labels": {"role": "client-route", "mode": cid_mode}}
     pod["spec"]["activeDeadlineSeconds"] = 240
     args = pod["spec"]["containers"][0]["args"]
     args[:1] = ["dtls-route-probe", "client"]
-    args[args.index("--connect") + 1] = f"front-route-{cid_mode}:{split.FRONT_PORT}"
+    args[args.index("--connect") + 1] = front_address
     for option in ("--tls", "--message", "--expect-reply"):
         index = args.index(option)
         del args[index:index + 2]
-    args += ["--control", f"front-control-route-{cid_mode}:{CONTROL_PORT}",
+    args += ["--control", control_address,
              "--forged-cid", cid_mode, "--expect-final", "success"]
     return pod
 
@@ -62,6 +63,18 @@ def control_service(selector, cid_mode):
     service = split.service(f"front-control-route-{cid_mode}", selector, CONTROL_PORT)
     service["spec"]["ports"][0].update(name="control", protocol="TCP")
     return service
+
+
+def service_address(kubectl, name, port):
+    """Use the Service's allocated ClusterIP without waiting for pod DNS."""
+    service = json.loads(kubectl("get", "service", name, "-o", "json",
+                                 capture=True, seconds=15))
+    value = service.get("spec", {}).get("clusterIP")
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError as error:
+        raise RuntimeError(f"Service {name} has no usable ClusterIP") from error
+    return f"[{address}]:{port}" if address.version == 6 else f"{address}:{port}"
 
 
 def owned_namespace_uid(minikube, namespace, owner):
@@ -117,18 +130,26 @@ def verify_probe(output, cid_mode, pod_ip):
 
 
 def run_case(kubectl, image, cid_mode):
-    backend, front = backend_pod(image, cid_mode), front_pod(image, cid_mode)
+    backend = backend_pod(image, cid_mode)
+    relay_name = f"relay-route-{cid_mode}"
     split.apply(kubectl,
-                split.service(f"relay-route-{cid_mode}", backend["metadata"]["labels"],
+                split.service(relay_name, backend["metadata"]["labels"],
                               split.RELAY_PORT), backend)
     split.wait_for(kubectl, backend["metadata"]["name"], "relay", listening=True)
     split.wait_for(kubectl, backend["metadata"]["name"], "backend", listening=True)
+    front = front_pod(image, cid_mode,
+                      service_address(kubectl, relay_name, split.RELAY_PORT))
+    front_name = f"front-route-{cid_mode}"
+    control_name = f"front-control-route-{cid_mode}"
     split.apply(kubectl,
-                split.service(f"front-route-{cid_mode}", front["metadata"]["labels"],
+                split.service(front_name, front["metadata"]["labels"],
                               split.FRONT_PORT),
                 control_service(front["metadata"]["labels"], cid_mode), front)
     split.wait_for(kubectl, front["metadata"]["name"], "front", listening=True)
-    client = client_pod(image, cid_mode)
+    client = client_pod(
+        image, cid_mode,
+        service_address(kubectl, front_name, split.FRONT_PORT),
+        service_address(kubectl, control_name, CONTROL_PORT))
     split.apply(kubectl, client)
     output = split.wait_for(kubectl, client["metadata"]["name"], timeout=240)
     pod = json.loads(kubectl("get", "pod", client["metadata"]["name"],

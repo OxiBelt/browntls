@@ -7,7 +7,7 @@ use std::io;
 use std::net::SocketAddr;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -67,6 +67,36 @@ struct Entry {
     /// For a forward's first address, when it last opened a path
     /// ([`SplitLimits::path_interval`]).
     last_path: Option<Instant>,
+}
+
+/// The first address and identity of the forward that published a CID route.
+/// An address can later belong to another forward or to one of its paths.
+struct RouteOwner {
+    first: SocketAddr,
+    shared: Weak<ForwardShared>,
+}
+
+impl RouteOwner {
+    fn new(first: SocketAddr, shared: &Arc<ForwardShared>) -> Self {
+        Self {
+            first,
+            shared: Arc::downgrade(shared),
+        }
+    }
+
+    fn is_live(&self, peers: &HashMap<SocketAddr, Entry>) -> bool {
+        let Some(shared) = self.shared.upgrade() else {
+            return false;
+        };
+        peers.get(&self.first).is_some_and(|entry| {
+            entry.path.is_none()
+                && !entry.tx.is_closed()
+                && entry
+                    .forward
+                    .as_ref()
+                    .is_some_and(|(forward, _)| Arc::ptr_eq(forward, &shared))
+        })
+    }
 }
 
 impl Entry {
@@ -136,7 +166,7 @@ pub struct ClientFacingDriver {
     out: Vec<u8>,
     /// What relays learned, and the table it goes into.
     routed: Routed,
-    routes: HashMap<ConnectionIdRoute, SocketAddr>,
+    routes: HashMap<ConnectionIdRoute, RouteOwner>,
     /// The rate of new paths ([`SplitLimits::max_new_paths_per_second`]).
     path_rate: PathRate,
 }
@@ -258,7 +288,7 @@ impl ClientFacingDriver {
                 .retain(|(_, state)| !state.ended.load(Ordering::Acquire));
         }
         let peers = &self.peers;
-        self.routes.retain(|_, first| peers.contains_key(first));
+        self.routes.retain(|_, owner| owner.is_live(peers));
         self.take_routes();
     }
 
@@ -272,6 +302,7 @@ impl ClientFacingDriver {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
+        let peers = &self.peers;
         for (first, route, shared) in routed {
             let current = self.peers.get(&first).is_some_and(|entry| {
                 entry.path.is_none()
@@ -281,7 +312,18 @@ impl ClientFacingDriver {
                         .is_some_and(|(forward, _)| Arc::ptr_eq(forward, &shared))
             });
             if current {
-                self.routes.entry(route).or_insert(first);
+                let owner = RouteOwner::new(first, &shared);
+                match self.routes.entry(route) {
+                    std::collections::hash_map::Entry::Vacant(slot) => {
+                        slot.insert(owner);
+                    }
+                    std::collections::hash_map::Entry::Occupied(mut slot)
+                        if !slot.get().is_live(peers) =>
+                    {
+                        slot.insert(owner);
+                    }
+                    std::collections::hash_map::Entry::Occupied(_) => {}
+                }
             }
         }
     }
@@ -365,9 +407,14 @@ impl ClientFacingDriver {
     fn migrate(&mut self, peer: SocketAddr, len: usize, route: ConnectionIdRoute) {
         self.take_routes();
         let limits = self.parts.limits;
-        let Some(&first) = self.routes.get(&route) else {
+        let Some(owner) = self.routes.get(&route) else {
             return;
         };
+        if !owner.is_live(&self.peers) {
+            self.routes.remove(&route);
+            return;
+        }
+        let first = owner.first;
         let Some(entry) = self.peers.get_mut(&first) else {
             return;
         };
@@ -615,6 +662,42 @@ fn is_client_hello(datagram: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cid_route_does_not_follow_a_reused_address() {
+        let first: SocketAddr = "127.0.0.1:4433".parse().unwrap();
+        let other: SocketAddr = "127.0.0.1:4434".parse().unwrap();
+        let original = Arc::new(ForwardShared {
+            validated: AtomicBool::new(true),
+            relaying: AtomicBool::new(true),
+        });
+        let replacement = Arc::new(ForwardShared {
+            validated: AtomicBool::new(true),
+            relaying: AtomicBool::new(true),
+        });
+        let owner = RouteOwner::new(first, &original);
+        let (tx_a, _rx_a) = mpsc::channel(1);
+        let (tx_b, _rx_b) = mpsc::channel(1);
+        let mut peers = HashMap::new();
+        peers.insert(
+            first,
+            Entry::new(tx_a, Some((original.clone(), Instant::now()))),
+        );
+        assert!(owner.is_live(&peers));
+
+        let mut path = Entry::new(tx_b, Some((replacement, Instant::now())));
+        path.path = Some((other, Arc::new(PathState::default())));
+        peers.insert(first, path);
+        assert!(
+            !owner.is_live(&peers),
+            "a new forward's path cannot own the old route"
+        );
+        peers.get_mut(&first).unwrap().path = None;
+        assert!(
+            !owner.is_live(&peers),
+            "a new root cannot own the old route"
+        );
+    }
 
     #[test]
     fn new_paths_come_in_bursts_then_at_the_rate() {

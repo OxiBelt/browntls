@@ -144,9 +144,9 @@ pub(crate) use exchange::{
     decode_server_kx, is_pwd, read_client_kx, server_start,
 };
 
-use crate::crypto::zeroize_vec;
 use crate::error::Error;
 use crate::sync::Arc;
+use browntls_crypto::zeroize::Zeroize;
 
 /// The longest name the `pwd_clear` extension carries
 /// (`pwd_name<1..2^8-1>`); with username protection the limit is lower
@@ -170,8 +170,10 @@ pub const fn max_protected_username_len(curve: Curve) -> usize {
 }
 
 /// A client's TLS-PWD user name and password, and optionally the server's
-/// username-protection key. The password is zeroised on drop; neither it
-/// nor the user name is printed (`Debug` shows the name's length).
+/// username-protection key. The stored password is zeroised on drop, and
+/// library-owned preparation scratch is wiped before release. The borrowed
+/// input remains the caller's responsibility. Neither password nor user name
+/// is printed (`Debug` shows the name's length).
 #[derive(Clone)]
 pub struct PwdCredentials {
     username: String,
@@ -240,7 +242,7 @@ impl PwdCredentials {
 
 impl Drop for PwdCredentials {
     fn drop(&mut self) {
-        zeroize_vec(&mut self.password);
+        self.password.zeroize();
     }
 }
 

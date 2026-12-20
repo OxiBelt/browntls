@@ -138,6 +138,7 @@ pub(crate) use exchange::{
 use crate::crypto::zeroize_vec;
 use crate::error::Error;
 use crate::sync::Arc;
+use browntls_crypto::zeroize::Zeroize;
 
 /// The longest user name the `srp` extension carries (`srp_I<1..2^8-1>`).
 pub const MAX_USERNAME_LEN: usize = 255;
@@ -145,8 +146,9 @@ pub const MAX_USERNAME_LEN: usize = 255;
 /// The length of the salt [`SrpVerifier::generate`] draws.
 pub const DEFAULT_SALT_LEN: usize = 16;
 
-/// A client's SRP user name and password. The password is zeroised on drop
-/// and never printed.
+/// A client's SRP user name and password. The stored password is zeroised on
+/// drop and never printed. Library-owned preparation scratch is wiped before
+/// release; the borrowed input remains the caller's responsibility.
 #[derive(Clone)]
 pub struct SrpCredentials {
     username: String,
@@ -180,7 +182,7 @@ impl SrpCredentials {
 
 impl Drop for SrpCredentials {
     fn drop(&mut self) {
-        zeroize_vec(&mut self.password);
+        self.password.zeroize();
     }
 }
 

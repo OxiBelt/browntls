@@ -340,9 +340,8 @@ async fn unverified_ech_restarts_do_not_displace_one_another() {
 
         // The client's second ClientHello verifies the address; the
         // unverified ones go, and its handshake replaces the association.
-        exchange(&mut server, &mut restarted, &socket)
-            .await
-            .unwrap();
+        send_all(&mut restarted, &socket).await;
+        pump(&mut server).await;
         assert_eq!(counts(&server), (0, 0));
         alongside(&mut server, async {
             while restarted.is_handshaking() {

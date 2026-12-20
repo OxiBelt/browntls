@@ -416,6 +416,23 @@ tests against rustls only.
 Run them alone with, for example,
 `python3 -B tests/e2e/e2e.py run --arch amd64 --suite go --scenario quic-tls`.
 
+The ECH split relay also tests resumed 0-RTT through the Go client. The
+browntls self-peer split case resumed without offering 0-RTT at this
+revision, so that separate client path is not qualified by this scenario.
+Before its routing decision, `quic-client-facing` accepts Initial CRYPTO
+and at most 64 queued 0-RTT test packets totaling 1 MiB; other frame types are
+refused. The decision has a 30-second absolute deadline. The relay resolves
+configured back-ends before listening, runs at most four connections at
+once, and gives each connection 120 seconds from accept through cleanup.
+Events retain their connection indexes and may finish out of order. The
+Docker harness keeps the listener on its run-specific network without a
+published port; its bounded-resource regression alone publishes an ephemeral
+loopback port and limits the relay container to 64 MiB:
+
+```sh
+python3 -B tests/e2e/quic_relay_limits.py --image browntls-e2e:amd64
+```
+
 ## TLS 1.3 Zstandard certificate compression with OpenSSL
 
 Build the BrownTLS peer with its Zstandard feature and run the standalone
@@ -547,10 +564,10 @@ job `Key-log interoperability` runs both harnesses on amd64.
   CRYPTO data passes through `ech::split::QuicClientFacing` each way and
   every other frame unchanged, so the Go client verifies the back-end
   server's acceptance confirmation, handshake and packets through the
-  relay (accepted, after a HelloRetryRequest, and a stale configuration
-  that the client-facing server rejects itself before forwarding the
-  retry). The transport has no Initial packets, so rebuilding them, which
-  a real QUIC proxy must do, is not tested.
+  relay (accepted, resumed with 0-RTT, after a HelloRetryRequest, and a
+  stale configuration that the client-facing server rejects itself before
+  forwarding the retry). The transport has no Initial packets, so their
+  reconstruction by a real QUIC proxy is not tested.
 
 <a id="dtls-13-interoperability"></a>
 

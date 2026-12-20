@@ -181,6 +181,8 @@ class Suite:
     # and AES-CCM suites of RFC 8442, which only browntls implements;
     # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
     # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
+    # "go-quic-client": the independent Go QUIC-TLS client used for split
+    # ECH 0-RTT relay qualification.
     # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
     # 6520); "heartbeat": its library also negotiates the extension (the
     # Alpine GnuTLS is built without `--enable-heartbeat-support`, so its
@@ -272,7 +274,7 @@ SUITES: dict[str, Suite] = {
             "Go crypto/tls ECH and QUIC-TLS client and server",
             "go",
             "go",
-            frozenset({"ech", "ech-only", "quic"}),
+            frozenset({"ech", "ech-only", "quic", "go-quic-client"}),
         ),
     )
 }
@@ -1230,6 +1232,12 @@ SCENARIOS: tuple[Scenario, ...] = (
     _quic("quic-tls-ech-grease", Quic(ech="grease"), roles=("client",)),
     # Split mode has browntls servers only: the peer can only be the client.
     _quic("quic-tls-ech-split", Quic(ech="enable", split=True), roles=("server",)),
+    _quic(
+        "quic-tls-ech-split-0rtt",
+        Quic(ech="enable", split=True, zero_rtt=True),
+        roles=("server",),
+        requires=frozenset({"go-quic-client"}),
+    ),
     _quic(
         "quic-tls-ech-split-retry-configs",
         Quic(ech="stale", split=True),
@@ -2451,9 +2459,14 @@ def check_quic_front(sc: Scenario, front: Container) -> list[str]:
         problems.append(f"client-facing exit status {front.exit_code}")
     expected = [("Local", "Rejected")] if q.ech == "stale" else []
     expected += [("Forward", "Accepted")] * q.connections
-    decisions = [(e.get("decision"), e.get("ech")) for e in evs if e.get("event") == "client-facing"]
-    if decisions != expected:
-        problems.append(f"client-facing decisions {decisions}, expected {expected}")
+    decisions = [
+        (e.get("index"), e.get("decision"), e.get("ech"))
+        for e in evs if e.get("event") == "client-facing"
+    ]
+    expected_decisions = [(i, *decision) for i, decision in enumerate(expected)]
+    if (any(not isinstance(index, int) for index, _, _ in decisions)
+            or sorted(decisions) != expected_decisions):
+        problems.append(f"client-facing decisions {decisions}, expected {expected_decisions}")
     for e in evs:
         forwarded = e.get("event") == "client-facing" and e.get("decision") == "Forward"
         if forwarded and e.get("server_name") != SERVER_ALIAS:
@@ -2461,6 +2474,12 @@ def check_quic_front(sc: Scenario, front: Container) -> list[str]:
     relayed = [e for e in evs if e.get("event") == "relayed"]
     if len(relayed) != q.connections:
         problems.append(f"{len(relayed)} relayed connections, expected {q.connections}")
+    expected_relay_indexes = list(range(q.accept - q.connections, q.accept))
+    relay_indexes = [e.get("index") for e in relayed]
+    if all(isinstance(index, int) for index in relay_indexes):
+        relay_indexes.sort()
+    if relay_indexes != expected_relay_indexes:
+        problems.append(f"relayed indexes {relay_indexes}, expected {expected_relay_indexes}")
     for e in relayed:
         if not (e.get("to_backend") and e.get("to_client")):
             problems.append(f"relayed {e.get('to_backend')!r} up, {e.get('to_client')!r} down")

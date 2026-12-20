@@ -5562,6 +5562,9 @@ separate relay carries authenticated traffic to the back-end server (below).
   ended), and `Forward::relay` opens the new path's socket (bound to port 0
   of the application's relay socket's local address, connected to the same
   protected relay) and a distinct tunnel, then polls it with the forward's.
+  A learned route belongs to that forward's first-address entry only; the
+  driver discards it when that entry ends or the address is reused by another
+  forward or a migration path.
   The back-end relay gives this tunnel a distinct loopback socket. The
   driver keeps at most `max_paths - 1` extra addresses per forward, gives
   a new one the place of the oldest unanswered path or else the oldest,

@@ -416,9 +416,11 @@ tests against rustls only.
 Run them alone with, for example,
 `python3 -B tests/e2e/e2e.py run --arch amd64 --suite go --scenario quic-tls`.
 
-The ECH split relay also tests resumed 0-RTT through the Go client. Before
-its routing decision, `quic-client-facing` accepts Initial CRYPTO and at
-most 64 queued 0-RTT test packets totaling 1 MiB; other frame types are
+The ECH split relay also tests resumed 0-RTT through the Go client. The
+browntls self-peer split case resumed without offering 0-RTT at this
+revision, so that separate client path is not qualified by this scenario.
+Before its routing decision, `quic-client-facing` accepts Initial CRYPTO
+and at most 64 queued 0-RTT test packets totaling 1 MiB; other frame types are
 refused. The decision has a 30-second absolute deadline. The relay resolves
 configured back-ends before listening, runs at most four connections at
 once, and gives each connection 120 seconds from accept through cleanup.

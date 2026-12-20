@@ -181,6 +181,8 @@ class Suite:
     # and AES-CCM suites of RFC 8442, which only browntls implements;
     # "quic": a QUIC-TLS client and server (`quic-client`, `quic-server`);
     # QUIC-TLS scenarios run only against suites with it, "ech-only" or not.
+    # "go-quic-client": the independent Go QUIC-TLS client used for split
+    # ECH 0-RTT relay qualification.
     # "heartbeat-option": the peer's command line takes `--heartbeat` (RFC
     # 6520); "heartbeat": its library also negotiates the extension (the
     # Alpine GnuTLS is built without `--enable-heartbeat-support`, so its
@@ -272,7 +274,7 @@ SUITES: dict[str, Suite] = {
             "Go crypto/tls ECH and QUIC-TLS client and server",
             "go",
             "go",
-            frozenset({"ech", "ech-only", "quic"}),
+            frozenset({"ech", "ech-only", "quic", "go-quic-client"}),
         ),
     )
 }
@@ -1234,6 +1236,7 @@ SCENARIOS: tuple[Scenario, ...] = (
         "quic-tls-ech-split-0rtt",
         Quic(ech="enable", split=True, zero_rtt=True),
         roles=("server",),
+        requires=frozenset({"go-quic-client"}),
     ),
     _quic(
         "quic-tls-ech-split-retry-configs",

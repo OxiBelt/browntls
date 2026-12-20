@@ -1098,11 +1098,13 @@ class QuicTest(unittest.TestCase):
 
     def test_scenarios_run_against_go_and_browntls_only(self):
         quic = {s.name for s in e2e.SCENARIOS if s.quic is not None}
+        go_only = {"quic-tls-ech-split-0rtt"}
         self.assertIn("quic-tls-ech-retry-configs", quic)
         for suite in e2e.SUITES.values():
             names = {s.name for s in e2e.scenarios_for(suite)}
             if "quic" in suite.features:
-                self.assertEqual(names & quic, quic, suite.name)
+                expected = quic if "go-quic-client" in suite.features else quic - go_only
+                self.assertEqual(names & quic, expected, suite.name)
             else:
                 self.assertFalse(names & quic, suite.name)
         go = e2e.SUITES["go"]
@@ -1304,6 +1306,8 @@ class QuicTest(unittest.TestCase):
         early = self.scenario("quic-tls-ech-split-0rtt")
         self.assertEqual(early.quic.connections, 2)
         self.assertIn("--early-data", e2e.quic_split_commands(early)[0])
+        self.assertTrue(early.applies_to(e2e.SUITES["go"]))
+        self.assertFalse(early.applies_to(e2e.SUITES["browntls"]))
         # The peer can only be the client: both servers are browntls.
         for name in ("quic-tls-ech-split", "quic-tls-ech-split-0rtt", sc.name, hrr.name):
             self.assertEqual(self.scenario(name).roles_for(e2e.SUITES["go"]), ("server",))

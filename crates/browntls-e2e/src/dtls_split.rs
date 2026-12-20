@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
+#[cfg(browntls_route_probe)]
+use std::sync::{Mutex, OnceLock};
 
 use browntls::crypto::native::ticketer::AeadTicketProducer;
 use browntls::dtls;
@@ -18,6 +20,12 @@ use browntls::ticketer::TicketRotator;
 
 use crate::output::emit;
 use crate::{Options, Result, certs, read_file, required, roots};
+
+#[cfg(browntls_route_probe)]
+fn probe_relays() -> &'static Mutex<HashMap<SocketAddr, tokio::task::AbortHandle>> {
+    static RELAYS: OnceLock<Mutex<HashMap<SocketAddr, tokio::task::AbortHandle>>> = OnceLock::new();
+    RELAYS.get_or_init(|| Mutex::new(HashMap::new()))
+}
 
 /// Checks the command-specific surface before any credentials are loaded.
 pub(crate) fn validate_options(options: &Options, command: &str) -> Result<()> {
@@ -38,8 +46,16 @@ pub(crate) fn validate_options(options: &Options, command: &str) -> Result<()> {
     if options.key_log {
         return Err("DTLS ECH split test tools disable key logging".into());
     }
-    if options.key_update || options.dtls_cid || options.dtls_rebind.is_some() {
-        return Err("DTLS ECH split test tools do not accept key update or path options".into());
+    if options.key_update || options.dtls_rebind.is_some() {
+        return Err("DTLS ECH split test tools do not accept key update or rebind options".into());
+    }
+    if options.dtls_cid && (command != "dtls-client-facing" || !options.async_io) {
+        return Err("--dtls-cid needs dtls-client-facing --async".into());
+    }
+    if options.dtls_cid_routing_key.is_some()
+        && (command != "dtls-client-facing" || !options.dtls_cid)
+    {
+        return Err("--dtls-cid-routing-key needs dtls-client-facing --dtls-cid".into());
     }
     let psk = psk_parts == 2 && cert_parts == 0;
     let mutual = psk_parts == 0 && cert_parts == 2;
@@ -107,13 +123,131 @@ pub(crate) fn client_facing(options: &Options) -> Result<()> {
     local.session_storage = Arc::new(NoServerSessionStorage {});
     local.ech_backend = false;
     let local = Arc::new(local.clone());
-    let acceptor = DtlsClientFacingAcceptor::new(ech);
+    let mut acceptor = DtlsClientFacingAcceptor::new(ech);
+    if let Some(file) = &options.dtls_cid_routing_key {
+        let provider = options.provider();
+        let key = dtls::ConnectionIdRoutingKey::new(&read_file(file)?, &provider)
+            .map_err(|error| error.to_string())?;
+        acceptor = acceptor.with_connection_id_routing(key);
+    }
     let routes = Arc::new(load_routes(options)?);
     if options.async_io {
+        #[cfg(browntls_route_probe)]
+        if options.dtls_cid {
+            start_route_probe_control()?;
+        }
         tokio_front(options, acceptor, local, routes)
     } else {
         blocking_front(options, acceptor, local, routes)
     }
+}
+
+/// Probe control is reachable only on the run-owned Docker or Kubernetes
+/// network. It is present only in a test build and never publishes a host port.
+#[cfg(browntls_route_probe)]
+fn start_route_probe_control() -> Result<()> {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("0.0.0.0:4448")
+        .map_err(|error| format!("route probe control: {error}"))?;
+    std::thread::spawn(move || {
+        for connection in listener.incoming() {
+            let Ok(mut connection) = connection else {
+                break;
+            };
+            let _ = connection.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let _ = connection.set_write_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut request = [0u8; 96];
+            let Ok(length) = connection.read(&mut request) else {
+                continue;
+            };
+            let command = std::str::from_utf8(&request[..length]).unwrap_or("").trim();
+            let reply = route_probe_command(command);
+            let _ = connection.write_all(reply.as_bytes());
+        }
+    });
+    Ok(())
+}
+
+#[cfg(browntls_route_probe)]
+fn route_probe_command(command: &str) -> String {
+    use browntls::tokio::ech_split::dtls::route_probe;
+
+    if let Some(address) = command.strip_prefix("arm ") {
+        return match address.parse::<SocketAddr>() {
+            Ok(address) => {
+                route_probe::arm(address);
+                "armed\n".into()
+            }
+            Err(_) => "invalid address\n".into(),
+        };
+    }
+    if let Some(address) = command.strip_prefix("cancel ") {
+        return match address.parse::<SocketAddr>() {
+            Ok(address) => {
+                let handle = probe_relays()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&address);
+                let Some(handle) = handle else {
+                    return "missing relay\n".into();
+                };
+                handle.abort();
+                for _ in 0..100 {
+                    if handle.is_finished() {
+                        return "canceled\n".into();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                "cancel timed out\n".into()
+            }
+            Err(_) => "invalid address\n".into(),
+        };
+    }
+    match command {
+        "counters" => {
+            let (opened, rejected) = route_probe::path_counts();
+            format!("opened {opened} rejected {rejected}\n")
+        }
+        "status" => route_probe::status()
+            .map_or_else(|| "idle\n".into(), |address| format!("paused {address}\n")),
+        "release" => {
+            route_probe::release();
+            "released\n".into()
+        }
+        _ => "invalid command\n".into(),
+    }
+}
+
+#[cfg(browntls_route_probe)]
+pub(crate) fn route_probe_control(args: &[String]) -> Result<()> {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    let command = match args {
+        [verb] if verb == "status" || verb == "release" || verb == "counters" => verb.clone(),
+        [verb, address] if verb == "arm" || verb == "cancel" => format!("{verb} {address}"),
+        _ => {
+            return Err(
+                "usage: dtls-route-probe-control arm ADDR|cancel ADDR|status|release".into(),
+            );
+        }
+    };
+    let mut stream = TcpStream::connect("127.0.0.1:4448")
+        .map_err(|error| format!("route probe control: {error}"))?;
+    stream
+        .write_all(command.as_bytes())
+        .map_err(|error| error.to_string())?;
+    let mut reply = String::new();
+    stream
+        .read_to_string(&mut reply)
+        .map_err(|error| error.to_string())?;
+    print!("{reply}");
+    if reply.starts_with("invalid") {
+        return Err("route probe control rejected command".into());
+    }
+    Ok(())
 }
 
 fn blocking_front(
@@ -314,7 +448,12 @@ fn tokio_front(
     use tokio::net::UdpSocket as TokioUdpSocket;
 
     let address = required(options.listen.as_ref(), "--listen")?;
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let mut builder = if options.dtls_cid {
+        tokio::runtime::Builder::new_multi_thread()
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    };
+    let runtime = builder
         .enable_io()
         .enable_time()
         .build()
@@ -329,11 +468,18 @@ fn tokio_front(
             .set_nonblocking(true)
             .map_err(|error| error.to_string())?;
         let socket = TokioUdpSocket::from_std(std_socket).map_err(|error| error.to_string())?;
+        let settings = if options.dtls_cid {
+            let policy =
+                dtls::ConnectionIdPolicy::new(8, true).map_err(|error| error.to_string())?;
+            dtls::Settings::default().with_connection_ids(policy)
+        } else {
+            dtls::Settings::default()
+        };
         let (mut listener, driver) = ClientFacingListener::new(
             acceptor,
             local,
             socket,
-            dtls::Settings::default(),
+            settings,
             SplitLimits::default(),
             QueueLimits::default(),
         )
@@ -370,7 +516,7 @@ fn tokio_front(
                         .await?;
                         backend.connect(route.address).await?;
                         let tunnel = route.tunnel.clone();
-                        tokio::spawn(async move {
+                        let task = tokio::spawn(async move {
                             let result = forward.relay(backend, tunnel).await;
                             emit(&[
                                 ("event", "end".into()),
@@ -384,6 +530,13 @@ fn tokio_front(
                                 ),
                             ]);
                         });
+                        #[cfg(browntls_route_probe)]
+                        probe_relays()
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .insert(peer, task.abort_handle());
+                        #[cfg(not(browntls_route_probe))]
+                        drop(task);
                     }
                     Decided::Local(local) => {
                         tokio::spawn(async move {
@@ -609,5 +762,57 @@ mod tests {
         let mut mixed = base.to_vec();
         mixed.extend(["--tunnel-cert", "cert", "--tunnel-key", "key"]);
         assert!(Options::parse(&args(&mixed), "dtls-backend-relay").is_err());
+    }
+
+    #[test]
+    fn cid_requires_async_client_facing_command() {
+        let front = [
+            "--listen",
+            "127.0.0.1:4433",
+            "--backend",
+            "inner.test=127.0.0.1:4444",
+            "--tunnel-server-name",
+            "tunnel.test",
+            "--tunnel-psk-file",
+            "psk",
+            "--tunnel-psk-identity",
+            "front",
+            "--ech-config",
+            "ech-config",
+            "--ech-key",
+            "ech-key",
+            "--cert",
+            "cert",
+            "--key",
+            "key",
+            "--dtls-cid",
+        ];
+        assert!(Options::parse(&args(&front), "dtls-client-facing").is_err());
+        let mut async_front = front.to_vec();
+        async_front.push("--async");
+        assert!(Options::parse(&args(&async_front), "dtls-client-facing").is_ok());
+        async_front.extend(["--dtls-cid-routing-key", "route.key"]);
+        assert_eq!(
+            Options::parse(&args(&async_front), "dtls-client-facing")
+                .unwrap()
+                .dtls_cid_routing_key
+                .as_deref(),
+            Some("route.key")
+        );
+        let relay = [
+            "--listen",
+            "127.0.0.1:4444",
+            "--connect",
+            "127.0.0.1:4433",
+            "--tunnel-server-name",
+            "tunnel.test",
+            "--tunnel-psk-file",
+            "psk",
+            "--tunnel-psk-identity",
+            "front",
+            "--dtls-cid",
+            "--async",
+        ];
+        assert!(Options::parse(&args(&relay), "dtls-backend-relay").is_err());
     }
 }

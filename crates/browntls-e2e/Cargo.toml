@@ -20,8 +20,8 @@ key-log = ["browntls/key-log"]
 # The facade only, as an application depends on it: `browntls::tokio` is
 # `browntls-tokio`. `logging` is off: the peer installs no logger.
 browntls = { path = "../browntls", default-features = false, features = ["std", "native", "tls12", "openpgp", "prefer-post-quantum", "tokio", "dtls", "coop"] }
-# `--async`: a single-threaded runtime with TCP and timers.
-tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
+# `--async`: a Tokio runtime with I/O and timers; the CID route probe uses multiple threads.
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "io-util"] }
 
 [lints]
 workspace = true

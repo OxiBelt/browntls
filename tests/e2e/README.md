@@ -1579,3 +1579,22 @@ The proxy image reuses the digest-pinned Alpine base from
 version. The harness rebuilds it by default; `--skip-proxy-build` requires the
 image `browntls-e2e-dtls-split-proxy:local` to exist already. The suite runs
 in the amd64 Docker E2E CI job and is outside the cross-architecture matrix.
+
+An opt-in Tokio case verifies ECH split forwarding with backend-routed DTLS
+connection IDs. It creates a 32-byte routing key in the run-owned volume,
+configures the front and backend with that key, and requires an authenticated
+client exchange through the relay:
+
+```sh
+python3 -B tests/e2e/dtls_split.py --image browntls-e2e:dtls-split-local --cid-only
+```
+
+`e2e.py build --route-probe --tag browntls-e2e:dtls-route-probe` additionally
+compiles a test-only front control endpoint. From the front container, use
+`browntls-e2e dtls-route-probe-control arm ADDR`, `status`, `cancel ADDR`,
+`counters`, or `release` via `docker exec`. The control endpoint binds inside
+the run-owned container network only; no host port is published. The separate
+`dtls_cid_route_probe.py` case forces source-address reuse, measures the
+relay's path opens and refusals, and checks that an old CID cannot delay the
+replacement forward's next migration. The image label includes a digest of
+the Rust source as well as the Git revision.

@@ -51,6 +51,24 @@ class DtlsSplitTests(unittest.TestCase):
                     for command in (front, relay, client):
                         self.assertEqual("--async" in command, async_io)
 
+    def test_cid_probe_commands_are_opt_in_and_route_both_endpoints(self):
+        front = dtls_split.front_command("psk", True, cid=True)
+        backend = dtls_split.backend_command(cid=True)
+        client = dtls_split.client_command(True, cid=True)
+        for command in (front, backend, client):
+            if command is not backend:
+                self.assertIn("--dtls-cid", command)
+        for command in (front, backend):
+            self.assertEqual(command[command.index("--dtls-cid-routing-key") + 1],
+                             dtls_split.CID_KEY)
+        self.assertNotIn("--dtls-cid", dtls_split.front_command("psk", True))
+        self.assertNotIn("--dtls-cid", dtls_split.backend_command())
+        self.assertNotIn("--dtls-cid", dtls_split.client_command(True))
+        with self.assertRaises(ValueError):
+            dtls_split.run_case(None, "psk", False, cid=True)
+        with self.assertRaises(ValueError):
+            dtls_split.run_case(None, "psk", True, attack=True, cid=True)
+
     def test_relay_shares_backend_network_namespace_without_duplicate_network_flags(self):
         run = SimpleNamespace(label=lambda: ["--label", "owner=run"],
                               volume="owned-volume", image="e2e-image",

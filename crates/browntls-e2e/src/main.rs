@@ -234,6 +234,8 @@ mod certificate_url;
 mod client_facing;
 mod client_facing_tokio;
 mod dtls;
+#[cfg(browntls_route_probe)]
+mod dtls_route_probe_client;
 mod dtls_split;
 mod dtls_srtp;
 mod early_data;
@@ -395,6 +397,12 @@ fn main() {
         }
         Some((cmd, rest)) if cmd == "dtls-backend-relay" => {
             Options::parse(rest, cmd).and_then(|o| dtls_split::backend_relay(&o))
+        }
+        #[cfg(browntls_route_probe)]
+        Some((cmd, rest)) if cmd == "dtls-route-probe" => dtls_route_probe_client::run(rest),
+        #[cfg(browntls_route_probe)]
+        Some((cmd, rest)) if cmd == "dtls-route-probe-control" => {
+            dtls_split::route_probe_control(rest)
         }
         Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
         Some((cmd, rest)) if cmd == "quic-server" => {

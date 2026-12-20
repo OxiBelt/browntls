@@ -78,6 +78,8 @@ pub(crate) struct Options {
     /// write halves (`--split`).
     pub(crate) split_io: bool,
     pub(crate) dtls_cid: bool,
+    /// Shared route key used only by the DTLS ECH split CID probe.
+    pub(crate) dtls_cid_routing_key: Option<String>,
     /// DTLS-SRTP profiles, comma-separated (`--srtp`).
     pub(crate) srtp: Option<String>,
     pub(crate) post_handshake_auth: bool,
@@ -449,6 +451,11 @@ impl Options {
                 }
                 "--tunnel-server-name" if command.starts_with("dtls-") => {
                     o.tunnel_server_name = Some(value);
+                }
+                "--dtls-cid-routing-key"
+                    if matches!(command, "dtls-server" | "dtls-client-facing") =>
+                {
+                    o.dtls_cid_routing_key = Some(value);
                 }
                 "--tunnel-psk-file" if command.starts_with("dtls-") => {
                     o.tunnel_psk_file = Some(value);

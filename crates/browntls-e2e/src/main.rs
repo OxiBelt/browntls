@@ -256,6 +256,7 @@ mod pwd;
 mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
+#[cfg(target_os = "linux")]
 mod routed_half_rtt;
 mod rsa_pkcs1_legacy;
 mod supplemental;
@@ -422,9 +423,11 @@ fn main() {
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
+        #[cfg(target_os = "linux")]
         Some((cmd, rest)) if cmd == "routed-half-rtt-server" => {
             Options::parse(rest, "server").and_then(|o| routed_half_rtt::server(&o, true))
         }
+        #[cfg(target_os = "linux")]
         Some((cmd, rest)) if cmd == "routed-half-rtt-control-server" => {
             Options::parse(rest, "server").and_then(|o| routed_half_rtt::server(&o, false))
         }
@@ -449,16 +452,20 @@ fn main() {
             info();
             Ok(())
         }
-        _ => Err(concat!(
-            "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
-            " | dtls-server | dtls-client | dtls-client-facing | dtls-backend-relay",
-            " | quic-server | quic-client | quic-client-facing",
-            " | svcb-client",
-            " | early-data-server | early-data-client",
-            " | half-rtt-refresh-server | half-rtt-refresh-client",
-            " | routed-half-rtt-server | routed-half-rtt-control-server [OPTIONS]"
-        )
-        .into()),
+        _ => {
+            let usage = concat!(
+                "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
+                " | dtls-server | dtls-client | dtls-client-facing | dtls-backend-relay",
+                " | quic-server | quic-client | quic-client-facing",
+                " | svcb-client",
+                " | early-data-server | early-data-client",
+                " | half-rtt-refresh-server | half-rtt-refresh-client"
+            )
+            .to_owned();
+            #[cfg(target_os = "linux")]
+            let usage = usage + " | routed-half-rtt-server | routed-half-rtt-control-server";
+            Err(usage + " [OPTIONS]")
+        }
     };
     if let Err(e) = result {
         emit(&[("event", "error".into()), ("message", e.into())]);

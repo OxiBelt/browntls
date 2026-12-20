@@ -296,7 +296,29 @@ where
         match next? {
             Next::Again => {}
             Next::Read => read_record_part(socket, &mut parts.incoming_tls)?,
-            Next::Settle if handshake_only && !conn.handshaking() => return socket.flush(),
+            Next::Settle if handshake_only => {
+                if !conn.handshaking() {
+                    return socket.flush();
+                }
+                // Half-RTT permits writing before the client's Finished.
+                // Completing that handshake does not require kernel handoff
+                // eligibility, including permission to extract secrets.
+                if peer_closed && !parts.incoming_tls.is_empty() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "data follows the peer's close_notify",
+                    ));
+                }
+                if peer_closed || !conn.wants_read_while_writing() {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "the connection takes no more input",
+                    ));
+                }
+                if parts.incoming_tls.is_empty() || missing(&parts.incoming_tls) != 0 {
+                    read_record_part(socket, &mut parts.incoming_tls)?;
+                }
+            }
             Next::Settle => {
                 // The connection reports the peer's close_notify once:
                 // after a refused attempt only its state tells (it then

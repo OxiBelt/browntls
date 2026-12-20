@@ -15,6 +15,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::ops::{Deref, DerefMut};
+use core::sync::atomic::{Ordering, compiler_fence};
 
 mod nfc;
 mod nfc_data;
@@ -62,19 +64,73 @@ const T_COUNT: u32 = 28;
 const N_COUNT: u32 = V_COUNT * T_COUNT;
 const S_COUNT: u32 = L_COUNT * N_COUNT;
 
+/// Owns normalisation scalars, including scratch used to order them.
+struct SecretScalars(Vec<(u32, u8)>);
+
+impl SecretScalars {
+    fn with_capacity(capacity: usize) -> Self {
+        Self(Vec::with_capacity(capacity))
+    }
+}
+
+impl Deref for SecretScalars {
+    type Target = Vec<(u32, u8)>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl DerefMut for SecretScalars {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
+impl Drop for SecretScalars {
+    fn drop(&mut self) {
+        self.0.fill((0, 0));
+        core::hint::black_box(&self.0);
+        compiler_fence(Ordering::SeqCst);
+    }
+}
+
 impl Form {
     /// Normalises `input`.
     pub(crate) fn normalize(&self, input: &str) -> String {
-        let mut chars: Vec<(u32, u8)> = Vec::with_capacity(input.len());
+        let capacity = input.chars().fold(0usize, |len, c| {
+            len.saturating_add(self.decomposition_len(u32::from(c)))
+        });
+        let mut chars = SecretScalars::with_capacity(capacity);
         for c in input.chars() {
             self.decompose(u32::from(c), &mut chars);
         }
         self.reorder(&mut chars);
         let composed = self.compose(&chars);
-        composed
-            .into_iter()
-            .filter_map(|(cp, _)| char::from_u32(cp))
-            .collect()
+        let output_len = composed
+            .iter()
+            .filter_map(|&(cp, _)| char::from_u32(cp))
+            .fold(0usize, |len, c| len.saturating_add(c.len_utf8()));
+        let mut output = String::with_capacity(output_len);
+        for &(cp, _) in composed.iter() {
+            if let Some(c) = char::from_u32(cp) {
+                output.push(c);
+            }
+        }
+        output
+    }
+
+    fn decomposition_len(&self, cp: u32) -> usize {
+        if (S_BASE..S_BASE + S_COUNT).contains(&cp) {
+            return if (cp - S_BASE).is_multiple_of(T_COUNT) {
+                2
+            } else {
+                3
+            };
+        }
+        self.decomposition
+            .binary_search_by_key(&cp, |&(key, _)| key)
+            .map_or(1, |index| (self.decomposition[index].1 & 0x1f) as usize)
     }
 
     /// The canonical combining class of `cp`.
@@ -116,6 +172,17 @@ impl Form {
     /// Canonical ordering: a stable sort by combining class of each run of
     /// non-starters.
     fn reorder(&self, chars: &mut [(u32, u8)]) {
+        const SMALL_RUN: usize = 32;
+        let longest = chars
+            .split(|&(_, class)| class == 0)
+            .filter(|run| run.len() > SMALL_RUN && run.windows(2).any(|pair| pair[0].1 > pair[1].1))
+            .map(<[_]>::len)
+            .max()
+            .unwrap_or(0);
+        // Keep the full length initialized so Drop also wipes data beyond
+        // the last run written into this reusable allocation.
+        let mut scratch = SecretScalars::with_capacity(longest);
+        scratch.resize(longest, (0, 0));
         let mut start = 0;
         while start < chars.len() {
             if chars[start].1 == 0 {
@@ -126,15 +193,48 @@ impl Form {
                 .iter()
                 .position(|&(_, class)| class == 0)
                 .map_or(chars.len(), |n| start + n);
-            chars[start..end].sort_by_key(|&(_, class)| class);
+            let run = &mut chars[start..end];
+            if run.windows(2).any(|pair| pair[0].1 > pair[1].1) {
+                if run.len() <= SMALL_RUN {
+                    // Strict comparison preserves the order of equal classes.
+                    for i in 1..run.len() {
+                        let scalar = run[i];
+                        let mut at = i;
+                        while at > 0 && run[at - 1].1 > scalar.1 {
+                            run[at] = run[at - 1];
+                            at -= 1;
+                        }
+                        run[at] = scalar;
+                    }
+                } else {
+                    // Stable counting sort without the standard sort's
+                    // hidden, unwiped allocation.
+                    let mut offsets = [0usize; 256];
+                    for &(_, class) in run.iter() {
+                        offsets[usize::from(class)] += 1;
+                    }
+                    let mut next = 0;
+                    for offset in &mut offsets {
+                        let count = *offset;
+                        *offset = next;
+                        next += count;
+                    }
+                    for &(cp, class) in run.iter() {
+                        let offset = &mut offsets[usize::from(class)];
+                        scratch[*offset] = (cp, class);
+                        *offset += 1;
+                    }
+                    run.copy_from_slice(&scratch[..run.len()]);
+                }
+            }
             start = end;
         }
     }
 
     /// Canonical composition: each character that is not blocked from the
     /// last starter combines with it when they form a primary composite.
-    fn compose(&self, chars: &[(u32, u8)]) -> Vec<(u32, u8)> {
-        let mut out: Vec<(u32, u8)> = Vec::with_capacity(chars.len());
+    fn compose(&self, chars: &[(u32, u8)]) -> SecretScalars {
+        let mut out = SecretScalars::with_capacity(chars.len());
         let mut starter: Option<usize> = None;
         // The combining class of the last character after the starter.
         let mut last: Option<u8> = None;

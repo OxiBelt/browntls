@@ -1,3 +1,4 @@
+use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -81,6 +82,16 @@ fn hangul() {
     assert_eq!(NFC.normalize("\u{ac01}\u{11a8}"), "\u{ac01}\u{11a8}");
     // U+11A7 is not a trailing consonant.
     assert_eq!(NFC.normalize("\u{ac00}\u{11a7}"), "\u{ac00}\u{11a7}");
+}
+
+#[test]
+fn ordering_many_short_and_one_long_run() {
+    let short = "q\u{0315}\u{0300}".repeat(128);
+    assert_eq!(NFC.normalize(&short), "q\u{0300}\u{0315}".repeat(128));
+
+    let long = format!("q{}", "\u{0315}\u{0300}".repeat(40));
+    let ordered = format!("q{}{}", "\u{0300}".repeat(40), "\u{0315}".repeat(40));
+    assert_eq!(NFC.normalize(&long), ordered);
 }
 
 #[test]

@@ -88,7 +88,9 @@ where
     ///
     /// A connection placed in userspace is then returned as it is: after
     /// the handshake nothing is read or written, and the kernel is not
-    /// asked. One placed with the kernel is handed over as by
+    /// asked. Userspace placement does not require secret extraction, even
+    /// when a half-RTT server could write before its handshake completes.
+    /// One placed with the kernel is handed over as by
     /// [`KtlsStream::from_unbuffered`], for which the connection's
     /// configuration must have `enable_secret_extraction` set and `socket`
     /// must be a connected TCP socket. A connection that the kernel cannot

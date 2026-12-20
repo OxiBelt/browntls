@@ -3,10 +3,9 @@
 //! [module documentation](super).
 
 use alloc::string::String;
-use alloc::vec::Vec;
 
 use crate::error::Error;
-use crate::unicode::{Class, JoiningType, NFC, Script, freeform};
+use crate::unicode::{Class, JoiningType, NFC, Script, SecretChars, SecretString, freeform};
 
 /// Enforces the OpaqueString profile on `input`: the string consists of
 /// FreeformClass code points (RFC 8265 §4.2.1); non-ASCII space characters
@@ -24,17 +23,18 @@ pub(super) fn prepare(input: &str) -> Result<String, Error> {
     }) {
         return Err(disallowed());
     }
-    let mapped: String = input
-        .chars()
-        .map(|c| if freeform::non_ascii_space(c) { ' ' } else { c })
-        .collect();
-    let out = NFC.normalize(&mapped);
+    // Space mapping only preserves or shortens each input character's UTF-8.
+    let mut mapped = SecretString::with_capacity(input.len());
+    for c in input.chars() {
+        mapped.push(if freeform::non_ascii_space(c) { ' ' } else { c });
+    }
+    let out = SecretString::new(NFC.normalize(&mapped));
     if out.is_empty() {
         return Err(Error::General(
             "TLS-PWD credentials must not be empty".into(),
         ));
     }
-    let chars: Vec<char> = out.chars().collect();
+    let chars = SecretChars::from_str(&out);
     let whole = Whole::of(&chars);
     for (at, &c) in chars.iter().enumerate() {
         let allowed = match freeform::class(c) {
@@ -47,7 +47,7 @@ pub(super) fn prepare(input: &str) -> Result<String, Error> {
             return Err(disallowed());
         }
     }
-    Ok(out)
+    Ok(out.into_string())
 }
 
 fn disallowed() -> Error {

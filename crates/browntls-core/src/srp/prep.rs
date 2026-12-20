@@ -4,7 +4,7 @@
 use alloc::string::String;
 
 use crate::error::Error;
-use crate::unicode::{NFKC_3_2, sasl};
+use crate::unicode::{NFKC_3_2, SecretString, sasl};
 
 /// Prepares `input` with the SASLprep profile of stringprep (RFC 3454) as
 /// a stored string: the mapping of RFC 4013 §2.1 (Table C.1.2 to U+0020,
@@ -15,12 +15,15 @@ use crate::unicode::{NFKC_3_2, sasl};
 /// Table C.1.2 is applied before Table B.1, as RFC 4013 §2.1 lists them,
 /// so ZERO WIDTH SPACE (U+200B, in both) becomes a space.
 pub(super) fn prepare(input: &str) -> Result<String, Error> {
-    let mapped: String = input
-        .chars()
-        .map(|c| if sasl::mapped_to_space(c) { ' ' } else { c })
-        .filter(|&c| !sasl::mapped_to_nothing(c))
-        .collect();
-    let out = NFKC_3_2.normalize(&mapped);
+    // Mapping only preserves or shortens each input character's UTF-8.
+    let mut mapped = SecretString::with_capacity(input.len());
+    for c in input.chars() {
+        let c = if sasl::mapped_to_space(c) { ' ' } else { c };
+        if !sasl::mapped_to_nothing(c) {
+            mapped.push(c);
+        }
+    }
+    let out = SecretString::new(NFKC_3_2.normalize(&mapped));
     if out
         .chars()
         .any(|c| sasl::prohibited(c) || sasl::unassigned(c))
@@ -41,7 +44,7 @@ pub(super) fn prepare(input: &str) -> Result<String, Error> {
             ));
         }
     }
-    Ok(out)
+    Ok(out.into_string())
 }
 
 #[cfg(test)]

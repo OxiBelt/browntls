@@ -23,7 +23,10 @@ mod nfc_data;
 mod nfkc32;
 mod nfkc32_data;
 mod precis;
+mod secret;
 mod stringprep;
+
+pub(crate) use secret::{SecretChars, SecretString};
 
 #[cfg(test)]
 pub(crate) mod expected;

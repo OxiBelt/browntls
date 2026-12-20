@@ -537,6 +537,10 @@ jobs:
             --skip-peer-build \
             --artifact-dir "${RUNNER_TEMP}/browntls-e2e-logs"
 
+      - name: Bound QUIC split relay resources
+        if: matrix.arch == 'amd64' && matrix.suite == 'go'
+        run: python3 -B tests/e2e/quic_relay_limits.py --image browntls-e2e:amd64
+
       - name: Require certificate identity for TLS 1.2 clients
         if: matrix.arch == 'amd64' && matrix.suite == 'browntls'
         run: python3 -B tests/e2e/tls12_service_identity.py

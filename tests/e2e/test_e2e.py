@@ -1301,8 +1301,11 @@ class QuicTest(unittest.TestCase):
         self.assertIn(f"{e2e.SERVER_ALIAS}={e2e.BACKEND_ALIAS}:{e2e.PORT}", front)
         hrr = self.scenario("quic-tls-ech-split-hello-retry-request")
         self.assertIn("secp256r1", e2e.quic_split_commands(hrr)[0])
+        early = self.scenario("quic-tls-ech-split-0rtt")
+        self.assertEqual(early.quic.connections, 2)
+        self.assertIn("--early-data", e2e.quic_split_commands(early)[0])
         # The peer can only be the client: both servers are browntls.
-        for name in ("quic-tls-ech-split", sc.name, hrr.name):
+        for name in ("quic-tls-ech-split", "quic-tls-ech-split-0rtt", sc.name, hrr.name):
             self.assertEqual(self.scenario(name).roles_for(e2e.SUITES["go"]), ("server",))
 
         class FakeRun:
@@ -1369,6 +1372,8 @@ class QuicTest(unittest.TestCase):
         go_client = [client_closed, rejected, quic_events("client", 1, ech_accepted=True)]
         self.assertEqual(check(go_client, backend, front, "go"), [])
         self.assertEqual(check(client, backend, front), [])
+        # Concurrent front workers may finish in a different order.
+        self.assertEqual(check(client, backend, [front[0], front[3], front[4], front[1], front[2]]), [])
         # Retry configurations other than the client-facing server's.
         problems = check([client_closed, rejected.replace("0102", "0103"), client[2]], backend, front)
         self.assertEqual(problems, ["browntls client: retry configurations differ from the server's"])

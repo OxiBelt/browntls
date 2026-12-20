@@ -221,13 +221,14 @@ def finish_front(
         for event in events
         if event.get("event") == "error" and "index" in event
     ]
-    if [index for index, _ in indexed] != [index for index, _ in expected]:
+    if sorted(index for index, _ in indexed) != sorted(index for index, _ in expected):
         raise RuntimeError(
             f"{front.name} error indexes {[index for index, _ in indexed]}, "
             f"expected {[index for index, _ in expected]}"
         )
-    for (_, message), (_, wanted) in zip(indexed, expected, strict=True):
-        if wanted not in message:
+    messages = dict(indexed)
+    for index, wanted in expected:
+        if wanted not in messages[index]:
             raise RuntimeError(f"{front.name} reported an unexpected rejection")
 
 

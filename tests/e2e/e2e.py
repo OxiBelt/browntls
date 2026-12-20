@@ -569,6 +569,11 @@ class Scenario:
     # Focused two-container regression for buffered 0.5-RTT output followed
     # by a traffic-key refresh while the client still owes Finished.
     half_rtt_refresh: str | None = None
+    # A fresh unbuffered server is passed to the load-aware routing before
+    # its handshake, with `send_half_rtt_data` set to this value. Routing is
+    # inactive and secret extraction is disabled, so it must stay in
+    # userspace and finish the handshake before the protected exchange.
+    routed_half_rtt: bool | None = None
 
     @property
     def refused(self) -> bool:
@@ -588,6 +593,8 @@ class Scenario:
     def applies_to(self, suite: Suite) -> bool:
         if self.half_rtt_refresh is not None:
             return suite.name == "browntls"
+        if self.routed_half_rtt is not None:
+            return suite.name in {"browntls", "openssl"}
         if "heartbeat-only" in suite.features and not self.heartbeat:
             return False
         if self.quic is not None:
@@ -1091,6 +1098,25 @@ SCENARIOS: tuple[Scenario, ...] = (
         roles=("client",),
         half_rtt_refresh="flush-control",
     ),
+    # Route a fresh unbuffered server before its handshake. With routing
+    # inactive and extraction disabled it stays in userspace and completes
+    # the handshake, whether or not 0.5-RTT output is configured.
+    _tls13(
+        "routed-unbuffered-half-rtt",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        roles=("server",),
+        routed_half_rtt=True,
+    ),
+    _tls13(
+        "routed-unbuffered-half-rtt-disabled-control",
+        "TLS13_AES_128_GCM_SHA256",
+        "X25519",
+        "ecdsa-p256",
+        roles=("server",),
+        routed_half_rtt=False,
+    ),
     # A KeyUpdate that browntls sends after the handshake, through the
     # blocking, buffered Tokio and unbuffered Tokio streams. Two browntls
     # peers both send one.
@@ -1236,7 +1262,13 @@ def pki(key: str, name: str) -> str:
 def browntls_args(sc: Scenario, role: str) -> list[str]:
     """Arguments for the browntls side of `sc` acting as `role`."""
     if role == "server":
-        args = ["server", "--listen", f"0.0.0.0:{PORT}"]
+        if sc.routed_half_rtt is None:
+            command = "server"
+        elif sc.routed_half_rtt:
+            command = "routed-half-rtt-server"
+        else:
+            command = "routed-half-rtt-control-server"
+        args = [command, "--listen", f"0.0.0.0:{PORT}"]
         # A PSK server has no certificate (`with_tls12_psks_only`).
         if not sc.tls12_psk:
             args += ["--cert", pki(sc.key, "server.pem"), "--key", pki(sc.key, "server.key")]
@@ -1831,6 +1863,22 @@ def check_browntls(sc: Scenario, role: str, c: Container, reply: str | None) -> 
                 if e.get(k) is not early:
                     problems.append(
                         f"browntls server #{e.get('index')}: {k}={e.get(k)!r}, expected {early!r}"
+                    )
+        if sc.routed_half_rtt is not None and role == "server":
+            want_route = {
+                "io": "routed-unbuffered",
+                "place": "Userspace",
+                "routing_active": False,
+                "secret_extraction": False,
+                "send_half_rtt_data": sc.routed_half_rtt,
+                "handshake_complete": True,
+                "sent": (sc.message or MESSAGE)[::-1],
+            }
+            for key, value in want_route.items():
+                if e.get(key) != value:
+                    problems.append(
+                        f"browntls server #{e.get('index')}: {key}={e.get(key)!r}, "
+                        f"expected {value!r}"
                     )
     return problems
 

@@ -19,6 +19,10 @@
 //!                     [--cert FILE --key FILE] [--message TEXT]
 //!                     [--expect-reply TEXT] [--connections N] [--wait SECS]
 //!                     [ECH-CLIENT...] [COMMON...]
+//! browntls-e2e routed-half-rtt-server --listen ADDR --cert FILE --key FILE
+//!                     [COMMON...]
+//! browntls-e2e routed-half-rtt-control-server --listen ADDR
+//!                     --cert FILE --key FILE [COMMON...]
 //!
 //! COMMON: --tls 1.2|1.3 (repeatable), --suite NAME (repeatable),
 //!         --srp-user NAME --srp-password TEXT [--srp-group BITS],
@@ -252,6 +256,7 @@ mod pwd;
 mod quic_client_facing;
 mod quic_peer;
 mod quic_wire;
+mod routed_half_rtt;
 mod rsa_pkcs1_legacy;
 mod supplemental;
 mod svcb_client;
@@ -417,6 +422,12 @@ fn main() {
         Some((cmd, rest)) if cmd == "client-facing" => {
             Options::parse(rest, cmd).and_then(|o| client_facing(&o))
         }
+        Some((cmd, rest)) if cmd == "routed-half-rtt-server" => {
+            Options::parse(rest, "server").and_then(|o| routed_half_rtt::server(&o, true))
+        }
+        Some((cmd, rest)) if cmd == "routed-half-rtt-control-server" => {
+            Options::parse(rest, "server").and_then(|o| routed_half_rtt::server(&o, false))
+        }
         Some((cmd, rest)) if cmd == "openpgp-cert" => {
             Options::parse(rest, cmd).and_then(|o| openpgp::make_certificate(&o))
         }
@@ -444,7 +455,8 @@ fn main() {
             " | quic-server | quic-client | quic-client-facing",
             " | svcb-client",
             " | early-data-server | early-data-client",
-            " | half-rtt-refresh-server | half-rtt-refresh-client [OPTIONS]"
+            " | half-rtt-refresh-server | half-rtt-refresh-client",
+            " | routed-half-rtt-server | routed-half-rtt-control-server [OPTIONS]"
         )
         .into()),
     };

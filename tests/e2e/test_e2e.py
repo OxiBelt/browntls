@@ -424,6 +424,40 @@ class CommandTest(unittest.TestCase):
         self.assertNotIn("--unbuffered", e2e.browntls_args(plain, "client"))
         self.assertNotIn("-early_data", e2e.peer_client_command(plain, "openssl")[2])
 
+    def test_routed_half_rtt_scenarios_and_commands(self):
+        scenarios = [sc for sc in e2e.SCENARIOS if sc.routed_half_rtt is not None]
+        self.assertEqual(
+            {sc.name for sc in scenarios},
+            {
+                "routed-unbuffered-half-rtt",
+                "routed-unbuffered-half-rtt-disabled-control",
+            },
+        )
+        self.assertEqual({sc.routed_half_rtt for sc in scenarios}, {False, True})
+        for suite in e2e.SUITES.values():
+            selected = {sc.name for sc in e2e.scenarios_for(suite)}
+            if suite.name in {"browntls", "openssl"}:
+                self.assertTrue({sc.name for sc in scenarios} <= selected, suite.name)
+                for arch in e2e.ARCHES.values():
+                    self.assertTrue(suite.runs_on(arch), (suite.name, arch.name))
+            else:
+                self.assertTrue({sc.name for sc in scenarios}.isdisjoint(selected), suite.name)
+        enabled = self.scenario("routed-unbuffered-half-rtt")
+        control = self.scenario("routed-unbuffered-half-rtt-disabled-control")
+        self.assertEqual(e2e.browntls_args(enabled, "server")[0], "routed-half-rtt-server")
+        self.assertEqual(
+            e2e.browntls_args(control, "server")[0],
+            "routed-half-rtt-control-server",
+        )
+        for scenario in scenarios:
+            args = e2e.browntls_args(scenario, "server")
+            self.assertEqual(args[args.index("--tls") + 1], "1.3")
+            self.assertIn("--cert", args)
+            self.assertIn("--key", args)
+            self.assertNotIn("--unbuffered", args)
+            self.assertEqual(scenario.roles_for(e2e.SUITES["openssl"]), ("server",))
+            self.assertEqual(scenario.roles_for(e2e.SUITES["browntls"]), ("client",))
+
     def test_peer_clients_connect_to_the_server_alias(self):
         sc = self.scenario("tls12-rsa-chacha20")
         for impl in ("openssl", "gnutls"):
@@ -546,6 +580,42 @@ class CheckTest(unittest.TestCase):
         # A peer without the output fields, or the buffered streams.
         self.assertEqual(len(run({"early_data": None})), 1)
         self.assertEqual(len(run(io="async")), 1)
+
+    def test_routed_half_rtt_checks_configuration_placement_and_reply(self):
+        def check(enabled, **changed):
+            name = (
+                "routed-unbuffered-half-rtt"
+                if enabled
+                else "routed-unbuffered-half-rtt-disabled-control"
+            )
+            scenario = self.scenario(name)
+            fields = dict(
+                version="TLSv1_3",
+                suite="TLS13_AES_128_GCM_SHA256",
+                group="X25519",
+                handshake="Full",
+                io="routed-unbuffered",
+                place="Userspace",
+                routing_active=False,
+                secret_extraction=False,
+                send_half_rtt_data=enabled,
+                handshake_complete=True,
+                sent=e2e.MESSAGE[::-1],
+            )
+            output = connection("server", **{**fields, **changed})
+            return e2e.check_browntls(scenario, "server", e2e.Container("s", 0, output), None)
+
+        for enabled in (False, True):
+            self.assertEqual(check(enabled), [])
+            for change in (
+                {"place": "Kernel"},
+                {"routing_active": True},
+                {"secret_extraction": True},
+                {"send_half_rtt_data": not enabled},
+                {"handshake_complete": False},
+                {"sent": "not the protected reply"},
+            ):
+                self.assertEqual(len(check(enabled, **change)), 1, change)
 
     def test_split_server_must_report_its_halves(self):
         sc = self.scenario("unbuffered-split-tls13-early-data")

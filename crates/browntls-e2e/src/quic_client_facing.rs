@@ -23,9 +23,13 @@
 //! Each connection reports a `client-facing` event (the decision, ECH
 //! status and server name). A relayed one ends with a `relayed` event
 //! counting the frames each way; one that failed reports `error`.
+//! It serves at most four connections concurrently. Every accepted
+//! connection has one 120-second deadline across its decision, local or
+//! forwarded handshake, back-end connection and relay.
 
-use std::net::{TcpListener, TcpStream};
-use std::sync::{Arc, Mutex};
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs};
+use std::sync::mpsc::{Receiver, Sender};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use browntls::ServerConfig;
@@ -36,11 +40,67 @@ use browntls::quic;
 use super::output::{Value, emit};
 use super::quic_peer;
 use super::quic_wire::{Frame, INITIAL, PROTOCOL_VIOLATION, Wire, ZERO_RTT_PACKET};
-use super::{Options, Result, connect_with_retry, required, set_timeouts};
+use super::{Options, Result, required};
 
 const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
+const CONNECTION_LIFETIME: Duration = Duration::from_secs(120);
+const MAX_ACTIVE_CONNECTIONS: usize = 4;
 const MAX_EARLY_FRAMES: usize = 64;
 const MAX_EARLY_BYTES: usize = 1 << 20;
+const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(1);
+const CONNECT_RETRY_DELAY: Duration = Duration::from_millis(200);
+
+#[derive(Debug)]
+struct Backend {
+    name: String,
+    configured: String,
+    addresses: Vec<SocketAddr>,
+}
+
+#[derive(Debug)]
+struct Completion {
+    index: usize,
+    result: Result<()>,
+    reported: bool,
+}
+
+/// Ensures a panicking worker still releases its scheduler slot.
+struct CompletionGuard {
+    sender: Sender<Completion>,
+    index: usize,
+    sent: bool,
+}
+
+impl CompletionGuard {
+    fn new(sender: Sender<Completion>, index: usize) -> Self {
+        Self {
+            sender,
+            index,
+            sent: false,
+        }
+    }
+
+    fn finish(mut self, result: Result<()>, reported: bool) {
+        let _ = self.sender.send(Completion {
+            index: self.index,
+            result,
+            reported,
+        });
+        self.sent = true;
+    }
+}
+
+impl Drop for CompletionGuard {
+    fn drop(&mut self) {
+        if !self.sent {
+            let _ = self.sender.send(Completion {
+                index: self.index,
+                result: Err("connection worker panicked".into()),
+                reported: false,
+            });
+        }
+    }
+}
 
 pub(super) fn client_facing(o: &Options) -> Result<()> {
     let ech = o
@@ -49,6 +109,7 @@ pub(super) fn client_facing(o: &Options) -> Result<()> {
     if o.backends.is_empty() {
         return Err("--backend is required".into());
     }
+    let backends = resolve_backends(&o.backends)?;
     // The local server: the public name's certificate, the same keys (for
     // the retry configurations).
     let local = quic_peer::server_config(o, Some(ech.clone()))?;
@@ -56,19 +117,138 @@ pub(super) fn client_facing(o: &Options) -> Result<()> {
     let listener = TcpListener::bind(listen).map_err(|e| format!("bind {listen}: {e}"))?;
     quic_peer::listening(&listener, Some(&ech))?;
 
-    let mut failed = None;
-    for index in 0..o.accept {
-        let (sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
-        let started = Instant::now();
-        let result =
-            set_timeouts(&sock).and_then(|()| front(o, &ech, &local, sock, index, started));
-        if let Err(e) = result {
-            failed = Some(format!("connection {index}: {e}"));
+    let mut failures = vec![None; o.accept];
+    let scheduler_error = std::thread::scope(|scope| {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let mut accepted = 0usize;
+        let mut active = 0usize;
+        let mut scheduler_error = None;
+
+        while accepted < o.accept {
+            if active == MAX_ACTIVE_CONNECTIONS {
+                if let Err(e) = receive_completion(&receiver, &mut failures) {
+                    scheduler_error = Some(e);
+                    break;
+                }
+                active -= 1;
+                continue;
+            }
+
+            let (sock, _) = match listener.accept() {
+                Ok(accepted) => accepted,
+                Err(e) => {
+                    scheduler_error = Some(format!("accept: {e}"));
+                    break;
+                }
+            };
+            let index = accepted;
+            accepted += 1;
+            let started = Instant::now();
+            let worker_sender = sender.clone();
+            let worker_ech = ech.clone();
+            let worker_local = local.clone();
+            let worker_backends = backends.as_slice();
+            let worker = std::thread::Builder::new()
+                .name(format!("quic-client-facing-{index}"))
+                .spawn_scoped(scope, move || {
+                    let completion = CompletionGuard::new(worker_sender, index);
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        front(
+                            o,
+                            &worker_ech,
+                            &worker_local,
+                            worker_backends,
+                            sock,
+                            index,
+                            started,
+                        )
+                    }));
+                    let result = match result {
+                        Ok(result) => result,
+                        Err(_) => failure(index, "connection worker panicked".into()),
+                    };
+                    // Every error returned by `front` has already emitted
+                    // its connection event, including a caught panic.
+                    completion.finish(result, true);
+                });
+            match worker {
+                Ok(_) => active += 1,
+                Err(e) => {
+                    let message = format!("spawn connection worker: {e}");
+                    let _ = failure(index, message.clone());
+                    failures[index] = Some(message);
+                }
+            }
         }
+
+        while active > 0 {
+            match receive_completion(&receiver, &mut failures) {
+                Ok(()) => active -= 1,
+                Err(e) => {
+                    scheduler_error = Some(e);
+                    break;
+                }
+            }
+        }
+        scheduler_error
+    });
+
+    let failed = failure_summary(&failures);
+    match (scheduler_error, failed) {
+        (None, None) => Ok(()),
+        (Some(e), None) | (None, Some(e)) => Err(e),
+        (Some(scheduler), Some(failed)) => Err(format!("{scheduler}; {failed}")),
     }
-    failed.map_or(Ok(()), |e| {
-        Err(format!("at least one connection failed: {e}"))
-    })
+}
+
+fn resolve_backends(configured: &[(String, String)]) -> Result<Vec<Backend>> {
+    configured
+        .iter()
+        .map(|(name, configured)| {
+            let addresses = configured
+                .to_socket_addrs()
+                .map_err(|e| format!("resolve back-end {configured}: {e}"))?
+                .collect::<Vec<_>>();
+            if addresses.is_empty() {
+                return Err(format!("no address resolved for back-end {configured}"));
+            }
+            Ok(Backend {
+                name: name.clone(),
+                configured: configured.clone(),
+                addresses,
+            })
+        })
+        .collect()
+}
+
+fn receive_completion(
+    receiver: &Receiver<Completion>,
+    failures: &mut [Option<String>],
+) -> Result<()> {
+    let completion = receiver
+        .recv()
+        .map_err(|_| "connection workers stopped reporting completion".to_owned())?;
+    if let Err(message) = completion.result {
+        if !completion.reported {
+            let _ = failure(completion.index, message.clone());
+        }
+        failures[completion.index] = Some(message);
+    }
+    Ok(())
+}
+
+fn failure_summary(failures: &[Option<String>]) -> Option<String> {
+    let failures = failures
+        .iter()
+        .enumerate()
+        .filter_map(|(index, failure)| {
+            failure
+                .as_ref()
+                .map(|failure| format!("connection {index}: {failure}"))
+        })
+        .collect::<Vec<_>>();
+    (!failures.is_empty())
+        .then(|| format!("at least one connection failed: {}", failures.join("; ")))
 }
 
 /// Reports a failed connection.
@@ -86,17 +266,18 @@ fn front(
     o: &Options,
     ech: &Arc<EchServerConfig>,
     local: &Arc<ServerConfig>,
+    backends: &[Backend],
     sock: TcpStream,
     index: usize,
     started: Instant,
 ) -> Result<()> {
-    let mut client = Wire::new(sock);
+    let deadline = started + CONNECTION_LIFETIME;
+    let mut client = Wire::with_deadline(sock, deadline);
     let mut cf = QuicClientFacing::new(ech.clone());
     let mut early = Vec::new();
     if let Err(e) = decide(&mut client, &mut cf, &mut early, started + DECISION_TIMEOUT) {
         return failure(index, e);
     }
-    client.restore_read_timeout()?;
     let decision = cf.decision();
     emit(&[
         ("event", "client-facing".into()),
@@ -117,7 +298,7 @@ fn front(
         Some(ClientFacingDecision::Local) if early.is_empty() => {
             let received = cf.into_received();
             // `serve` reports its own failures.
-            quic_peer::serve(o, local, client.into_socket(), index, Some(&received))
+            quic_peer::serve(o, local, client, index, Some(&received))
         }
         Some(ClientFacingDecision::Local) => {
             client.close(PROTOCOL_VIOLATION);
@@ -126,7 +307,9 @@ fn front(
                 "frames other than Initial CRYPTO data before the decision".into(),
             )
         }
-        _ => forward(o, cf, client, early, index).or_else(|e| failure(index, e)),
+        _ => {
+            forward(o, backends, cf, client, early, index, deadline).or_else(|e| failure(index, e))
+        }
     }
 }
 
@@ -189,38 +372,53 @@ fn close_code(alert: Option<browntls::AlertDescription>) -> u64 {
 /// server name, until both directions have ended.
 fn forward(
     o: &Options,
+    backends: &[Backend],
     mut cf: QuicClientFacing,
     client: Wire,
     early: Vec<Frame>,
     index: usize,
+    deadline: Instant,
 ) -> Result<()> {
     let name = cf.server_name().unwrap_or_default().to_owned();
-    let addr = o
-        .backends
+    let backend = backends
         .iter()
-        .find(|(n, _)| *n == name)
-        .map(|(_, addr)| addr.as_str())
+        .find(|backend| backend.name == name)
         .ok_or_else(|| format!("no back-end server for {name:?}"))?;
-    let sock = connect_with_retry(addr, o.wait)?;
-    set_timeouts(&sock)?;
-    let mut backend = Wire::new(sock);
-    backend.send(INITIAL, &cf.take_for_backend())?;
+    let sock = connect_backend(backend, o.wait, deadline)?;
+    let mut backend_wire = Wire::with_deadline(sock, deadline);
+    backend_wire.send(INITIAL, &cf.take_for_backend())?;
     for frame in &early {
-        backend.forward(frame)?;
+        backend_wire.forward(frame)?;
     }
-    let cf = Arc::new(Mutex::new(cf));
-    let up = {
-        let (cf, from, to) = (cf.clone(), client.try_clone()?, backend.try_clone()?);
-        std::thread::spawn(move || relay(&cf, from, to, true))
+    let cf = Mutex::new(cf);
+    let cancel = RelayCancellation {
+        client: client.try_clone()?,
+        backend: backend_wire.try_clone()?,
     };
-    let down = relay(&cf, backend, client, false);
-    let up = up
-        .join()
-        .unwrap_or_else(|_| Err("relay thread panicked".into()));
-    // The direction towards the client fails first when the back-end
-    // server does; the other may then only have timed out.
-    let to_client = down?;
-    let to_backend = up?;
+    let first_error = OnceLock::new();
+    let client_up = client.try_clone()?;
+    let backend_up = backend_wire.try_clone()?;
+    let directions = std::thread::scope(|scope| -> Result<(Result<usize>, Result<usize>)> {
+        let up = std::thread::Builder::new()
+            .name(format!("quic-client-facing-relay-{index}"))
+            .spawn_scoped(scope, || {
+                guarded_relay(&cf, client_up, backend_up, true, &cancel, &first_error)
+            })
+            .map_err(|e| {
+                cancel.cancel();
+                format!("spawn relay worker: {e}")
+            })?;
+        let down = guarded_relay(&cf, backend_wire, client, false, &cancel, &first_error);
+        let up = up
+            .join()
+            .unwrap_or_else(|_| Err("relay thread panicked".into()));
+        Ok((down, up))
+    })?;
+    if let Some(error) = first_error.get() {
+        return Err(error.clone());
+    }
+    let to_client = directions.0?;
+    let to_backend = directions.1?;
     emit(&[
         ("event", "relayed".into()),
         ("index", Value::Num(index)),
@@ -228,6 +426,72 @@ fn forward(
         ("to_client", Value::Num(to_client)),
     ]);
     Ok(())
+}
+
+fn connect_backend(backend: &Backend, wait: Duration, deadline: Instant) -> Result<TcpStream> {
+    let wait_deadline = Instant::now()
+        .checked_add(wait)
+        .map_or(deadline, |wait_deadline| wait_deadline.min(deadline));
+    let mut last_error = None;
+    loop {
+        for address in &backend.addresses {
+            let Some(remaining) = wait_deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            if remaining.is_zero() {
+                break;
+            }
+            match TcpStream::connect_timeout(address, remaining.min(CONNECT_ATTEMPT_TIMEOUT)) {
+                Ok(sock) => return Ok(sock),
+                Err(e) => last_error = Some(e),
+            }
+        }
+        let Some(remaining) = wait_deadline.checked_duration_since(Instant::now()) else {
+            return Err(connect_error(backend, last_error));
+        };
+        if remaining.is_zero() {
+            return Err(connect_error(backend, last_error));
+        }
+        std::thread::sleep(remaining.min(CONNECT_RETRY_DELAY));
+    }
+}
+
+fn connect_error(backend: &Backend, error: Option<std::io::Error>) -> String {
+    error.map_or_else(
+        || format!("connect {}: timed out", backend.configured),
+        |error| format!("connect {}: {error}", backend.configured),
+    )
+}
+
+struct RelayCancellation {
+    client: Wire,
+    backend: Wire,
+}
+
+impl RelayCancellation {
+    fn cancel(&self) {
+        self.client.cancel();
+        self.backend.cancel();
+    }
+}
+
+fn guarded_relay(
+    cf: &Mutex<QuicClientFacing>,
+    from: Wire,
+    to: Wire,
+    from_client: bool,
+    cancel: &RelayCancellation,
+    first_error: &OnceLock<String>,
+) -> Result<usize> {
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        relay(cf, from, to, from_client)
+    }))
+    .unwrap_or_else(|_| Err("relay thread panicked".into()));
+    if let Err(error) = &result {
+        let _ = first_error.set(error.clone());
+        cancel.cancel();
+    }
+    result
 }
 
 /// Copies frames from `from` to `to` (`from_client` says which direction
@@ -314,5 +578,17 @@ mod limit_tests {
         assert_eq!(bytes, MAX_EARLY_BYTES);
         assert!(queue_early(&mut early, &mut bytes, vec![0]).is_err());
         assert_eq!(early.len(), 16);
+    }
+
+    #[test]
+    fn failures_are_aggregated_in_connection_order() {
+        let failures = vec![None, Some("second".into()), None, Some("fourth".into())];
+        assert_eq!(
+            failure_summary(&failures).as_deref(),
+            Some(
+                "at least one connection failed: connection 1: second; \
+                 connection 3: fourth"
+            )
+        );
     }
 }

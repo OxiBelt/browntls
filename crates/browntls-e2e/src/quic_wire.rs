@@ -30,7 +30,7 @@
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use browntls::quic::DirectionalKeys;
 
@@ -118,6 +118,40 @@ impl Wire {
         Self { sock }
     }
 
+    fn remaining(deadline: Instant) -> std::io::Result<Duration> {
+        deadline
+            .checked_duration_since(Instant::now())
+            .filter(|remaining| !remaining.is_zero())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::TimedOut, "QUIC relay deadline"))
+    }
+
+    fn read_one(&mut self, buf: &mut [u8], deadline: Option<Instant>) -> std::io::Result<usize> {
+        loop {
+            if let Some(deadline) = deadline {
+                self.sock
+                    .set_read_timeout(Some(Self::remaining(deadline)?))?;
+            }
+            match self.sock.read(buf) {
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn read_all(&mut self, mut buf: &mut [u8], deadline: Option<Instant>) -> std::io::Result<()> {
+        if deadline.is_none() {
+            return self.sock.read_exact(buf);
+        }
+        while !buf.is_empty() {
+            let size = self.read_one(buf, deadline)?;
+            if size == 0 {
+                return Err(std::io::ErrorKind::UnexpectedEof.into());
+            }
+            buf = &mut buf[size..];
+        }
+        Ok(())
+    }
+
     pub(super) fn send(&mut self, kind: u8, body: &[u8]) -> Result<()> {
         let len = u32::try_from(body.len()).map_err(|_| "frame too long".to_owned())?;
         let mut frame = Vec::with_capacity(5 + body.len());
@@ -141,22 +175,32 @@ impl Wire {
             .ok_or_else(|| "receive: the peer ended the connection".to_owned())
     }
 
+    pub(super) fn recv_before(&mut self, deadline: Instant) -> Result<Frame> {
+        self.recv_or_end_before(Some(deadline))?
+            .ok_or_else(|| "receive: the peer ended the connection".to_owned())
+    }
+
+    pub(super) fn restore_read_timeout(&self) -> Result<()> {
+        self.sock
+            .set_read_timeout(Some(super::IO_TIMEOUT))
+            .map_err(|e| format!("socket timeouts: {e}"))
+    }
+
     /// The next frame, or `None` once the peer has ended the connection
     /// between frames.
     pub(super) fn recv_or_end(&mut self) -> Result<Option<Frame>> {
+        self.recv_or_end_before(None)
+    }
+
+    fn recv_or_end_before(&mut self, deadline: Option<Instant>) -> Result<Option<Frame>> {
         let mut head = [0u8; 5];
-        let first = loop {
-            match self.sock.read(&mut head[..1]) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(format!("receive: {e}")),
-            }
-        };
+        let first = self
+            .read_one(&mut head[..1], deadline)
+            .map_err(|e| format!("receive: {e}"))?;
         if first == 0 {
             return Ok(None);
         }
-        self.sock
-            .read_exact(&mut head[1..])
+        self.read_all(&mut head[1..], deadline)
             .map_err(|e| format!("receive: {e}"))?;
         let [kind, len @ ..] = head;
         let len = u32::from_be_bytes(len) as usize;
@@ -164,8 +208,7 @@ impl Wire {
             return Err(format!("frame of {len} bytes"));
         }
         let mut body = vec![0u8; len];
-        self.sock
-            .read_exact(&mut body)
+        self.read_all(&mut body, deadline)
             .map_err(|e| format!("receive: {e}"))?;
         match kind {
             INITIAL | HANDSHAKE | ONE_RTT => Ok(Some(Frame::Crypto(kind, body))),
@@ -282,5 +325,34 @@ pub(super) fn level_name(level: u8) -> &'static str {
         INITIAL => "Initial",
         HANDSHAKE => "Handshake",
         _ => "OneRtt",
+    }
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn partial_frame_progress_does_not_extend_deadline() -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut sender = TcpStream::connect(listener.local_addr()?)?;
+        let (receiver, _) = listener.accept()?;
+        let writer = std::thread::spawn(move || {
+            let mut frame = vec![ZERO_RTT_PACKET, 0, 0, 0, 32];
+            frame.extend_from_slice(&[0; 32]);
+            for byte in frame {
+                if sender.write_all(&[byte]).is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        });
+        let mut wire = Wire::new(receiver);
+        let deadline = Instant::now() + Duration::from_millis(100);
+        assert!(wire.recv_before(deadline).is_err());
+        drop(wire);
+        assert!(writer.join().is_ok());
+        Ok(())
     }
 }

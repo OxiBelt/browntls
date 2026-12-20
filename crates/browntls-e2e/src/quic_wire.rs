@@ -111,11 +111,26 @@ pub(super) enum Frame {
 #[derive(Debug)]
 pub(super) struct Wire {
     sock: TcpStream,
+    deadline: Option<Instant>,
 }
 
 impl Wire {
     pub(super) fn new(sock: TcpStream) -> Self {
-        Self { sock }
+        Self {
+            sock,
+            deadline: None,
+        }
+    }
+
+    pub(super) fn with_deadline(sock: TcpStream, deadline: Instant) -> Self {
+        Self {
+            sock,
+            deadline: Some(deadline),
+        }
+    }
+
+    pub(super) fn cancel(&self) {
+        let _ = self.sock.shutdown(Shutdown::Both);
     }
 
     fn remaining(deadline: Instant) -> std::io::Result<Duration> {
@@ -158,10 +173,27 @@ impl Wire {
         frame.push(kind);
         frame.extend_from_slice(&len.to_be_bytes());
         frame.extend_from_slice(body);
-        self.sock
-            .write_all(&frame)
-            .and_then(|()| self.sock.flush())
-            .map_err(|e| format!("send: {e}"))
+        if let Some(deadline) = self.deadline {
+            let mut rest = frame.as_slice();
+            while !rest.is_empty() {
+                let remaining = Self::remaining(deadline).map_err(|e| format!("send: {e}"))?;
+                self.sock
+                    .set_write_timeout(Some(remaining))
+                    .map_err(|e| format!("send: {e}"))?;
+                match self.sock.write(rest) {
+                    Ok(0) => return Err("send: zero-length write".into()),
+                    Ok(n) => rest = &rest[n..],
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(e) => return Err(format!("send: {e}")),
+                }
+            }
+            Ok(())
+        } else {
+            self.sock
+                .write_all(&frame)
+                .and_then(|()| self.sock.flush())
+                .map_err(|e| format!("send: {e}"))
+        }
     }
 
     /// Sends a close with `code`; a failure to do so is not reported, as
@@ -180,12 +212,6 @@ impl Wire {
             .ok_or_else(|| "receive: the peer ended the connection".to_owned())
     }
 
-    pub(super) fn restore_read_timeout(&self) -> Result<()> {
-        self.sock
-            .set_read_timeout(Some(super::IO_TIMEOUT))
-            .map_err(|e| format!("socket timeouts: {e}"))
-    }
-
     /// The next frame, or `None` once the peer has ended the connection
     /// between frames.
     pub(super) fn recv_or_end(&mut self) -> Result<Option<Frame>> {
@@ -193,6 +219,11 @@ impl Wire {
     }
 
     fn recv_or_end_before(&mut self, deadline: Option<Instant>) -> Result<Option<Frame>> {
+        let deadline = match (self.deadline, deadline) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) | (None, Some(a)) => Some(a),
+            (None, None) => None,
+        };
         let mut head = [0u8; 5];
         let first = self
             .read_one(&mut head[..1], deadline)
@@ -237,12 +268,10 @@ impl Wire {
     /// direction.
     pub(super) fn try_clone(&self) -> Result<Self> {
         let sock = self.sock.try_clone().map_err(|e| format!("socket: {e}"))?;
-        Ok(Self { sock })
-    }
-
-    /// The TCP connection, for a server that takes it over.
-    pub(super) fn into_socket(self) -> TcpStream {
-        self.sock
+        Ok(Self {
+            sock,
+            deadline: self.deadline,
+        })
     }
 
     /// Half-closes the connection: nothing more is sent on it.
@@ -254,9 +283,14 @@ impl Wire {
     /// sends, so that its last frames are not lost to a reset.
     pub(super) fn finish(mut self) {
         let _ = self.sock.shutdown(Shutdown::Write);
-        let _ = self.sock.set_read_timeout(Some(Duration::from_secs(2)));
         let mut sink = [0u8; 4096];
-        while matches!(self.sock.read(&mut sink), Ok(n) if n > 0) {}
+        if let Some(deadline) = self.deadline {
+            let deadline = deadline.min(Instant::now() + Duration::from_secs(2));
+            while matches!(self.read_one(&mut sink, Some(deadline)), Ok(n) if n > 0) {}
+        } else {
+            let _ = self.sock.set_read_timeout(Some(Duration::from_secs(2)));
+            while matches!(self.sock.read(&mut sink), Ok(n) if n > 0) {}
+        }
     }
 }
 
@@ -352,6 +386,35 @@ mod deadline_tests {
         let deadline = Instant::now() + Duration::from_millis(100);
         assert!(wire.recv_before(deadline).is_err());
         drop(wire);
+        assert!(writer.join().is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn connection_deadline_carries_through_a_clone() -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let _sender = TcpStream::connect(listener.local_addr()?)?;
+        let (receiver, _) = listener.accept()?;
+        let mut wire = Wire::with_deadline(receiver, Instant::now());
+        assert!(wire.recv().is_err());
+        let mut clone = wire.try_clone().map_err(std::io::Error::other)?;
+        assert!(clone.send(ZERO_RTT_PACKET, &[]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn final_drain_stops_at_connection_deadline() -> std::io::Result<()> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let mut sender = TcpStream::connect(listener.local_addr()?)?;
+        let (receiver, _) = listener.accept()?;
+        let writer = std::thread::spawn(move || {
+            while sender.write_all(&[0]).is_ok() {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let start = Instant::now();
+        Wire::with_deadline(receiver, start + Duration::from_millis(100)).finish();
+        assert!(start.elapsed() < Duration::from_secs(1));
         assert!(writer.join().is_ok());
         Ok(())
     }

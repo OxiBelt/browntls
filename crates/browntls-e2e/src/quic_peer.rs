@@ -46,7 +46,7 @@
 //! closed with `ech_required` (CRYPTO_ERROR 0x0179) counts that as the
 //! expected first half of a retry, not as an error.
 
-use std::net::{TcpListener, TcpStream};
+use std::net::TcpListener;
 use std::sync::{Arc, Mutex};
 
 use browntls::pki_types::ServerName;
@@ -148,10 +148,10 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(conn: quic::Connection, sock: TcpStream) -> Self {
+    fn new(conn: quic::Connection, wire: Wire) -> Self {
         Self {
             conn,
-            wire: Wire::new(sock),
+            wire,
             write_level: INITIAL,
             readable: [true, false, false],
             handshake: None,
@@ -435,7 +435,7 @@ pub(super) fn client(o: &Options) -> Result<()> {
             CLIENT_PARAMS.to_vec(),
         )
         .map_err(|e| e.to_string())?;
-        let mut driver = Driver::new(conn.into(), sock);
+        let mut driver = Driver::new(conn.into(), Wire::new(sock));
         let failure = match driver.run(o.early_data) {
             Ok(()) => {
                 let fields = driver.report("client", index)?;
@@ -523,7 +523,7 @@ pub(super) fn server(o: &Options) -> Result<()> {
     for index in 0..o.accept {
         let (sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
         set_timeouts(&sock)?;
-        if let Err(e) = serve(o, &config, sock, index, None) {
+        if let Err(e) = serve(o, &config, Wire::new(sock), index, None) {
             failed = Some(format!("connection {index}: {e}"));
         }
     }
@@ -538,7 +538,7 @@ pub(super) fn server(o: &Options) -> Result<()> {
 pub(super) fn serve(
     o: &Options,
     config: &Arc<browntls::ServerConfig>,
-    sock: TcpStream,
+    wire: Wire,
     index: usize,
     received: Option<&[u8]>,
 ) -> Result<()> {
@@ -565,7 +565,7 @@ pub(super) fn serve(
             ok && !refuse
         });
     }
-    let mut driver = Driver::new(conn.into(), sock);
+    let mut driver = Driver::new(conn.into(), wire);
     let result = match received {
         Some(received) => driver.crypto(INITIAL, received),
         None => Ok(()),

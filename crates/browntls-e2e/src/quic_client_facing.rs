@@ -26,6 +26,7 @@
 
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use browntls::ServerConfig;
 use browntls::ech::EchServerConfig;
@@ -34,8 +35,12 @@ use browntls::quic;
 
 use super::output::{Value, emit};
 use super::quic_peer;
-use super::quic_wire::{Frame, INITIAL, PROTOCOL_VIOLATION, Wire};
+use super::quic_wire::{Frame, INITIAL, PROTOCOL_VIOLATION, Wire, ZERO_RTT_PACKET};
 use super::{Options, Result, connect_with_retry, required, set_timeouts};
+
+const DECISION_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_EARLY_FRAMES: usize = 64;
+const MAX_EARLY_BYTES: usize = 1 << 20;
 
 pub(super) fn client_facing(o: &Options) -> Result<()> {
     let ech = o
@@ -54,7 +59,9 @@ pub(super) fn client_facing(o: &Options) -> Result<()> {
     let mut failed = None;
     for index in 0..o.accept {
         let (sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
-        let result = set_timeouts(&sock).and_then(|()| front(o, &ech, &local, sock, index));
+        let started = Instant::now();
+        let result =
+            set_timeouts(&sock).and_then(|()| front(o, &ech, &local, sock, index, started));
         if let Err(e) = result {
             failed = Some(format!("connection {index}: {e}"));
         }
@@ -81,13 +88,15 @@ fn front(
     local: &Arc<ServerConfig>,
     sock: TcpStream,
     index: usize,
+    started: Instant,
 ) -> Result<()> {
     let mut client = Wire::new(sock);
     let mut cf = QuicClientFacing::new(ech.clone());
     let mut early = Vec::new();
-    if let Err(e) = decide(&mut client, &mut cf, &mut early) {
+    if let Err(e) = decide(&mut client, &mut cf, &mut early, started + DECISION_TIMEOUT) {
         return failure(index, e);
     }
+    client.restore_read_timeout()?;
     let decision = cf.decision();
     emit(&[
         ("event", "client-facing".into()),
@@ -123,9 +132,15 @@ fn front(
 
 /// Reads the client's frames until the decision. Frames other than Initial
 /// CRYPTO data (0-RTT packets) are kept in `early` for the back-end server.
-fn decide(client: &mut Wire, cf: &mut QuicClientFacing, early: &mut Vec<Frame>) -> Result<()> {
+fn decide(
+    client: &mut Wire,
+    cf: &mut QuicClientFacing,
+    early: &mut Vec<Frame>,
+    deadline: Instant,
+) -> Result<()> {
+    let mut early_bytes = 0usize;
     while cf.decision().is_none() {
-        match client.recv()? {
+        match client.recv_before(deadline)? {
             Frame::Crypto(INITIAL, data) => {
                 if let Err(e) = cf.read_client(&data) {
                     client.close(close_code(cf.alert()));
@@ -137,9 +152,30 @@ fn decide(client: &mut Wire, cf: &mut QuicClientFacing, early: &mut Vec<Frame>) 
                     "client closed with {code:#06x} before its ClientHello"
                 ));
             }
-            frame => early.push(frame),
+            Frame::Packet(ZERO_RTT_PACKET, data) => {
+                if let Err(e) = queue_early(early, &mut early_bytes, data) {
+                    client.close(PROTOCOL_VIOLATION);
+                    return Err(e);
+                }
+            }
+            _ => {
+                client.close(PROTOCOL_VIOLATION);
+                return Err("unexpected frame before the decision".into());
+            }
         }
     }
+    Ok(())
+}
+
+fn queue_early(early: &mut Vec<Frame>, bytes: &mut usize, data: Vec<u8>) -> Result<()> {
+    let next = bytes.checked_add(data.len());
+    if early.len() >= MAX_EARLY_FRAMES || !matches!(next, Some(n) if n <= MAX_EARLY_BYTES) {
+        return Err("too many 0-RTT frames before the decision".into());
+    }
+    if let Some(next) = next {
+        *bytes = next;
+    }
+    early.push(Frame::Packet(ZERO_RTT_PACKET, data));
     Ok(())
 }
 
@@ -249,5 +285,34 @@ fn relay(
             backend.close(PROTOCOL_VIOLATION);
             return Err(format!("client-facing: {e}"));
         }
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn empty_packets_reach_the_count_limit() {
+        let mut early = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..MAX_EARLY_FRAMES {
+            assert!(queue_early(&mut early, &mut bytes, Vec::new()).is_ok());
+        }
+        assert_eq!(bytes, 0);
+        assert!(queue_early(&mut early, &mut bytes, Vec::new()).is_err());
+        assert_eq!(early.len(), MAX_EARLY_FRAMES);
+    }
+
+    #[test]
+    fn payloads_reach_the_byte_limit() {
+        let mut early = Vec::new();
+        let mut bytes = 0;
+        for _ in 0..16 {
+            assert!(queue_early(&mut early, &mut bytes, vec![0; 1 << 16]).is_ok());
+        }
+        assert_eq!(bytes, MAX_EARLY_BYTES);
+        assert!(queue_early(&mut early, &mut bytes, vec![0]).is_err());
+        assert_eq!(early.len(), 16);
     }
 }

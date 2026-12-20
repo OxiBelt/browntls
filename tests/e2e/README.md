@@ -6,8 +6,8 @@ and the browntls side is the release build of
 [`browntls-e2e`](../../crates/browntls-e2e/src/main.rs), a small command-line
 client and server, statically linked for the target architecture. It depends
 on the [`browntls`](../../crates/browntls/README.md) facade crate alone, with
-the `tokio` feature and without `ktls`, so the matrix runs the library
-through the paths an application uses.
+the `tokio` and `ktls` features, so the matrix runs the library through the
+paths an application uses.
 [`e2e.py`](e2e.py) defines the matrix, the scenarios and the checks, and
 [`.github/workflows/e2e.yml`](../../.github/workflows/e2e.yml) runs them in CI.
 
@@ -154,6 +154,17 @@ allows it, with browntls as server against the peer's client:
   protected post-handshake reply. The control explicitly flushes the queued
   reply before refreshing keys. The PSK stays out of command output and logs;
   the run's labeled volume is removed with the other run resources;
+- `routed-unbuffered-half-rtt` and its
+  `routed-unbuffered-half-rtt-disabled-control` run a fresh unbuffered TLS 1.3
+  browntls server against the ordinary browntls and OpenSSL clients. The
+  server calls `browntls::ktls::routing::RoutedUnbuffered::new` before the
+  handshake, with routing inactive and secret extraction disabled. The first
+  case enables `send_half_rtt_data`; the control leaves it disabled. Both must
+  remain in userspace, return with the handshake complete, receive the request
+  and send its reversed reply as protected application data. The harness
+  checks the configured half-RTT value, routing state, placement, extraction
+  setting, handshake state, negotiated TLS 1.3 parameters, certificate
+  verification and reply;
 - a KeyUpdate that browntls sends after the TLS 1.3 handshake, asking the
   peer to update too (RFC 9846 §4.7.3), through the blocking streams
   (`tls13-key-update`) and the buffered and unbuffered streams of

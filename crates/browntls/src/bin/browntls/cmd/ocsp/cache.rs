@@ -34,8 +34,8 @@ impl CacheDir {
         let mut ancestors = Vec::new();
         for (index, name) in names.iter().enumerate() {
             #[cfg(windows)]
-            // The drive root may have an OS service owner. Its open handle
-            // cannot be renamed while held; every child remains checked.
+            // A drive root may have a shared ACL or another owner. Pin its
+            // non-reparse handle and strictly check every opened descendant.
             let volume_root = index == 0 && is_drive_root(&current_path);
             #[cfg(windows)]
             check_windows_directory(&dir, false, false, volume_root)
@@ -227,6 +227,9 @@ fn check_windows_directory(
     if dir.dir_metadata()?.file_attributes() & REPARSE_POINT != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
+    if volume_root {
+        return Ok(());
+    }
     let user = win_custody::current_user_sid_string()?;
     let descriptor = GetSecurityInfo(
         dir,
@@ -237,28 +240,11 @@ fn check_windows_directory(
         &descriptor,
         SecurityInformation::Owner | SecurityInformation::Dacl,
     )?;
-    check_sddl_policy(
-        &sddl.to_string_lossy(),
-        &user,
-        leaf,
-        creating_child,
-        volume_root,
-    )
-}
-
-#[cfg(test)]
-fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::Result<()> {
-    check_sddl_policy(sddl, user, leaf, creating_child, false)
+    check_sddl(&sddl.to_string_lossy(), &user, leaf, creating_child)
 }
 
 #[cfg(any(test, windows))]
-fn check_sddl_policy(
-    sddl: &str,
-    user: &str,
-    leaf: bool,
-    creating_child: bool,
-    volume_root: bool,
-) -> io::Result<()> {
+fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::Result<()> {
     let (owner, dacl) = sddl
         .strip_prefix("O:")
         .and_then(|text| text.split_once("D:"))
@@ -268,7 +254,7 @@ fn check_sddl_policy(
     } else {
         [user, "SY", "BA"].contains(&owner)
     };
-    if !volume_root && !trusted_owner {
+    if !trusted_owner {
         return Err(cache_denied("cache directory owner is not trusted"));
     }
     if leaf && !dacl.starts_with('P') {
@@ -356,7 +342,7 @@ fn rights_are_dangerous(rights: &str, leaf: bool) -> io::Result<bool> {
 
 #[cfg(test)]
 mod sddl_tests {
-    use super::{check_sddl, check_sddl_policy};
+    use super::check_sddl;
 
     const USER: &str = "S-1-5-21-123";
 
@@ -383,14 +369,43 @@ mod sddl_tests {
         assert!(check_sddl("O:S-1-5-21-123D:NO_ACCESS_CONTROL", USER, true, false).is_err());
         assert!(check_sddl("O:BAD:AI(A;;0x00000002;;;BU)", USER, false, true).is_err());
     }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use std::fs;
+
+    use super::*;
 
     #[test]
-    fn volume_root_owner_exception_keeps_acl_restrictions() {
-        let root = "O:S-1-5-80-123D:AI(A;;FA;;;SY)(A;;FR;;;BU)";
-        assert!(check_sddl(root, USER, false, false).is_err());
-        assert!(check_sddl_policy(root, USER, false, false, true).is_ok());
-        let writable = "O:S-1-5-80-123D:AI(A;;FA;;;BU)";
-        assert!(check_sddl_policy(writable, USER, false, false, true).is_err());
+    fn drive_root_is_pinned_without_an_owner_policy() {
+        let (root, _) = components(Path::new(".")).unwrap();
+        assert!(is_drive_root(&root));
+        let dir = Dir::open_ambient_dir(root, ambient_authority()).unwrap();
+        check_windows_directory(&dir, false, false, true).unwrap();
+    }
+
+    #[test]
+    fn private_cache_creates_and_replaces_entries() {
+        let mut random = [0u8; 16];
+        OsRng.fill(&mut random).unwrap();
+        let cache_path =
+            std::env::temp_dir().join(format!("browntls-ocsp-cache-{}", encoding::hex(&random)));
+        let victim = cache_path.with_extension("victim");
+        fs::write(&victim, b"untouched").unwrap();
+        let cache = CacheDir::open(&cache_path).unwrap();
+        let name = OsStr::new("entry.ocsp");
+        cache.replace(name, b"response").unwrap();
+        assert_eq!(cache.read(name, 32).unwrap(), b"response");
+        let linked = OsStr::new("linked.ocsp");
+        fs::hard_link(&victim, cache_path.join(linked)).unwrap();
+        assert!(cache.read(linked, 32).is_none());
+        cache.replace(linked, b"replacement").unwrap();
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        assert_eq!(cache.read(linked, 32).unwrap(), b"replacement");
+        drop(cache);
+        fs::remove_dir_all(cache_path).unwrap();
+        fs::remove_file(victim).unwrap();
     }
 }
 

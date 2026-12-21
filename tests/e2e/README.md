@@ -1512,6 +1512,20 @@ container; the run-specific image and container are removed afterwards. This
 amd64 job does not establish cross-architecture coverage or revocation-request
 authorization.
 
+## OCSP fetch diagnostics
+
+After building the musl CLI and the pinned OpenSSL peer image above, run:
+
+```sh
+python3 -B tests/e2e/ocsp_terminal.py \
+  --cli target/x86_64-unknown-linux-musl/release/browntls
+```
+
+The network-isolated Docker check signs a certificate with an OCSP responder
+URI containing terminal controls. It verifies the signature, then requires
+`ocsp fetch` to fail with an escaped, single-line diagnostic and no response
+file. The existing CLI Docker job runs this check on amd64.
+
 ## RFC 9525 service identity references
 
 Build the browntls image and pinned OpenSSL 3.5 peer, then qualify DNS, IP,

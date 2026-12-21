@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- The TLS-Attacker peer's dependencies (tlsattacker-pwd.Dockerfile):
-     TLS-Attacker's tls-core 7.14.0a from Maven Central and what it needs,
-     whose files tlsattacker-pwd.sha256 pins. -->
+<!-- Reference resolver for deliberate updates of the TLS-Attacker peer's
+     dependencies. The Docker build uses tlsattacker-pwd.artifacts. -->
 <project xmlns="http://maven.apache.org/POM/4.0.0">
   <modelVersion>4.0.0</modelVersion>
   <groupId>test.browntls.e2e</groupId>

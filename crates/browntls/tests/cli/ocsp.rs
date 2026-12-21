@@ -286,7 +286,13 @@ fn fetch_caches_and_checks_before_asking() {
     // RFC 9919 §7.1: the verified response is kept and answers until its
     // nextUpdate without a new request.
     let line = "ocsp fetch --cert server.pem --issuer root.pem --cache cache";
-    std::fs::create_dir(dir.join("cache")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::create_dir(dir.join("cache")).unwrap();
+        std::fs::set_permissions(dir.join("cache"), std::fs::Permissions::from_mode(0o700))
+            .unwrap();
+    }
     let report = text(ok(dir, line));
     assert!(report.contains("(GET)"), "{report}");
     assert_eq!(requests.lock().unwrap().len(), 1);
@@ -309,6 +315,24 @@ fn fetch_caches_and_checks_before_asking() {
         std::fs::read(&cached).unwrap(),
         std::fs::read(dir.join("good.der")).unwrap()
     );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        let victim = dir.join("victim.txt");
+        std::fs::write(&victim, b"unchanged").unwrap();
+        std::fs::remove_file(&cached).unwrap();
+        symlink(&victim, &cached).unwrap();
+        let report = text(ok(dir, line));
+        assert!(report.contains("(GET)"), "{report}");
+        assert_eq!(requests.lock().unwrap().len(), 3);
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert!(!cached.is_symlink());
+        assert_eq!(
+            std::fs::read(&cached).unwrap(),
+            std::fs::read(dir.join("good.der")).unwrap()
+        );
+    }
 
     // RFC 9919 §4.2: no request for a certificate whose signature does not
     // verify with the issuer's key (another root under the same name)...
@@ -328,7 +352,28 @@ fn fetch_caches_and_checks_before_asking() {
         2,
     );
     assert!(err.contains("expired"), "{err}");
-    assert_eq!(requests.lock().unwrap().len(), 2);
+    assert_eq!(requests.lock().unwrap().len(), 2 + usize::from(cfg!(unix)));
+}
+
+#[cfg(unix)]
+#[test]
+fn fetch_refuses_an_attacker_writable_cache_before_http() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = TempDir::new("ocsp-shared-cache");
+    let dir = tmp.dir();
+    let (url, requests) = responder(Vec::new);
+    pki(dir, &url);
+    let cache = dir.join("shared");
+    std::fs::create_dir(&cache).unwrap();
+    std::fs::set_permissions(&cache, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let error = fails(
+        dir,
+        "ocsp fetch --cert server.pem --issuer root.pem --cache shared",
+        2,
+    );
+    assert!(error.contains("shared"), "{error}");
+    assert!(requests.lock().unwrap().is_empty());
 }
 
 /// RFC 9919 §7.2: a stale answer to a GET (as from a cache on the way) is

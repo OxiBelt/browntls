@@ -2,7 +2,6 @@
 //! lightweight profile of RFC 9919) requests, responses signed by a CA,
 //! their verification with `browntls-pki`, and fetching from a responder.
 
-#[cfg(test)]
 mod cache;
 pub(crate) mod http;
 
@@ -529,14 +528,20 @@ fn fetch(args: &FetchArgs) -> Result<()> {
     };
     let id = cert_id(args.id_hash, &cert, &issuer)?;
     check_before_asking(&cert, &issuer, now)?;
-    let cached = args.cache.as_ref().map(|dir| cache_file(dir, &id));
-    let from_cache = cached
+    let cache = args
+        .cache
         .as_deref()
-        .and_then(|path| std::fs::read(path).ok())
+        .map(cache::CacheDir::open)
+        .transpose()?;
+    let cached = args.cache.as_ref().map(|dir| cache_file(dir, &id));
+    let from_cache = cache
+        .as_ref()
+        .zip(cached.as_ref())
+        .and_then(|(dir, path)| dir.read(path.file_name()?, ocsp::MAX_RESPONSE_LEN))
         .filter(|response| verifies(response, &cert, &issuer, now));
 
-    let (response, source) = if let Some(response) = from_cache {
-        (response, "cache".to_owned())
+    let (response, source, cache_hit) = if let Some(response) = from_cache {
+        (response, "cache".to_owned(), true)
     } else {
         let request = ocsp::encode_request(&id, None)
             .map_err(|e| Error::new(format!("cannot encode the request: {e:?}")))?;
@@ -561,7 +566,7 @@ fn fetch(args: &FetchArgs) -> Result<()> {
             response = ask(true)?;
         }
         let source = format!("{url} ({})", if is_get { "GET" } else { "POST" });
-        (response, source)
+        (response, source, false)
     };
     let report = Report::new()
         .str("Certificate", name::format_contents(cert.subject()))
@@ -571,9 +576,11 @@ fn fetch(args: &FetchArgs) -> Result<()> {
     let (report, outcome) = verify_and_report(&response, &cert, &issuer, true, now, report)?;
     // Only authenticated, successful responses reach this point (RFC 9919
     // §7.1 caches those).
-    if let (Some(dir), Some(path)) = (&args.cache, &cached) {
-        std::fs::create_dir_all(dir).context(dir.display())?;
-        io::Output::new(Some(path.clone()), true).write(&response)?;
+    if !cache_hit
+        && let (Some(dir), Some(path)) = (&cache, &cached)
+        && let Some(name) = path.file_name()
+    {
+        dir.replace(name, &response)?;
     }
     if let Some(path) = &args.save {
         io::Output::new(Some(path.clone()), args.force).write(&response)?;

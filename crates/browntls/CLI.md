@@ -276,6 +276,13 @@ a cache on the way, so it is asked once more with `Pragma: no-cache` and
 responses are kept in `DIR` (one file per certificate identifier) and
 answer later fetches until their `nextUpdate` without a request (§7.1);
 the tool keeps no cache without it.
+The cache directory must belong to the invoking user and must not allow
+another user to change its entries. The tool creates missing directories
+privately, rejects linked or untrusted directory components before contacting
+the responder, and keeps one checked directory open throughout the fetch.
+Linked, non-regular, oversized and invalid cache entries count as misses;
+replacement changes the cache entry without writing through a link. An unsafe
+cache path is an error, not a request without caching.
 Responder URLs are escaped in fetch errors so certificate text cannot change
 how a terminal displays the diagnostic.
 

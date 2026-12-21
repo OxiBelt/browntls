@@ -55,7 +55,12 @@ CORE = "browntls-core"
 # library crate of the workspace enabled through `cli` alone is still
 # checked as a crate behind the facade.
 TOOL_FEATURE = "cli"
-TOOL_DEPENDENCIES = {"browntls-crypto", "tokio", "clap", "clap_complete"}
+TOOL_DEPENDENCIES = {
+    "browntls-crypto", "tokio", "clap", "clap_complete", "cap-std",
+    "cap-fs-ext", "rustix", "win-custody", "windows-permissions",
+    "windows-sys",
+    "calcifer-macos-acl",
+}
 # Core features the facade deliberately does not offer, with the reason.
 NOT_OFFERED = {
     "fuzzing": "unstable entry points for the fuzz targets, not a supported API",

@@ -2,6 +2,8 @@
 //! lightweight profile of RFC 9919) requests, responses signed by a CA,
 //! their verification with `browntls-pki`, and fetching from a responder.
 
+#[cfg(test)]
+mod cache;
 pub(crate) mod http;
 
 use std::path::{Path, PathBuf};

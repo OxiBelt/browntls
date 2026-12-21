@@ -231,7 +231,7 @@ fn check_windows_directory(dir: &Dir, leaf: bool, creating_child: bool) -> io::R
     if !leaf && !creating_child {
         return Ok(());
     }
-    let user = win_custody::current_user_sid_string()?;
+    let user = canonical_sddl_sid(&win_custody::current_user_sid_string()?)?;
     let descriptor = GetSecurityInfo(
         dir,
         SeObjectType::SE_FILE_OBJECT,
@@ -242,6 +242,27 @@ fn check_windows_directory(dir: &Dir, leaf: bool, creating_child: bool) -> io::R
         SecurityInformation::Owner | SecurityInformation::Dacl,
     )?;
     check_sddl(&sddl.to_string_lossy(), &user, leaf, creating_child)
+}
+
+/// SDDL can shorten a numeric current-user SID (for example, the local
+/// Administrator SID becomes `LA`). Compare in the same form as the queried
+/// security descriptor, including ACE trustees.
+#[cfg(windows)]
+fn canonical_sddl_sid(sid: &str) -> io::Result<String> {
+    use windows_permissions::constants::SecurityInformation;
+    use windows_permissions::wrappers::ConvertSecurityDescriptorToStringSecurityDescriptor;
+    use windows_permissions::{LocalBox, SecurityDescriptor};
+
+    let descriptor: LocalBox<SecurityDescriptor> = format!("O:{sid}").parse()?;
+    let text = ConvertSecurityDescriptorToStringSecurityDescriptor(
+        &descriptor,
+        SecurityInformation::Owner,
+    )?;
+    text.to_string_lossy()
+        .strip_prefix("O:")
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| io::ErrorKind::InvalidData.into())
 }
 
 #[cfg(any(test, windows))]
@@ -359,6 +380,7 @@ mod sddl_tests {
             .is_ok()
         );
         assert!(check_sddl("O:BAD:AI(A;;FA;;;BA)(A;;FR;;;BU)", USER, false, false).is_ok());
+        assert!(check_sddl("O:LAD:P(A;OICI;FA;;;LA)", "LA", true, false).is_ok());
     }
 
     #[test]

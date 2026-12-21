@@ -110,6 +110,11 @@ jobs:
           python3 -B tests/e2e/ocsp_terminal.py \
             --cli target/x86_64-unknown-linux-musl/release/browntls
 
+      - name: Check OCSP cache filesystem isolation
+        run: |
+          python3 -B tests/e2e/ocsp_cache_fs.py \
+            --cli target/x86_64-unknown-linux-musl/release/browntls
+
   kernel-handoff:
     name: Unbuffered kernel handoff over Docker TCP
     runs-on: ubuntu-26.04

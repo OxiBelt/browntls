@@ -13,6 +13,65 @@ use std::sync::{Arc, Mutex};
 
 use common::tls::{Server, ok_to};
 use common::{TempDir, fails, ok, run_in, text};
+use rcgen::{
+    BasicConstraints, CertificateParams, CustomExtension, IsCa, Issuer, KeyPair, KeyUsagePurpose,
+};
+
+fn short_der(tag: u8, value: &[u8]) -> Vec<u8> {
+    assert!(value.len() < 128);
+    let mut der = vec![tag, value.len() as u8];
+    der.extend_from_slice(value);
+    der
+}
+
+#[test]
+fn fetch_errors_escape_certificate_responder_url() {
+    let tmp = TempDir::new("ocsp-fetch-diagnostic");
+    let dir = tmp.dir();
+    let mut ca_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
+    let ca_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let ca_cert = ca_params.clone().self_signed(&ca_key).unwrap();
+    std::fs::write(dir.join("issuer.pem"), ca_cert.pem()).unwrap();
+    let issuer = Issuer::new(ca_params, ca_key);
+
+    let url = b"http://ocsp.invalid/\x1b[2J\x1b[HFORGED STATUS: GOOD";
+    let mut access = vec![0x06, 0x08, 0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x30, 0x01];
+    access.extend(short_der(0x86, url));
+    let aia = short_der(0x30, &short_der(0x30, &access));
+    let mut leaf_params = CertificateParams::new(Vec::<String>::new()).unwrap();
+    leaf_params
+        .custom_extensions
+        .push(CustomExtension::from_oid_content(
+            &[1, 3, 6, 1, 5, 5, 7, 1, 1],
+            aia,
+        ));
+    let leaf_key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).unwrap();
+    let leaf = leaf_params.signed_by(&leaf_key, &issuer).unwrap();
+    std::fs::write(dir.join("leaf.pem"), leaf.pem()).unwrap();
+
+    let output = run_in(
+        dir,
+        "ocsp fetch --cert leaf.pem --issuer issuer.pem --save fetched.der",
+        b"",
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(!output.stderr.contains(&0x1b));
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("\\u{1b}[2J\\u{1b}[HFORGED STATUS: GOOD"));
+    assert!(error.contains("is not an http:// URL"));
+    assert!(!dir.join("fetched.der").exists());
+
+    let error = fails(
+        dir,
+        "ocsp fetch --cert leaf.pem --issuer issuer.pem --url http://x/\u{202e}spoof",
+        2,
+    );
+    assert!(error.contains("\\u{202e}spoof"));
+    assert!(!error.contains('\u{202e}'));
+}
 
 /// A root, a server certificate whose responder is `url`, the same with
 /// Must-Staple, and good, revoked and unknown responses for the first.

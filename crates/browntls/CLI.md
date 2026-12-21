@@ -276,6 +276,8 @@ a cache on the way, so it is asked once more with `Pragma: no-cache` and
 responses are kept in `DIR` (one file per certificate identifier) and
 answer later fetches until their `nextUpdate` without a request (§7.1);
 the tool keeps no cache without it.
+Responder URLs are escaped in fetch errors so certificate text cannot change
+how a terminal displays the diagnostic.
 
 `cert self-signed` and `cert issue` take `--ocsp-url URL` (the
 authority information access extension) and `--must-staple` (the TLS

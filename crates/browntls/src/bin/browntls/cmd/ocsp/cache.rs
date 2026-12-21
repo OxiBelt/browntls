@@ -40,11 +40,7 @@ impl CacheDir {
             let child = match dir.open_dir_nofollow(name) {
                 Ok(child) => child,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    #[cfg(windows)]
-                    check_windows_directory(&dir, false, true).context(current_path.display())?;
                     create_private(&dir, name, &current_path.join(name))
-                        .context(current_path.join(name).display())?;
-                    dir.open_dir_nofollow(name)
                         .context(current_path.join(name).display())?
                 }
                 Err(err) => {
@@ -137,18 +133,34 @@ fn components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
 }
 
 #[cfg(unix)]
-fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<()> {
+fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<Dir> {
     use cap_std::fs::DirBuilderExt as _;
     let mut builder = cap_std::fs::DirBuilder::new();
     builder.mode(0o700);
-    parent.create_dir_with(name, &builder)
+    parent.create_dir_with(name, &builder)?;
+    parent.open_dir_nofollow(name)
 }
 
 #[cfg(windows)]
-fn create_private(parent: &Dir, name: &OsStr, full_path: &Path) -> io::Result<()> {
-    windows::create_private_directory(full_path)?;
-    let child = parent.open_dir_nofollow(name)?;
-    check_directory(&child, true)
+fn create_private(parent: &Dir, name: &OsStr, full_path: &Path) -> io::Result<Dir> {
+    let child = match windows::create_private_directory_pinned(full_path)? {
+        Some(child) => child,
+        None => {
+            // Older Windows versions lack the path-redirection-safe API.
+            // Their parent must be trusted before the pathname fallback.
+            let parent_path = full_path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+            check_windows_directory(parent, false, true).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("creation parent {}: {error}", parent_path.display()),
+                )
+            })?;
+            windows::create_private_directory(full_path)?;
+            parent.open_dir_nofollow(name)?
+        }
+    };
+    check_directory(&child, true)?;
+    Ok(child)
 }
 
 #[cfg(unix)]
@@ -378,6 +390,18 @@ mod windows_tests {
         let victim = cache_path.with_extension("victim");
         fs::write(&victim, b"untouched").unwrap();
         let cache = CacheDir::open(&cache_path).unwrap();
+        match windows::create_private_directory_pinned(&cache_path) {
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::AlreadyExists),
+            Ok(None) => assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "the hosted Windows runners must expose CreateDirectory2W"
+            ),
+            Ok(Some(_)) => panic!("duplicate private directory creation succeeded"),
+        }
+        assert!(
+            fs::remove_dir(&cache_path).is_err(),
+            "the live cache handle must block directory removal"
+        );
         let name = OsStr::new("entry.ocsp");
         cache.replace(name, b"response").unwrap();
         assert_eq!(cache.read(name, 32).unwrap(), b"response");

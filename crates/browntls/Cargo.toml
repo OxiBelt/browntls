@@ -113,7 +113,7 @@ calcifer-macos-acl = { version = "=0.1.0", optional = true }
 [target.'cfg(windows)'.dependencies]
 windows-permissions = { version = "=0.2.4", optional = true }
 win-custody = { version = "=0.1.7", optional = true }
-windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"], optional = true }
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_LibraryLoader"], optional = true }
 
 [dev-dependencies]
 # The tests name browntls items through this crate only, as an application

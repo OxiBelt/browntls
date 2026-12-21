@@ -1,19 +1,16 @@
 //! The sole unsafe boundary of the CLI: atomic private-directory creation.
 
-use std::fs::File;
 use std::io;
 use std::mem::{size_of, transmute};
 use std::os::windows::ffi::OsStrExt as _;
 use std::os::windows::io::{FromRawHandle as _, OwnedHandle};
 use std::path::Path;
 
-use cap_std::fs::Dir;
 use windows_permissions::{LocalBox, SecurityDescriptor};
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateDirectoryW, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FILE_TRAVERSE, READ_CONTROL, SYNCHRONIZE,
+    CreateDirectoryW, FILE_LIST_DIRECTORY, FILE_SHARE_READ, SYNCHRONIZE,
 };
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
 
@@ -43,9 +40,10 @@ fn attributes(descriptor: &SecurityDescriptor) -> io::Result<SECURITY_ATTRIBUTES
     })
 }
 
-/// Create and return a pinned directory handle without following a redirected
-/// pathname. Returns `None` on Windows versions without `CreateDirectory2W`.
-pub(super) fn create_private_directory_pinned(path: &Path) -> io::Result<Option<Dir>> {
+/// Create a directory with a handle that pins its name until the caller has
+/// opened and checked a separate operational handle. Returns `None` on older
+/// Windows versions without `CreateDirectory2W`.
+pub(super) fn create_private_directory_pinned(path: &Path) -> io::Result<Option<OwnedHandle>> {
     // SAFETY: kernel32 is loaded in every Win32 process; the literal is a
     // NUL-terminated module name. No ownership of its handle is acquired.
     let module = unsafe { GetModuleHandleA(c"kernel32.dll".as_ptr().cast()) };
@@ -66,12 +64,14 @@ pub(super) fn create_private_directory_pinned(path: &Path) -> io::Result<Option<
     const DISALLOW_PATH_REDIRECTS: u32 = 1;
     // SAFETY: the path and security descriptor remain live for this call.
     // The flag rejects reparse/symlink path redirection, the DACL is applied
-    // during creation, and the returned handle omits FILE_SHARE_DELETE.
+    // during creation, and the returned handle omits FILE_SHARE_DELETE. Use
+    // the documented access and share values; the operational handle opens
+    // while this guard is still live.
     let raw = unsafe {
         create(
             wide.as_ptr(),
-            FILE_LIST_DIRECTORY | FILE_TRAVERSE | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            FILE_LIST_DIRECTORY | SYNCHRONIZE,
+            FILE_SHARE_READ,
             DISALLOW_PATH_REDIRECTS,
             &attributes,
         )
@@ -79,12 +79,16 @@ pub(super) fn create_private_directory_pinned(path: &Path) -> io::Result<Option<
     // Microsoft references disagree on NULL versus INVALID_HANDLE_VALUE on
     // failure. Neither is a valid owned handle; reject both.
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
+        let error = io::Error::last_os_error();
+        return Err(io::Error::new(
+            error.kind(),
+            format!("CreateDirectory2W: {error}"),
+        ));
     }
     // SAFETY: a non-null, non-invalid handle returned by a successful
     // CreateDirectory2W call is uniquely owned here and closed on Drop.
     let owned = unsafe { OwnedHandle::from_raw_handle(raw) };
-    Ok(Some(Dir::from_std_file(File::from(owned))))
+    Ok(Some(owned))
 }
 
 /// Older Windows fallback, used only with a strictly checked parent handle.

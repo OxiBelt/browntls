@@ -143,8 +143,22 @@ fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<D
 
 #[cfg(windows)]
 fn create_private(parent: &Dir, name: &OsStr, full_path: &Path) -> io::Result<Dir> {
-    let child = match windows::create_private_directory_pinned(full_path)? {
-        Some(child) => child,
+    match windows::create_private_directory_pinned(full_path)? {
+        Some(_guard) => {
+            let child = parent.open_dir_nofollow(name).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("opening created cache directory: {error}"),
+                )
+            })?;
+            check_directory(&child, true).map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("validating created cache directory: {error}"),
+                )
+            })?;
+            Ok(child)
+        }
         None => {
             // Older Windows versions lack the path-redirection-safe API.
             // Their parent must be trusted before the pathname fallback.
@@ -156,11 +170,11 @@ fn create_private(parent: &Dir, name: &OsStr, full_path: &Path) -> io::Result<Di
                 )
             })?;
             windows::create_private_directory(full_path)?;
-            parent.open_dir_nofollow(name)?
+            let child = parent.open_dir_nofollow(name)?;
+            check_directory(&child, true)?;
+            Ok(child)
         }
-    };
-    check_directory(&child, true)?;
-    Ok(child)
+    }
 }
 
 #[cfg(unix)]

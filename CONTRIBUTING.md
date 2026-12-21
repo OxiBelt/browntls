@@ -244,7 +244,8 @@ evidence with applicability limits. Architecture and supported platforms must be
 established before claiming those boundaries are safe.
 The CLI's Windows OCSP cache has one exception: its private-directory creation
 module uses `CreateDirectory2W` with a protected owner ACL and path-redirection
-rejection in the same operation, retaining the returned no-delete handle.
+rejection in the same operation. It retains the returned no-delete guard while
+opening and checking the operational directory handle.
 Where that API is unavailable, it calls `CreateDirectoryW` only under a
 strictly checked creation parent. It keeps the descriptor and UTF-16 path
 alive for each call, rejects both reported `CreateDirectory2W` failure-handle

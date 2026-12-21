@@ -32,25 +32,16 @@ impl CacheDir {
         let mut current_path = root;
         #[cfg(windows)]
         let mut ancestors = Vec::new();
-        for (index, name) in names.iter().enumerate() {
+        for name in &names {
             #[cfg(windows)]
-            // A drive root may have a shared ACL or another owner. Pin its
-            // non-reparse handle and strictly check every opened descendant.
-            let volume_root = index == 0 && is_drive_root(&current_path);
-            #[cfg(windows)]
-            check_windows_directory(&dir, false, false, volume_root)
-                .context(current_path.display())?;
+            check_windows_directory(&dir, false, false).context(current_path.display())?;
             #[cfg(not(windows))]
-            {
-                let _ = index;
-                check_directory(&dir, false).context(current_path.display())?;
-            }
+            check_directory(&dir, false).context(current_path.display())?;
             let child = match dir.open_dir_nofollow(name) {
                 Ok(child) => child,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
                     #[cfg(windows)]
-                    check_windows_directory(&dir, false, true, volume_root)
-                        .context(current_path.display())?;
+                    check_windows_directory(&dir, false, true).context(current_path.display())?;
                     create_private(&dir, name, &current_path.join(name))
                         .context(current_path.join(name).display())?;
                     dir.open_dir_nofollow(name)
@@ -145,19 +136,6 @@ fn components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
     Ok((root, names))
 }
 
-#[cfg(windows)]
-fn is_drive_root(path: &Path) -> bool {
-    use std::path::Prefix;
-
-    let mut parts = path.components();
-    matches!(
-        parts.next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-    ) && matches!(parts.next(), Some(Component::RootDir))
-        && parts.next().is_none()
-}
-
 #[cfg(unix)]
 fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<()> {
     use cap_std::fs::DirBuilderExt as _;
@@ -207,16 +185,11 @@ fn check_directory(dir: &Dir, leaf: bool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn check_directory(dir: &Dir, leaf: bool) -> io::Result<()> {
-    check_windows_directory(dir, leaf, false, false)
+    check_windows_directory(dir, leaf, false)
 }
 
 #[cfg(windows)]
-fn check_windows_directory(
-    dir: &Dir,
-    leaf: bool,
-    creating_child: bool,
-    volume_root: bool,
-) -> io::Result<()> {
+fn check_windows_directory(dir: &Dir, leaf: bool, creating_child: bool) -> io::Result<()> {
     use cap_fs_ext::OsMetadataExt as _;
     use windows_permissions::constants::{SeObjectType, SecurityInformation};
     use windows_permissions::wrappers::{
@@ -227,7 +200,9 @@ fn check_windows_directory(
     if dir.dir_metadata()?.file_attributes() & REPARSE_POINT != 0 {
         return Err(io::ErrorKind::PermissionDenied.into());
     }
-    if volume_root {
+    // Existing ancestors are pinned against rename while held. Only a
+    // creation parent or the final cache directory needs ACL admission.
+    if !leaf && !creating_child {
         return Ok(());
     }
     let user = win_custody::current_user_sid_string()?;
@@ -368,6 +343,16 @@ mod sddl_tests {
         assert!(check_sddl("O:S-1-5-21-123D:P(A;;FW;;;BU)", USER, true, false).is_err());
         assert!(check_sddl("O:S-1-5-21-123D:NO_ACCESS_CONTROL", USER, true, false).is_err());
         assert!(check_sddl("O:BAD:AI(A;;0x00000002;;;BU)", USER, false, true).is_err());
+        assert!(check_sddl("O:BAD:AI(A;;0x00000100;;;BU)", USER, false, true).is_err());
+        assert!(check_sddl("O:BAD:AI(A;;0x00040000;;;BU)", USER, false, true).is_err());
+    }
+
+    #[test]
+    fn creation_parent_rejects_other_identities_mutating_entries() {
+        for right in [0x2, 0x40, 0x100, 0x4_0000, 0x8_0000] {
+            let sddl = format!("O:{USER}D:AI(A;;0x{right:08x};;;BU)");
+            assert!(check_sddl(&sddl, USER, false, true).is_err(), "{sddl}");
+        }
     }
 }
 
@@ -378,11 +363,10 @@ mod windows_tests {
     use super::*;
 
     #[test]
-    fn drive_root_is_pinned_without_an_owner_policy() {
+    fn existing_ancestor_checks_reparse_without_acl_admission() {
         let (root, _) = components(Path::new(".")).unwrap();
-        assert!(is_drive_root(&root));
         let dir = Dir::open_ambient_dir(root, ambient_authority()).unwrap();
-        check_windows_directory(&dir, false, false, true).unwrap();
+        check_windows_directory(&dir, false, false).unwrap();
     }
 
     #[test]

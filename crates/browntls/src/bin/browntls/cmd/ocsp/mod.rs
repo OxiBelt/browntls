@@ -549,7 +549,7 @@ fn fetch(args: &FetchArgs) -> Result<()> {
                 ocsp::MAX_RESPONSE_LEN,
                 Duration::from_secs(args.timeout),
             ))
-            .map_err(|e| Error::new(format!("{url}: {e}")))
+            .map_err(|e| Error::new(format!("{}: {e}", url.escape_debug())))
         };
         let mut response = ask(false)?;
         let is_get = matches!(method, http::Method::Get(_));

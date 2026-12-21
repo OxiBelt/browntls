@@ -33,14 +33,18 @@ impl CacheDir {
         #[cfg(windows)]
         let mut ancestors = Vec::new();
         for name in &names {
-            check_directory(&dir, false).context(path.display())?;
+            check_directory(&dir, false).context(current_path.display())?;
             let child = match dir.open_dir_nofollow(name) {
                 Ok(child) => child,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
-                    create_private(&dir, name, &current_path.join(name)).context(path.display())?;
-                    dir.open_dir_nofollow(name).context(path.display())?
+                    create_private(&dir, name, &current_path.join(name))
+                        .context(current_path.join(name).display())?;
+                    dir.open_dir_nofollow(name)
+                        .context(current_path.join(name).display())?
                 }
-                Err(err) => return Err(Error::from(err).context(path.display())),
+                Err(err) => {
+                    return Err(Error::from(err).context(current_path.join(name).display()));
+                }
             };
             current_path.push(name);
             let previous = std::mem::replace(&mut dir, child);
@@ -49,7 +53,7 @@ impl CacheDir {
             #[cfg(not(windows))]
             drop(previous);
         }
-        check_directory(&dir, true).context(path.display())?;
+        check_directory(&dir, true).context(current_path.display())?;
         Ok(Self {
             dir,
             path: path.to_path_buf(),
@@ -212,42 +216,54 @@ fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::R
     let (owner, dacl) = sddl
         .strip_prefix("O:")
         .and_then(|text| text.split_once("D:"))
-        .ok_or(io::ErrorKind::PermissionDenied)?;
+        .ok_or_else(|| cache_denied("cache directory ACL format is unsupported"))?;
     let trusted_owner = if leaf {
         owner == user
     } else {
         [user, "SY", "BA"].contains(&owner)
     };
-    if !trusted_owner || (leaf && !dacl.starts_with('P')) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+    if !trusted_owner {
+        return Err(cache_denied("cache directory owner is not trusted"));
     }
-    let entries = dacl.find('(').ok_or(io::ErrorKind::PermissionDenied)?;
+    if leaf && !dacl.starts_with('P') {
+        return Err(cache_denied("cache directory ACL is not protected"));
+    }
+    let entries = dacl
+        .find('(')
+        .ok_or_else(|| cache_denied("cache directory ACL has no usable entries"))?;
     let flags = &dacl[..entries];
     if !flags.chars().all(|c| matches!(c, 'P' | 'A' | 'I' | 'R')) {
-        return Err(io::ErrorKind::PermissionDenied.into());
+        return Err(cache_denied("cache directory ACL flags are unsupported"));
     }
     let mut rest = &dacl[entries..];
     while !rest.is_empty() {
         let content = rest
             .strip_prefix('(')
-            .ok_or(io::ErrorKind::PermissionDenied)?;
+            .ok_or_else(|| cache_denied("cache directory ACL entry is malformed"))?;
         let (ace, tail) = content
             .split_once(')')
-            .ok_or(io::ErrorKind::PermissionDenied)?;
+            .ok_or_else(|| cache_denied("cache directory ACL entry is malformed"))?;
         let fields: Vec<_> = ace.split(';').collect();
         if fields.len() != 6 || !["A", "D"].contains(&fields[0]) {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(cache_denied(
+                "cache directory ACL entry type is unsupported",
+            ));
         }
         if fields[0] == "A"
             && ![user, "SY", "BA"].contains(&fields[5])
             && !(fields[5] == "CO" && fields[1].contains("IO"))
             && rights_are_dangerous(fields[2], leaf || creating_child)?
         {
-            return Err(io::ErrorKind::PermissionDenied.into());
+            return Err(cache_denied("cache directory ACL grants other writers"));
         }
         rest = tail;
     }
     Ok(())
+}
+
+#[cfg(any(test, windows))]
+fn cache_denied(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, reason)
 }
 
 #[cfg(any(test, windows))]
@@ -337,6 +353,8 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("browntls-ocsp-cache-{}", encoding::hex(&random)));
         fs::create_dir(&root).unwrap();
+        // macOS spells the temporary root through `/var`, a system symlink.
+        let root = fs::canonicalize(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let cache_path = root.join("cache");
         let cache = CacheDir::open(&cache_path).unwrap();
@@ -373,6 +391,7 @@ mod tests {
         let root =
             std::env::temp_dir().join(format!("browntls-ocsp-cache-{}", encoding::hex(&random)));
         fs::create_dir(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let shared = root.join("shared");
         fs::create_dir(&shared).unwrap();

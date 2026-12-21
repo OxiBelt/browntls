@@ -23,6 +23,7 @@ import sys
 import time
 
 from collections.abc import Callable
+from pathlib import Path
 
 from e2e import (
     ARCHES,
@@ -1306,6 +1307,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="not this peer's scenarios (repeatable; CI runs Fizz apart)")
     parser.add_argument("--scenario", action="append", default=[], help="only this scenario")
     parser.add_argument("--skip-peer-build", action="store_true")
+    parser.add_argument("--tlsattacker-pwd-artifacts", type=Path, metavar="DIR",
+                        help="use this dependency bundle when building the TLS-PWD peer")
     parser.add_argument("--list", action="store_true", help="print the scenarios and exit")
     args = parser.parse_args(argv)
     selected = [sc for sc in SCENARIOS
@@ -1326,7 +1329,10 @@ def main(argv: list[str] | None = None) -> int:
         for name in dict.fromkeys(sc.peer for sc in selected):
             suite = PEERS[name]
             if not args.skip_peer_build:
-                build_peer_image(suite.peer_image)
+                context = None
+                if suite.peer_image == "tlsattacker-pwd" and args.tlsattacker_pwd_artifacts:
+                    context = "tls-pwd-artifacts", args.tlsattacker_pwd_artifacts
+                build_peer_image(suite.peer_image, build_context=context)
             run = Run(ARCHES[args.arch], suite, image)
             if not image_exists(run.peer):
                 raise DockerError(f"{suite.description} image {run.peer} is missing")

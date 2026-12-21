@@ -1587,14 +1587,19 @@ def image_exists(tag: str) -> bool:
     return docker("image", "inspect", tag, check=False).returncode == 0
 
 
-def build_peer_image(peer_image: str) -> None:
+def build_peer_image(peer_image: str, *, build_context: tuple[str, Path] | None = None) -> None:
     dockerfile = E2E_DIR / "peer" / f"{peer_image}.Dockerfile"
     print(f"building {peer_image_tag(peer_image)} from {dockerfile.relative_to(REPO_ROOT)}",
           flush=True)
     started = time.monotonic()
+    context_args = []
+    if build_context is not None:
+        name, path = build_context
+        context_args = ["--build-context", f"{name}={path.resolve()}"]
     docker(
         "build",
         "--pull",
+        *context_args,
         "-t",
         peer_image_tag(peer_image),
         "-f",

@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import ext_interop
@@ -569,6 +570,25 @@ class ExtInteropTest(unittest.TestCase):
                          sum(sc.peer == "wolfssl-tls12" for sc in ext_interop.SCENARIOS))
         with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
             ext_interop.main(["--scenario", "no-such-scenario"])
+
+    def test_artifact_context_only_applies_to_tls_pwd(self):
+        peers = ("wolfssl-tls12", "tlsattacker-pwd")
+        selected = [next(sc.name for sc in ext_interop.SCENARIOS if sc.peer == peer)
+                    for peer in peers]
+        with mock.patch.object(ext_interop, "image_exists", return_value=True), \
+                mock.patch.object(ext_interop, "build_peer_image") as build, \
+                mock.patch.object(ext_interop, "Run"), \
+                mock.patch.object(ext_interop, "PEER_SETUP", {}), \
+                mock.patch.object(ext_interop, "run_scenario", return_value=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(ext_interop.main([
+                "--scenario", selected[0], "--scenario", selected[1],
+                "--tlsattacker-pwd-artifacts", "test-bundle",
+            ]), 0)
+        self.assertEqual(build.call_args_list, [
+            mock.call("wolfssl-tls12", build_context=None),
+            mock.call("tlsattacker-pwd", build_context=("tls-pwd-artifacts", Path("test-bundle"))),
+        ])
 
     def test_exclude_peer_leaves_the_other_peers(self):
         out = io.StringIO()

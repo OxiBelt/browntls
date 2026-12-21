@@ -32,11 +32,25 @@ impl CacheDir {
         let mut current_path = root;
         #[cfg(windows)]
         let mut ancestors = Vec::new();
-        for name in &names {
-            check_directory(&dir, false).context(current_path.display())?;
+        for (index, name) in names.iter().enumerate() {
+            #[cfg(windows)]
+            // The drive root may have an OS service owner. Its open handle
+            // cannot be renamed while held; every child remains checked.
+            let volume_root = index == 0 && is_drive_root(&current_path);
+            #[cfg(windows)]
+            check_windows_directory(&dir, false, false, volume_root)
+                .context(current_path.display())?;
+            #[cfg(not(windows))]
+            {
+                let _ = index;
+                check_directory(&dir, false).context(current_path.display())?;
+            }
             let child = match dir.open_dir_nofollow(name) {
                 Ok(child) => child,
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                    #[cfg(windows)]
+                    check_windows_directory(&dir, false, true, volume_root)
+                        .context(current_path.display())?;
                     create_private(&dir, name, &current_path.join(name))
                         .context(current_path.join(name).display())?;
                     dir.open_dir_nofollow(name)
@@ -131,6 +145,19 @@ fn components(path: &Path) -> io::Result<(PathBuf, Vec<OsString>)> {
     Ok((root, names))
 }
 
+#[cfg(windows)]
+fn is_drive_root(path: &Path) -> bool {
+    use std::path::Prefix;
+
+    let mut parts = path.components();
+    matches!(
+        parts.next(),
+        Some(Component::Prefix(prefix))
+            if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+    ) && matches!(parts.next(), Some(Component::RootDir))
+        && parts.next().is_none()
+}
+
 #[cfg(unix)]
 fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<()> {
     use cap_std::fs::DirBuilderExt as _;
@@ -141,9 +168,6 @@ fn create_private(parent: &Dir, name: &OsStr, _full_path: &Path) -> io::Result<(
 
 #[cfg(windows)]
 fn create_private(parent: &Dir, name: &OsStr, full_path: &Path) -> io::Result<()> {
-    // The parent must also prevent another identity from creating or replacing
-    // the child, even when it has no inheritable ACL entries.
-    check_windows_directory(parent, false, true)?;
     windows::create_private_directory(full_path)?;
     let child = parent.open_dir_nofollow(name)?;
     check_directory(&child, true)
@@ -183,11 +207,16 @@ fn check_directory(dir: &Dir, leaf: bool) -> io::Result<()> {
 
 #[cfg(windows)]
 fn check_directory(dir: &Dir, leaf: bool) -> io::Result<()> {
-    check_windows_directory(dir, leaf, false)
+    check_windows_directory(dir, leaf, false, false)
 }
 
 #[cfg(windows)]
-fn check_windows_directory(dir: &Dir, leaf: bool, creating_child: bool) -> io::Result<()> {
+fn check_windows_directory(
+    dir: &Dir,
+    leaf: bool,
+    creating_child: bool,
+    volume_root: bool,
+) -> io::Result<()> {
     use cap_fs_ext::OsMetadataExt as _;
     use windows_permissions::constants::{SeObjectType, SecurityInformation};
     use windows_permissions::wrappers::{
@@ -208,11 +237,28 @@ fn check_windows_directory(dir: &Dir, leaf: bool, creating_child: bool) -> io::R
         &descriptor,
         SecurityInformation::Owner | SecurityInformation::Dacl,
     )?;
-    check_sddl(&sddl.to_string_lossy(), &user, leaf, creating_child)
+    check_sddl_policy(
+        &sddl.to_string_lossy(),
+        &user,
+        leaf,
+        creating_child,
+        volume_root,
+    )
+}
+
+#[cfg(test)]
+fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::Result<()> {
+    check_sddl_policy(sddl, user, leaf, creating_child, false)
 }
 
 #[cfg(any(test, windows))]
-fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::Result<()> {
+fn check_sddl_policy(
+    sddl: &str,
+    user: &str,
+    leaf: bool,
+    creating_child: bool,
+    volume_root: bool,
+) -> io::Result<()> {
     let (owner, dacl) = sddl
         .strip_prefix("O:")
         .and_then(|text| text.split_once("D:"))
@@ -222,7 +268,7 @@ fn check_sddl(sddl: &str, user: &str, leaf: bool, creating_child: bool) -> io::R
     } else {
         [user, "SY", "BA"].contains(&owner)
     };
-    if !trusted_owner {
+    if !volume_root && !trusted_owner {
         return Err(cache_denied("cache directory owner is not trusted"));
     }
     if leaf && !dacl.starts_with('P') {
@@ -310,7 +356,7 @@ fn rights_are_dangerous(rights: &str, leaf: bool) -> io::Result<bool> {
 
 #[cfg(test)]
 mod sddl_tests {
-    use super::check_sddl;
+    use super::{check_sddl, check_sddl_policy};
 
     const USER: &str = "S-1-5-21-123";
 
@@ -336,6 +382,15 @@ mod sddl_tests {
         assert!(check_sddl("O:S-1-5-21-123D:P(A;;FW;;;BU)", USER, true, false).is_err());
         assert!(check_sddl("O:S-1-5-21-123D:NO_ACCESS_CONTROL", USER, true, false).is_err());
         assert!(check_sddl("O:BAD:AI(A;;0x00000002;;;BU)", USER, false, true).is_err());
+    }
+
+    #[test]
+    fn volume_root_owner_exception_keeps_acl_restrictions() {
+        let root = "O:S-1-5-80-123D:AI(A;;FA;;;SY)(A;;FR;;;BU)";
+        assert!(check_sddl(root, USER, false, false).is_err());
+        assert!(check_sddl_policy(root, USER, false, false, true).is_ok());
+        let writable = "O:S-1-5-80-123D:AI(A;;FA;;;BU)";
+        assert!(check_sddl_policy(writable, USER, false, false, true).is_err());
     }
 }
 
@@ -396,10 +451,22 @@ mod tests {
         let shared = root.join("shared");
         fs::create_dir(&shared).unwrap();
         fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
-        assert!(CacheDir::open(&shared).is_err());
+        let shared_error = CacheDir::open(&shared).err().unwrap();
+        assert!(
+            shared_error
+                .to_string()
+                .starts_with(&format!("{}:", shared.display())),
+            "{shared_error}"
+        );
         let alias = root.join("alias");
         symlink(&shared, &alias).unwrap();
-        assert!(CacheDir::open(&alias).is_err());
+        let alias_error = CacheDir::open(&alias).err().unwrap();
+        assert!(
+            alias_error
+                .to_string()
+                .starts_with(&format!("{}:", alias.display())),
+            "{alias_error}"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

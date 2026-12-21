@@ -211,11 +211,44 @@ jobs:
       - name: Load amd64 image
         run: docker load --input "${RUNNER_TEMP}/browntls-e2e-image/browntls-e2e-amd64.tar"
 
+      - name: Restore TLS-PWD peer dependencies
+        id: tls-pwd-cache
+        continue-on-error: true
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/browntls-tls-pwd-artifacts
+          key: browntls-tls-pwd-jars-v1-${{ hashFiles('tests/e2e/peer/tlsattacker-pwd.artifacts') }}
+
+      - name: Prepare verified TLS-PWD peer dependencies
+        env:
+          CACHE_HIT: ${{ steps.tls-pwd-cache.outputs.cache-hit }}
+        run: |
+          artifacts="${RUNNER_TEMP}/browntls-tls-pwd-artifacts"
+          verifier=tests/e2e/peer/tlsattacker_artifacts.py
+          if [[ "${CACHE_HIT}" == true ]]; then
+            if python3 -B "${verifier}" verify "${artifacts}"; then
+              exit 0
+            fi
+            echo "::warning::The TLS-PWD dependency cache did not verify. Fetching a clean bundle."
+          fi
+          rm -rf -- "${artifacts}"
+          python3 -B "${verifier}" fetch "${artifacts}"
+
       # Extensions and suites only one external peer implements;
       # tests/e2e/README.md describes the peers and the scenarios. Fizz has
       # a job of its own (ext-interop-fizz).
       - name: Run the scenarios against their peers
-        run: python3 -B tests/e2e/ext_interop.py --arch amd64 --exclude-peer fizz
+        run: |
+          python3 -B tests/e2e/ext_interop.py --arch amd64 --exclude-peer fizz \
+            --tlsattacker-pwd-artifacts "${RUNNER_TEMP}/browntls-tls-pwd-artifacts"
+
+      - name: Save TLS-PWD peer dependencies
+        if: steps.tls-pwd-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/browntls-tls-pwd-artifacts
+          key: browntls-tls-pwd-jars-v1-${{ hashFiles('tests/e2e/peer/tlsattacker-pwd.artifacts') }}
 
       # RFC 9345: a browntls client accepts a BoringSSL server's delegated
       # credential (the tlslite-ng scenarios above check a browntls server).

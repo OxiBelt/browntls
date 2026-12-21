@@ -724,6 +724,12 @@ dependency update, use the reference
 the new runtime set, then review the Maven paths, versions, and hashes
 together with the pinned source JAR and Java patch.
 
+The Extension interoperability job caches just the JAR bundle by its
+manifest digest. It verifies restored bundles and fetches a fresh one if
+verification fails. Only `main` saves the cache. To use a verified local
+bundle, pass `--tlsattacker-pwd-artifacts DIR` to `ext_interop.py`. The Docker
+build verifies the bundle again before use.
+
 7.14.0a departs from RFC 8492 in
 four places, which
 [`peer/patched/tls-attacker/tlsattacker-pwd.patch`](peer/patched/tls-attacker/tlsattacker-pwd.patch)

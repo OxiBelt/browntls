@@ -712,7 +712,19 @@ in [`peer/TlsAttackerPwd.java`](peer/TlsAttackerPwd.java)) is TLS-Attacker
 Maven Central with each file pinned; it is the one implementation of the
 TLS-PWD suites (RFC 8492) the project found. It computes the password
 element, the commits and the username protection itself, with fixed
-private values from its configuration. 7.14.0a departs from RFC 8492 in
+private values from its configuration.
+
+The peer build downloads only the JARs listed in
+[`peer/tlsattacker-pwd.artifacts`](peer/tlsattacker-pwd.artifacts). It uses
+Maven Central first and switches to the Google-hosted Central mirror on a
+temporary download failure. It checks the full file set and all SHA-256
+pins before extracting or compiling any Java code. For a deliberate
+dependency update, use the reference
+[`peer/tlsattacker-pwd.pom.xml`](peer/tlsattacker-pwd.pom.xml) to resolve
+the new runtime set, then review the Maven paths, versions, and hashes
+together with the pinned source JAR and Java patch.
+
+7.14.0a departs from RFC 8492 in
 four places, which
 [`peer/patched/tls-attacker/tlsattacker-pwd.patch`](peer/patched/tls-attacker/tlsattacker-pwd.patch)
 corrects in the image (without them, against any peer that follows the

@@ -2802,12 +2802,16 @@ def cmd_build(args: argparse.Namespace) -> int:
     # Static musl binaries linked by rust-lld: no C cross toolchain needed.
     env[f"CARGO_TARGET_{triple}_LINKER"] = "rust-lld"
     flags = ["-C", "target-feature=+crt-static", *arch.rustflags]
+    if args.relay_starvation_probe:
+        flags.extend(("--cfg", "browntls_relay_starvation_probe"))
     if args.route_probe:
         flags.extend(("--cfg", "browntls_route_probe"))
     env[f"CARGO_TARGET_{triple}_RUSTFLAGS"] = " ".join(flags)
     # Targets that share a triple differ in RUSTFLAGS: separate directories
     # keep them from rebuilding each other.
     profile = f"{arch.name}-route-probe" if args.route_probe else arch.name
+    if args.relay_starvation_probe:
+        profile += "-relay-starvation-probe"
     target_dir = Path(env.get("CARGO_TARGET_DIR", REPO_ROOT / "target")) / "e2e" / profile
     env["CARGO_TARGET_DIR"] = str(target_dir)
     binary = target_dir / target / "release" / "browntls-e2e"
@@ -2991,6 +2995,8 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--key-log", action="store_true", help="enable diagnostic key logging in the peer")
     b.add_argument("--route-probe", action="store_true",
                    help="build the test-only DTLS CID route probe binary")
+    b.add_argument("--relay-starvation-probe", action="store_true",
+                   help="build the test-only authenticated DTLS relay starvation probe")
     b.set_defaults(func=cmd_build)
 
     bp = sub.add_parser("build-peer", help="build a suite's peer image")

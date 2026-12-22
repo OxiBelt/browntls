@@ -1701,3 +1701,40 @@ the run-owned container network only; no host port is published. The separate
 relay's path opens and refusals, and checks that an old CID cannot delay the
 replacement forward's next migration. The image label includes a digest of
 the Rust source as well as the Git revision.
+
+## Authenticated DTLS relay retirement latency
+
+The opt-in relay probe uses only the public facade APIs and real UDP sockets
+inside a run-owned Docker container. It creates 64 PSK-authenticated malicious
+sessions and one authenticated victim, each warmed through a fixed loopback
+UDP echo service. A wrong-key handshake must fail before the burst. Each
+malicious session sends one AEAD-authenticated application record containing
+one malformed tunnel-frame byte. The victim then measures baseline, burst,
+and recovery echo latency while the relay stays alive. The same case runs
+against the blocking and Tokio relays; the Tokio adapter aborts readers when
+sessions are removed.
+
+```sh
+python3 tests/e2e/e2e.py build --arch amd64 --relay-starvation-probe \
+  --tag browntls-e2e:dtls-relay-starvation-probe
+python3 -B tests/e2e/dtls_relay_starvation.py \
+  --image browntls-e2e:dtls-relay-starvation-probe
+python3 -B -m unittest discover -s tests/e2e -p 'test_dtls_relay_starvation.py'
+```
+
+The build uses `cfg(browntls_relay_starvation_probe)` in a separate Cargo target
+directory. Ordinary E2E binaries have no probe command. The runner requires
+image revision and Rust-source digest labels to match the checkout, publishes
+no host port, and removes only its own labelled Docker resources. Per-run PSKs
+remain in process memory; logs contain no credentials or plaintext records.
+Raw JSON microsecond metrics are printed even when thresholds fail. Baseline
+and recovery must be at most 100 ms; the burst must be at most 500 ms. These
+are regression thresholds for an idle local Docker host, not performance or
+remote network guarantees. Run on native amd64 for comparable latency;
+CPU contention or emulation can invalidate qualification.
+
+Existing certificate authentication smoke coverage remains in
+[the protected DTLS split suite](dtls_split.py): its normal run includes both
+blocking and Tokio mTLS forwarding in addition to PSK cases. Run that suite
+separately to qualify certificate authentication; the latency probe itself
+uses PSK authentication.

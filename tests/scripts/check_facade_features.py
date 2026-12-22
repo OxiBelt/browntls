@@ -130,8 +130,33 @@ def _reachable(features: dict[str, list[str]], start: str) -> set[str]:
     return seen
 
 
+class Diagnostics(list[Diagnostic]):
+    truncated = False
+
+
+class _DiagnosticLimit(Exception):
+    def __init__(self, diagnostics: Diagnostics):
+        self.diagnostics = diagnostics
+
+
+def _safe_message(message: str) -> str:
+    shown = message[:300]
+    escaped = "".join(
+        char if char.isprintable() and char != "\\" else f"\\u{{{ord(char):x}}}"
+        for char in shown
+    )
+    return escaped + ("... (message truncated)" if len(message) > 300 else "")
+
+
 def check(repo_root: Path) -> list[Diagnostic]:
     """Returns what is out of step between the facade and the crates behind it."""
+    try:
+        return _check(repo_root)
+    except _DiagnosticLimit as limit:
+        return limit.diagnostics
+
+
+def _check(repo_root: Path) -> Diagnostics:
     repo_root = repo_root.resolve()
     budget = ReadBudget()
     crates = repo_root / "crates"
@@ -142,10 +167,13 @@ def check(repo_root: Path) -> list[Diagnostic]:
     workspace_deps = _table(workspace, "dependencies", "Cargo.toml")
     features = _features(facade, facade_path)
     dependencies = _dependencies(facade, facade_path)
-    diagnostics: list[Diagnostic] = []
+    diagnostics = Diagnostics()
 
     def report(message: str) -> None:
-        diagnostics.append(Diagnostic(facade_path, message))
+        diagnostics.append(Diagnostic(facade_path, _safe_message(message)))
+        if len(diagnostics) >= MAX_DIAGNOSTICS:
+            diagnostics.truncated = True
+            raise _DiagnosticLimit(diagnostics)
 
     if CORE not in dependencies:
         report(f"`{CORE}` is not a dependency")
@@ -257,9 +285,8 @@ def main(argv: list[str] | None = None) -> int:
     if diagnostics:
         for diagnostic in diagnostics[:MAX_DIAGNOSTICS]:
             print(diagnostic.render(), file=sys.stderr)
-        if len(diagnostics) > MAX_DIAGNOSTICS:
-            print(f"{len(diagnostics) - MAX_DIAGNOSTICS} further error(s) not shown",
-                  file=sys.stderr)
+        if getattr(diagnostics, "truncated", False):
+            print("diagnostic limit reached; further features not checked", file=sys.stderr)
         print(
             f"facade feature check failed with {len(diagnostics)} error(s)",
             file=sys.stderr,

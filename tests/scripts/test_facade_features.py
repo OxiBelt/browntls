@@ -84,6 +84,18 @@ class FacadeFeatureTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "input exceeds 1048576 bytes"):
             CHECKER.check(self.root)
 
+    def test_repeated_long_feature_diagnostics_are_bounded(self):
+        name = "feature_" + "x" * 10_000
+        entries = ", ".join('"browntls-core/other"' for _ in range(1_100))
+        self.replace(
+            "crates/browntls/Cargo.toml", "\n[dependencies]\n",
+            f'\n"{name}" = [{entries}]\n\n[dependencies]\n',
+        )
+        diagnostics = CHECKER.check(self.root)
+        self.assertEqual(1_000, len(diagnostics))
+        self.assertTrue(diagnostics.truncated)
+        self.assertTrue(all(len(item.message) < 400 for item in diagnostics))
+
     def test_the_repository_itself_passes(self):
         self.assertEqual([], CHECKER.check(Path(__file__).resolve().parents[2]))
 

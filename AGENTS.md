@@ -34,7 +34,9 @@ Current layout:
   (`TlsConnector`, `TlsAcceptor`).
 - `crates/browntls-ktls/`: Linux kernel TLS offload of `browntls-core`
   connections (`KtlsStream`); its `src/sys.rs` is the only other place `unsafe`
-  is permitted (kernel TLS system calls).
+  is permitted for kernel TLS system calls. The CLI's Windows OCSP cache
+  directory creation has a separate narrow FFI exception documented in
+  `CONTRIBUTING.md`.
 - `crates/browntls-e2e/`: command-line TLS peer for the Docker end-to-end tests
   (test tooling, not published).
 - `crates/browntls-entropy/`: statistical entropy checks of generated keys,

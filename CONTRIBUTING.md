@@ -242,6 +242,17 @@ FFI, or kernel boundary needs a documented narrow exception, safety invariants,
 a named non-author reviewer, and relevant Miri, sanitizer, fuzz, or syscall
 evidence with applicability limits. Architecture and supported platforms must be
 established before claiming those boundaries are safe.
+The CLI's Windows OCSP cache has one exception: its private-directory creation
+module uses `CreateDirectory2W` with a protected owner ACL and path-redirection
+rejection in the same operation. It retains the returned no-delete guard while
+opening and checking the operational directory handle.
+Where that API is unavailable, it calls `CreateDirectoryW` only under a
+strictly checked creation parent. It keeps the descriptor and UTF-16 path
+alive for each call, rejects both reported `CreateDirectory2W` failure-handle
+values, and retains open ancestor handles. The CLI otherwise denies unsafe
+code.
+Maintainer `piquark6046` owns this exception and will re-evaluate it by
+2027-03-31; its tracking record is private under the security policy.
 
 Review direct and transitive dependencies, features, sources, build scripts,
 licenses, maintenance, and unsafe code. Security-critical additions and

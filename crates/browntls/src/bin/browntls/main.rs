@@ -6,7 +6,7 @@
 //! standard input and print reports as text or, with `--format json`, as
 //! JSON. `browntls completions <shell>` prints a completion script.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 mod cmd;
 mod der;

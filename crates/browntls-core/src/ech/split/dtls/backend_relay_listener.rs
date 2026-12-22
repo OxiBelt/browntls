@@ -408,7 +408,6 @@ impl BackendRelay {
         // this socket after setup, so a blocking reader with a finite timeout
         // avoids a per-session nonblocking poll loop and bounds shutdown.
         socket.set_nonblocking(false)?;
-        socket.set_read_timeout(Some(INNER_READ_TIMEOUT))?;
         socket.set_write_timeout(Some(INNER_READ_TIMEOUT))?;
         let stop_reader = Arc::new(AtomicBool::new(false));
         let stop = Arc::clone(&stop_reader);
@@ -613,7 +612,7 @@ fn inner_reader(
 ) {
     let mut buffer = vec![0_u8; OUTER_BUFFER_LEN];
     while !stop.load(Ordering::Acquire) {
-        match socket.recv(&mut buffer) {
+        match recv_wait::recv_exclusive(&socket, &mut buffer, INNER_READ_TIMEOUT) {
             Ok(len) => {
                 let message = InnerReaderEvent::Datagram(InnerDatagram {
                     peer,

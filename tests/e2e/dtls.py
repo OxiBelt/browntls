@@ -33,7 +33,8 @@ PION_SUITE = Suite("dtls-migration", "Pion DTLS migration", "pion", "pion", froz
 MBEDTLS_SUITE = Suite("dtls12-cbc", "Mbed TLS DTLS 1.2", "mbedtls", "mbedtls-dtls", frozenset())
 FEATURE_SUITE = Suite("dtls13-features", "wolfSSL DTLS 1.3 features", "wolfssl-features",
                       "wolfssl", frozenset())
-# Pion v4.0.2 can validate a remote move with both versions. AddPath is DTLS 1.3.
+# The Pion version pinned in peer/pion/go.mod validates remote moves in
+# both DTLS versions. AddPath is DTLS 1.3 only.
 PION_CASES = (("client", "1.2", "basic"), ("client", "1.3", "basic"),
               ("server", "1.3", "basic"), ("server", "1.3", "enhanced"))
 REBIND = "hello after rebind"

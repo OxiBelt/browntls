@@ -75,6 +75,16 @@ class RepoInputTests(unittest.TestCase):
         with self.assertRaisesRegex(InputError, "escapes"):
             read_regular(self.root, PurePosixPath("../outside"), ReadBudget())
 
+    def test_symlinked_parent_escape_is_a_diagnostic(self):
+        with tempfile.TemporaryDirectory() as outside:
+            Path(outside, "input.md").write_text("x")
+            try:
+                (self.root / "alias").symlink_to(outside, target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("symlinks unavailable")
+            with self.assertRaisesRegex(InputError, "cannot read regular input"):
+                read_regular(self.root, PurePosixPath("alias/input.md"), ReadBudget())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,8 +87,6 @@ def read_regular(repo_root: Path, name: PurePosixPath | Path, budget: ReadBudget
     root = repo_root.resolve()
     path = root / relative
     remaining = MAX_TOTAL_BYTES - budget.used
-    if remaining <= 0:
-        raise InputError(f"total input exceeds {MAX_TOTAL_BYTES} bytes")
     try:
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
@@ -111,7 +109,9 @@ def read_regular(repo_root: Path, name: PurePosixPath | Path, budget: ReadBudget
                 data = handle.read(min(MAX_FILE_BYTES, remaining) + 1)
         finally:
             os.close(descriptor)
-    except (OSError, RuntimeError) as error:
+    except InputError:
+        raise
+    except (OSError, RuntimeError, ValueError) as error:
         raise InputError(f"cannot read regular input: {error}") from error
     if len(data) > MAX_FILE_BYTES:
         raise InputError(f"input exceeds {MAX_FILE_BYTES} bytes")

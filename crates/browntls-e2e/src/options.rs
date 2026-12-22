@@ -596,14 +596,17 @@ impl Options {
         Ok(Arc::new(certified))
     }
 
-    /// The client's verifier for `--revocation-full-chain`: the roots in
-    /// `ca` and a revocation policy covering the whole chain.
-    pub(crate) fn revocation_verifier(&self, ca: &str) -> Result<Arc<WebPkiServerVerifier>> {
-        let policy = RevocationPolicy::new(RevocationDigests::native()).check_full_chain();
-        WebPkiServerVerifier::builder_with_provider(roots(ca)?, self.provider())
-            .with_revocation_policy(policy)
-            .build()
-            .map_err(|e| e.to_string())
+    /// The client's verifier for all requested WebPKI policies.
+    pub(crate) fn webpki_verifier(&self, ca: &str) -> Result<Arc<WebPkiServerVerifier>> {
+        let mut builder = WebPkiServerVerifier::builder_with_provider(roots(ca)?, self.provider());
+        if self.revocation_full_chain {
+            let policy = RevocationPolicy::new(RevocationDigests::native()).check_full_chain();
+            builder = builder.with_revocation_policy(policy);
+        }
+        if transparency::enabled(self) {
+            builder = builder.with_certificate_transparency(transparency::requirements(self)?);
+        }
+        builder.build().map_err(|e| e.to_string())
     }
 
     /// Loads the per-run PSK from a file. Its bytes are never accepted on the

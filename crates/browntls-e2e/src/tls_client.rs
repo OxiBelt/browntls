@@ -31,12 +31,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
     let builder = ClientConfig::builder_with_provider(o.provider())
         .with_protocol_versions(o.versions())
         .map_err(|e| e.to_string())?;
-    let builder = if super::transparency::enabled(o) {
+    let builder = if super::transparency::enabled(o) || o.revocation_full_chain {
         let ca = required(o.ca.as_ref(), "--ca")?;
-        builder.with_webpki_verifier(super::transparency::verifier(o, ca)?)
-    } else if o.revocation_full_chain {
-        let ca = required(o.ca.as_ref(), "--ca")?;
-        builder.with_webpki_verifier(o.revocation_verifier(ca)?)
+        builder.with_webpki_verifier(o.webpki_verifier(ca)?)
     } else {
         builder.with_root_certificates(roots)
     };

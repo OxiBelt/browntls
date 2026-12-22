@@ -36,6 +36,7 @@ class ReadBudget:
 
     def charge(self, size: int) -> None:
         if self.used + size > MAX_TOTAL_BYTES:
+            self.used = MAX_TOTAL_BYTES
             raise InputError(f"total input exceeds {MAX_TOTAL_BYTES} bytes")
         self.used += size
 
@@ -85,6 +86,9 @@ def read_regular(repo_root: Path, name: PurePosixPath | Path, budget: ReadBudget
         raise InputError("input path escapes the repository")
     root = repo_root.resolve()
     path = root / relative
+    remaining = MAX_TOTAL_BYTES - budget.used
+    if remaining <= 0:
+        raise InputError(f"total input exceeds {MAX_TOTAL_BYTES} bytes")
     try:
         mode = path.lstat().st_mode
         if stat.S_ISLNK(mode):
@@ -92,8 +96,11 @@ def read_regular(repo_root: Path, name: PurePosixPath | Path, budget: ReadBudget
         if not stat.S_ISREG(mode):
             raise InputError("input is not a regular file")
         path.resolve(strict=True).relative_to(root)
-        if path.stat().st_size > MAX_FILE_BYTES:
+        size = path.stat().st_size
+        if size > MAX_FILE_BYTES:
             raise InputError(f"input exceeds {MAX_FILE_BYTES} bytes")
+        if size > remaining:
+            budget.charge(size)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         flags |= getattr(os, "O_BINARY", 0)
         descriptor = os.open(path, flags)
@@ -101,7 +108,7 @@ def read_regular(repo_root: Path, name: PurePosixPath | Path, budget: ReadBudget
             if not stat.S_ISREG(os.fstat(descriptor).st_mode):
                 raise InputError("input is not a regular file")
             with os.fdopen(descriptor, "rb", closefd=False) as handle:
-                data = handle.read(MAX_FILE_BYTES + 1)
+                data = handle.read(min(MAX_FILE_BYTES, remaining) + 1)
         finally:
             os.close(descriptor)
     except (OSError, RuntimeError) as error:

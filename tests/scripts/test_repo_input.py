@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 from repo_input import (
     InputError, MAX_FILE_BYTES, MAX_TOTAL_BYTES, ReadBudget, read_regular,
@@ -50,6 +51,12 @@ class RepoInputTests(unittest.TestCase):
         path.write_bytes(b"x")
         with self.assertRaisesRegex(InputError, "total input exceeds"):
             read_regular(self.root, name, ReadBudget(MAX_TOTAL_BYTES))
+        nearly_full = ReadBudget(MAX_TOTAL_BYTES - 1)
+        path.write_bytes(b"xy")
+        with mock.patch("repo_input.os.open", side_effect=AssertionError("opened")):
+            with self.assertRaisesRegex(InputError, "total input exceeds"):
+                read_regular(self.root, name, nearly_full)
+        self.assertEqual(MAX_TOTAL_BYTES, nearly_full.used)
 
     def test_symlink_and_nonregular_inputs_fail_without_reading(self):
         name = PurePosixPath("input.md")

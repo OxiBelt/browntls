@@ -38,6 +38,41 @@ pub(crate) fn recv(
     }
 }
 
+/// Receives on a socket with exactly one reader, within `wait`.
+///
+/// On Windows, readiness is followed by a blocking receive without changing
+/// the mode shared with socket clones. No other handle may receive from this
+/// socket between those operations. In particular, this is suitable for a
+/// dedicated reader whose owner only sends through its clone.
+pub(crate) fn recv_exclusive(
+    socket: &UdpSocket,
+    buf: &mut [u8],
+    wait: Duration,
+) -> io::Result<usize> {
+    let wait = wait.max(MIN_WAIT);
+    #[cfg(windows)]
+    {
+        use rustix::event::PollFlags;
+
+        let ready = poll_revents(socket, Some(wait))?;
+        if ready.contains(PollFlags::NVAL) {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+        // Error-only wakes do not guarantee that a blocking recv completes.
+        if !ready.intersects(PollFlags::IN) {
+            return Err(socket
+                .take_error()?
+                .unwrap_or_else(|| io::Error::other("exclusive UDP reader became unreadable")));
+        }
+        socket.recv(buf)
+    }
+    #[cfg(not(windows))]
+    {
+        socket.set_read_timeout(Some(wait))?;
+        socket.recv(buf)
+    }
+}
+
 /// [`recv`] for an unconnected `socket`, with the sender's address.
 pub(crate) fn recv_from(
     socket: &UdpSocket,
@@ -67,6 +102,23 @@ const MAX_POLL: Duration = Duration::from_secs(3600);
 /// `wait`.
 #[cfg(windows)]
 fn readable(socket: &UdpSocket, wait: Option<Duration>) -> io::Result<()> {
+    use rustix::event::PollFlags;
+
+    let ready = poll_revents(socket, wait)?;
+    // Not a socket (any more): no receive would ever succeed.
+    if ready.contains(PollFlags::NVAL) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // Readable, or an error (such as an ICMP report) that the nonblocking
+    // receive then returns.
+    Ok(())
+}
+
+#[cfg(windows)]
+fn poll_revents(
+    socket: &UdpSocket,
+    wait: Option<Duration>,
+) -> io::Result<rustix::event::PollFlags> {
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
 
     let timeout = wait
@@ -77,13 +129,7 @@ fn readable(socket: &UdpSocket, wait: Option<Duration>) -> io::Result<()> {
     if poll(&mut fds, timeout.as_ref())? == 0 {
         return Err(io::Error::from(io::ErrorKind::TimedOut));
     }
-    // Not a socket (any more): no receive would ever succeed.
-    if fds[0].revents().contains(PollFlags::NVAL) {
-        return Err(io::Error::from(io::ErrorKind::InvalidInput));
-    }
-    // Readable, or an error (such as an ICMP report) that the receive then
-    // returns.
-    Ok(())
+    Ok(fds[0].revents())
 }
 
 /// Runs `receive` with `socket` in non-blocking mode, then puts it back in
@@ -166,5 +212,19 @@ mod tests {
         let len = recv(&a, &mut buf, Some(Duration::from_secs(10))).unwrap();
         assert_eq!(&buf[..len], b"late");
         sender.join().unwrap();
+    }
+
+    #[test]
+    fn exclusive_reader_remains_usable_after_idle_wait() {
+        let (a, b) = pair();
+        let mut buf = [0; 8];
+        let error = recv_exclusive(&a, &mut buf, Duration::from_millis(20)).unwrap_err();
+        assert!(matches!(
+            error.kind(),
+            io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+        ));
+        b.send(b"later").unwrap();
+        let length = recv_exclusive(&a, &mut buf, Duration::from_secs(1)).unwrap();
+        assert_eq!(&buf[..length], b"later");
     }
 }

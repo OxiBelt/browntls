@@ -238,6 +238,8 @@ mod certificate_url;
 mod client_facing;
 mod client_facing_tokio;
 mod dtls;
+#[cfg(browntls_relay_starvation_probe)]
+mod dtls_relay_starvation;
 #[cfg(browntls_route_probe)]
 mod dtls_route_probe_client;
 mod dtls_split;
@@ -409,6 +411,10 @@ fn main() {
         #[cfg(browntls_route_probe)]
         Some((cmd, rest)) if cmd == "dtls-route-probe-control" => {
             dtls_split::route_probe_control(rest)
+        }
+        #[cfg(browntls_relay_starvation_probe)]
+        Some((cmd, rest)) if cmd == "dtls-relay-starvation-probe" => {
+            dtls_relay_starvation::run(rest)
         }
         Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
         Some((cmd, rest)) if cmd == "quic-server" => {

@@ -47,6 +47,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from repo_input import MAX_DIAGNOSTICS, ReadBudget, read_regular
+
 
 FACADE = "browntls"
 CORE = "browntls-core"
@@ -76,9 +78,9 @@ class Diagnostic:
         return f"{self.path}: {self.message}"
 
 
-def _load(path: Path) -> dict:
-    with path.open("rb") as handle:
-        return tomllib.load(handle)
+def _load(repo_root: Path, path: Path, budget: ReadBudget) -> dict:
+    content = read_regular(repo_root, path.relative_to(repo_root), budget)
+    return tomllib.loads(content.decode("utf-8"))
 
 
 def _table(parent: dict, key: str, path: str) -> dict:
@@ -128,19 +130,50 @@ def _reachable(features: dict[str, list[str]], start: str) -> set[str]:
     return seen
 
 
+class Diagnostics(list[Diagnostic]):
+    truncated = False
+
+
+class _DiagnosticLimit(Exception):
+    def __init__(self, diagnostics: Diagnostics):
+        self.diagnostics = diagnostics
+
+
+def _safe_message(message: str) -> str:
+    shown = message[:300]
+    escaped = "".join(
+        char if char.isprintable() and char != "\\" else f"\\u{{{ord(char):x}}}"
+        for char in shown
+    )
+    return escaped + ("... (message truncated)" if len(message) > 300 else "")
+
+
 def check(repo_root: Path) -> list[Diagnostic]:
     """Returns what is out of step between the facade and the crates behind it."""
+    try:
+        return _check(repo_root)
+    except _DiagnosticLimit as limit:
+        return limit.diagnostics
+
+
+def _check(repo_root: Path) -> Diagnostics:
+    repo_root = repo_root.resolve()
+    budget = ReadBudget()
     crates = repo_root / "crates"
     facade_path = f"crates/{FACADE}/Cargo.toml"
-    facade = _load(crates / FACADE / "Cargo.toml")
-    workspace = _table(_load(repo_root / "Cargo.toml"), "workspace", "Cargo.toml")
+    facade = _load(repo_root, crates / FACADE / "Cargo.toml", budget)
+    workspace = _table(_load(repo_root, repo_root / "Cargo.toml", budget),
+                       "workspace", "Cargo.toml")
     workspace_deps = _table(workspace, "dependencies", "Cargo.toml")
     features = _features(facade, facade_path)
     dependencies = _dependencies(facade, facade_path)
-    diagnostics: list[Diagnostic] = []
+    diagnostics = Diagnostics()
 
     def report(message: str) -> None:
-        diagnostics.append(Diagnostic(facade_path, message))
+        diagnostics.append(Diagnostic(facade_path, _safe_message(message)))
+        if len(diagnostics) >= MAX_DIAGNOSTICS:
+            diagnostics.truncated = True
+            raise _DiagnosticLimit(diagnostics)
 
     if CORE not in dependencies:
         report(f"`{CORE}` is not a dependency")
@@ -162,7 +195,8 @@ def check(repo_root: Path) -> list[Diagnostic]:
         )
     }
     behind = {
-        name: _features(_load(crates / name / "Cargo.toml"), f"crates/{name}/Cargo.toml")
+        name: _features(_load(repo_root, crates / name / "Cargo.toml", budget),
+                        f"crates/{name}/Cargo.toml")
         for name in [CORE, *optional]
         if name not in tool
     }
@@ -249,8 +283,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"facade feature check could not start: {error}", file=sys.stderr)
         return 2
     if diagnostics:
-        for diagnostic in diagnostics:
+        for diagnostic in diagnostics[:MAX_DIAGNOSTICS]:
             print(diagnostic.render(), file=sys.stderr)
+        if getattr(diagnostics, "truncated", False):
+            print("diagnostic limit reached; further features not checked", file=sys.stderr)
         print(
             f"facade feature check failed with {len(diagnostics)} error(s)",
             file=sys.stderr,

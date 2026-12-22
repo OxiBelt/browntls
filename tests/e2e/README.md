@@ -309,6 +309,9 @@ repository.
 [`check_peer_notices.py`](../scripts/check_peer_notices.py), run by the CI
 job `Documentation and workflows`, refuses a `.patch` or `.diff` file
 anywhere else and a patched directory without both files.
+Each `NOTICE.md` must be a regular file in the checkout, not a symbolic link
+or special file, and must be at most 1 MiB. The checker rejects an oversized
+notice before parsing its fields.
 
 ## ECH PEM interoperability with OpenSSL 4.1.1
 

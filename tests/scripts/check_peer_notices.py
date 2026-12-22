@@ -25,7 +25,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
-from repo_input import InputError, ReadBudget, read_regular, tracked_files
+from repo_input import (
+    InputError, MAX_DIAGNOSTICS, ReadBudget, read_regular, tracked_files,
+)
 
 
 PATCHED = PurePosixPath("tests/e2e/peer/patched")
@@ -137,9 +139,12 @@ def main(argv: list[str] | None = None) -> int:
     except (OSError, InputError) as error:
         print(f"third-party patch notice check could not start: {error}", file=sys.stderr)
         return 2
-    for diagnostic in diagnostics:
+    for diagnostic in diagnostics[:MAX_DIAGNOSTICS]:
         print(diagnostic.render(), file=sys.stderr)
     if diagnostics:
+        if len(diagnostics) > MAX_DIAGNOSTICS:
+            print(f"{len(diagnostics) - MAX_DIAGNOSTICS} further error(s) not shown",
+                  file=sys.stderr)
         print(f"{len(diagnostics)} problem(s) with third-party notices", file=sys.stderr)
         return 1
     print("third-party patch notices: ok")

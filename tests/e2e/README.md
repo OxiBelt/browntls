@@ -1473,6 +1473,29 @@ The Docker resources are named and removed as for the RFC 9973 cases. These
 opt-in cases are not added to the architecture matrix; the CI job
 `Single-peer interoperability` runs them with the amd64 matrix image.
 
+## CT with full-chain revocation
+
+The E2E client's `--ct-log` and `--revocation-full-chain` options apply both
+policies to the same server certificate verifier. The Docker regression uses a
+three-level chain, independently generated CT evidence from two synthetic
+logs, and OpenSSL-signed OCSP responses. It checks good, missing, and revoked
+intermediate evidence, invalid CT evidence, TLS 1.2 and 1.3, and the blocking,
+buffered Tokio, and unbuffered Tokio client paths. The blocking success case
+reports both `revocation=Good` and verified transparency evidence. The Tokio
+cases require `revocation=Good` for success and reject tampered CT evidence.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64
+python3 -B tests/e2e/ct_revocation.py --build-peer
+python3 -B -m unittest discover -s tests/e2e -p 'test_ct_revocation.py'
+```
+
+The extension interoperability CI job reuses its Go peer image only to
+generate the per-run OCSP and CT fixtures in a Docker volume; both TLS peers
+are browntls containers. The run owns and removes its containers, network,
+and volume. Minikube's revocation suite does not configure CT and is not a
+qualification of these combined options.
+
 ## Digest manifest filename boundaries
 
 Build the CLI and run the GNU checksum compatibility check in the pinned

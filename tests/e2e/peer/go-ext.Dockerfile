@@ -45,4 +45,4 @@ COPY --from=build /out/go-ext /usr/local/bin/go-ext
 COPY --from=build /out/go-version /usr/local/share/browntls-e2e/go-version
 # go-ext links the Go runtime and the patched crypto/tls statically.
 COPY --from=build /usr/local/go/LICENSE /usr/local/share/licenses/go/LICENSE
-COPY go-ext/ct-logs.py gen-pki.sh no-etm.cnf /usr/local/share/browntls-e2e/
+COPY go-ext/ct-logs.py gen-pki.sh gen-ocsp-pki.sh no-etm.cnf /usr/local/share/browntls-e2e/

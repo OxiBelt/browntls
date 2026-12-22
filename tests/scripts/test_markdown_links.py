@@ -110,6 +110,10 @@ class MarkdownLinksTests(unittest.TestCase):
         target.unlink()
         self.assertTrue(any("does not exist" in m for m in self.messages()))
 
+    def test_oversized_regular_markdown_is_rejected(self):
+        self.write("README.md", "x" * (1_048_576 + 1))
+        self.assertTrue(any("input exceeds 1048576 bytes" in m for m in self.messages()))
+
     def test_setext_explicit_and_formatted_heading_anchors(self):
         self.write("README.md", """Title
 =====

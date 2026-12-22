@@ -1526,6 +1526,23 @@ URI containing terminal controls. It verifies the signature, then requires
 `ocsp fetch` to fail with an escaped, single-line diagnostic and no response
 file. The existing CLI Docker job runs this check on amd64.
 
+## OCSP cache filesystem isolation
+
+After building the musl CLI and the pinned Alpine peer image, run:
+
+```sh
+python3 -B tests/e2e/ocsp_cache_fs.py \
+  --cli target/x86_64-unknown-linux-musl/release/browntls
+```
+
+The network-isolated Docker check uses separate attacker and victim user IDs
+and a genuine locally signed OCSP response. It requires an attacker-writable
+cache to fail before an HTTP request, then checks that a linked entry in a
+private cache is replaced without changing the link target. The CLI Docker
+check also pauses a live fetch after cache lookup and swaps that entry before
+the responder replies. The job runs it on amd64. It does not establish
+Windows or macOS behavior.
+
 ## RFC 9525 service identity references
 
 Build the browntls image and pinned OpenSSL 3.5 peer, then qualify DNS, IP,

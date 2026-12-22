@@ -50,6 +50,8 @@ openssl req -new -key "${out}/server.key" -subj "/CN=${server_name}" -out "${wor
 openssl x509 -req -in "${work}/server.csr" -CA "${work}/inter.pem" -CAkey "${work}/inter.key" \
   -set_serial 3 -days 2 -extfile "${work}/server.ext" -out "${work}/server.pem"
 cat "${work}/server.pem" "${work}/inter.pem" > "${out}/chain.pem"
+cp "${work}/server.pem" "${out}/server.pem"
+cp "${work}/inter.pem" "${out}/inter.pem"
 
 # respond NAME CERT ISSUER ISSUER_KEY STATUS: an OCSP response from ISSUER
 # about CERT (serial in the index), STATUS V (good) or R (revoked).

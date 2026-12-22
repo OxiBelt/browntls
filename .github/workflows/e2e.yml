@@ -252,6 +252,9 @@ jobs:
           python3 -B tests/e2e/ext_interop.py --arch amd64 --exclude-peer fizz \
             --tlsattacker-pwd-artifacts "${RUNNER_TEMP}/browntls-tls-pwd-artifacts"
 
+      - name: Enforce CT and full-chain revocation together
+        run: python3 -B tests/e2e/ct_revocation.py --image browntls-e2e:amd64
+
       - name: Save TLS-PWD peer dependencies
         if: steps.tls-pwd-cache.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
         continue-on-error: true

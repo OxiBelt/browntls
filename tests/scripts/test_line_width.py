@@ -3,11 +3,13 @@
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -173,6 +175,87 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual(1, CHECKER.main(["--repo-root", str(self.root)]))
         self.assertIn("b.md:1:", err.getvalue())
         self.assertIn("1 line(s) too wide", err.getvalue())
+
+    def test_missing_and_symlink_files_are_skipped(self):
+        self.write("missing.md", LONG)
+        (self.root / "missing.md").unlink()
+        self.write("replaced.md", LONG)
+        (self.root / "replaced.md").unlink()
+        try:
+            (self.root / "replaced.md").symlink_to("target.md")
+            (self.root / "staged.md").symlink_to("target.md")
+        except OSError as error:
+            self.skipTest(f"symlinks unavailable: {error}")
+        subprocess.run(
+            ["git", "-C", str(self.root), "add", "--", "staged.md"], check=True
+        )
+        # A tracked symlink remains skipped even if replaced with a file.
+        (self.root / "staged.md").unlink()
+        (self.root / "staged.md").write_text(LONG)
+        self.write("target.md", LONG, track=False)
+        diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual([], diagnostics)
+        self.assertEqual(0, examined)
+
+    def test_nonregular_file_is_an_error_without_opening_it(self):
+        self.write("a.md", "short")
+        (self.root / "a.md").unlink()
+        (self.root / "a.md").mkdir()
+        diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(0, examined)
+        self.assertIn("not a regular file", diagnostics[0].message)
+
+    @unittest.skipUnless(hasattr(os, "mkfifo"), "requires FIFO support")
+    def test_fifo_is_rejected_without_blocking(self):
+        self.write("a.rs", "short")
+        (self.root / "a.rs").unlink()
+        os.mkfifo(self.root / "a.rs")
+        diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(0, examined)
+        self.assertIn("not a regular file", diagnostics[0].message)
+
+    def test_oversized_and_invalid_utf8_files_report_errors(self):
+        self.write("a.md", "x" * ((1 << 20) + 1))
+        self.write("b.rs", "short")
+        (self.root / "b.rs").write_bytes(b"\xff")
+        diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(0, examined)
+        self.assertEqual(2, diagnostics.total)
+        self.assertIn("exceeds 1048576 bytes", diagnostics[0].message)
+        self.assertIn("cannot read tracked file", diagnostics[1].message)
+
+    def test_aggregate_budget_and_inventory_errors_fail_closed(self):
+        self.write("a.md", "short")
+        with mock.patch("repo_input.MAX_TOTAL_BYTES", 4):
+            diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(0, examined)
+        self.assertIn("total input exceeds", diagnostics[0].message)
+        with mock.patch.object(
+            CHECKER, "tracked_files", side_effect=CHECKER.InputError("inventory cap")
+        ):
+            diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(0, examined)
+        self.assertIn("inventory cap", diagnostics[0].message)
+
+    def test_diagnostic_retention_is_capped_and_total_is_reported(self):
+        self.write("a.md", (LONG + "\n") * 1500)
+        diagnostics, examined = CHECKER.scan_repository(self.root)
+        self.assertEqual(1, examined)
+        self.assertEqual(1000, len(diagnostics))
+        self.assertEqual(1500, diagnostics.total)
+        self.assertEqual(500, diagnostics.omitted)
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(1, CHECKER.main(["--repo-root", str(self.root)]))
+        self.assertIn("500 diagnostic(s) omitted", err.getvalue())
+        self.assertIn("1500 line(s) too wide", err.getvalue())
+
+    def test_main_honors_custom_limit(self):
+        self.write("a.md", "a short line")
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(
+                1, CHECKER.main(["--repo-root", str(self.root), "--limit", "10"])
+            )
 
     def test_crlf_line_endings_are_not_counted(self):
         self.write("a.md", ("a" * 80 + "\r\n") * 2)

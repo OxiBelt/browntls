@@ -100,6 +100,13 @@ a feature to the facade in the same change that adds it to one of those
 crates.
 
 These checks validate repository maintenance files, not TLS correctness.
+The five Python repository checks bound each input file to 1 MiB and each
+check's total file input to 64 MiB. Git-tracked path inventories are limited
+to 10,000 entries and 4 MiB. Oversized or nonregular inputs fail the check;
+line-width and Rust line-count checks continue to skip deleted files and
+symlinks. Diagnostics are limited to the first 1,000 entries, with an omitted
+count where applicable. These rules apply to a static checkout; do not change
+files concurrently while running the checks.
 
 Rust checks (the toolchain is pinned by `rust-toolchain.toml`):
 

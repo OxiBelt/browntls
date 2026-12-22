@@ -78,6 +78,12 @@ class FacadeFeatureTests(unittest.TestCase):
     def test_tables_in_step_pass(self):
         self.assertEqual([], self.messages())
 
+    def test_oversized_manifest_fails_before_toml_parsing(self):
+        path = self.root / "Cargo.toml"
+        path.write_bytes(b"x" * (1_048_576 + 1))
+        with self.assertRaisesRegex(ValueError, "input exceeds 1048576 bytes"):
+            CHECKER.check(self.root)
+
     def test_the_repository_itself_passes(self):
         self.assertEqual([], CHECKER.check(Path(__file__).resolve().parents[2]))
 

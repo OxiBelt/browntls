@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from collections.abc import Iterator
+from pathlib import Path
+
+from repo_input import MAX_DIAGNOSTICS, InputError, ReadBudget, read_regular, tracked_files
 
 
 LIMIT = 80
@@ -164,56 +166,76 @@ def too_wide(line: Line, limit: int) -> bool:
     return any(c.isspace() for c in words)
 
 
-def check_file(name: str, source: str, limit: int = LIMIT) -> list[Diagnostic]:
+def _file_diagnostics(
+    name: str, source: str, limit: int = LIMIT
+) -> Iterator[Diagnostic]:
     if name.endswith(".md"):
         lines = markdown_lines(source)
         what = "Markdown line"
     else:
         lines = rust_comment_lines(source)
         what = "Rust comment line"
-    return [
-        Diagnostic(
-            name,
-            line.number,
-            f"{what} is {len(line.prefix + line.text)} characters wide, "
-            f"more than {limit}; wrap it",
-        )
-        for line in lines
-        if line.checked and too_wide(line, limit)
-    ]
+    for line in lines:
+        if line.checked and too_wide(line, limit):
+            yield Diagnostic(
+                name,
+                line.number,
+                f"{what} is {len(line.prefix + line.text)} characters wide, "
+                f"more than {limit}; wrap it",
+            )
 
 
-def _tracked_files(repo_root: Path) -> list[PurePosixPath]:
-    result = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-z", "--", "*.md", "*.rs"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return sorted(
-        PurePosixPath(value.decode("utf-8", "surrogateescape"))
-        for value in result.stdout.split(b"\0")
-        if value
-    )
+def check_file(name: str, source: str, limit: int = LIMIT) -> list[Diagnostic]:
+    return list(_file_diagnostics(name, source, limit))
 
 
-def scan_repository(repo_root: Path, limit: int = LIMIT) -> tuple[list[Diagnostic], int]:
-    """Returns the diagnostics and the number of files examined."""
+class Diagnostics(list[Diagnostic]):
+    """Retain a bounded sample while counting every diagnostic."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.total = 0
+
+    def add(self, diagnostic: Diagnostic) -> None:
+        self.total += 1
+        if len(self) < MAX_DIAGNOSTICS:
+            self.append(diagnostic)
+
+    @property
+    def omitted(self) -> int:
+        return self.total - len(self)
+
+
+def scan_repository(repo_root: Path, limit: int = LIMIT) -> tuple[Diagnostics, int]:
+    """Return bounded diagnostics (with total count) and files examined."""
     repo_root = repo_root.resolve()
-    diagnostics: list[Diagnostic] = []
+    diagnostics = Diagnostics()
     examined = 0
-    for name in _tracked_files(repo_root):
-        path = repo_root / name
-        if path.is_symlink() or not path.exists():
+    budget = ReadBudget()
+    try:
+        entries = tracked_files(repo_root)
+    except (OSError, InputError) as error:
+        diagnostics.add(Diagnostic(".", 1, f"cannot inventory tracked files: {error}"))
+        return diagnostics, examined
+    for entry in entries:
+        name = entry.path
+        if name.suffix not in (".md", ".rs") or entry.is_symlink:
             continue
+        path = repo_root / name
         try:
-            source = path.read_bytes().decode("utf-8")
-        except (OSError, UnicodeDecodeError) as error:
-            diagnostics.append(Diagnostic(str(name), 1, f"cannot read tracked file: {error}"))
+            if path.is_symlink() or not path.exists():
+                continue
+            source = read_regular(repo_root, name, budget).decode("utf-8")
+        except (OSError, InputError, UnicodeDecodeError) as error:
+            diagnostics.add(Diagnostic(str(name), 1, f"cannot read tracked file: {error}"))
             continue
         examined += 1
-        diagnostics.extend(check_file(str(name), source.replace("\r\n", "\n"), limit))
-    return sorted(diagnostics), examined
+        for diagnostic in _file_diagnostics(
+            str(name), source.replace("\r\n", "\n"), limit
+        ):
+            diagnostics.add(diagnostic)
+    diagnostics.sort()
+    return diagnostics, examined
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -228,8 +250,10 @@ def main(argv: list[str] | None = None) -> int:
     diagnostics, examined = scan_repository(args.repo_root, args.limit)
     for diagnostic in diagnostics:
         print(diagnostic.render(), file=sys.stderr)
-    if diagnostics:
-        print(f"{len(diagnostics)} line(s) too wide", file=sys.stderr)
+    if diagnostics.total:
+        if diagnostics.omitted:
+            print(f"{diagnostics.omitted} diagnostic(s) omitted", file=sys.stderr)
+        print(f"{diagnostics.total} line(s) too wide", file=sys.stderr)
         return 1
     print(f"checked the line width of {examined} Markdown and Rust files")
     return 0

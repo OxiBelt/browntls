@@ -9,10 +9,11 @@ exceptions; a file that grows past it is split by responsibility instead.
 from __future__ import annotations
 
 import argparse
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+from repo_input import InputError, MAX_DIAGNOSTICS, ReadBudget, read_regular, tracked_files
 
 
 LIMIT = 1000
@@ -29,17 +30,7 @@ class Diagnostic:
 
 
 def _tracked_rust_files(repo_root: Path) -> list[PurePosixPath]:
-    result = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-z", "--", "*.rs"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return sorted(
-        PurePosixPath(value.decode("utf-8", "surrogateescape"))
-        for value in result.stdout.split(b"\0")
-        if value
-    )
+    return [entry.path for entry in tracked_files(repo_root) if entry.path.suffix == ".rs"]
 
 
 def count_lines(data: bytes) -> int:
@@ -52,15 +43,18 @@ def scan_repository(repo_root: Path, limit: int = LIMIT) -> tuple[list[Diagnosti
     repo_root = repo_root.resolve()
     diagnostics: list[Diagnostic] = []
     examined = 0
-    for name in _tracked_rust_files(repo_root):
+    budget = ReadBudget()
+    entries = (entry for entry in tracked_files(repo_root) if entry.path.suffix == ".rs")
+    for entry in entries:
+        name = entry.path
         path = repo_root / name
-        if path.is_symlink() or not path.exists():
+        if entry.is_symlink or path.is_symlink() or not path.exists():
             # A symlink has no lines of its own, and a file deleted in the
             # working tree is about to leave the index.
             continue
         try:
-            lines = count_lines(path.read_bytes())
-        except OSError as error:
+            lines = count_lines(read_regular(repo_root, name, budget))
+        except InputError as error:
             diagnostics.append(Diagnostic(str(name), 1, f"cannot read tracked Rust file: {error}"))
             continue
         examined += 1
@@ -88,12 +82,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         diagnostics, examined = scan_repository(args.repo_root)
-    except (OSError, UnicodeError, subprocess.CalledProcessError) as error:
+    except (OSError, UnicodeError, InputError) as error:
         print(f"Rust line count check could not start: {error}", file=sys.stderr)
         return 2
     if diagnostics:
-        for diagnostic in diagnostics:
+        for diagnostic in diagnostics[:MAX_DIAGNOSTICS]:
             print(diagnostic.render(), file=sys.stderr)
+        if len(diagnostics) > MAX_DIAGNOSTICS:
+            print(f"{len(diagnostics) - MAX_DIAGNOSTICS} further error(s) not shown",
+                  file=sys.stderr)
         print(
             f"Rust line count check failed with {len(diagnostics)} error(s)",
             file=sys.stderr,

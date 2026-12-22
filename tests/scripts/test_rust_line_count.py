@@ -67,6 +67,10 @@ class RustLineCountTests(unittest.TestCase):
         self.write("rs", "x\n" * 50)
         self.assertEqual([], self.messages())
 
+    def test_oversized_regular_rust_file_fails(self):
+        self.write("large.rs", "x" * (1_048_576 + 1))
+        self.assertIn("input exceeds 1048576 bytes", self.messages()[0])
+
     def test_tracked_but_deleted_file_and_symlink_are_skipped(self):
         self.write("gone.rs", "x\n" * 50).unlink()
         with tempfile.TemporaryDirectory() as outside:

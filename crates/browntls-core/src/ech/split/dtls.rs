@@ -87,6 +87,11 @@
 //! `browntls_tokio::ech_split::dtls`, keep one protected tunnel per active
 //! path and bound the forwards with [`SplitLimits`]. The separate back-end
 //! relay forwards decrypted inner datagrams only to a fixed loopback target.
+//! The blocking relay retains at most 256 active or retiring inner-reader
+//! threads together. It signals a removed session's reader and reaps it only
+//! after that reader finishes, so teardown cannot wait on a blocking receive
+//! while other peers need service. At capacity it rejects promotion of a new
+//! authenticated tunnel until a retiring reader has finished.
 //! A caller of its own bounds how many forwards it keeps, how many of them
 //! have not validated their address, and how long they live: each first
 //! datagram with an offer that decrypts costs an HPKE decryption and a

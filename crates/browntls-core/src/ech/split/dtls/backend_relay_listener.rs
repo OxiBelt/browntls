@@ -45,11 +45,13 @@ struct ActiveSession {
 }
 
 impl ActiveSession {
-    fn stop(&mut self) {
+    fn stop(&self) {
         self.stop_reader.store(true, Ordering::Release);
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
+    }
+
+    fn retire(&mut self) -> Option<JoinHandle<()>> {
+        self.stop();
+        self.reader.take()
     }
 }
 
@@ -76,13 +78,18 @@ enum InnerReaderEvent {
 /// The listener uses one monotonic clock for handshakes, retransmissions,
 /// fragment expiry, and idle limits. Its public fields and debug output do
 /// not expose key material or tunnel plaintext. Peer addresses select only a
-/// return path; they cannot select the local backend.
+/// return path; they cannot select the local backend. An active session has
+/// one reader thread. Removed readers are signaled and reaped after they
+/// finish, without blocking this listener's polling path. Active and
+/// retiring readers together are capped at 256; a full cap rejects new
+/// authenticated sessions until a retiring reader finishes.
 pub struct BackendRelay {
     outer: UdpSocket,
     acceptor: super::BackendTunnelAcceptor,
     target: SocketAddr,
     pending: HashMap<SocketAddr, PendingTunnel>,
     active: HashMap<SocketAddr, ActiveSession>,
+    retiring_readers: Vec<JoinHandle<()>>,
     inner_sender: SyncSender<InnerReaderEvent>,
     inner_receiver: Receiver<InnerReaderEvent>,
     receive: Vec<u8>,
@@ -120,6 +127,7 @@ impl BackendRelay {
             target: fixed_inner_target,
             pending: HashMap::new(),
             active: HashMap::new(),
+            retiring_readers: Vec::new(),
             inner_sender,
             inner_receiver,
             receive: vec![0; OUTER_BUFFER_LEN],
@@ -132,6 +140,7 @@ impl BackendRelay {
     /// Drives one datagram, channel batch, or deadline, waiting no longer than
     /// `timeout`. Channel and deadline servicing is bounded by a 20 ms slice.
     pub fn poll_once(&mut self, timeout: Duration) -> io::Result<()> {
+        reap_finished_readers(&mut self.retiring_readers);
         let start = self.now();
         self.service_channels(start);
         self.service_deadlines(start);
@@ -164,6 +173,7 @@ impl BackendRelay {
         self.service_channels(now);
         self.service_deadlines(now);
         self.drive_all(now);
+        reap_finished_readers(&mut self.retiring_readers);
         Ok(())
     }
 
@@ -282,7 +292,7 @@ impl BackendRelay {
             None => return,
         };
         if !self.reserve_reassembly_growth(before) {
-            self.active.remove(&peer);
+            self.retire_active(peer);
             self.reconcile_reassembly();
             return;
         }
@@ -295,7 +305,7 @@ impl BackendRelay {
         }
         self.reconcile_reassembly();
         if result.is_err() || self.reassembly_bytes > MAX_REASSEMBLY_BYTES {
-            self.active.remove(&peer);
+            self.retire_active(peer);
             self.reconcile_reassembly();
             return;
         }
@@ -352,7 +362,7 @@ impl BackendRelay {
         {
             return;
         }
-        if self.active.len() >= MAX_ACTIVE_SESSIONS {
+        if self.active.len() + self.retiring_readers.len() >= MAX_ACTIVE_SESSIONS {
             self.pending.remove(&peer);
             self.reconcile_reassembly();
             return;
@@ -424,7 +434,7 @@ impl BackendRelay {
                         .get(&peer)
                         .is_some_and(|entry| entry.generation == generation)
                     {
-                        self.active.remove(&peer);
+                        self.retire_active(peer);
                         self.reconcile_reassembly();
                     }
                 }
@@ -438,7 +448,7 @@ impl BackendRelay {
                     }
                     entry.last_activity = now;
                     if entry.session.read_inner_data(&message.data).is_err() {
-                        self.active.remove(&peer);
+                        self.retire_active(peer);
                         self.reconcile_reassembly();
                         continue;
                     }
@@ -483,7 +493,7 @@ impl BackendRelay {
             })
             .collect();
         for peer in expired_active {
-            self.active.remove(&peer);
+            self.retire_active(peer);
         }
 
         let active_peers: Vec<_> = self.active.keys().copied().collect();
@@ -496,7 +506,7 @@ impl BackendRelay {
                     .then(|| entry.session.handle_timeout(now))
             });
             if matches!(result, Some(Err(_))) {
-                self.active.remove(&peer);
+                self.retire_active(peer);
             }
         }
         self.reconcile_reassembly();
@@ -523,14 +533,14 @@ impl BackendRelay {
                     Ok(true) => {}
                     Ok(false) => return,
                     Err(_) => {
-                        self.active.remove(&peer);
+                        self.retire_active(peer);
                         self.reconcile_reassembly();
                         return;
                     }
                 },
                 Some(Ok(None)) => return,
                 Some(Err(_)) => {
-                    self.active.remove(&peer);
+                    self.retire_active(peer);
                     self.reconcile_reassembly();
                     return;
                 }
@@ -538,15 +548,28 @@ impl BackendRelay {
         }
     }
 
-    fn stop_all_readers(&mut self) {
-        for entry in self.active.values_mut() {
-            entry.stop();
+    fn retire_active(&mut self, peer: SocketAddr) {
+        if let Some(mut entry) = self.active.remove(&peer)
+            && let Some(reader) = entry.retire()
+        {
+            self.retiring_readers.push(reader);
         }
     }
 
     fn shutdown_sessions(&mut self) {
-        self.stop_all_readers();
-        self.active.clear();
+        // Signal every reader before joining any of them. In particular,
+        // shutdown must not multiply one socket timeout by the session cap.
+        for entry in self.active.values() {
+            entry.stop();
+        }
+        for (_, mut entry) in self.active.drain() {
+            if let Some(reader) = entry.reader.take() {
+                self.retiring_readers.push(reader);
+            }
+        }
+        for reader in self.retiring_readers.drain(..) {
+            let _ = reader.join();
+        }
         self.pending.clear();
         self.reassembly_bytes = 0;
     }
@@ -566,7 +589,18 @@ impl BackendRelay {
 
 impl Drop for BackendRelay {
     fn drop(&mut self) {
-        self.stop_all_readers();
+        self.shutdown_sessions();
+    }
+}
+
+fn reap_finished_readers(readers: &mut Vec<JoinHandle<()>>) {
+    let mut index = 0;
+    while index < readers.len() {
+        if readers[index].is_finished() {
+            let _ = readers.swap_remove(index).join();
+        } else {
+            index += 1;
+        }
     }
 }
 
@@ -766,5 +800,33 @@ mod tests {
             MAX_REASSEMBLY_BYTES,
             MAX_TUNNEL_REASSEMBLY
         ));
+    }
+
+    #[test]
+    fn reaping_does_not_wait_for_an_unfinished_reader() {
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            started_tx.send(()).unwrap();
+            release_rx.recv().unwrap();
+        });
+        started_rx.recv().unwrap();
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let reaper = thread::spawn(move || {
+            let mut readers = vec![reader];
+            reap_finished_readers(&mut readers);
+            done_tx.send(readers).unwrap();
+        });
+        let reaped = done_rx.recv_timeout(Duration::from_millis(500));
+        release_tx.send(()).unwrap();
+        reaper.join().unwrap();
+        let mut readers = reaped.expect("poll-time reaping waited for an active reader");
+        assert_eq!(readers.len(), 1);
+        while !readers[0].is_finished() {
+            thread::yield_now();
+        }
+        reap_finished_readers(&mut readers);
+        assert!(readers.is_empty());
     }
 }

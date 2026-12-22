@@ -93,6 +93,22 @@ class PeerNoticeTests(unittest.TestCase):
         self.write(f"{PATCHED}/example/LICENSE")
         self.assertIn("no NOTICE.md", self.messages()[0])
 
+    def test_tracked_notice_symlink_is_rejected_before_reading(self):
+        self.complete()
+        name = f"{PATCHED}/example/NOTICE.md"
+        (self.root / name).unlink()
+        try:
+            (self.root / name).symlink_to("/dev/zero")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlinks unavailable")
+        subprocess.run(["git", "-C", str(self.root), "add", "--", name], check=True)
+        self.assertIn("symbolic link", self.messages()[0])
+
+    def test_oversized_regular_notice_is_rejected(self):
+        self.complete()
+        self.write(f"{PATCHED}/example/NOTICE.md", "x" * (1_048_576 + 1))
+        self.assertIn("input exceeds 1048576 bytes", self.messages()[0])
+
     def test_notice_fields_are_required(self):
         self.complete()
         self.write(f"{PATCHED}/example/NOTICE.md", NOTICE.replace("- Copyright:", "Copyright:")

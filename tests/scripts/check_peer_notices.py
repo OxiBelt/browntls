@@ -21,10 +21,11 @@ from __future__ import annotations
 
 import argparse
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+
+from repo_input import InputError, ReadBudget, read_regular, tracked_files
 
 
 PATCHED = PurePosixPath("tests/e2e/peer/patched")
@@ -46,17 +47,7 @@ class Diagnostic:
 
 
 def _tracked_files(repo_root: Path) -> list[PurePosixPath]:
-    result = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-z"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return sorted(
-        PurePosixPath(value.decode("utf-8", "surrogateescape"))
-        for value in result.stdout.split(b"\0")
-        if value
-    )
+    return [entry.path for entry in tracked_files(repo_root)]
 
 
 def _field_pattern(field: str) -> re.Pattern[str]:
@@ -73,8 +64,11 @@ def missing_fields(notice: str) -> list[str]:
     ]
 
 
-def check(repo_root: Path, files: list[PurePosixPath]) -> list[Diagnostic]:
+def check(repo_root: Path, files: list[PurePosixPath],
+          symlinks: set[PurePosixPath] | None = None) -> list[Diagnostic]:
     diagnostics: list[Diagnostic] = []
+    budget = ReadBudget()
+    symlinks = symlinks or set()
     directories: dict[PurePosixPath, set[str]] = {}
     for name in files:
         inside = PATCHED in name.parents
@@ -109,9 +103,12 @@ def check(repo_root: Path, files: list[PurePosixPath]) -> list[Diagnostic]:
             ))
             continue
         path = directory / NOTICE
+        if path in symlinks:
+            diagnostics.append(Diagnostic(str(path), 1, "NOTICE.md is a symbolic link"))
+            continue
         try:
-            text = (repo_root / path).read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as error:
+            text = read_regular(repo_root, path, budget).decode("utf-8")
+        except (InputError, UnicodeDecodeError) as error:
             diagnostics.append(Diagnostic(str(path), 1, f"cannot read: {error}"))
             continue
         for field in missing_fields(text):
@@ -123,7 +120,9 @@ def check(repo_root: Path, files: list[PurePosixPath]) -> list[Diagnostic]:
 
 def scan_repository(repo_root: Path) -> list[Diagnostic]:
     repo_root = repo_root.resolve()
-    return check(repo_root, _tracked_files(repo_root))
+    entries = tracked_files(repo_root)
+    return check(repo_root, [entry.path for entry in entries],
+                 {entry.path for entry in entries if entry.is_symlink})
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -133,7 +132,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo-root", type=Path, default=Path("."),
                         help="repository root (default: current directory)")
     args = parser.parse_args(argv)
-    diagnostics = scan_repository(args.repo_root)
+    try:
+        diagnostics = scan_repository(args.repo_root)
+    except (OSError, InputError) as error:
+        print(f"third-party patch notice check could not start: {error}", file=sys.stderr)
+        return 2
     for diagnostic in diagnostics:
         print(diagnostic.render(), file=sys.stderr)
     if diagnostics:

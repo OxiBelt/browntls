@@ -14,11 +14,12 @@ import argparse
 import html
 import posixpath
 import re
-import subprocess
 import sys
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlsplit
+
+from repo_input import InputError, ReadBudget, read_regular, tracked_files
 
 
 FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
@@ -99,25 +100,15 @@ def _excerpt(value: str) -> str:
 
 
 def _tracked_files(repo_root: Path) -> set[PurePosixPath]:
-    result = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-z", "--"],
-        check=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-    )
-    return {
-        PurePosixPath(value.decode("utf-8", "surrogateescape"))
-        for value in result.stdout.split(b"\0")
-        if value
-    }
+    return {entry.path for entry in tracked_files(repo_root)}
 
 
 def _markdown_files_to_scan(tracked: set[PurePosixPath]) -> tuple[PurePosixPath, ...]:
     return tuple(sorted(path for path in tracked if path.suffix.lower() == ".md"))
 
 
-def _read_text(path: Path) -> str:
-    return path.read_text(encoding="utf-8")
+def _read_text(repo_root: Path, path: PurePosixPath, budget: ReadBudget) -> str:
+    return read_regular(repo_root, path, budget).decode("utf-8")
 
 
 def _active_lines(text: str, *, strip_inline_code: bool) -> list[tuple[int, str]]:
@@ -201,7 +192,9 @@ def _local_link_problem(
     source: PurePosixPath,
     raw_destination: str,
     tracked: set[PurePosixPath],
+    symlinks: set[PurePosixPath],
     anchor_cache: dict[PurePosixPath, set[str]],
+    budget: ReadBudget,
 ) -> str | None:
     """Return a diagnostic message for a link destination, or None if valid."""
     shown = _excerpt(raw_destination)
@@ -241,8 +234,10 @@ def _local_link_problem(
     if not candidate.exists():
         return f"local link target does not exist: {_excerpt(lexical.as_posix())}"
     if fragment and lexical.suffix.lower() == ".md":
+        if lexical in symlinks:
+            return f"Markdown target is a symbolic link: {_excerpt(lexical.as_posix())}"
         if lexical not in anchor_cache:
-            anchor_cache[lexical] = _markdown_anchors(_read_text(candidate))
+            anchor_cache[lexical] = _markdown_anchors(_read_text(repo_root, lexical, budget))
         if fragment not in anchor_cache[lexical]:
             return (
                 f"Markdown anchor does not exist in {_excerpt(lexical.as_posix())}: "
@@ -256,14 +251,16 @@ def _scan_markdown(
     repo_root: Path,
     source: PurePosixPath,
     tracked: set[PurePosixPath],
+    symlinks: set[PurePosixPath],
     anchor_cache: dict[PurePosixPath, set[str]],
+    budget: ReadBudget,
     sink: _DiagnosticSink,
 ) -> None:
     candidate = repo_root / Path(source)
-    if candidate.is_symlink():
+    if source in symlinks or candidate.is_symlink():
         sink.add(source, 1, "Markdown source must not be a symlink")
         return
-    text = _read_text(candidate)
+    text = _read_text(repo_root, source, budget)
     link_lines = _active_lines(text, strip_inline_code=True)
     reference_definitions: dict[str, str] = {}
     # A destination is checked once per source file, however often it is used.
@@ -278,7 +275,9 @@ def _scan_markdown(
                 source=source,
                 raw_destination=destination,
                 tracked=tracked,
+                symlinks=symlinks,
                 anchor_cache=anchor_cache,
+                budget=budget,
             )
             if problem is not None and sink.full:
                 problem = ""
@@ -325,19 +324,24 @@ def scan(repo_root: Path, *, max_diagnostics: int | None = None) -> ScanReport:
     are retained and returned sorted; `total` counts every diagnostic.
     """
     repo_root = repo_root.resolve()
-    tracked = _tracked_files(repo_root)
+    entries = tracked_files(repo_root)
+    tracked = {entry.path for entry in entries}
+    symlinks = {entry.path for entry in entries if entry.is_symlink}
     sink = _DiagnosticSink(MAX_DIAGNOSTICS if max_diagnostics is None else max_diagnostics)
     anchor_cache: dict[PurePosixPath, set[str]] = {}
+    budget = ReadBudget()
     for source in _markdown_files_to_scan(tracked):
         try:
             _scan_markdown(
                 repo_root=repo_root,
                 source=source,
                 tracked=tracked,
+                symlinks=symlinks,
                 anchor_cache=anchor_cache,
+                budget=budget,
                 sink=sink,
             )
-        except (OSError, UnicodeError, ValueError) as error:
+        except (OSError, UnicodeError, ValueError, InputError) as error:
             sink.add(source, 1, f"cannot read tracked Markdown: {_excerpt(str(error))}")
     return ScanReport(sorted(sink.retained), sink.total)
 
@@ -361,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
         tracked = _tracked_files(args.repo_root.resolve())
         markdown_count = len(_markdown_files_to_scan(tracked))
         tracked_markdown_count = sum(path.suffix.lower() == ".md" for path in tracked)
-    except (OSError, subprocess.CalledProcessError) as error:
+    except (OSError, InputError) as error:
         print(f"documentation contract check could not start: {error}", file=sys.stderr)
         return 2
     if report.total:

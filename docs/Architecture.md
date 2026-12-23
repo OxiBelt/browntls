@@ -4389,6 +4389,24 @@ come back while one is being passed on are queued on the thread and
 passed on by the outer call, so a long queue of jobs that cannot start
 does not grow the stack.
 
+The same `SmartContextPool` lends record buffers to the unbuffered Tokio
+streams given it with `context_pool` (connector, acceptor and
+`StartHandshake`). The receive buffer (one record, 18 437 bytes) and the
+send buffer are borrowed when bytes arrive or are encoded and given back
+as soon as they are empty: everything received was processed and its
+plaintext read, everything encoded was written. A read that finds the
+transport empty gives the buffer back at once, so a connection that waits
+for its peer between records holds none (one that has part of a record
+keeps it). The receive buffer is wiped on return as far as bytes were
+received into it, which covers the plaintext decrypted in place; the send
+buffer, as far as it was handed to the encoder, which is no more than a
+write needs since it grows by exactly that. The pool keeps up to
+`max_idle` buffers whose allocation is at most 80 KiB (the records of the
+largest write, four of 16 KiB) and frees the rest.
+The buffered streams' buffers live in `browntls-core` and are not lent,
+and neither is the gathering buffer of vectored writes nor the 0-RTT
+buffer of a server.
+
 ### Kernel TLS offload (`browntls_core::kernel`)
 
 Linux can protect the records of a TCP connection itself (kernel TLS):

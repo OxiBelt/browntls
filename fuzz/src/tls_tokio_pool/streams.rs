@@ -4,9 +4,14 @@
 //!
 //! Input: a mode byte (bit 0 an unbuffered client, bits 1-2 the server:
 //! `TlsAcceptor`, unbuffered `TlsAcceptor`, `LazyConfigAcceptor` and
-//! `StartHandshake`, the unbuffered ones), two option bytes for the pool
-//! (as for the query part, at most two permits), the two priorities, then
-//! up to 64 operations ([`StreamOp`]).
+//! `StartHandshake`, the unbuffered ones; bit 3 unbuffered streams that
+//! borrow their record buffers from a `SmartContextPool` keeping 4, 0, 1
+//! or 16 of them by bits 4-5), two option bytes for the pool (as for the
+//! query part, at most two permits), the two priorities, then up to 64
+//! operations ([`StreamOp`]).
+//!
+//! With a pool that has room for all their buffers, idle streams must
+//! hold none at the end: dropping them gives the pool nothing.
 
 use std::future::Future;
 use std::io;
@@ -15,7 +20,7 @@ use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 
 use browntls_core::{ClientConfig, ServerConfig};
-use browntls_tokio::pool::{SmartQueryPermit, SmartQueryPool};
+use browntls_tokio::pool::{SmartContextPool, SmartQueryPermit, SmartQueryPool};
 use browntls_tokio::{LazyConfigAcceptor, TlsAcceptor, TlsConnector, client, server, unbuffered};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, DuplexStream, ReadBuf, duplex};
 
@@ -163,13 +168,15 @@ async fn lazy_unbuffered(
     io: DuplexStream,
     pool: SmartQueryPool,
     priority: i64,
+    contexts: Option<SmartContextPool>,
 ) -> io::Result<Stream> {
     let acceptor = browntls_core::server::UnbufferedAcceptor::default();
     let start = unbuffered::LazyConfigAcceptor::new(acceptor, io).await?;
-    let stream = start
-        .query_pool(pool, priority)
-        .into_stream(configs().1.clone())
-        .await?;
+    let mut start = start.query_pool(pool, priority);
+    if let Some(contexts) = contexts {
+        start = start.context_pool(contexts);
+    }
+    let stream = start.into_stream(configs().1.clone()).await?;
     Ok(Stream::UnbufferedServer(Box::new(stream)))
 }
 
@@ -180,14 +187,19 @@ pub(super) fn run(input: &mut Input<'_>) {
     let pool = SmartQueryPool::new(options);
     let (client_config, server_config) = configs().clone();
     let (c, s) = duplex(64 * 1024);
+    let max_idle = [4, 0, 1, 16][usize::from(mode >> 4) & 3];
+    let contexts = (mode & 8 != 0).then(|| SmartContextPool::new(max_idle));
     let client: Handshake<Stream> = if mode & 1 == 0 {
         let connector = TlsConnector::from(client_config).query_pool(pool.clone(), priorities[0]);
         let _ = format!("{connector:?}");
         let connect = connector.connect(server_name(), c);
         Box::pin(async move { Ok(Stream::Client(Box::new(connect.await?))) })
     } else {
-        let connector =
+        let mut connector =
             unbuffered::TlsConnector::from(client_config).query_pool(pool.clone(), priorities[0]);
+        if let Some(contexts) = &contexts {
+            connector = connector.context_pool(contexts.clone());
+        }
         let _ = format!("{connector:?}");
         let connect = connector.connect(server_name(), c);
         Box::pin(async move { Ok(Stream::UnbufferedClient(Box::new(connect.await?))) })
@@ -200,14 +212,22 @@ pub(super) fn run(input: &mut Input<'_>) {
             Box::pin(async move { Ok(Stream::Server(Box::new(accept.await?))) })
         }
         1 => {
-            let acceptor = unbuffered::TlsAcceptor::from(server_config)
+            let mut acceptor = unbuffered::TlsAcceptor::from(server_config)
                 .query_pool(pool.clone(), priorities[1]);
+            if let Some(contexts) = &contexts {
+                acceptor = acceptor.context_pool(contexts.clone());
+            }
             let _ = format!("{acceptor:?}");
             let accept = acceptor.accept(s);
             Box::pin(async move { Ok(Stream::UnbufferedServer(Box::new(accept.await?))) })
         }
         2 => Box::pin(lazy(s, pool.clone(), priorities[1])),
-        _ => Box::pin(lazy_unbuffered(s, pool.clone(), priorities[1])),
+        _ => Box::pin(lazy_unbuffered(
+            s,
+            pool.clone(),
+            priorities[1],
+            contexts.clone(),
+        )),
     };
     let Some((client, server)) = handshake(client, server) else {
         panic!("an undisturbed handshake failed");
@@ -218,6 +238,7 @@ pub(super) fn run(input: &mut Input<'_>) {
     }
     let mut world = World {
         pool,
+        contexts,
         streams,
         held: Vec::new(),
         sent: [Vec::new(), Vec::new()],
@@ -234,6 +255,8 @@ pub(super) fn run(input: &mut Input<'_>) {
 
 struct World {
     pool: SmartQueryPool,
+    /// Where unbuffered streams borrow their record buffers, if they do.
+    contexts: Option<SmartContextPool>,
     streams: [Stream; 2],
     held: Vec<SmartQueryPermit>,
     /// Plaintext each side wrote.
@@ -375,8 +398,19 @@ impl World {
                 "everything written arrives"
             );
         }
-        let World { pool, streams, .. } = self;
+        let World {
+            pool,
+            contexts,
+            streams,
+            ..
+        } = self;
+        let kept = contexts.as_ref().map(SmartContextPool::idle_buffers);
         drop(streams);
+        if let (Some(contexts), Some(kept)) = (contexts, kept)
+            && contexts.max_idle() >= 4
+        {
+            assert_eq!(contexts.idle_buffers(), kept, "idle streams hold buffers");
+        }
         assert_eq!((pool.running(), pool.waiting()), (0, 0), "the pool is idle");
     }
 }

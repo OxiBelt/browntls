@@ -375,18 +375,23 @@ where
             true => Some(ready!(coop::poll_proceed(cx))),
             false => None,
         };
-        let spare = self.incoming.spare_mut()?;
-        let len = limit.min(spare.len());
-        let mut buf = ReadBuf::new(&mut spare[..len]);
+        let spare = self.incoming.spare_mut(limit)?;
+        let mut buf = ReadBuf::new(spare);
+        let poll = Pin::new(&mut self.io).poll_read(cx, &mut buf);
+        let n = match poll {
+            Poll::Ready(Ok(())) => buf.filled().len(),
+            _ => 0,
+        };
+        // Nothing received: a buffer borrowed for the read goes back, so
+        // that a stream that waits for its peer holds none.
+        self.incoming.received(n);
         // `Pending`: `unit` returns to the budget.
-        let result = ready!(Pin::new(&mut self.io).poll_read(cx, &mut buf));
+        let result = ready!(poll);
         self.read_before = true;
         if let Some(unit) = unit {
             unit.spent();
         }
         result?;
-        let n = buf.filled().len();
-        self.incoming.received(n);
         Poll::Ready(Ok(n))
     }
 

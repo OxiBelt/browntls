@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | high | [`SmartPool`] | seals and opens whole messages in the background: give it the input, await the output |
 //! | low | [`SmartQueryPool`] | tells any work when it is its turn: the reads and writes of TLS streams, or the application's own |
-//! | low | [`SmartContextPool`] | lends AEAD contexts, keys expanded once and used again |
+//! | low | [`SmartContextPool`] | lends AEAD contexts, keys expanded once and used again, and the record buffers of unbuffered streams |
 //!
 //! [`SmartPool`] is made of the other two. They can also be shared: TLS
 //! streams in the [`SmartQueryPool`] of a [`SmartPool`] are in one order

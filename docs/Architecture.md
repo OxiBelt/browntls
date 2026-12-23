@@ -4362,6 +4362,33 @@ Kernel TLS offload is not supported: the kernel protects the records of a
 handed-over connection, `into_kernel_handoff` takes the stream out of its
 pool, and the handoff futures do not wait.
 
+A `SmartContextPool` keeps AEAD contexts (`pool::Aead`: AES-128/256-GCM,
+ChaCha20-Poly1305 and AES-128/256-CCM of `browntls-crypto`), keys expanded
+once, so that the next operation with the same key skips the expansion. It
+keeps at most `max_idle` contexts not in use, the one used least recently
+going first, and one for each key; a context goes back when its
+`SmartContext` is dropped, unless the thread is panicking. Keys are
+compared in constant time against every kept context, and kept keys and
+their expansions are wiped when they are dropped (evicted, `clear`, or
+with the pool). Taking a context never waits: how many are in use is up
+to the caller.
+
+`SmartPool` puts the two together, as the high-level `Pool` of
+`titanium-press` does: `seal` and `open` take the inputs (anything
+`AsRef<[u8]>` and `Send`), copy the key, and enter a job into the
+`SmartQueryPool` at once; when its permit comes, the job runs on
+`spawn_blocking` of the runtime that made the query, with a context from
+the `SmartContextPool`, and sends its result to the `SmartQuery` future.
+A thread that ends a job runs the next queued jobs of the same runtime for
+up to 10 ms before it gives the permit back, so that short messages do
+not each pay for a thread hand-off. Dropping a `SmartQuery` takes a job
+that waits out of the queue. A job that panics (only the inputs' `as_ref`
+can) resumes the panic in its awaiting task; a job whose runtime shut down
+is dropped, and its query ends with `PoolError::NotRun`. Permits that
+come back while one is being passed on are queued on the thread and
+passed on by the outer call, so a long queue of jobs that cannot start
+does not grow the stack.
+
 ### Kernel TLS offload (`browntls_core::kernel`)
 
 Linux can protect the records of a TCP connection itself (kernel TLS):

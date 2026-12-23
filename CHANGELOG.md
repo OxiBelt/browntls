@@ -16,6 +16,11 @@ becomes the notes of its GitHub release; see the
   (`query_pool` on the connectors and acceptors, `set_query_pool` and
   `set_query_priority` on the streams). Connections handed to kernel TLS
   are not covered.
+- `browntls_tokio::pool` also has a `SmartContextPool`, which keeps AEAD
+  contexts (expanded AES-GCM, ChaCha20-Poly1305 and AES-CCM keys) for
+  reuse and wipes them when they go, and a `SmartPool`, which seals and
+  opens whole messages on Tokio's threads for blocking work in the order
+  of their priorities, on top of the two other pools.
 - crates.io release automation with Trusted Publishing (OpenID Connect):
   the release workflows stage a signed version tag, build every crate from
   its archive, and upload the crates in dependency order without a stored

@@ -774,6 +774,27 @@ tls.set_query_priority(1); // a bulk transfer from now on
 # }
 ```
 
+`SmartPool` seals and opens whole messages in the same order, on Tokio's
+threads for blocking work, with AEAD contexts that a `SmartContextPool`
+keeps for the next message with the same key:
+
+```rust
+use browntls_tokio::pool::{Aead, QueryOptions, SmartPool};
+
+# #[tokio::main(flavor = "current_thread")]
+# async fn main() -> Result<(), browntls_tokio::pool::PoolError> {
+let pool = SmartPool::new(QueryOptions::default());
+let key = [7; 32];
+let urgent = pool.seal(Aead::Aes256Gcm, &key, [1; 12], b"", b"urgent", 10);
+let later = pool.seal(Aead::Aes256Gcm, &key, [2; 12], b"", b"later", 0);
+let sealed = urgent.await?;
+let opened = pool.open(Aead::Aes256Gcm, &key, [1; 12], b"", sealed, 10).await?;
+assert_eq!(opened, b"urgent");
+later.await?;
+# Ok(())
+# }
+```
+
 Connections handed to kernel TLS are not covered: the kernel protects
 their records.
 

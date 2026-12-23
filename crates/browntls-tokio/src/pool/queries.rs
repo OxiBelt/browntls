@@ -1,13 +1,18 @@
 //! The pool of queries: which encryption or decryption goes next.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future;
-use std::mem;
+use std::mem::{self, ManuallyDrop};
 use std::num::NonZeroUsize;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Waker};
+use std::thread_local;
+use std::time::{Duration, Instant};
+
+use tokio::runtime::{Handle, Id};
 
 use super::{PoolError, processors};
 
@@ -111,9 +116,27 @@ struct Shared {
 /// The rank of a query and the number of queries that came before it.
 type Key = (i64, u64);
 
+/// The work of a query that the pool runs itself. It should not panic: a
+/// panic ends the thread's run of queries, though its permit goes on.
+pub(super) type Job = Box<dyn FnOnce() + Send>;
+
+/// A waiting query, and what to do when its turn comes.
+enum Entry {
+    /// Hand it the permit.
+    Ticket(Arc<Ticket>),
+    /// Run it on a thread of the runtime for blocking work.
+    Run(Handle, Job),
+}
+
+/// A thread takes no other query from the queue after this time, but hands
+/// its permit on. Until then, it saves the hand-over, which can take longer
+/// than a short query. After that, it gives the runtime a chance to use the
+/// thread for something else, or to shut down.
+const STINT: Duration = Duration::from_millis(10);
+
 /// Queries wait only while all permits are in use.
 struct State {
-    waiting: BTreeMap<Key, Arc<Ticket>>,
+    waiting: BTreeMap<Key, Entry>,
     /// The permits in use, those handed to a waiting query included.
     running: usize,
     /// The number of queries that have waited.
@@ -126,22 +149,88 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+thread_local! {
+    /// While this thread passes a permit on: the pools whose permits it
+    /// has to pass on after that one. Without a destructor, it can still be
+    /// used when a permit is dropped at the end of the thread. The queue
+    /// never stays, so nothing leaks.
+    static PASSING: RefCell<ManuallyDrop<Option<Vec<Arc<Shared>>>>> =
+        const { RefCell::new(ManuallyDrop::new(None)) };
+}
+
 impl Shared {
     /// Hands the permit of a query that ended to the first query that still
     /// waits, or frees it.
+    ///
+    /// That can give a permit back right here, if the runtime of a query
+    /// has shut down, and so lead to this function again. The inner call
+    /// leaves the permit to the outer one, or a long queue would overflow
+    /// the stack.
     fn pass_on(self: &Arc<Self>) {
+        let outer = PASSING.try_with(|passing| match &mut **passing.borrow_mut() {
+            Some(later) => {
+                later.push(Arc::clone(self));
+                false
+            }
+            none => {
+                *none = Some(Vec::new());
+                true
+            }
+        });
+        match outer {
+            Ok(true) => {}
+            Ok(false) => return,
+            // The thread is ending: nothing is queued on it any more.
+            Err(_) => return self.pass_on_once(),
+        }
+        let mut next = Some(Arc::clone(self));
+        while let Some(shared) = next {
+            shared.pass_on_once();
+            let later = PASSING.try_with(|passing| passing.borrow_mut().as_mut()?.pop());
+            next = later.ok().flatten();
+        }
+        let _ = PASSING.try_with(|passing| passing.borrow_mut().take());
+    }
+
+    fn pass_on_once(self: &Arc<Self>) {
         loop {
             let mut state = lock(&self.state);
-            let Some((_, ticket)) = state.waiting.pop_first() else {
+            let Some((_, entry)) = state.waiting.pop_first() else {
                 state.running -= 1;
                 return;
             };
             drop(state);
-            if ticket.grant(self) {
-                return;
+            match entry {
+                Entry::Ticket(ticket) => {
+                    if ticket.grant(self) {
+                        return;
+                    }
+                    // That query left after it was taken out of the queue.
+                }
+                Entry::Run(runtime, job) => {
+                    let permit = SmartQueryPermit {
+                        shared: Arc::clone(self),
+                    };
+                    return start(&runtime, job, permit);
+                }
             }
-            // That query left after it was taken out of the queue.
         }
+    }
+}
+
+/// Runs `job` with `permit` on a thread of `runtime` for blocking work. If
+/// the runtime has shut down, this drops the job and the permit.
+fn start(runtime: &Handle, job: Job, permit: SmartQueryPermit) {
+    let id = runtime.id();
+    // A panic comes from tokio, if the system gives it no thread. Tokio
+    // keeps the job queued then, with its permit, until a thread is free or
+    // the runtime shuts down; the panic must not reach the caller.
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        drop(runtime.spawn_blocking(move || permit.run(id, job)));
+    }));
+    if let Err(panic) = result {
+        // Its drop could panic in turn.
+        mem::forget(panic);
     }
 }
 
@@ -285,7 +374,9 @@ impl SmartQueryPool {
         let key = (options.order.rank(priority), state.came);
         state.came += 1;
         let ticket = Arc::new(Ticket::default());
-        state.waiting.insert(key, Arc::clone(&ticket));
+        state
+            .waiting
+            .insert(key, Entry::Ticket(Arc::clone(&ticket)));
         drop(state);
         Ok(Entered::Waiting(Waiting {
             shared: Arc::clone(&self.shared),
@@ -293,6 +384,59 @@ impl SmartQueryPool {
             ticket,
             done: false,
         }))
+    }
+}
+
+impl SmartQueryPool {
+    /// Runs `job` on a thread of `runtime` for blocking work, now or when
+    /// its turn comes. It is dropped instead if the returned place is
+    /// dropped before.
+    pub(super) fn enter_job(
+        &self,
+        priority: i64,
+        runtime: Handle,
+        job: Job,
+    ) -> Result<Place, PoolError> {
+        let options = &self.shared.options;
+        let mut state = lock(&self.shared.state);
+        // Also a job that starts at once needs a key of its own: its place
+        // must not take another query out.
+        let key = (options.order.rank(priority), state.came);
+        state.came += 1;
+        if state.running < options.max_running.get() {
+            state.running += 1;
+            drop(state);
+            let permit = SmartQueryPermit {
+                shared: Arc::clone(&self.shared),
+            };
+            start(&runtime, job, permit);
+        } else if options
+            .max_waiting
+            .is_some_and(|max| state.waiting.len() >= max)
+        {
+            return Err(PoolError::Full);
+        } else {
+            state.waiting.insert(key, Entry::Run(runtime, job));
+        }
+        Ok(Place {
+            shared: Arc::clone(&self.shared),
+            key,
+        })
+    }
+}
+
+/// The place of a job in the queue. Dropping it takes the job out, if it
+/// still waits.
+pub(super) struct Place {
+    shared: Arc<Shared>,
+    key: Key,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let job = lock(&self.shared.state).waiting.remove(&self.key);
+        // After the lock: it owns the input of the job.
+        drop(job);
     }
 }
 
@@ -369,6 +513,29 @@ impl Drop for Waiting {
 #[must_use = "the query may run only as long as the permit is held"]
 pub struct SmartQueryPermit {
     shared: Arc<Shared>,
+}
+
+impl SmartQueryPermit {
+    /// Runs `job`, and then those that are next in the queue, on this
+    /// thread of the runtime `id`, which may block. Jobs of other runtimes
+    /// stay on their own, which may have shut down.
+    fn run(self, id: Id, job: Job) {
+        let began = Instant::now();
+        job();
+        while began.elapsed() < STINT {
+            let mut state = lock(&self.shared.state);
+            let next = match state.waiting.first_entry() {
+                Some(first) if matches!(first.get(), Entry::Run(runtime, _) if runtime.id() == id) => {
+                    first.remove()
+                }
+                _ => break,
+            };
+            drop(state);
+            if let Entry::Run(_, job) = next {
+                job();
+            }
+        }
+    }
 }
 
 impl fmt::Debug for SmartQueryPermit {

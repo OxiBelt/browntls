@@ -1,11 +1,12 @@
 //! `browntls_tokio::pool`: the queries of a `SmartQueryPool` against a model
-//! of their order, then TLS streams that take their turns in a pool.
+//! of their order, then AEAD contexts and messages sealed and opened in
+//! turns, then TLS streams that take their turns in a pool.
 //!
 //! Input: two option bytes for the first pool (bits 0-1 of the first byte
 //! the permits less one, bit 2 the ascending order; the second byte, if
 //! below 4, the most queries that wait), up to 48 query operations
-//! ([`QueryOp`]) ended by the byte 255, then the stream part
-//! (`streams.rs`).
+//! ([`QueryOp`]) ended by the byte 255, then the message part
+//! (`messages.rs`), then the stream part (`streams.rs`).
 //!
 //! The futures are polled with a no-op waker, one poll per operation.
 //!
@@ -17,11 +18,14 @@
 //!   as allowed wait, and runs at once exactly when a permit is free;
 //! * the pool's counts of running and waiting queries agree with the
 //!   model, and both are zero once every permit and query is dropped;
+//! * on the messages (`messages.rs`): contexts agree with new ones and
+//!   are kept as modelled; queries give what a context gives;
 //! * on the streams (`streams.rs`): everything written arrives, in order,
 //!   whatever the turns, priorities and pools the input gives the streams;
 //!   a full queue fails an operation only as documented;
 //! * nothing panics, and no poll loops forever.
 
+mod messages;
 mod seeds;
 mod streams;
 
@@ -68,6 +72,7 @@ pub fn run(data: &[u8]) {
     let mut input = Input::new(data);
     let options = options(&mut input, 4);
     queries(options, &mut input);
+    messages::run(&mut input);
     streams::run(&mut input);
 }
 

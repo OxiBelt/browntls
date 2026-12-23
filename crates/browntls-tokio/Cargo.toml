@@ -51,11 +51,14 @@ zstd = ["browntls-core/zstd"]
 
 [dependencies]
 browntls-core = { workspace = true, features = ["std"] }
-browntls-crypto.workspace = true
+# `alloc` for the wiped keys of the `pool` module's AEAD contexts.
+browntls-crypto = { workspace = true, features = ["alloc"] }
 # The I/O traits (`AsyncRead`, `AsyncWrite`, `AsyncBufRead`, `ReadBuf`), which
-# need no tokio feature: the runtime is the caller's. The `coop` feature adds
-# `rt` for the task budget.
-tokio = { workspace = true }
+# need no tokio feature: the runtime is the caller's. `rt` and `sync`, which
+# add no dependency, are for the `pool` module: its `SmartPool` runs queries
+# on the caller's runtime's threads for blocking work and hands each result
+# over a one-shot channel. The `coop` feature uses `rt` for the task budget.
+tokio = { workspace = true, features = ["rt", "sync"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "net", "io-util", "time", "test-util"] }

@@ -374,3 +374,10 @@ path = "fuzz_targets/tls_tokio_unbuffered.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "tls_tokio_pool"
+path = "fuzz_targets/tls_tokio_pool.rs"
+test = false
+doc = false
+bench = false

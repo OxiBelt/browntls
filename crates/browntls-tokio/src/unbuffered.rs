@@ -109,6 +109,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::client_early::{EarlyDataOutcome, EarlyResult};
 use crate::common::{PeerRevocation, TlsState, coop};
+use crate::pool::SmartQueryPool;
+use crate::pool::turn::{Operation, QueryTurn};
 use crate::split::{self, ReadHalf, WriteHalf};
 
 mod buffers;
@@ -182,6 +184,9 @@ pub struct TlsStream<IO, C> {
     read_before: bool,
     /// The answers to the connection's certificate status queries.
     revocation: PeerRevocation,
+    /// The turns of reads and writes in a query pool, if the stream has
+    /// one.
+    query: QueryTurn,
     /// A server stream: once a TLS 1.3 handshake is complete, the records
     /// it left queued (the tickets) need not be out before the stream is
     /// returned.
@@ -219,6 +224,7 @@ impl<IO, C> TlsStream<IO, C> {
             moved: false,
             read_before: false,
             revocation,
+            query: QueryTurn::default(),
             server: false,
         }
     }
@@ -315,6 +321,25 @@ impl<IO, C> TlsStream<IO, C> {
     /// ([`WriteHalf::refresh_traffic_keys`]).
     pub fn into_split(self) -> (ReadHalf<Self>, WriteHalf<Self>) {
         split::split(self)
+    }
+
+    /// Puts the stream's reads and writes in a query pool with a priority,
+    /// or takes them out of their pool with `None`. An operation waiting
+    /// for its turn gives up its place. See [`crate::pool`].
+    pub fn set_query_pool(&mut self, pool: Option<(SmartQueryPool, i64)>) {
+        self.query.set(pool);
+    }
+
+    /// The priority of the stream in its query pool, `None` without one.
+    pub fn query_priority(&self) -> Option<i64> {
+        self.query.priority()
+    }
+
+    /// Changes the priority of the stream in its query pool: `false`, with
+    /// nothing changed, when it has none. An operation waiting for its turn
+    /// waits again with the new priority.
+    pub fn set_query_priority(&mut self, priority: i64) -> bool {
+        self.query.set_priority(priority)
     }
 }
 
@@ -532,6 +557,7 @@ where
         if let Some(err) = this.deferred_error.take() {
             return Poll::Ready(Err(err));
         }
+        let _turn = ready!(this.query.poll(cx, Operation::Read))?;
         let mut copied = false;
         while buf.remaining() > 0 {
             match this.poll_fill(cx) {
@@ -572,7 +598,11 @@ where
         ready!(coop::poll_budget(cx));
         let poll = match this.deferred_error.take() {
             Some(err) => Poll::Ready(Err(err)),
-            None => this.poll_fill(cx),
+            None => match this.query.poll(cx, Operation::Read) {
+                Poll::Ready(Ok(_turn)) => this.poll_fill(cx),
+                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+                Poll::Pending => return Poll::Pending,
+            },
         };
         ready!(coop::spend_if_ready(cx, poll))?;
         Poll::Ready(Ok(this.incoming.plaintext()))
@@ -600,7 +630,10 @@ where
             this.begin_poll();
             return this.poll_write_plain(cx, buf);
         }
-        this.budgeted(cx, |this, cx| this.poll_write_plain(cx, buf))
+        this.budgeted(cx, |this, cx| {
+            let _turn = ready!(this.query.poll(cx, Operation::Write))?;
+            this.poll_write_plain(cx, buf)
+        })
     }
 
     fn poll_write_vectored(
@@ -613,7 +646,10 @@ where
             this.begin_poll();
             return this.poll_write_slices(cx, bufs);
         }
-        this.budgeted(cx, |this, cx| this.poll_write_slices(cx, bufs))
+        this.budgeted(cx, |this, cx| {
+            let _turn = ready!(this.query.poll(cx, Operation::Write))?;
+            this.poll_write_slices(cx, bufs)
+        })
     }
 
     fn is_write_vectored(&self) -> bool {

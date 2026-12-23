@@ -19,6 +19,8 @@ use std::task::{Context, Poll, Wake, Waker};
 use browntls_core::{ConnectionCommon, SideData};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::pool::turn::QueryTurn;
+
 mod adapter;
 mod certificate_url;
 mod coalesce;
@@ -100,10 +102,13 @@ pub(crate) struct StreamState {
     pub(crate) read_before: bool,
     /// The answers to the connection's certificate status queries.
     pub(crate) revocation: PeerRevocation,
+    /// The turns of reads and writes in a query pool, if the stream has
+    /// one.
+    pub(crate) query: QueryTurn,
 }
 
 impl StreamState {
-    pub(crate) fn new(revocation: PeerRevocation) -> Self {
+    pub(crate) fn new(revocation: PeerRevocation, query: QueryTurn) -> Self {
         Self {
             state: TlsState::Stream,
             need_flush: false,
@@ -113,6 +118,7 @@ impl StreamState {
             answering: false,
             read_before: false,
             revocation,
+            query,
         }
     }
 

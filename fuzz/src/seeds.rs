@@ -161,6 +161,11 @@ pub const TARGETS: &[Target] = &[
         crate::tls_tokio_unbuffered::run,
         crate::tls_tokio_unbuffered::seeds,
     ),
+    (
+        "tls_tokio_pool",
+        crate::tls_tokio_pool::run,
+        crate::tls_tokio_pool::seeds,
+    ),
 ];
 
 fn identity() -> Identity {

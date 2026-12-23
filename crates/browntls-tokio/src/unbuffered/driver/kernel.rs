@@ -59,7 +59,9 @@ impl<IO, C> TlsStream<IO, C> {
     /// `close_notify`; the stream can still write and shut down); after
     /// any other error it has failed like a stream whose read or write
     /// returned that error.
-    pub fn into_kernel_handoff(self) -> IntoKernelHandoff<Self> {
+    pub fn into_kernel_handoff(mut self) -> IntoKernelHandoff<Self> {
+        // The kernel protects the records from here: no pool takes part.
+        self.query.set(None);
         IntoKernelHandoff::new(self)
     }
 }

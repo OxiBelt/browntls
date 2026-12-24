@@ -4,6 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::num::NonZeroUsize;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -79,6 +80,92 @@ async fn a_completed_open_can_be_dropped_before_it_is_polled() {
         .await
         .unwrap();
     assert_eq!(opened, b"secret");
+}
+
+struct PausedOpen {
+    sealed: Vec<u8>,
+    entered: Arc<AtomicBool>,
+    release: Arc<AtomicBool>,
+}
+
+impl AsRef<[u8]> for PausedOpen {
+    fn as_ref(&self) -> &[u8] {
+        self.entered.store(true, Ordering::Release);
+        let deadline = std::time::Instant::now() + LIMIT;
+        while !self.release.load(Ordering::Acquire) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "open was not released"
+            );
+            std::thread::yield_now();
+        }
+        &self.sealed
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_running_open_finishes_after_its_query_is_dropped() {
+    let pool = SmartPool::new(QueryOptions::default());
+    let nonce = [4; 12];
+    let sealed = pool
+        .seal(Aead::Aes128Gcm, &KEY[..16], nonce, b"", b"secret", 0)
+        .await
+        .unwrap();
+    until_idle(pool.queries()).await;
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let release = Arc::new(AtomicBool::new(false));
+    let query = pool.open(
+        Aead::Aes128Gcm,
+        &KEY[..16],
+        nonce,
+        b"",
+        PausedOpen {
+            sealed: sealed.clone(),
+            entered: entered.clone(),
+            release: release.clone(),
+        },
+        0,
+    );
+    timeout(LIMIT, async {
+        while !entered.load(Ordering::Acquire) {
+            yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(query);
+    release.store(true, Ordering::Release);
+    until_idle(pool.queries()).await;
+
+    let opened = pool
+        .open(Aead::Aes128Gcm, &KEY[..16], nonce, b"", sealed, 0)
+        .await
+        .unwrap();
+    assert_eq!(opened, b"secret");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn aborting_a_task_drops_its_completed_unpolled_open() {
+    let pool = SmartPool::new(QueryOptions::default());
+    let nonce = [5; 12];
+    let sealed = pool
+        .seal(Aead::Aes128Gcm, &KEY[..16], nonce, b"", b"secret", 0)
+        .await
+        .unwrap();
+    until_idle(pool.queries()).await;
+
+    let query = pool.open(Aead::Aes128Gcm, &KEY[..16], nonce, b"", sealed, 0);
+    let (entered, started) = tokio::sync::oneshot::channel();
+    let task = tokio::spawn(async move {
+        entered.send(()).unwrap();
+        std::future::pending::<()>().await;
+        drop(query);
+    });
+    started.await.unwrap();
+    until_idle(pool.queries()).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

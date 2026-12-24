@@ -21,6 +21,9 @@ becomes the notes of its GitHub release; see the
   reuse and wipes them when they go, and a `SmartPool`, which seals and
   opens whole messages on Tokio's threads for blocking work in the order
   of their priorities, on top of the two other pools.
+- `SmartPool` wipes an abandoned output even when its work completed before
+  the query was canceled; awaiting the query still transfers its output to
+  the caller.
 - Unbuffered Tokio streams can borrow their record buffers from a
   `SmartContextPool` (`context_pool` on `unbuffered::TlsConnector`,
   `TlsAcceptor` and `StartHandshake`): a stream holds a receive or send

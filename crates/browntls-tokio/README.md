@@ -795,6 +795,11 @@ later.await?;
 # }
 ```
 
+Dropping a query removes it from the waiting queue. Work already running
+continues, but its result is wiped if the query is dropped before taking it,
+including after the result was queued. Awaiting the query transfers ownership
+of its output to the caller; the caller decides when to wipe returned plaintext.
+
 Unbuffered streams can also borrow their record buffers from a
 `SmartContextPool` (`context_pool` on the unbuffered connector, acceptor
 and `StartHandshake`): they hold one only while it has bytes in it and give

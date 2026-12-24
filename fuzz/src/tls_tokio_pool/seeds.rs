@@ -1,6 +1,7 @@
 //! Seeds of `tls_tokio_pool`: together they reach every public function of
 //! `browntls_tokio::pool` and the pool options of the streams.
 
+use super::messages::MessageOp;
 use super::{END, QueryOp};
 
 /// Query operations: a full queue, turns by priority, a query that leaves
@@ -25,6 +26,49 @@ fn queries(flags: u8, waiting: u8) -> Vec<u8> {
         out.extend_from_slice(&[QueryOp::Poll as u8, 0]);
         out.extend_from_slice(&[QueryOp::Poll as u8, 1]);
     }
+    out.push(END);
+    out
+}
+
+/// Message operations (`messages.rs`): contexts taken, used, given back
+/// and cleared; queries that seal and open, damaged, with a short key,
+/// while a permit is held and after.
+fn messages(contexts: u8, flags: u8, waiting: u8, own: u8) -> Vec<u8> {
+    let mut out = vec![contexts, flags, waiting, own];
+    let op = |out: &mut Vec<u8>, op: MessageOp, args: &[u8]| {
+        out.push(op as u8);
+        out.extend_from_slice(args);
+    };
+    for (algorithm, key) in [(0, 0), (2, 1), (3, 0x80), (4, 2), (1, 3), (2, 1)] {
+        op(&mut out, MessageOp::Take, &[algorithm, key]);
+    }
+    for index in 0..4 {
+        op(
+            &mut out,
+            MessageOp::Use,
+            &[index, index * 40, 9, index * 5 + 1],
+        );
+    }
+    op(&mut out, MessageOp::Give, &[1]);
+    op(&mut out, MessageOp::Give, &[0]);
+    op(&mut out, MessageOp::Take, &[2, 1]);
+    op(&mut out, MessageOp::Clear, &[]);
+    op(&mut out, MessageOp::Give, &[0]);
+    // Queries at once, then while every permit is held.
+    op(&mut out, MessageOp::Query, &[0, 0, 0, 3, 10]);
+    op(&mut out, MessageOp::Query, &[2, 1, 1, 0xf0, 20]);
+    op(&mut out, MessageOp::Await, &[0, 0]);
+    op(&mut out, MessageOp::Await, &[0, 0]);
+    op(&mut out, MessageOp::Hold, &[]);
+    op(&mut out, MessageOp::Hold, &[]);
+    op(&mut out, MessageOp::Query, &[3, 2, 0x13, 1, 0]);
+    op(&mut out, MessageOp::Query, &[4, 3, 0, 9, 200]);
+    op(&mut out, MessageOp::Query, &[1, 0, 4, 2, 5]);
+    op(&mut out, MessageOp::Query, &[0, 1, 1, 7, 1]);
+    op(&mut out, MessageOp::Await, &[1, 0]);
+    op(&mut out, MessageOp::Await, &[2, 1]);
+    op(&mut out, MessageOp::Release, &[0]);
+    op(&mut out, MessageOp::Query, &[2, 2, 0, 0x80, 2]);
     out.push(END);
     out
 }
@@ -73,8 +117,22 @@ fn streams(mode: u8) -> Vec<u8> {
 
 pub fn seeds() -> Vec<Vec<u8>> {
     let mut seeds = Vec::new();
-    for (flags, waiting, mode) in [(0, 4, 0), (4, 2, 3), (1, 0, 5), (2, 1, 6), (0, 9, 7)] {
-        seeds.push([queries(flags, waiting), streams(mode)].concat());
+    let cases = [
+        (0, 4, 0, [1, 0, 9, 0]),
+        (4, 2, 3, [2, 1, 1, 1]),
+        (1, 0, 5, [0, 4, 0, 0]),
+        (2, 1, 6, [4, 0, 2, 1]),
+        (0, 9, 7, [3, 5, 9, 0]),
+    ];
+    for (flags, waiting, mode, [contexts, pool, max, own]) in cases {
+        seeds.push(
+            [
+                queries(flags, waiting),
+                messages(contexts, pool, max, own),
+                streams(mode),
+            ]
+            .concat(),
+        );
     }
     seeds
 }

@@ -5,6 +5,16 @@
 //! number goes first, or the one with the smallest ([`PriorityOrder`]).
 //! Queries of the same priority go in the order in which they came.
 //!
+//! | Level | Type | What it does |
+//! |---|---|---|
+//! | high | [`SmartPool`] | seals and opens whole messages in the background: give it the input, await the output |
+//! | low | [`SmartQueryPool`] | tells any work when it is its turn: the reads and writes of TLS streams, or the application's own |
+//! | low | [`SmartContextPool`] | lends AEAD contexts, keys expanded once and used again |
+//!
+//! [`SmartPool`] is made of the other two. They can also be shared: TLS
+//! streams in the [`SmartQueryPool`] of a [`SmartPool`] are in one order
+//! with its messages.
+//!
 //! [`SmartQueryPool`] hands out the permits. The streams of this crate,
 //! buffered and [unbuffered](crate::unbuffered), take one for each read and
 //! each write once they are given a pool, with the priority of the stream:
@@ -81,9 +91,13 @@ use std::fmt;
 use std::num::NonZeroUsize;
 use std::thread;
 
+mod contexts;
+mod jobs;
 mod queries;
 pub(crate) mod turn;
 
+pub use contexts::{Aead, NONCE_LEN, SmartContext, SmartContextPool, TAG_LEN};
+pub use jobs::{SmartPool, SmartQuery};
 pub use queries::{PriorityOrder, QueryOptions, SmartQueryPermit, SmartQueryPool};
 
 /// Why a query of a pool has no result.
@@ -92,12 +106,28 @@ pub use queries::{PriorityOrder, QueryOptions, SmartQueryPermit, SmartQueryPool}
 pub enum PoolError {
     /// As many queries as [`QueryOptions::max_waiting`] were waiting.
     Full,
+    /// The key does not have the length of the algorithm's keys.
+    InvalidKey,
+    /// The message is longer than the algorithm allows.
+    InvalidLength,
+    /// The message or its associated data is not authentic; nothing of it
+    /// was released.
+    Decrypt,
+    /// The query was not made in the context of a tokio runtime.
+    NoRuntime,
+    /// The tokio runtime did not run the query: it shut down first.
+    NotRun,
 }
 
 impl fmt::Display for PoolError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Full => f.write_str("too many queries are waiting"),
+            Self::InvalidKey => f.write_str("the key does not fit the algorithm"),
+            Self::InvalidLength => f.write_str("the message is too long for the algorithm"),
+            Self::Decrypt => f.write_str("the message is not authentic"),
+            Self::NoRuntime => f.write_str("no tokio runtime runs the caller of the pool"),
+            Self::NotRun => f.write_str("the tokio runtime did not run the query"),
         }
     }
 }

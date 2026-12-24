@@ -1,10 +1,16 @@
 //! The buffers an unbuffered stream owns: TLS bytes received and not yet
 //! processed (with the plaintext of the record decrypted last, in place), TLS
 //! bytes encoded and not yet written, and the 0-RTT data a server accepted.
+//!
+//! With a [`SmartContextPool`], the first two are borrowed from the pool
+//! while they hold bytes and given back, wiped, once they are empty.
 
 use std::fmt;
 use std::io;
+use std::mem;
 use std::ops::Range;
+
+use crate::pool::SmartContextPool;
 
 /// The size of a record header (RFC 9846 §5.1): type, version, length.
 const HEADER_LEN: usize = 5;
@@ -26,6 +32,42 @@ pub(crate) struct Incoming {
     start: usize,
     end: usize,
     plain: Range<usize>,
+    lender: Lender,
+}
+
+/// Where the buffer of an [`Incoming`] or [`Outgoing`] comes from, if it is
+/// borrowed: how much of it was written, to be wiped.
+#[derive(Default)]
+struct Lender {
+    pool: Option<SmartContextPool>,
+    dirty: usize,
+}
+
+impl Lender {
+    /// A buffer of `len` bytes, wiped wherever it held records. What
+    /// lies behind the bytes the stream fills or encodes is never read.
+    fn lend(&mut self, len: usize) -> Vec<u8> {
+        let mut buf = match &self.pool {
+            Some(pool) => pool.lend_buffer(),
+            None => Vec::new(),
+        };
+        buf.resize(len, 0);
+        buf
+    }
+
+    /// Bytes up to `end` may have been written.
+    fn wrote(&mut self, end: usize) {
+        self.dirty = self.dirty.max(end);
+    }
+
+    /// Gives `buf` back to the pool, if it is borrowed.
+    fn give_back(&mut self, buf: &mut Vec<u8>) {
+        if let Some(pool) = &self.pool
+            && !buf.is_empty()
+        {
+            pool.return_buffer(mem::take(buf), mem::take(&mut self.dirty));
+        }
+    }
 }
 
 impl Incoming {
@@ -35,6 +77,25 @@ impl Incoming {
             start: 0,
             end: 0,
             plain: 0..0,
+            lender: Lender::default(),
+        }
+    }
+
+    /// From now on, borrows the buffer from `pool` (none: keeps it).
+    pub(crate) fn lend_from(&mut self, pool: Option<SmartContextPool>) {
+        self.lender.give_back(&mut self.buf);
+        self.lender.pool = pool;
+        self.lender.dirty = self.buf.len();
+        self.give_back_if_empty();
+    }
+
+    /// Gives a borrowed buffer back once it holds nothing to keep.
+    fn give_back_if_empty(&mut self) {
+        if self.start == self.end && self.plain.is_empty() && self.lender.pool.is_some() {
+            self.lender.give_back(&mut self.buf);
+            self.start = 0;
+            self.end = 0;
+            self.plain = 0..0;
         }
     }
 
@@ -50,6 +111,7 @@ impl Incoming {
             start: 0,
             end,
             plain: 0..0,
+            lender: Lender::default(),
         }
     }
 
@@ -75,6 +137,7 @@ impl Incoming {
             self.plain = self.start + plain.start..self.start + plain.end;
         }
         self.start += discard;
+        self.give_back_if_empty();
     }
 
     /// The unread plaintext of the record decrypted last.
@@ -85,18 +148,20 @@ impl Incoming {
     /// Marks `amt` bytes of [`Self::plaintext`] as read.
     pub(crate) fn consume(&mut self, amt: usize) {
         self.plain.start = (self.plain.start + amt).min(self.plain.end);
+        self.give_back_if_empty();
     }
 
-    /// Room for more TLS bytes from the transport, after what was received.
+    /// Room for more TLS bytes from the transport, after what was received:
+    /// at most `limit` bytes, all of which the transport may write to.
     ///
     /// The caller has read all the plaintext. A partly received record moves
     /// to the front when the rest of it would not fit behind it. Fails when
     /// the buffer is full of bytes the connection does not take, which a
     /// record within [`MAX_RECORD_LEN`] cannot cause.
-    pub(crate) fn spare_mut(&mut self) -> io::Result<&mut [u8]> {
+    pub(crate) fn spare_mut(&mut self, limit: usize) -> io::Result<&mut [u8]> {
         debug_assert!(self.plain.is_empty(), "plaintext unread");
         if self.buf.is_empty() {
-            self.buf = vec![0; MAX_RECORD_LEN];
+            self.buf = self.lender.lend(MAX_RECORD_LEN);
         }
         self.plain = 0..0;
         if self.start == self.end {
@@ -113,7 +178,8 @@ impl Incoming {
                 "received TLS record does not fit the buffer",
             ));
         }
-        Ok(&mut self.buf[self.end..])
+        let end = self.end.saturating_add(limit).min(self.buf.len());
+        Ok(&mut self.buf[self.end..end])
     }
 
     /// How many more bytes complete the record at the front of
@@ -129,14 +195,25 @@ impl Incoming {
         record.min(MAX_RECORD_LEN).saturating_sub(pending.len())
     }
 
-    /// The transport filled `n` bytes of [`Self::spare_mut`].
+    /// The transport filled `n` bytes of [`Self::spare_mut`], none if it
+    /// failed or had nothing yet.
     pub(crate) fn received(&mut self, n: usize) {
         self.end = (self.end + n).min(self.buf.len());
+        // Records, and the plaintext decrypted from them in place, lie
+        // within what was received: that is what is wiped.
+        self.lender.wrote(self.end);
+        self.give_back_if_empty();
     }
 
     /// Takes the unread plaintext and the unprocessed TLS bytes out.
     pub(crate) fn into_parts(self) -> (Vec<u8>, Vec<u8>) {
         (self.plaintext().to_vec(), self.unprocessed().to_vec())
+    }
+}
+
+impl Drop for Incoming {
+    fn drop(&mut self) {
+        self.lender.give_back(&mut self.buf);
     }
 }
 
@@ -156,6 +233,7 @@ pub(crate) struct Outgoing {
     buf: Vec<u8>,
     start: usize,
     end: usize,
+    lender: Lender,
 }
 
 impl Outgoing {
@@ -164,6 +242,24 @@ impl Outgoing {
             buf: Vec::new(),
             start: 0,
             end: 0,
+            lender: Lender::default(),
+        }
+    }
+
+    /// From now on, borrows the buffer from `pool` (none: keeps it).
+    pub(crate) fn lend_from(&mut self, pool: Option<SmartContextPool>) {
+        self.lender.give_back(&mut self.buf);
+        self.lender.pool = pool;
+        self.lender.dirty = self.buf.len();
+        self.give_back_if_empty();
+    }
+
+    /// Gives a borrowed buffer back once everything in it was written.
+    fn give_back_if_empty(&mut self) {
+        if self.start == self.end && self.lender.pool.is_some() {
+            self.lender.give_back(&mut self.buf);
+            self.start = 0;
+            self.end = 0;
         }
     }
 
@@ -188,15 +284,21 @@ impl Outgoing {
             self.start = 0;
             self.end = 0;
         }
+        self.give_back_if_empty();
     }
 
-    /// The room behind the unsent bytes.
+    /// The room behind the unsent bytes, all of which the encoder may
+    /// write to.
     pub(crate) fn spare_mut(&mut self) -> &mut [u8] {
+        self.lender.wrote(self.buf.len());
         &mut self.buf[self.end..]
     }
 
     /// Makes [`Self::spare_mut`] at least `additional` bytes long.
     pub(crate) fn reserve(&mut self, additional: usize) {
+        if self.buf.is_empty() && self.lender.pool.is_some() {
+            self.buf = self.lender.lend(0);
+        }
         if self.buf.len() - self.end >= additional {
             return;
         }
@@ -207,6 +309,11 @@ impl Outgoing {
         }
         let needed = self.end.saturating_add(additional);
         if self.buf.len() < needed {
+            if self.lender.pool.is_some() {
+                // No more room than asked for: the pool keeps buffers by
+                // the size of their allocation.
+                self.buf.reserve_exact(needed - self.buf.len());
+            }
             self.buf.resize(needed, 0);
         }
     }
@@ -252,14 +359,20 @@ impl EarlyData {
 
     /// Takes the unread bytes out.
     pub(crate) fn take(&mut self) -> Vec<u8> {
-        let mut bytes = std::mem::take(&mut self.bytes);
-        bytes.drain(..std::mem::take(&mut self.read));
+        let mut bytes = mem::take(&mut self.bytes);
+        bytes.drain(..mem::take(&mut self.read));
         bytes
     }
 
     /// The unread bytes.
     pub(crate) fn into_unread(mut self) -> Vec<u8> {
         self.take()
+    }
+}
+
+impl Drop for Outgoing {
+    fn drop(&mut self) {
+        self.lender.give_back(&mut self.buf);
     }
 }
 
@@ -278,7 +391,7 @@ mod tests {
     use super::*;
 
     fn fill(incoming: &mut Incoming, bytes: &[u8]) {
-        let spare = incoming.spare_mut().unwrap();
+        let spare = incoming.spare_mut(usize::MAX).unwrap();
         spare[..bytes.len()].copy_from_slice(bytes);
         incoming.received(bytes.len());
     }
@@ -318,7 +431,7 @@ mod tests {
         fill(&mut incoming, &bytes);
         incoming.processed(6, None);
         // 16 381 bytes are missing and fit behind the eight received.
-        let spare = incoming.spare_mut().unwrap().len();
+        let spare = incoming.spare_mut(usize::MAX).unwrap().len();
         assert_eq!(spare, MAX_RECORD_LEN - bytes.len());
         assert_eq!(incoming.unprocessed(), &bytes[6..]);
 
@@ -328,7 +441,7 @@ mod tests {
         fill(&mut incoming, &filler);
         fill(&mut incoming, &[23, 3, 3, 0x40, 0x00, 1, 2, 3]);
         incoming.processed(filler.len(), None);
-        let spare = incoming.spare_mut().unwrap().len();
+        let spare = incoming.spare_mut(usize::MAX).unwrap().len();
         assert_eq!(spare, MAX_RECORD_LEN - 8);
         assert_eq!(incoming.unprocessed(), &[23, 3, 3, 0x40, 0x00, 1, 2, 3]);
     }
@@ -338,21 +451,138 @@ mod tests {
         let mut incoming = Incoming::new();
         let filler = vec![0u8; MAX_RECORD_LEN];
         fill(&mut incoming, &filler);
-        assert!(incoming.spare_mut().is_err());
+        assert!(incoming.spare_mut(usize::MAX).is_err());
         incoming.processed(MAX_RECORD_LEN, None);
-        assert_eq!(incoming.spare_mut().unwrap().len(), MAX_RECORD_LEN);
+        assert_eq!(
+            incoming.spare_mut(usize::MAX).unwrap().len(),
+            MAX_RECORD_LEN
+        );
     }
 
     #[test]
     fn a_buffer_made_from_received_bytes_has_room_for_a_record() {
         let mut incoming = Incoming::with_received(b"leftover".to_vec());
         assert_eq!(incoming.unprocessed(), b"leftover");
-        assert_eq!(incoming.spare_mut().unwrap().len(), MAX_RECORD_LEN - 8);
+        assert_eq!(
+            incoming.spare_mut(usize::MAX).unwrap().len(),
+            MAX_RECORD_LEN - 8
+        );
         // More than a record's worth is kept whole.
         let mut incoming = Incoming::with_received(vec![7; MAX_RECORD_LEN + 100]);
         assert_eq!(incoming.unprocessed().len(), MAX_RECORD_LEN + 100);
-        assert!(incoming.spare_mut().is_err());
+        assert!(incoming.spare_mut(usize::MAX).is_err());
         assert!(Incoming::with_received(Vec::new()).unprocessed().is_empty());
+    }
+
+    /// A buffer the pool kept, which must hold only zeros.
+    fn kept(pool: &SmartContextPool) -> Vec<u8> {
+        let buf = pool.lend_buffer();
+        assert!(!buf.is_empty(), "no buffer was kept");
+        assert!(buf.iter().all(|&b| b == 0), "a kept buffer was not wiped");
+        buf
+    }
+
+    #[test]
+    fn a_borrowed_receive_buffer_goes_back_wiped_once_empty() {
+        let pool = SmartContextPool::new(4);
+        let mut incoming = Incoming::new();
+        incoming.lend_from(Some(pool.clone()));
+        fill(&mut incoming, b"hdr..PLAINTEXTtagnext");
+        incoming.processed(17, Some(5..14));
+        // Plaintext to read and bytes to process: kept.
+        assert_eq!(pool.idle_buffers(), 0);
+        incoming.consume(9);
+        assert_eq!(pool.idle_buffers(), 0);
+        incoming.processed(4, None);
+        assert_eq!(pool.idle_buffers(), 1);
+        assert!(incoming.unprocessed().is_empty() && incoming.plaintext().is_empty());
+        // The next read borrows it again.
+        fill(&mut incoming, b"more");
+        assert_eq!(pool.idle_buffers(), 0);
+        assert_eq!(incoming.unprocessed(), b"more");
+        // Unread plaintext goes back with the buffer, wiped, when the
+        // buffer is dropped.
+        incoming.processed(4, Some(0..4));
+        drop(incoming);
+        assert_eq!(kept(&pool).len(), MAX_RECORD_LEN);
+    }
+
+    #[test]
+    fn a_buffer_given_before_the_pool_goes_back_too() {
+        let pool = SmartContextPool::new(4);
+        let mut incoming = Incoming::with_received(b"leftover".to_vec());
+        incoming.lend_from(Some(pool.clone()));
+        assert_eq!(pool.idle_buffers(), 0);
+        incoming.processed(8, None);
+        kept(&pool);
+        let mut incoming = Incoming::new();
+        fill(&mut incoming, b"secret");
+        incoming.processed(6, None);
+        incoming.lend_from(Some(pool.clone()));
+        kept(&pool);
+        assert_eq!(pool.idle_buffers(), 0);
+        // Taken apart: the bytes are copied out, the buffer goes back.
+        let mut incoming = Incoming::new();
+        incoming.lend_from(Some(pool.clone()));
+        fill(&mut incoming, b"0123");
+        let (_, unprocessed) = incoming.into_parts();
+        assert_eq!(unprocessed, b"0123");
+        kept(&pool);
+    }
+
+    #[test]
+    fn a_borrowed_send_buffer_goes_back_wiped_once_written() {
+        let pool = SmartContextPool::new(4);
+        let mut outgoing = Outgoing::new();
+        outgoing.lend_from(Some(pool.clone()));
+        outgoing.reserve(5);
+        outgoing.spare_mut()[..5].copy_from_slice(b"first");
+        outgoing.commit(5);
+        outgoing.advance(2);
+        assert_eq!(pool.idle_buffers(), 0);
+        outgoing.advance(3);
+        kept(&pool);
+        // The records of the largest write fit a buffer that is kept.
+        outgoing.reserve(MAX_RECORD_LEN * 4);
+        outgoing.commit(MAX_RECORD_LEN * 4);
+        outgoing.advance(MAX_RECORD_LEN * 4);
+        assert_eq!(kept(&pool).len(), MAX_RECORD_LEN * 4);
+        // A buffer too large to keep is dropped, wiped.
+        outgoing.reserve(MAX_RECORD_LEN * 5);
+        outgoing.commit(MAX_RECORD_LEN * 5);
+        outgoing.advance(MAX_RECORD_LEN * 5);
+        assert_eq!(pool.idle_buffers(), 0);
+        outgoing.reserve(1);
+        outgoing.commit(1);
+        assert_eq!(outgoing.into_unsent(), [0]);
+        kept(&pool);
+    }
+
+    #[test]
+    fn a_pool_that_keeps_nothing_still_takes_the_buffers() {
+        let pool = SmartContextPool::new(0);
+        let mut incoming = Incoming::new();
+        incoming.lend_from(Some(pool.clone()));
+        fill(&mut incoming, b"record");
+        incoming.processed(6, None);
+        assert!(incoming.buf.is_empty(), "an idle stream holds a buffer");
+        assert_eq!(pool.idle_buffers(), 0);
+        // Without a pool the buffer stays.
+        incoming.lend_from(None);
+        fill(&mut incoming, b"record");
+        incoming.processed(6, None);
+        assert_eq!(incoming.buf.len(), MAX_RECORD_LEN);
+        // Full: no more is kept than `max_idle`.
+        let pool = SmartContextPool::new(1);
+        for _ in 0..3 {
+            let mut outgoing = Outgoing::new();
+            outgoing.lend_from(Some(pool.clone()));
+            outgoing.reserve(10);
+            outgoing.commit(10);
+        }
+        assert_eq!(pool.idle_buffers(), 1);
+        pool.clear();
+        assert_eq!(pool.idle_buffers(), 0);
     }
 
     #[test]

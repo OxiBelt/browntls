@@ -21,6 +21,11 @@ becomes the notes of its GitHub release; see the
   reuse and wipes them when they go, and a `SmartPool`, which seals and
   opens whole messages on Tokio's threads for blocking work in the order
   of their priorities, on top of the two other pools.
+- Unbuffered Tokio streams can borrow their record buffers from a
+  `SmartContextPool` (`context_pool` on `unbuffered::TlsConnector`,
+  `TlsAcceptor` and `StartHandshake`): a stream holds a receive or send
+  buffer only while it has bytes there, and gives it back wiped, so idle
+  connections hold none.
 - crates.io release automation with Trusted Publishing (OpenID Connect):
   the release workflows stage a signed version tag, build every crate from
   its archive, and upload the crates in dependency order without a stored

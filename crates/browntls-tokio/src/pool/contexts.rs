@@ -143,6 +143,15 @@ impl Context {
 /// # Ok::<(), browntls_tokio::pool::PoolError>(())
 /// ```
 ///
+/// # Record buffers
+///
+/// The pool also lends record buffers to the [unbuffered](crate::unbuffered)
+/// streams given it with `context_pool`: such a stream holds a buffer for
+/// received or outgoing records only while it has bytes there, and gives
+/// it back, wiped, once they are processed or written. Idle connections
+/// then hold no buffers, and busy ones reuse those of others. The pool
+/// keeps up to [`max_idle`](Self::max_idle) buffers that are not in use.
+///
 /// Cloning gives another handle to the same pool.
 #[derive(Clone)]
 pub struct SmartContextPool {
@@ -150,11 +159,18 @@ pub struct SmartContextPool {
 }
 
 struct Shared {
-    /// The most contexts that are kept.
+    /// The most contexts that are kept, and the most record buffers.
     max_idle: usize,
     /// The contexts not in use, the one used last at the end.
     idle: Mutex<VecDeque<Context>>,
+    /// Record buffers not in use, wiped wherever they held records.
+    buffers: Mutex<Vec<Vec<u8>>>,
 }
+
+/// The largest record buffer that is kept, by its allocation: room for
+/// the records of the largest write of an unbuffered stream (four of 16 KiB
+/// of plaintext, with their expansion) and some to spare.
+const MAX_BUFFER_LEN: usize = 80 * 1024;
 
 /// Locks `mutex`. No code that can panic runs with the lock.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -166,6 +182,7 @@ impl fmt::Debug for SmartContextPool {
         f.debug_struct("SmartContextPool")
             .field("max_idle", &self.shared.max_idle)
             .field("idle", &self.idle())
+            .field("idle_buffers", &self.idle_buffers())
             .finish()
     }
 }
@@ -179,19 +196,22 @@ impl Default for SmartContextPool {
 }
 
 impl SmartContextPool {
-    /// A pool that keeps up to `max_idle` contexts that are not in use.
-    /// With 0, every context is a new one.
+    /// A pool that keeps up to `max_idle` contexts that are not in use,
+    /// and as many record buffers. With 0, every context and every buffer
+    /// is a new one.
     #[must_use]
     pub fn new(max_idle: usize) -> Self {
         Self {
             shared: Arc::new(Shared {
                 max_idle,
                 idle: Mutex::default(),
+                buffers: Mutex::default(),
             }),
         }
     }
 
-    /// The most contexts the pool keeps that are not in use.
+    /// The most contexts the pool keeps that are not in use, and the most
+    /// record buffers.
     #[must_use]
     pub fn max_idle(&self) -> usize {
         self.shared.max_idle
@@ -203,11 +223,41 @@ impl SmartContextPool {
         lock(&self.shared.idle).len()
     }
 
-    /// Drops, and so wipes, every context the pool keeps. Contexts in use
+    /// The number of record buffers the pool keeps now; see
+    /// [`unbuffered::TlsConnector::context_pool`](crate::unbuffered::TlsConnector::context_pool).
+    #[must_use]
+    pub fn idle_buffers(&self) -> usize {
+        lock(&self.shared.buffers).len()
+    }
+
+    /// Drops, and so wipes, every context the pool keeps, and frees its
+    /// record buffers (which hold only zeros). Contexts and buffers in use
     /// come back later.
     pub fn clear(&self) {
         let idle = mem::take(&mut *lock(&self.shared.idle));
+        let buffers = mem::take(&mut *lock(&self.shared.buffers));
         drop(idle);
+        drop(buffers);
+    }
+
+    /// A record buffer that the pool kept, or an empty one.
+    pub(crate) fn lend_buffer(&self) -> Vec<u8> {
+        lock(&self.shared.buffers).pop().unwrap_or_default()
+    }
+
+    /// Takes back a record buffer of which no more than the first `dirty`
+    /// bytes were written: they are wiped, and the buffer is kept if the
+    /// pool has room and it is not too large.
+    pub(crate) fn return_buffer(&self, mut buffer: Vec<u8>, dirty: usize) {
+        let dirty = dirty.min(buffer.len());
+        zeroize_bytes(&mut buffer[..dirty]);
+        if buffer.is_empty() || buffer.capacity() > MAX_BUFFER_LEN {
+            return;
+        }
+        let mut buffers = lock(&self.shared.buffers);
+        if buffers.len() < self.shared.max_idle {
+            buffers.push(buffer);
+        }
     }
 
     /// A context of `algorithm` with `key`: one the pool kept, or a new

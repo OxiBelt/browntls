@@ -27,8 +27,8 @@ use super::lazy::poll_send_alert;
 use super::{ClientTlsStream, ServerTlsStream, TlsStream};
 use crate::client_early::{EarlyResult, RejectedEarlyDataPolicy};
 use crate::common::{RevocationSource, coop};
-use crate::pool::SmartQueryPool;
 use crate::pool::turn::QueryTurn;
+use crate::pool::{SmartContextPool, SmartQueryPool};
 
 /// A handshake in progress, or how it ended.
 #[allow(clippy::large_enum_variant)]
@@ -140,6 +140,7 @@ pub struct TlsConnector {
     rejected_early_data: RejectedEarlyDataPolicy,
     revocation: RevocationSource,
     query: Option<(SmartQueryPool, i64)>,
+    contexts: Option<SmartContextPool>,
 }
 
 impl TlsConnector {
@@ -167,6 +168,16 @@ impl TlsConnector {
     /// the whole pool until the stream is polled again or dropped.
     pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
         self.query = Some((pool, priority));
+        self
+    }
+
+    /// Borrows the record buffers of this connector's streams from `pool`:
+    /// a stream holds a buffer for received records, and one for records
+    /// on their way out, only while it has bytes there, and gives it back
+    /// wiped. Otherwise a stream keeps its buffers until it is dropped.
+    /// See [`SmartContextPool`].
+    pub fn context_pool(mut self, pool: SmartContextPool) -> Self {
+        self.contexts = Some(pool);
         self
     }
 
@@ -336,6 +347,7 @@ impl TlsConnector {
                 let mut stream =
                     TlsStream::new(stream, conn, Incoming::new(), self.revocation.for_stream());
                 stream.query = QueryTurn::new(self.query.as_ref());
+                stream.lend_from(self.contexts.as_ref());
                 if has_early {
                     stream.client_early = Some(ClientEarly::new(self.rejected_early_data));
                     stream.client_early_result = EarlyResult::pending();
@@ -358,6 +370,7 @@ impl From<Arc<ClientConfig>> for TlsConnector {
             rejected_early_data: RejectedEarlyDataPolicy::default(),
             revocation: RevocationSource::default(),
             query: None,
+            contexts: None,
         }
     }
 }
@@ -369,6 +382,7 @@ impl fmt::Debug for TlsConnector {
             .field("rejected_early_data", &self.rejected_early_data)
             .field("revocation", &self.revocation)
             .field("query_priority", &self.query.as_ref().map(|query| query.1))
+            .field("context_pool", &self.contexts)
             .finish_non_exhaustive()
     }
 }
@@ -448,6 +462,7 @@ pub struct TlsAcceptor {
     early_data: bool,
     revocation: RevocationSource,
     query: Option<(SmartQueryPool, i64)>,
+    contexts: Option<SmartContextPool>,
 }
 
 impl TlsAcceptor {
@@ -574,6 +589,13 @@ impl TlsAcceptor {
         self
     }
 
+    /// Borrows the record buffers of this acceptor's streams from `pool`;
+    /// see [`TlsConnector::context_pool`].
+    pub fn context_pool(mut self, pool: SmartContextPool) -> Self {
+        self.contexts = Some(pool);
+        self
+    }
+
     /// Accepts a TLS connection over `stream`. The returned future resolves
     /// once the handshake completes, or sooner for a connection with early
     /// data when [`early_data`](Self::early_data) is on.
@@ -637,6 +659,7 @@ impl TlsAcceptor {
                     self.revocation.for_stream(),
                 );
                 stream.query = QueryTurn::new(self.query.as_ref());
+                stream.lend_from(self.contexts.as_ref());
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }
@@ -662,6 +685,7 @@ impl From<Arc<ServerConfig>> for TlsAcceptor {
             early_data: false,
             revocation: RevocationSource::default(),
             query: None,
+            contexts: None,
         }
     }
 }
@@ -672,6 +696,7 @@ impl fmt::Debug for TlsAcceptor {
             .field("early_data", &self.early_data)
             .field("revocation", &self.revocation)
             .field("query_priority", &self.query.as_ref().map(|query| query.1))
+            .field("context_pool", &self.contexts)
             .finish_non_exhaustive()
     }
 }

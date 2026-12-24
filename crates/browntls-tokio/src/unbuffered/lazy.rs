@@ -21,8 +21,8 @@ use super::buffers::{Incoming, Outgoing};
 use super::driver::ServerEarly;
 use super::handshake::{Accept, MidHandshake};
 use crate::common::{RevocationSource, coop};
-use crate::pool::SmartQueryPool;
 use crate::pool::turn::QueryTurn;
+use crate::pool::{SmartContextPool, SmartQueryPool};
 
 /// How often the buffer is grown for one record of an alert.
 const MAX_GROW_ATTEMPTS: usize = 4;
@@ -212,11 +212,12 @@ where
                             revocation: this.revocation.clone(),
                             early_data: false,
                             query: None,
+                            contexts: None,
                         }));
                     }
                 }
                 Ok(None) => {
-                    let mut buf = match this.incoming.spare_mut() {
+                    let mut buf = match this.incoming.spare_mut(usize::MAX) {
                         Ok(spare) => ReadBuf::new(spare),
                         Err(err) => {
                             this.failed = true;
@@ -270,6 +271,7 @@ pub struct StartHandshake<IO> {
     revocation: RevocationSource,
     early_data: bool,
     query: Option<(SmartQueryPool, i64)>,
+    contexts: Option<SmartContextPool>,
 }
 
 impl<IO> StartHandshake<IO>
@@ -290,6 +292,7 @@ where
             revocation: RevocationSource::default(),
             early_data: false,
             query: None,
+            contexts: None,
         }
     }
 
@@ -298,6 +301,13 @@ where
     /// [`TlsAcceptor::query_pool`](super::TlsAcceptor::query_pool).
     pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
         self.query = Some((pool, priority));
+        self
+    }
+
+    /// Borrows the record buffers of the stream from `pool`; see
+    /// [`TlsConnector::context_pool`](super::TlsConnector::context_pool).
+    pub fn context_pool(mut self, pool: SmartContextPool) -> Self {
+        self.contexts = Some(pool);
         self
     }
 
@@ -363,6 +373,7 @@ where
                     self.revocation.for_stream(),
                 );
                 stream.query = QueryTurn::new(self.query.as_ref());
+                stream.lend_from(self.contexts.as_ref());
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }

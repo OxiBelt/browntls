@@ -795,6 +795,11 @@ later.await?;
 # }
 ```
 
+Unbuffered streams can also borrow their record buffers from a
+`SmartContextPool` (`context_pool` on the unbuffered connector, acceptor
+and `StartHandshake`): they hold one only while it has bytes in it and give
+it back wiped, so idle connections hold none.
+
 Connections handed to kernel TLS are not covered: the kernel protects
 their records.
 

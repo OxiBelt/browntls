@@ -109,8 +109,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::client_early::{EarlyDataOutcome, EarlyResult};
 use crate::common::{PeerRevocation, TlsState, coop};
-use crate::pool::SmartQueryPool;
 use crate::pool::turn::{Operation, QueryTurn};
+use crate::pool::{SmartContextPool, SmartQueryPool};
 use crate::split::{self, ReadHalf, WriteHalf};
 
 mod buffers;
@@ -235,6 +235,12 @@ impl<IO, C> TlsStream<IO, C> {
             server: true,
             ..Self::new(io, conn, incoming, revocation)
         }
+    }
+
+    /// Borrows the record buffers from `pool` from now on.
+    fn lend_from(&mut self, pool: Option<&SmartContextPool>) {
+        self.incoming.lend_from(pool.cloned());
+        self.outgoing.lend_from(pool.cloned());
     }
 
     /// The transport and the connection.

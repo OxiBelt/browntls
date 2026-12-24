@@ -8,6 +8,14 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+- `browntls-tokio` (`browntls::tokio`) has a `pool` module whose
+  `SmartQueryPool` decides which encryption and decryption operations go
+  first: each takes a permit, and waiting ones get theirs by a priority
+  number, largest or smallest first. The buffered and unbuffered streams
+  wait for a permit in each read and write once given a pool
+  (`query_pool` on the connectors and acceptors, `set_query_pool` and
+  `set_query_priority` on the streams). Connections handed to kernel TLS
+  are not covered.
 - crates.io release automation with Trusted Publishing (OpenID Connect):
   the release workflows stage a signed version tag, build every crate from
   its archive, and upload the crates in dependency order without a stored

@@ -27,6 +27,8 @@ use super::lazy::poll_send_alert;
 use super::{ClientTlsStream, ServerTlsStream, TlsStream};
 use crate::client_early::{EarlyResult, RejectedEarlyDataPolicy};
 use crate::common::{RevocationSource, coop};
+use crate::pool::SmartQueryPool;
+use crate::pool::turn::QueryTurn;
 
 /// A handshake in progress, or how it ended.
 #[allow(clippy::large_enum_variant)]
@@ -137,6 +139,7 @@ pub struct TlsConnector {
     early_data: bool,
     rejected_early_data: RejectedEarlyDataPolicy,
     revocation: RevocationSource,
+    query: Option<(SmartQueryPool, i64)>,
 }
 
 impl TlsConnector {
@@ -153,6 +156,18 @@ impl TlsConnector {
         IO: AsyncRead + AsyncWrite + Unpin,
     {
         self.finish_connect(stream, attempt.unbuffered_client_connection(), |_| ())
+    }
+
+    /// Puts the reads and writes of this connector's streams in `pool`,
+    /// with `priority`: the records they decrypt and encrypt wait for their
+    /// turn. See [`crate::pool`].
+    ///
+    /// A read or write that waits for its turn and is given up while the
+    /// stream lives on (a timeout around a read, say) keeps its permit from
+    /// the whole pool until the stream is polled again or dropped.
+    pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
+        self.query = Some((pool, priority));
+        self
     }
 
     /// Enables returning before the handshake to write eligible 0-RTT
@@ -320,6 +335,7 @@ impl TlsConnector {
                 let has_early = self.early_data && conn.early_data_bytes_left() > 0;
                 let mut stream =
                     TlsStream::new(stream, conn, Incoming::new(), self.revocation.for_stream());
+                stream.query = QueryTurn::new(self.query.as_ref());
                 if has_early {
                     stream.client_early = Some(ClientEarly::new(self.rejected_early_data));
                     stream.client_early_result = EarlyResult::pending();
@@ -341,6 +357,7 @@ impl From<Arc<ClientConfig>> for TlsConnector {
             early_data: false,
             rejected_early_data: RejectedEarlyDataPolicy::default(),
             revocation: RevocationSource::default(),
+            query: None,
         }
     }
 }
@@ -351,6 +368,7 @@ impl fmt::Debug for TlsConnector {
             .field("early_data", &self.early_data)
             .field("rejected_early_data", &self.rejected_early_data)
             .field("revocation", &self.revocation)
+            .field("query_priority", &self.query.as_ref().map(|query| query.1))
             .finish_non_exhaustive()
     }
 }
@@ -429,6 +447,7 @@ pub struct TlsAcceptor {
     inner: Arc<ServerConfig>,
     early_data: bool,
     revocation: RevocationSource,
+    query: Option<(SmartQueryPool, i64)>,
 }
 
 impl TlsAcceptor {
@@ -543,6 +562,18 @@ impl TlsAcceptor {
         self
     }
 
+    /// Puts the reads and writes of this acceptor's streams in `pool`, with
+    /// `priority`: the records they decrypt and encrypt wait for their turn.
+    /// See [`crate::pool`].
+    ///
+    /// A read or write that waits for its turn and is given up while the
+    /// stream lives on (a timeout around a read, say) keeps its permit from
+    /// the whole pool until the stream is polled again or dropped.
+    pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
+        self.query = Some((pool, priority));
+        self
+    }
+
     /// Accepts a TLS connection over `stream`. The returned future resolves
     /// once the handshake completes, or sooner for a connection with early
     /// data when [`early_data`](Self::early_data) is on.
@@ -605,6 +636,7 @@ impl TlsAcceptor {
                     Incoming::with_received(received),
                     self.revocation.for_stream(),
                 );
+                stream.query = QueryTurn::new(self.query.as_ref());
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }
@@ -629,6 +661,7 @@ impl From<Arc<ServerConfig>> for TlsAcceptor {
             inner,
             early_data: false,
             revocation: RevocationSource::default(),
+            query: None,
         }
     }
 }
@@ -638,6 +671,7 @@ impl fmt::Debug for TlsAcceptor {
         f.debug_struct("TlsAcceptor")
             .field("early_data", &self.early_data)
             .field("revocation", &self.revocation)
+            .field("query_priority", &self.query.as_ref().map(|query| query.1))
             .finish_non_exhaustive()
     }
 }

@@ -15,6 +15,8 @@ use super::{Accept, EarlyPhase, TlsStream};
 use crate::common::{
     MidHandshake, RevocationSource, StreamState, SyncReadAdapter, coop, poll_send_alert,
 };
+use crate::pool::SmartQueryPool;
+use crate::pool::turn::QueryTurn;
 
 /// Reads a ClientHello so the server can pick a [`ServerConfig`] for it
 /// (by SNI, ALPN or cipher suites, say), then continues the handshake with
@@ -203,6 +205,7 @@ pub struct StartHandshake<IO> {
     io: IO,
     early_data: bool,
     revocation: RevocationSource,
+    query: Option<(SmartQueryPool, i64)>,
 }
 
 impl<IO> StartHandshake<IO>
@@ -216,6 +219,7 @@ where
             io,
             early_data: false,
             revocation: RevocationSource::default(),
+            query: None,
         }
     }
 
@@ -240,6 +244,14 @@ where
         fetcher: Arc<dyn crate::certificate_url::FetchClientCertificateUrl>,
     ) -> Self {
         self.revocation.set_certificate_url_fetcher(fetcher);
+        self
+    }
+
+    /// Puts the reads and writes of the stream in `pool`, with `priority`,
+    /// which may depend on the ClientHello; see
+    /// [`TlsAcceptor::query_pool`](super::TlsAcceptor::query_pool).
+    pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
+        self.query = Some((pool, priority));
         self
     }
 
@@ -298,7 +310,10 @@ where
         Accept(MidHandshake::Handshaking(TlsStream {
             io: self.io,
             session,
-            st: StreamState::new(self.revocation.for_stream()),
+            st: StreamState::new(
+                self.revocation.for_stream(),
+                QueryTurn::new(self.query.as_ref()),
+            ),
             early: self.early_data.then(|| EarlyPhase::new(half_rtt)),
         }))
     }

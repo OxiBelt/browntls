@@ -16,6 +16,8 @@ use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, ReadBuf};
 
 use crate::common::{self, IoSession, MidHandshake, RevocationSource, StreamState, coop};
 use crate::kernel::IntoKernelHandoff;
+use crate::pool::SmartQueryPool;
+use crate::pool::turn::{Operation, QueryTurn};
 use crate::split::{self, ReadHalf, WriteHalf};
 
 mod early;
@@ -32,6 +34,7 @@ pub struct TlsAcceptor {
     inner: Arc<ServerConfig>,
     early_data: bool,
     revocation: RevocationSource,
+    query: Option<(SmartQueryPool, i64)>,
 }
 
 impl TlsAcceptor {
@@ -64,6 +67,18 @@ impl TlsAcceptor {
         fetcher: Arc<crate::revocation::RevocationFetcher>,
     ) -> Self {
         self.revocation.set_fetcher(fetcher);
+        self
+    }
+
+    /// Puts the reads and writes of this acceptor's streams in `pool`, with
+    /// `priority`: the records they decrypt and encrypt wait for their turn.
+    /// See [`crate::pool`].
+    ///
+    /// A read or write that waits for its turn and is given up while the
+    /// stream lives on (a timeout around a read, say) keeps its permit from
+    /// the whole pool until the stream is polled again or dropped.
+    pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
+        self.query = Some((pool, priority));
         self
     }
 
@@ -221,7 +236,10 @@ impl TlsAcceptor {
         Accept(MidHandshake::Handshaking(TlsStream {
             io: stream,
             session,
-            st: StreamState::new(self.revocation.for_stream()),
+            st: StreamState::new(
+                self.revocation.for_stream(),
+                QueryTurn::new(self.query.as_ref()),
+            ),
             early: self
                 .early_data
                 .then(|| EarlyPhase::new(self.inner.send_half_rtt_data)),
@@ -240,6 +258,7 @@ impl From<Arc<ServerConfig>> for TlsAcceptor {
             inner,
             early_data: false,
             revocation: RevocationSource::default(),
+            query: None,
         }
     }
 }
@@ -249,6 +268,7 @@ impl fmt::Debug for TlsAcceptor {
         f.debug_struct("TlsAcceptor")
             .field("early_data", &self.early_data)
             .field("revocation", &self.revocation)
+            .field("query_priority", &self.query.as_ref().map(|query| query.1))
             .finish_non_exhaustive()
     }
 }
@@ -457,6 +477,25 @@ impl<IO> TlsStream<IO> {
     pub fn into_split(self) -> (ReadHalf<Self>, WriteHalf<Self>) {
         split::split(self)
     }
+
+    /// Puts the stream's reads and writes in a query pool with a priority,
+    /// or takes them out of their pool with `None`. An operation waiting
+    /// for its turn gives up its place. See [`crate::pool`].
+    pub fn set_query_pool(&mut self, pool: Option<(SmartQueryPool, i64)>) {
+        self.st.query.set(pool);
+    }
+
+    /// The priority of the stream in its query pool, `None` without one.
+    pub fn query_priority(&self) -> Option<i64> {
+        self.st.query.priority()
+    }
+
+    /// Changes the priority of the stream in its query pool: `false`, with
+    /// nothing changed, when it has none. An operation waiting for its turn
+    /// waits again with the new priority.
+    pub fn set_query_priority(&mut self, priority: i64) -> bool {
+        self.st.query.set_priority(priority)
+    }
 }
 
 impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO> {
@@ -483,7 +522,9 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> TlsStream<IO> {
     /// failure the stream comes back in the
     /// [`KernelHandoffError`](crate::kernel::KernelHandoffError), with the
     /// data already taken out of it.
-    pub fn into_kernel_handoff(self) -> IntoKernelHandoff<Self> {
+    pub fn into_kernel_handoff(mut self) -> IntoKernelHandoff<Self> {
+        // The kernel protects the records from here: no pool takes part.
+        self.st.query.set(None);
         IntoKernelHandoff::new(self)
     }
 }
@@ -629,6 +670,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncRead for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         coop::budgeted(cx, |cx| {
+            let _turn = ready!(this.st.query.poll(cx, Operation::Read))?;
             ready!(this.poll_finish_early_for_read(cx))?;
             common::poll_read(&mut this.io, &mut this.session, &mut this.st, cx, buf)
         })
@@ -640,6 +682,11 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncBufRead for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         ready!(coop::poll_budget(cx));
+        let _turn = match this.st.query.poll(cx, Operation::Read) {
+            Poll::Ready(Ok(turn)) => turn,
+            Poll::Ready(Err(err)) => return coop::spend_if_ready(cx, Poll::Ready(Err(err))),
+            Poll::Pending => return Poll::Pending,
+        };
         let poll = match this.poll_finish_early_for_read(cx) {
             Poll::Ready(Ok(())) => {
                 common::poll_fill_buf(&mut this.io, &mut this.session, &mut this.st, cx)
@@ -667,6 +714,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             ready!(this.poll_write_early(cx))?;
             this.write_with_early_reader(cx, |this, cx| {
                 common::poll_write(&mut this.io, &mut this.session, &mut this.st, cx, buf)
@@ -685,6 +733,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             ready!(this.poll_write_early(cx))?;
             this.write_with_early_reader(cx, |this, cx| {
                 common::poll_write_vectored(&mut this.io, &mut this.session, &mut this.st, cx, bufs)

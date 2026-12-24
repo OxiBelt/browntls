@@ -4321,6 +4321,47 @@ answered `Unobtainable` at once. The fetch runs in the poll that met it
 and is dropped with the handshake future. The fetcher authorizes every
 destination; the module documentation lists what it must check.
 
+#### Priority pools (`browntls_tokio::pool`)
+
+The `pool` module decides which encryption and decryption operations go
+first, after the pools of `titanium-press`. A `SmartQueryPool` hands out
+permits, at most `max_running` at a time (the number of processors by
+default); queries beyond that wait in a `BTreeMap` keyed by their rank and
+their arrival, and each permit that comes back goes to the first of them:
+the largest priority number (`PriorityOrder::Descending`, the default) or
+the smallest (`Ascending`), the earlier arrival among equal numbers. A
+waiting query keeps a ticket (a slot for the permit and two wakers), so
+that leaving the queue, before or after the grant, never strands a permit:
+a grant passes a ticket that left, and a ticket that leaves after its grant
+passes the permit on. `max_waiting` bounds the queue: a query that finds
+it full is refused with `PoolError::Full`, whatever its priority. No code
+of the caller (a waker, a permit's drop) runs under the pool's lock, and a
+waker that panics does not stop the permits.
+
+The streams take part through `query_pool(pool, priority)` on the
+connectors, acceptors and `StartHandshake` (buffered and unbuffered) and
+`set_query_pool`, `set_query_priority` and `query_priority` on the
+streams. Each poll of `poll_read`, `poll_fill_buf`, `poll_write` and
+`poll_write_vectored` takes a permit first (`pool::turn::QueryTurn`) and
+gives it back when it returns, so a stream holds none while it waits for
+its transport or for the application, and the records the poll decrypts
+or encrypts are those that waited. The order of the records of one
+direction never changes: they are protected in the order of their sequence
+numbers by the one poll that holds the connection. A stream's reads and
+writes share one ticket, with a waker each, so that whichever is polled
+after the grant takes the permit; a task that stops polling one of them
+(a `select!` that dropped a read) does not keep a permit from the other
+operation of the same stream. It does keep it from every other stream:
+a granted permit stays with a stream until the stream is polled or
+dropped, so a read given up by a timeout on a stream that lives on can
+stop a pool of one permit; the module documentation warns about it.
+Handshakes, flushes, `shutdown`, `refresh_traffic_keys`, heartbeat
+requests and the early-data readers do not wait. A full queue fails the
+operation with `QuotaExceeded` before it touches the connection.
+Kernel TLS offload is not supported: the kernel protects the records of a
+handed-over connection, `into_kernel_handoff` takes the stream out of its
+pool, and the handoff futures do not wait.
+
 ### Kernel TLS offload (`browntls_core::kernel`)
 
 Linux can protect the records of a TCP connection itself (kernel TLS):

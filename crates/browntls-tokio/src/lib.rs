@@ -276,6 +276,7 @@ pub mod ech_split;
 mod heartbeat;
 pub mod kernel;
 mod key_update;
+pub mod pool;
 #[cfg(feature = "ocsp")]
 pub mod revocation;
 pub mod server;

@@ -21,6 +21,8 @@ use super::buffers::{Incoming, Outgoing};
 use super::driver::ServerEarly;
 use super::handshake::{Accept, MidHandshake};
 use crate::common::{RevocationSource, coop};
+use crate::pool::SmartQueryPool;
+use crate::pool::turn::QueryTurn;
 
 /// How often the buffer is grown for one record of an alert.
 const MAX_GROW_ATTEMPTS: usize = 4;
@@ -209,6 +211,7 @@ where
                             incoming: std::mem::replace(&mut this.incoming, Incoming::new()),
                             revocation: this.revocation.clone(),
                             early_data: false,
+                            query: None,
                         }));
                     }
                 }
@@ -266,6 +269,7 @@ pub struct StartHandshake<IO> {
     incoming: Incoming,
     revocation: RevocationSource,
     early_data: bool,
+    query: Option<(SmartQueryPool, i64)>,
 }
 
 impl<IO> StartHandshake<IO>
@@ -285,7 +289,16 @@ where
             incoming: Incoming::with_received(incoming_tls),
             revocation: RevocationSource::default(),
             early_data: false,
+            query: None,
         }
+    }
+
+    /// Puts the reads and writes of the stream in `pool`, with `priority`,
+    /// which may depend on the ClientHello; see
+    /// [`TlsAcceptor::query_pool`](super::TlsAcceptor::query_pool).
+    pub fn query_pool(mut self, pool: SmartQueryPool, priority: i64) -> Self {
+        self.query = Some((pool, priority));
+        self
     }
 
     /// Whether the handshake future may return before the handshake
@@ -349,6 +362,7 @@ where
                     self.incoming,
                     self.revocation.for_stream(),
                 );
+                stream.query = QueryTurn::new(self.query.as_ref());
                 if self.early_data {
                     stream.server_early = Some(ServerEarly::new());
                 }

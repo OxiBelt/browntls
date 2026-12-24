@@ -749,6 +749,34 @@ take part in cooperative scheduling as the buffered ones do (see
 [Behaviour](#behaviour)). Their handshake futures give access to the
 transport through `get_ref` and `get_mut`.
 
+## Priority pools
+
+The `pool` module decides which encryption and decryption operations go
+first. A `SmartQueryPool` hands out a limited number of permits; operations
+that wait get theirs by a priority number, the largest first by default or
+the smallest first with `PriorityOrder::Ascending`. Streams given a pool
+take a permit for each read and write, so the records they decrypt and
+encrypt wait for their turn; the records of one connection stay in order:
+
+```rust,no_run
+use std::sync::Arc;
+
+use browntls_tokio::browntls::ServerConfig;
+use browntls_tokio::pool::{QueryOptions, SmartQueryPool};
+use browntls_tokio::TlsAcceptor;
+
+# async fn run(config: Arc<ServerConfig>, tcp: tokio::net::TcpStream) -> std::io::Result<()> {
+let queries = SmartQueryPool::new(QueryOptions::default());
+let acceptor = TlsAcceptor::from(config).query_pool(queries, 10);
+let mut tls = acceptor.accept(tcp).await?;
+tls.set_query_priority(1); // a bulk transfer from now on
+# Ok(())
+# }
+```
+
+Connections handed to kernel TLS are not covered: the kernel protects
+their records.
+
 ## Behaviour
 
 - **Flushing.** Records the transport does not take at once stay queued: call

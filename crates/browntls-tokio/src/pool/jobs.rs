@@ -8,7 +8,7 @@ use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::thread;
 
-use browntls_crypto::zeroize::{Zeroizing, zeroize_bytes};
+use browntls_crypto::zeroize::Zeroizing;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -195,17 +195,15 @@ impl SmartPool {
                     return Err(PoolError::NotRun);
                 }
                 let context = contexts.context(algorithm, &key)?;
-                match direction {
+                let output = match direction {
                     Direction::Seal => context.seal(&nonce, aad.as_ref(), input.as_ref()),
                     Direction::Open => context.open(&nonce, aad.as_ref(), input.as_ref()),
-                }
+                };
+                output.map(Zeroizing)
             }));
-            match reply.send(done) {
-                // Nobody waits for it: the result goes, wiped.
-                Err(Ok(Ok(mut output))) => zeroize_bytes(&mut output),
-                // Its drop could panic in turn.
-                Err(Err(panic)) => mem::forget(panic),
-                _ => {}
+            // Its drop could panic in turn.
+            if let Err(Err(panic)) = reply.send(done) {
+                mem::forget(panic);
             }
         });
         match self.queries.enter_job(priority, runtime, job) {
@@ -220,12 +218,12 @@ impl SmartPool {
     }
 }
 
-type Done = Result<Vec<u8>, PoolError>;
+type Done = Result<Zeroizing<Vec<u8>>, PoolError>;
 
 /// A query of a [`SmartPool`]: a future of the sealed or opened bytes.
 ///
 /// Dropping it cancels the query: one that waits leaves the pool at once,
-/// and one that runs is not stopped, but its result is dropped.
+/// and one that runs is not stopped, but its result is wiped if not taken.
 ///
 /// # Errors
 ///
@@ -275,9 +273,54 @@ impl Future for SmartQuery {
             State::Failed(error) => return Poll::Ready(Err(error.clone())),
         };
         Poll::Ready(match result {
-            Ok(Ok(done)) => done,
+            Ok(Ok(done)) => done.map(|mut output| mem::take(&mut output.0)),
             Ok(Err(panic)) => resume_unwind(panic),
             Err(_) => Err(PoolError::NotRun),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use browntls_crypto::zeroize::Zeroize;
+
+    use super::*;
+
+    struct WipeFlag(Arc<AtomicBool>);
+
+    impl Zeroize for WipeFlag {
+        fn zeroize(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn queued_done_owns_zeroizing_output() {
+        let done: Done = Ok(Zeroizing(vec![0x42; 16]));
+        let (reply, result) = oneshot::channel::<thread::Result<Done>>();
+        reply.send(Ok(done)).unwrap();
+        drop(result);
+    }
+
+    #[test]
+    fn completed_unread_reply_zeroizes_its_payload() {
+        let wiped = Arc::new(AtomicBool::new(false));
+        let (reply, result) = oneshot::channel::<Zeroizing<WipeFlag>>();
+        reply.send(Zeroizing(WipeFlag(wiped.clone()))).unwrap();
+        assert!(!wiped.load(Ordering::SeqCst));
+        drop(result);
+        assert!(wiped.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn closed_reply_zeroizes_its_payload() {
+        let wiped = Arc::new(AtomicBool::new(false));
+        let (reply, result) = oneshot::channel::<Zeroizing<WipeFlag>>();
+        drop(result);
+        drop(reply.send(Zeroizing(WipeFlag(wiped.clone()))));
+        assert!(wiped.load(Ordering::SeqCst));
     }
 }

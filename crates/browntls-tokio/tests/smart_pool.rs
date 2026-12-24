@@ -60,6 +60,27 @@ async fn until_waiting(queries: &SmartQueryPool, n: usize) {
     .unwrap();
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn a_completed_open_can_be_dropped_before_it_is_polled() {
+    let pool = SmartPool::new(QueryOptions::default());
+    let nonce = [3; 12];
+    let sealed = pool
+        .seal(Aead::Aes128Gcm, &KEY[..16], nonce, b"", b"secret", 0)
+        .await
+        .unwrap();
+    until_idle(pool.queries()).await;
+
+    let unread = pool.open(Aead::Aes128Gcm, &KEY[..16], nonce, b"", sealed.clone(), 0);
+    until_idle(pool.queries()).await;
+    drop(unread);
+
+    let opened = pool
+        .open(Aead::Aes128Gcm, &KEY[..16], nonce, b"", sealed, 0)
+        .await
+        .unwrap();
+    assert_eq!(opened, b"secret");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn messages_round_trip_with_every_algorithm() {
     let pool = SmartPool::new(QueryOptions::default());

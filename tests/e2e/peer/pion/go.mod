@@ -2,7 +2,7 @@ module browntls.invalid/e2e-pion-peer
 
 go 1.27
 
-require github.com/pion/dtls/v4 v4.0.3
+require github.com/pion/dtls/v4 v4.0.4
 
 require (
 	github.com/pion/logging v0.2.4 // indirect

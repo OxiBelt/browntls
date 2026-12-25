@@ -22,7 +22,7 @@ crate is `no_std`, needs `alloc` and forbids `unsafe` code; its default
 `std` feature adds conversions from and to `std::net` addresses and PEM
 reading from files.
 
-Rust: the workspace's pinned toolchain, Rust 1.100.0.
+Rust: the workspace's pinned toolchain, Rust 1.101.0.
 
 ## License
 

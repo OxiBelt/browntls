@@ -12,7 +12,7 @@ use crate::log::debug;
 
 /// The `EMSGSIZE` ("message too long") error number of the target, without
 /// a `libc` dependency: Rust maps it to no stable [`io::ErrorKind`] (as of
-/// Rust 1.100 it is `Uncategorized`), so only the raw number tells it.
+/// Rust 1.101 it is `Uncategorized`), so only the raw number tells it.
 const EMSGSIZE: Option<i32> = if cfg!(windows) {
     Some(10040) // WSAEMSGSIZE
 } else if cfg!(any(target_os = "linux", target_os = "android")) {

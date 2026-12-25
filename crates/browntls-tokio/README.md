@@ -898,7 +898,7 @@ It adds no dependency and leaves the default feature set unchanged.
 
 ## Minimum supported Rust and Tokio versions
 
-Rust: the workspace's pinned toolchain, Rust 1.100.0.
+Rust: the workspace's pinned toolchain, Rust 1.101.0.
 
 Tokio: 1.53, the newest long-term support line (supported by Tokio until
 September 2027), or any later 1.x release.

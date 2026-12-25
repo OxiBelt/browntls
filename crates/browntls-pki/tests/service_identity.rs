@@ -116,6 +116,27 @@ fn srv_identifier_requires_explicit_service_type() {
 }
 
 #[test]
+fn from_str_agrees_with_try_from() {
+    for uri in [
+        "https://EXAMPLE.com/path",
+        "sip:example.com",
+        "https://192.0.2.1/",
+        "",
+    ] {
+        assert_eq!(uri.parse::<UriId>(), UriId::try_from(uri), "{uri}");
+    }
+    assert!("https://example.com/".parse::<UriId>().is_ok());
+    for srv in [
+        "_xmpp-client.EXAMPLE.com",
+        "example.com",
+        "_imaps.example.com.",
+    ] {
+        assert_eq!(srv.parse::<SrvId>(), SrvId::try_from(srv), "{srv}");
+    }
+    assert!("_imaps.example.com".parse::<SrvId>().is_ok());
+}
+
+#[test]
 fn sip_uri_id_uses_the_host_instead_of_userinfo() {
     let cert = cert_with_sans(vec![SanType::URI(
         "sip:alice@EXAMPLE.COM;transport=tcp".try_into().unwrap(),

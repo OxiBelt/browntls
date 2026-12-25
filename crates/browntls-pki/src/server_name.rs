@@ -288,6 +288,14 @@ impl TryFrom<&str> for IpAddr {
     }
 }
 
+impl core::str::FromStr for IpAddr {
+    type Err = AddrParseError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
+}
+
 fn parse_v4(s: &str) -> Option<[u8; 4]> {
     let mut out = [0u8; 4];
     let mut parts = s.split('.');
@@ -509,6 +517,7 @@ mod tests {
             "1:: 2",
         ] {
             assert!(IpAddr::try_from(s).is_err(), "{s}");
+            assert_eq!(s.parse::<IpAddr>(), Err(AddrParseError), "{s}");
             assert!(ServerName::try_from(s).is_err(), "{s}");
             #[cfg(feature = "std")]
             assert!(s.parse::<std::net::IpAddr>().is_err(), "{s}");
@@ -516,6 +525,7 @@ mod tests {
         #[cfg(feature = "std")]
         for s in ["2001:db8::", "fe80::1:2", "1:0:0:2::3", "::ffff:1.2.3.4"] {
             let ours = IpAddr::try_from(s).unwrap();
+            assert_eq!(s.parse(), Ok(ours), "{s}");
             let std: std::net::IpAddr = s.parse().unwrap();
             assert_eq!(ours, IpAddr::from(std), "{s}");
         }

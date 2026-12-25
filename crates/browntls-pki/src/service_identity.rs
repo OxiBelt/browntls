@@ -123,6 +123,14 @@ impl TryFrom<&str> for UriId {
     }
 }
 
+impl core::str::FromStr for UriId {
+    type Err = InvalidServiceIdentity;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
+    }
+}
+
 /// SRV-ID components used for service identity matching.
 #[derive(Clone, Debug)]
 pub struct SrvId {
@@ -183,6 +191,14 @@ impl TryFrom<&str> for SrvId {
             service,
             DnsName::try_from_ascii(domain).map_err(|_| InvalidServiceIdentity)?,
         )
+    }
+}
+
+impl core::str::FromStr for SrvId {
+    type Err = InvalidServiceIdentity;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        Self::try_from(s)
     }
 }
 

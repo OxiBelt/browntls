@@ -38,7 +38,7 @@ through Trusted Publishing (see the
 starts with Linux kernel TLS offload; other kernel mechanisms remain to be
 designed.
 
-Rust 1.100.0 is required (pinned in `rust-toolchain.toml`). browntls supports
+Rust 1.101.0 is required (pinned in `rust-toolchain.toml`). browntls supports
 Linux (x86-64, aarch64, riscv64), Windows (x86-64, arm64) and macOS on Apple
 silicon; kernel TLS offload is Linux-only. x86-64 builds require x86-64-v3
 (`-C target-cpu=x86-64-v3`, which `.cargo/config.toml` sets in a checkout).

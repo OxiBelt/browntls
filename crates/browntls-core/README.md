@@ -22,7 +22,7 @@ and `prefer-post-quantum`; the facade's
 opt-in features, which have the same names there. The `fuzzing` feature is
 for the project's fuzz targets only and is not a supported API.
 
-Rust: the workspace's pinned toolchain, Rust 1.100.0.
+Rust: the workspace's pinned toolchain, Rust 1.101.0.
 
 ## License
 

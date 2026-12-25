@@ -15,7 +15,7 @@
 
 use std::future::Future;
 use std::io;
-use std::pin::Pin;
+use std::pin::{Pin, pin};
 use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 
@@ -284,7 +284,7 @@ impl World {
             }
             StreamOp::Hold => {
                 if self.held.len() < MAX_HELD {
-                    let mut acquire = Box::pin(self.pool.acquire(0));
+                    let mut acquire = pin!(self.pool.acquire(0));
                     if let Poll::Ready(Ok(permit)) = acquire.as_mut().poll(&mut cx()) {
                         self.held.push(permit);
                     }

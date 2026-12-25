@@ -58,3 +58,6 @@ becomes the notes of its GitHub release; see the
   `WSAPoll` instead of receiving under a read timeout, which on Windows
   leaves a socket in an indeterminate state; `browntls-core` depends on
   `rustix` there for it.
+- The minimum supported Rust version is 1.101.0.
+- `IpAddr`, `UriId` and `SrvId` of `browntls-pki` implement `FromStr`, so
+  `str::parse` reads them as their `TryFrom<&str>` does.

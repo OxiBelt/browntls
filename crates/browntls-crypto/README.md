@@ -27,7 +27,7 @@ Unsafe code is denied crate-wide and allowed only in the architecture
 backend modules, CPU detection and the system-call trampoline, each with
 documented safety invariants.
 
-Rust: the workspace's pinned toolchain, Rust 1.100.0.
+Rust: the workspace's pinned toolchain, Rust 1.101.0.
 
 ## License
 

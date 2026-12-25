@@ -212,7 +212,7 @@ use tokio::net::TcpStream;
 
 Bringing the module itself into scope under its bare name changes what
 `tokio` means in that scope. Measured with the pinned toolchain (Rust
-1.100.0, edition 2024) in a crate that depends on both:
+1.101.0, edition 2024) in a crate that depends on both:
 
 | In scope | Then | Result |
 |---|---|---|
@@ -7411,7 +7411,7 @@ with the `getrandom` feature and a backend of their own (see
 
 ## Toolchain and dependency policy
 
-- Rust 1.100.0 is pinned in `rust-toolchain.toml` and is the MSRV
+- Rust 1.101.0 is pinned in `rust-toolchain.toml` and is the MSRV
   (`rust-version`). Toolchain upgrades are explicit changes.
 - `Cargo.lock` is committed and CI builds with `--locked`.
 - Runtime dependencies: none for `browntls-pki`; `getrandom` (on Unix and

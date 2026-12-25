@@ -140,6 +140,43 @@ the processor has them, so one v3 binary serves every v3 processor;
 `--cfg browntls_force_soft` still selects the portable code (on a v3 build).
 aarch64 and riscv64 have no such floor beyond their targets' defaults.
 
+## Size-optimized builds
+
+An application that sets `opt-level = "s"` or `"z"` for its whole build also
+compiles the cryptography that way, which slows it down considerably. Keep
+`browntls-crypto` at `opt-level = 3` in that case. Cargo reads profiles only
+from the root manifest of the application's workspace, so browntls cannot
+set this itself:
+
+```toml
+[profile.release]
+opt-level = "s"
+
+[profile.release.package.browntls-crypto]
+opt-level = 3
+```
+
+The package setting also applies when `browntls-crypto` is an indirect
+dependency, as it is through `browntls`. Measured on one x86-64 machine with
+AVX-512, for an application that runs the `speed` example of
+`browntls-crypto` and so links every algorithm, without link-time
+optimization (LTO):
+
+| Application `opt-level` | `browntls-crypto` | Relative speed | Code size |
+|---|---|---:|---:|
+| `3` | `3` | 1.00 | 2.48 MB |
+| `"s"` | `"s"` | 0.65 | 1.80 MB |
+| `"s"` | `3` | 0.99 | 2.43 MB |
+| `"z"` | `"z"` | 0.49 | 1.48 MB |
+| `"z"` | `3` | 0.99 | 2.42 MB |
+
+The relative speed is the geometric mean over the 75 operations and message
+lengths of that example. Single algorithms lose more: with `"s"` throughout,
+X25519 ran at 0.18 and AES-GCM at 0.37 of their full speed. With
+`lto = "thin"` in an `"s"` build, the package setting reached 0.97 on
+average, but only about 0.82 for X25519 and Ed25519. aarch64 and riscv64 were
+not measured.
+
 ## Operating-system entropy
 
 `browntls_crypto::rand::OsRng`, which the built-in providers use for every key,

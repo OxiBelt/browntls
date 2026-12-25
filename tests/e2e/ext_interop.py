@@ -77,7 +77,7 @@ class Scenario:
 
 # Peer images: the Dockerfile under peer/ and what it is.
 PEERS = {
-    "wolfssl-tls12": Suite("wolfssl-tls12", "wolfSSL 5.9.4 TLS 1.2", "wolfssl",
+    "wolfssl-tls12": Suite("wolfssl-tls12", "wolfSSL 5.9.6 TLS 1.2", "wolfssl",
                            "wolfssl-tls12", frozenset()),
     "gnutls-supplemental": Suite("gnutls-supplemental", "GnuTLS 3.8 SupplementalData",
                                  "gnutls", "gnutls-supplemental", frozenset()),

@@ -602,8 +602,8 @@ three schemes.
   recommends as part of the recovered name; the browntls server side runs
   against it ([above](#extension-interoperability)).
 - Accepted ECH over DTLS 1.3: no external peer accepts or completes it.
-  wolfSSL sends ECH GREASE over DTLS but cannot complete an accepted
-  offer ([below](#dtls-interoperability)). Accepted offers between
+  wolfSSL sends ECH GREASE over DTLS but does not support ECH there
+  ([below](#dtls-interoperability)). Accepted offers between
   browntls endpoints, also after a HelloRetryRequest, have an independent
   passive reader only: a patched Wireshark 4.6.4 decrypts the inner
   ClientHello and the connection with the DTLS `ECH_SECRET` and
@@ -654,7 +654,7 @@ python3 -B -m unittest discover -s tests/e2e -p 'test_ext_interop.py'
 
 The wolfSSL peer ([image](peer/wolfssl-tls12.Dockerfile), program in
 [`peer/wolfssl-tls12.c`](peer/wolfssl-tls12.c)) is the pinned wolfSSL
-5.9.4 of the DTLS tests, built on Ubuntu 26.04 with its TLS extensions,
+5.9.6 of the DTLS tests, built on Ubuntu 26.04 with its TLS extensions,
 `renegotiation_info`, PSK suites and `WOLFSSL_REQUIRE_TCA`:
 
 - `trusted_ca_keys` (RFC 6066 §6): the peer derives each identifier itself
@@ -1149,12 +1149,15 @@ included in `--suite all`.
   `WOLFSSL_HAVE_TLS_UNIQUE`). wolfSSL keeps the certificate as soon as it
   reads it, before CertificateVerify and Finished.
 - Encrypted Client Hello GREASE (RFC 9849 §6.2): the client sends a GREASE
-  offer, and the server, which holds an ECH key of its own, rejects it. A
-  browntls server must report `Rejected` and the client's server name. A
-  browntls client must report `Grease`, and wolfSSL must report its own
-  GREASE or rejected status. Retry configurations are not checked: a GREASE
-  client ignores them by design (RFC 9849 §6.2.1), and wolfSSL discards
-  them without reporting them.
+  offer. A browntls server, which holds an ECH key of its own, rejects it
+  and must report `Rejected` and the client's server name. A wolfSSL
+  server holds no ECH key (wolfSSL 5.9.6 fails a DTLS handshake whose
+  server has ECH configurations), so it ignores the offer as a server
+  without ECH support does (RFC 9849 §7) and must report no offer and the
+  client's server name. A browntls client must report `Grease`, and a
+  wolfSSL client its own GREASE status. Retry configurations are not
+  checked: a GREASE client ignores them by design (RFC 9849 §6.2.1), and
+  wolfSSL discards them without reporting them.
 - 0-RTT data (RFC 9147 §5.6): two connections over one client socket. The
   first is a full handshake that hands the client a session ticket; the
   second resumes it and sends the request as early data. The wolfSSL server
@@ -1185,12 +1188,12 @@ included in `--suite all`.
   it with `wolfSSL_export_dtls_srtp_keying_material` after
   `wolfSSL_KeepArrays`.
 
-wolfSSL v5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, not
-even with itself. Its client copies the inner ClientHello at TLS header
-offsets (`src/tls13.c`, `SendTls13ClientHello`), and its ECH code parses
-ClientHellos without the DTLS `legacy_cookie` (`src/tls.c`,
-`TLSX_ECH_CheckInnerPadding`, `TLSX_ECH_FindOuterExtension` and
-`TLSX_ECH_ExpandOuterExtensions`).
+wolfSSL v5.9.6 does not support ECH over DTLS 1.3: a DTLS client with ECH
+configurations fails before its first ClientHello (`src/tls.c`,
+`TLSX_PopulateExtensions`), and a DTLS server with them fails in
+`wolfSSL_accept_TLSv13` (`src/tls13.c`); GREASE offers from its client are
+still sent. (Release 5.9.4 tried, but could not complete an accepted offer,
+not even with itself.)
 Accepted, rejected and retried ECH offers over DTLS are therefore only
 tested between browntls endpoints (see [ECH][dtls-ech] in the architecture
 notes).
@@ -1418,7 +1421,7 @@ first built in CI.
 
 ## Certificate with external PSK (RFC 9973)
 
-Build the browntls peer image and the pinned wolfSSL 5.9.4 independent peer,
+Build the browntls peer image and the pinned wolfSSL 5.9.6 independent peer,
 then run the four full handshakes:
 
 ```sh
@@ -1432,7 +1435,7 @@ DTLS 1.3/UDP. It requires browntls to report the negotiated
 `cert_with_extern_psk` result and peer certificate verification at the client,
 checks both application payloads, and requires wolfSSL to complete with an
 external PSK and verify the server certificate. TCP runs through
-`browntls::tokio`. wolfSSL v5.9.4 is checksum-pinned and built with PSK,
+`browntls::tokio`. wolfSSL v5.9.6 is checksum-pinned and built with PSK,
 TLS/DTLS 1.3, and certificate-with-external-PSK support (and the DTLS
 features above; its client's default ECH GREASE offer is disabled).
 
@@ -1448,7 +1451,7 @@ the amd64 matrix image (the `--tag` above only keeps a local image apart).
 
 ## Multiple certificate status requests (RFC 6961)
 
-Build the browntls peer image and the pinned wolfSSL 5.9.4 independent peer
+Build the browntls peer image and the pinned wolfSSL 5.9.6 independent peer
 (built with OCSP stapling version 2), then run the four TLS 1.2 cases:
 
 ```sh

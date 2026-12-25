@@ -101,8 +101,9 @@ def verified(what: str) -> str:
     return f"verified DTLSv1.3, {what}, payloads and close_notify"
 
 
-# wolfSSL 5.9.4 cannot complete an accepted Encrypted Client Hello over
-# DTLS 1.3, so ECH is checked with GREASE offers only.
+# wolfSSL 5.9.6 does not support Encrypted Client Hello over DTLS 1.3 (an
+# endpoint with ECH configurations fails), so ECH is checked with GREASE
+# offers only.
 FEATURES = {
     # RFC 9147 §5.8.4: the server asks for the client certificate after an
     # application datagram, and replies once it has been verified.
@@ -114,8 +115,10 @@ FEATURES = {
         marker={"client": verified("post-handshake client authentication requested"),
                 "server": verified("post-handshake client authentication offered")},
     ),
-    # RFC 9849 §6.2: a server with ECH keys rejects a GREASE offer. Retry
-    # configurations are not checked; a GREASE client ignores them.
+    # RFC 9849 §6.2: a browntls server with ECH keys rejects a GREASE offer;
+    # a wolfSSL server, which cannot hold ECH keys over DTLS, ignores it
+    # (§7). Retry configurations are not checked; a GREASE client ignores
+    # them.
     "ech-grease": Feature(
         browntls={"client": ("--ech-grease",),
                   "server": ("--ech-config", f"{ECH_DIR}/ech-config",
@@ -123,7 +126,7 @@ FEATURES = {
         peer=("--ech-grease",),
         records={"client": ({"ech": "Grease"},),
                  "server": ({"ech": "Rejected", "server_name": SERVER_NAME},)},
-        marker={"client": verified("ECH GREASE rejected by a server with an ECH key"),
+        marker={"client": verified("ECH GREASE ignored by a server without ECH keys"),
                 "server": verified("ECH GREASE offered")},
     ),
     # RFC 9147 §5.6: the second connection resumes the first one's ticket and

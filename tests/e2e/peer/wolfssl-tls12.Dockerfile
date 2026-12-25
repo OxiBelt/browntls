@@ -11,9 +11,9 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates cmake curl gcc libc6-dev make \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
-# wolfSSL v5.9.4-stable, built for use in the isolated test network only.
-RUN curl -fsSL https://codeload.github.com/wolfSSL/wolfssl/tar.gz/3c5eead44904df64e6a5a1f4ebdce377d35a849a -o wolfssl.tar.gz \
-    && echo '20fceb75ecac0fdb241f6d683e8cd1b579db0297f6d506d13eca9656262d72a5  wolfssl.tar.gz' | sha256sum -c - \
+# wolfSSL v5.9.6-stable, built for use in the isolated test network only.
+RUN curl -fsSL https://codeload.github.com/wolfSSL/wolfssl/tar.gz/e45c9bb894c69176b7c1b8c45aa04fbe258a3370 -o wolfssl.tar.gz \
+    && echo '3d8496849697add041fd45bcc5302d959a5478a44e7a884444fe3a9e8decab37  wolfssl.tar.gz' | sha256sum -c - \
     && mkdir source \
     && tar -xzf wolfssl.tar.gz -C source --strip-components=1 \
     && cmake -S source -B out -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
@@ -27,7 +27,7 @@ RUN cc -std=c11 -Wall -Wextra -Werror -Iout -Isource wolfssl-tls12.c \
 
 FROM ubuntu:26.04@sha256:a8417def3fc37c2d8cf513fe69ef871d415a45a27847779fae461c5047710edd
 LABEL org.opencontainers.image.source="https://github.com/wolfSSL/wolfssl"
-LABEL org.opencontainers.image.revision="3c5eead44904df64e6a5a1f4ebdce377d35a849a"
+LABEL org.opencontainers.image.revision="e45c9bb894c69176b7c1b8c45aa04fbe258a3370"
 RUN apt-get update \
  && apt-get install -y --no-install-recommends openssl \
  && rm -rf /var/lib/apt/lists/*

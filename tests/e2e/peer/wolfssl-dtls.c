@@ -18,8 +18,6 @@
 static const char request[] = "hello from browntls";
 static const char reply[] = "sltnworb morf olleh";
 static const char path[] = "/pki/ecdsa-p256/";
-/* The public name of the ECH configuration of a wolfSSL server. */
-static const char ech_public_name[] = "ech-public.test";
 static const char usage[] = "usage: wolfssl-dtls server|client HOST PORT "
     "[--cid 1.2|1.3 | --group NAME | --post-handshake-auth | --ech-grease | --early-data |"
     " --key-update | --srtp]";
@@ -212,30 +210,28 @@ static void authenticate_client(WOLFSSL *ssl, int fd)
         fail("cannot make the UDP socket blocking");
 }
 
-/* wolfSSL 5.9.4 cannot complete an accepted ECH offer over DTLS 1.3, even
- * with itself: its client copies the inner ClientHello at TLS header offsets,
- * and its ECH code parses ClientHellos without the DTLS legacy_cookie. Only
- * GREASE is exercised: a client sends a GREASE offer, and a server holds an
- * ECH key of its own, so that it tries the offer and rejects it. Retry
- * configurations are not checked: a GREASE client discards them (RFC 9849
- * §6.2.1), and wolfSSL reports none. Both expect the client's real server
- * name. */
+/* wolfSSL 5.9.6 does not support ECH over DTLS 1.3: a DTLS client or server
+ * with ECH configurations of its own fails the handshake. Only GREASE is
+ * exercised: a client sends a GREASE offer, and a server without ECH keys
+ * ignores the extension, as a server that does not support ECH does (RFC 9849
+ * §7). Retry configurations are not checked: a GREASE client discards them
+ * (RFC 9849 §6.2.1), and wolfSSL reports none. Both expect the client's real
+ * server name. */
 static void setup_ech_grease(WOLFSSL_CTX *ctx, WOLFSSL *ssl, const char *host)
 {
     unsigned short len = (unsigned short)strlen(host);
     if (ctx != NULL &&
-        (wolfSSL_CTX_UseSNI(ctx, WOLFSSL_SNI_HOST_NAME, host, len) != WOLFSSL_SUCCESS ||
-         wolfSSL_CTX_GenerateEchConfig(ctx, ech_public_name, 0, 0, 0) != WOLFSSL_SUCCESS))
-        fail("generate ECH configuration");
+        wolfSSL_CTX_UseSNI(ctx, WOLFSSL_SNI_HOST_NAME, host, len) != WOLFSSL_SUCCESS)
+        fail("set server name");
     if (ssl != NULL)
         check(ssl, wolfSSL_UseSNI(ssl, WOLFSSL_SNI_HOST_NAME, host, len), "set server name");
 }
 
-/* A server cannot tell GREASE from an offer it fails to decrypt. */
+/* A server without ECH keys keeps no ECH state, so it reports no offer. */
 static void check_ech_grease(WOLFSSL *ssl, int server)
 {
     int status = wolfSSL_GetEchStatus(ssl);
-    if (status != (server ? WOLFSSL_ECH_STATUS_REJECTED : WOLFSSL_ECH_STATUS_GREASE))
+    if (status != (server ? WOLFSSL_ECH_STATUS_NOT_OFFERED : WOLFSSL_ECH_STATUS_GREASE))
         fail("unexpected ECH status");
     if (server && wolfSSL_SNI_Status(ssl, WOLFSSL_SNI_HOST_NAME) != WOLFSSL_SNI_REAL_MATCH)
         fail("expected the client's server name");
@@ -547,7 +543,7 @@ int main(int argc, char **argv)
                server ? "requested" : "offered");
     else if (feature == ECH_GREASE)
         printf("verified DTLSv1.3, ECH GREASE %s, payloads and close_notify\n",
-               server ? "rejected by a server with an ECH key" : "offered");
+               server ? "ignored by a server without ECH keys" : "offered");
     else if (feature == KEY_UPDATE)
         puts("verified DTLSv1.3, KeyUpdate received, payloads and close_notify");
     else if (feature == SRTP)

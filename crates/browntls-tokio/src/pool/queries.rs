@@ -223,8 +223,10 @@ impl Shared {
 fn start(runtime: &Handle, job: Job, permit: SmartQueryPermit) {
     let id = runtime.id();
     // A panic comes from tokio, if the system gives it no thread. Tokio
-    // keeps the job queued then, with its permit, until a thread is free or
-    // the runtime shuts down; the panic must not reach the caller.
+    // before 1.55 keeps the job queued then, with its permit, until a thread
+    // is free or the runtime shuts down; from 1.55 it drops the job and the
+    // permit at once, so the caller sees the query not run. Either way the
+    // panic must not reach the caller.
     let result = catch_unwind(AssertUnwindSafe(|| {
         drop(runtime.spawn_blocking(move || permit.run(id, job)));
     }));

@@ -281,11 +281,13 @@ another user to change its entries. The tool creates missing directories
 privately, rejects linked directory components before contacting the
 responder, and keeps one checked directory open throughout the fetch. On Unix,
 ancestor ownership and permissions must also prevent untrusted changes
-(root-owned sticky ancestors are allowed). On Windows, existing ancestors are
-pinned by open handles; a new directory receives a protected owner ACL during
-creation. Windows 11 24H2 and Server 2025 support that creation under shared
-parents. On older Windows, the immediate parent must pass the strict ACL
-check or the command fails before contacting the responder.
+(root-owned sticky ancestors are allowed); on macOS, neither the cache
+directory nor an ancestor may carry an extended ACL entry other than a deny
+entry. On Windows, existing ancestors are pinned by open handles; a new
+directory receives a protected owner ACL during creation. Windows 11 24H2 and
+Server 2025 support that creation under shared parents. On older Windows, the
+immediate parent must pass the strict ACL check or the command fails before
+contacting the responder.
 Linked, non-regular, oversized and invalid cache entries count as misses;
 replacement changes the cache entry without writing through a link. An unsafe
 cache path is an error, not a request without caching.

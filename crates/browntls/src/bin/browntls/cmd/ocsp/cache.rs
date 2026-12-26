@@ -529,3 +529,118 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 }
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::fs;
+    use std::os::fd::AsFd as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::process::Command;
+
+    use super::*;
+
+    /// Change a directory's extended ACL with the system `chmod`, so that the
+    /// entries under test come from the operating system, not from this crate.
+    fn chmod_acl(args: &[&str], path: &Path) {
+        let status = Command::new("/bin/chmod")
+            .args(args)
+            .arg(path)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "chmod {args:?} {}: {status}",
+            path.display()
+        );
+    }
+
+    fn acl_tags(path: &Path) -> Vec<u32> {
+        let dir = fs::File::open(path).unwrap();
+        let acl = calcifer_macos_acl::read_acl(dir.as_fd()).unwrap();
+        acl.entries.iter().map(|entry| entry.tag).collect()
+    }
+
+    fn private_root() -> PathBuf {
+        let mut random = [0u8; 16];
+        OsRng.fill(&mut random).unwrap();
+        let root =
+            std::env::temp_dir().join(format!("browntls-ocsp-acl-{}", encoding::hex(&random)));
+        fs::create_dir(&root).unwrap();
+        // macOS spells the temporary root through `/var`, a system symlink.
+        let root = fs::canonicalize(&root).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(acl_tags(&root).is_empty(), "{} has an ACL", root.display());
+        root
+    }
+
+    fn assert_refused(path: &Path, refused: &Path) {
+        let error = CacheDir::open(path).err().unwrap();
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("{}:", refused.display())),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn refuses_a_cache_directory_with_an_allow_acl_entry() {
+        let root = private_root();
+        let cache_path = root.join("cache");
+        drop(CacheDir::open(&cache_path).unwrap());
+
+        // Deny entries only take rights away, so they stay admitted.
+        chmod_acl(&["+a", "group:everyone deny delete"], &cache_path);
+        assert_eq!(acl_tags(&cache_path), [calcifer_macos_acl::TAG_DENY]);
+        drop(CacheDir::open(&cache_path).unwrap());
+
+        // Mode 0700 alone would pass: only the allow entry grants others
+        // the right to add and remove cache entries.
+        chmod_acl(
+            &["+a", "group:everyone allow add_file,delete_child"],
+            &cache_path,
+        );
+        assert!(acl_tags(&cache_path).contains(&calcifer_macos_acl::TAG_ALLOW));
+        assert_eq!(
+            fs::metadata(&cache_path).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_refused(&cache_path, &cache_path);
+
+        // A read-only allow entry is refused too: any non-deny entry is.
+        chmod_acl(&["-N"], &cache_path);
+        chmod_acl(&["+a", "group:everyone allow list"], &cache_path);
+        assert_refused(&cache_path, &cache_path);
+
+        chmod_acl(&["-N"], &cache_path);
+        assert!(acl_tags(&cache_path).is_empty());
+        drop(CacheDir::open(&cache_path).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn refuses_an_ancestor_with_an_allow_acl_entry_before_creating() {
+        let root = private_root();
+        let shared = root.join("shared");
+        fs::create_dir(&shared).unwrap();
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o700)).unwrap();
+        chmod_acl(
+            &["+a", "group:everyone allow add_subdirectory,delete_child"],
+            &shared,
+        );
+        assert!(acl_tags(&shared).contains(&calcifer_macos_acl::TAG_ALLOW));
+
+        let cache_path = shared.join("cache");
+        assert_refused(&cache_path, &shared);
+        assert!(
+            !cache_path.exists(),
+            "a refused ancestor must not get a cache directory"
+        );
+
+        chmod_acl(&["-N"], &shared);
+        drop(CacheDir::open(&cache_path).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

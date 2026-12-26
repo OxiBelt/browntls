@@ -433,8 +433,9 @@ Before the first release:
    the actual artifacts. Obtain explicit authorization to publish and verify the
    resulting registry/release artifacts after publication.
 
-The support policy in [SECURITY.md](../SECURITY.md) (supported versions and
-end of support) must be set before the first release. There is no
+The support policy is in
+[SECURITY.md](../SECURITY.md#supported-versions): before 1.0.0 only the
+latest release is supported, without backports. There is no
 beta/stable soak interval or promotion automation in this initial baseline;
 pre-release versions (`-alpha.N`, `-beta.N`, `-rc.N`) are published as
 pre-releases on GitHub and crates.io.

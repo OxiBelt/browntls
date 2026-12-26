@@ -352,8 +352,8 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
   depends on the Git repository or a path. Every published crate carries
   the crates.io metadata and the release automation is in place (above),
   but the first release needs the steps outside the repository that the
-  [release process](../CONTRIBUTING.md#first-release) lists, and a support
-  policy in [SECURITY.md](../SECURITY.md).
+  [release process](../CONTRIBUTING.md#first-release) lists. The support
+  policy is in [SECURITY.md](../SECURITY.md#supported-versions).
   `browntls::tokio` shares its name with the external `tokio` crate, so
   `use browntls::*;` or `use browntls::tokio;` makes `#[tokio::main]` and
   `tokio::` paths meant for the external crate fail to compile in that

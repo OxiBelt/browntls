@@ -9,9 +9,28 @@ Public APIs may change. Kernel integration so far is Linux kernel TLS offload
 (`browntls_core::kernel`, `browntls-ktls`); other kernel mechanisms remain
 undecided. No cryptographic certification is claimed.
 
-`main` is the supported development branch for triage and fixes; it is not a
-stable release. No released versions or backport commitments currently exist.
-Establish release support and end-of-support rules before the first publication.
+### Supported versions
+
+The six crates published to crates.io (`browntls-crypto`, `browntls-pki`,
+`browntls-core`, `browntls-tokio`, `browntls-ktls` and the facade `browntls`)
+are versioned and released together, so one version number names all six.
+Before 1.0.0:
+
+- Only the latest published release is supported. A security fix ships as a
+  new release of all six crates: a patch release (for example 0.1.1) when the
+  fix keeps the public API, otherwise the next minor release (0.2.0).
+- A release stops being supported when a newer one is published. There are
+  no backports to earlier releases or earlier 0.x minor lines, and no fixed
+  end-of-support date: upgrading to the latest release is the remedy.
+- A pre-release (`-alpha.N`, `-beta.N`, `-rc.N`) is supported only until the
+  next release or pre-release.
+- Maintainers may yank an affected version from crates.io once a fixed
+  release is out. A yank stops new lock files from choosing that version; it
+  does not remove it from existing ones or from the registry.
+
+`main` is the development branch for triage and fixes; it is not a release.
+Fixes land there first and reach users through the next release. A longer
+support commitment, if any, will be set before 1.0.0.
 
 Reports affecting repository code, documentation, dependency choices, build and
 CI configuration, or official future artifacts are in scope when they establish

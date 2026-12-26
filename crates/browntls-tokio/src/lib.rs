@@ -14,7 +14,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! browntls = { git = "https://github.com/OxiBelt/browntls", features = ["tokio"] }
+//! browntls = { version = "0.1", features = ["tokio"] }
 //! ```
 //!
 //! The examples here name the items through this crate.

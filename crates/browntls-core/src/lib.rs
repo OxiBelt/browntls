@@ -13,7 +13,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! browntls = { git = "https://github.com/OxiBelt/browntls" }
+//! browntls = "0.1"
 //! ```
 //!
 //! # Layout

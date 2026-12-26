@@ -4,8 +4,10 @@ The crate applications depend on: the TLS 1.2 and TLS 1.3 library of the
 [browntls](https://github.com/OxiBelt/browntls) project, with its
 asynchronous Tokio streams and its Linux kernel TLS offload behind features.
 
-> **Status.** browntls is in initial development, has not been independently
-> reviewed or audited, and has no published release.
+> **Status.** browntls is in initial development and has not been
+> independently reviewed or audited. Before 1.0.0 a minor release (0.x) may
+> change the API, and only the latest release gets fixes (see the
+> [support policy](../../SECURITY.md#supported-versions)).
 
 The library has no code of its own. Its root is
 `browntls-core` (the protocol, DTLS 1.3 in `browntls::dtls` as a low-level
@@ -22,7 +24,7 @@ modules:
 
 ```toml
 [dependencies]
-browntls = { git = "https://github.com/OxiBelt/browntls", features = ["tokio", "ktls"] }
+browntls = { version = "0.1", features = ["tokio", "ktls"] }
 # The runtime stays the application's own dependency.
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 ```

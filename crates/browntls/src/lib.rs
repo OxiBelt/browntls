@@ -16,7 +16,7 @@
 //!
 //! ```toml
 //! [dependencies]
-//! browntls = { git = "https://github.com/OxiBelt/browntls", features = ["tokio", "ktls"] }
+//! browntls = { version = "0.1", features = ["tokio", "ktls"] }
 //! # The runtime stays the application's own dependency.
 //! tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 //! ```

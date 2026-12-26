@@ -6,58 +6,53 @@ are versioned together. Each release has one `## X.Y.Z` section, whose text
 becomes the notes of its GitHub release; see the
 [release process](CONTRIBUTING.md#cratesio-releases).
 
-## Unreleased
+## 0.1.0
 
-- `browntls-tokio` (`browntls::tokio`) has a `pool` module whose
-  `SmartQueryPool` decides which encryption and decryption operations go
-  first: each takes a permit, and waiting ones get theirs by a priority
-  number, largest or smallest first. The buffered and unbuffered streams
-  wait for a permit in each read and write once given a pool
-  (`query_pool` on the connectors and acceptors, `set_query_pool` and
-  `set_query_priority` on the streams). Connections handed to kernel TLS
-  are not covered.
-- `browntls_tokio::pool` also has a `SmartContextPool`, which keeps AEAD
-  contexts (expanded AES-GCM, ChaCha20-Poly1305 and AES-CCM keys) for
-  reuse and wipes them when they go, and a `SmartPool`, which seals and
-  opens whole messages on Tokio's threads for blocking work in the order
-  of their priorities, on top of the two other pools.
-- `SmartPool` wipes an abandoned output even when its work completed before
-  the query was canceled; awaiting the query still transfers its output to
-  the caller.
-- Unbuffered Tokio streams can borrow their record buffers from a
-  `SmartContextPool` (`context_pool` on `unbuffered::TlsConnector`,
-  `TlsAcceptor` and `StartHandshake`): a stream holds a receive or send
-  buffer only while it has bytes there, and gives it back wiped, so idle
-  connections hold none.
-- crates.io release automation with Trusted Publishing (OpenID Connect):
-  the release workflows stage a signed version tag, build every crate from
-  its archive, and upload the crates in dependency order without a stored
-  registry token.
-- The `browntls` command-line tool moved from the unpublished
-  `browntls-cli` crate into the `browntls` package, behind the non-default
-  `cli` feature: `cargo install browntls --features cli` installs it. The
-  tool is now built with the facade's default features as well (adding
-  `logging`, `prefer-post-quantum` and `coop` to the ones it used); its
-  behaviour does not change, since it installs no logger and X25519MLKEM768
-  is already the only default group.
-- Windows (x86-64 and arm64) and macOS on Apple silicon are supported
-  platforms, tested natively in CI ([supported platforms](docs/Platforms.md)).
-  `browntls-crypto` now takes operating-system entropy from the `getrandom`
-  crate on every Unix and Windows target other than Linux x86-64, aarch64
-  and riscv64, without the `getrandom` feature, which bare-metal and
-  WebAssembly builds still use.
-- Breaking: hosted x86-64 builds require x86-64-v3. `browntls-crypto` and
-  `browntls-pki` stop the build with an error when the target lacks any
-  x86-64-v3 feature; build with `-C target-cpu=x86-64-v3` or later, for
-  example in the application's `.cargo/config.toml`
-  ([x86-64-v3 baseline](docs/Platforms.md#x86-64-v3-baseline)). Soft-float
-  targets without SSE2 (`x86_64-unknown-none`, `x86_64-unknown-uefi`) are
-  exempt.
-- On Windows the blocking DTLS adapters (`dtls::UdpClient`,
-  `dtls::UdpServer` and the ECH split forwarder) wait for datagrams with
-  `WSAPoll` instead of receiving under a read timeout, which on Windows
-  leaves a socket in an indeterminate state; `browntls-core` depends on
-  `rustix` there for it.
-- The minimum supported Rust version is 1.101.0.
-- `IpAddr`, `UriId` and `SrvId` of `browntls-pki` implement `FromStr`, so
-  `str::parse` reads them as their `TryFrom<&str>` does.
+The first release of browntls on crates.io: six crates, versioned and
+released together.
+
+- `browntls`: the crate applications depend on. It re-exports
+  `browntls-core`, adds `browntls-tokio` as `browntls::tokio` and
+  `browntls-ktls` as `browntls::ktls` behind the `tokio` and `ktls`
+  features, and ships the `browntls` command-line tool behind the
+  non-default `cli` feature (`cargo install --locked browntls --features
+  cli`).
+- `browntls-core`: TLS 1.3 and TLS 1.2, DTLS 1.3, an opt-in DTLS 1.2
+  certificate handshake layer and QUIC-TLS (RFC 9001), through buffered and
+  unbuffered connection APIs, with a pluggable cryptography provider, the
+  built-in `native` provider and an optional RustCrypto provider.
+- `browntls-tokio`: asynchronous TLS and DTLS streams for Tokio
+  (`TlsConnector`, `TlsAcceptor`), with optional OCSP fetching and
+  priority pools for record protection.
+- `browntls-ktls`: Linux kernel TLS offload of established connections
+  (`KtlsStream`, and `AsyncKtlsStream` with Tokio).
+- `browntls-crypto`: the cryptographic primitives of the `native` provider,
+  with portable constant-time code and SIMD and hardware backends for
+  x86-64, aarch64 and riscv64.
+- `browntls-pki`: PKI types, PEM decoding and X.509 path validation.
+
+Defaults: TLS 1.3 only, the three TLS 1.3 AEAD suites and the
+X25519MLKEM768 group. TLS 1.2, other suites and classical or other
+post-quantum groups are opt-in on the configuration and its provider; the
+[facade README][facade-readme] lists the features and the opt-in policies.
+
+Requirements:
+
+- Rust 1.101.0 or later (the minimum supported Rust version).
+- Linux (x86-64, aarch64, riscv64), Windows (x86-64, arm64) or macOS on
+  Apple silicon ([supported platforms][platforms]).
+- On x86-64, x86-64-v3: the build stops with an error without it. Set
+  `-C target-cpu=x86-64-v3` (or a later level) in the application's
+  `.cargo/config.toml` or `RUSTFLAGS`, also for `cargo install`.
+- Kernel TLS offload: Linux with the `tls` module; some options need newer
+  kernels ([`browntls-ktls`][ktls-readme]).
+
+Status: browntls is in initial development and has not been independently
+reviewed or audited; do not rely on it to protect real traffic yet. Before
+1.0.0 a minor release may change the API, and only the latest release gets
+fixes ([support policy][support-policy]).
+
+[facade-readme]: https://github.com/OxiBelt/browntls/blob/0.1.0/crates/browntls/README.md
+[platforms]: https://github.com/OxiBelt/browntls/blob/0.1.0/docs/Platforms.md
+[ktls-readme]: https://github.com/OxiBelt/browntls/blob/0.1.0/crates/browntls-ktls/README.md
+[support-policy]: https://github.com/OxiBelt/browntls/blob/0.1.0/SECURITY.md#supported-versions

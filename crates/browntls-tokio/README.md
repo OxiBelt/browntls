@@ -13,9 +13,9 @@ TLS, DTLS 1.3 and client authentication. TLS 1.2, other suites and
 classical groups (`COMPAT_KX_GROUPS`) are opt-in on the configuration and
 its provider.
 
-> **Status.** browntls and this crate are in initial development, have not
-> been independently reviewed or audited, and have no published releases.
-> Do not rely on them to protect real traffic yet.
+> **Status.** browntls and this crate are in initial development and have
+> not been independently reviewed or audited. Do not rely on them to protect
+> real traffic yet.
 
 Applications normally reach this crate through
 [`browntls`](../browntls/README.md), whose `tokio` feature re-exports it as
@@ -23,7 +23,7 @@ the module `browntls::tokio`:
 
 ```toml
 [dependencies]
-browntls = { git = "https://github.com/OxiBelt/browntls", features = ["tokio"] }
+browntls = { version = "0.1", features = ["tokio"] }
 ```
 
 The items are the same ones (`browntls::tokio::TlsConnector` is

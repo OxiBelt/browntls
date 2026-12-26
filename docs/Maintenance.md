@@ -6,9 +6,9 @@ browntls has a Cargo workspace (`browntls-crypto`, `browntls-pki`,
 `browntls-core`, `browntls-tokio`, `browntls-ktls`, the facade `browntls` that
 re-exports the last three and ships the `browntls` command-line tool behind
 its `cli` feature, and the unpublished test tools `browntls-e2e` and
-`browntls-entropy`) described in [Architecture](Architecture.md), with no
-published releases yet. The six library crates are published to crates.io
-together by the release workflows (see
+`browntls-entropy`) described in [Architecture](Architecture.md). The six
+library crates are released together on crates.io from 0.1.0 by the release
+workflows (see
 [release prerequisites](#release-prerequisites)).
 The [contributor guide](../CONTRIBUTING.md) owns workflow and commit rules;
 the [security policy](../SECURITY.md) owns disclosure and support.

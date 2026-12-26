@@ -31,10 +31,12 @@ browntls is in initial development. The workspace contains:
 
 See [Architecture](docs/Architecture.md) for the design and
 [Roadmap](docs/Roadmap.md) for implementation status and gaps. The code has not
-been independently reviewed or audited. There are no published releases or
-production-readiness claims; releases go to crates.io from a signed tag
-through Trusted Publishing (see the
-[release process](CONTRIBUTING.md#cratesio-releases)). Kernel integration
+been independently reviewed or audited, and there are no production-readiness
+claims. The six library crates are released together on crates.io from
+0.1.0, from a signed tag (see the
+[release process](CONTRIBUTING.md#cratesio-releases)); before 1.0.0 a minor
+release may change the API, and only the latest release is supported (see
+the [support policy](SECURITY.md#supported-versions)). Kernel integration
 starts with Linux kernel TLS offload; other kernel mechanisms remain to be
 designed.
 

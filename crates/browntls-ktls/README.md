@@ -16,7 +16,7 @@ module includes `AsyncKtlsStream` ([below](#tokio)):
 
 ```toml
 [dependencies]
-browntls = { git = "https://github.com/OxiBelt/browntls", features = ["ktls"] }
+browntls = { version = "0.1", features = ["ktls"] }
 ```
 
 The items are the same ones: `browntls::ktls::KtlsStream` is

@@ -4,10 +4,11 @@
 
 browntls is an independent Rust TLS library project with intended kernel
 integration. It is in initial development: the TLS implementation, primitives
-and PKI code are unreleased, unaudited and carry no production-readiness claim.
-Public APIs may change. Kernel integration so far is Linux kernel TLS offload
-(`browntls_core::kernel`, `browntls-ktls`); other kernel mechanisms remain
-undecided. No cryptographic certification is claimed.
+and PKI code are unaudited and carry no production-readiness claim. Public
+APIs may change between 0.x minor releases. Kernel integration so far is
+Linux kernel TLS offload (`browntls_core::kernel`, `browntls-ktls`); other
+kernel mechanisms remain undecided. No cryptographic certification is
+claimed.
 
 ### Supported versions
 

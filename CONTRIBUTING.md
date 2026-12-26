@@ -1,7 +1,9 @@
 # Contributing to browntls
 
 browntls is a Rust TLS library project in initial development. Its crates are
-unreleased and have no stable API or support commitment yet. This document is
+released on crates.io as 0.x versions without a stable API; the
+[support policy](SECURITY.md#supported-versions) covers the latest release
+only. This document is
 the source of truth for contributor workflow; [AGENTS.md](AGENTS.md) provides
 agent orientation and [Architecture](docs/Architecture.md) the design.
 

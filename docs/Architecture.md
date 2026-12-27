@@ -5806,7 +5806,9 @@ supported.
   checks run on the ClientHello as sent, in a connection's order
   (`ech_outer_extensions` first): with ECH that is the outer one, so a
   defect only there is refused, where a connection with the ECH keys that
-  checks only the decrypted inner hello would go on. A browntls client's
+  checks only the decrypted inner hello would go on, and a hello with a
+  defect in its ECH extension (checked only with ECH keys) and another one
+  may be refused for the other. A browntls client's
   outer hello over QUIC keeps the ALPN offer and transport parameters
   (below), but `Accepted::quic_transport_parameters` gives the outer
   hello's, and the connection uses the inner one's once it accepts ECH.

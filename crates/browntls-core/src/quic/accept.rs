@@ -33,7 +33,11 @@ use crate::sync::Arc;
 /// These checks see the ClientHello as sent. With Encrypted Client Hello
 /// that is the outer one, so a defect only there is refused here, although
 /// a connection created with the ECH keys, which checks only the inner
-/// ClientHello it decrypts, would go on. A browntls client's outer
+/// ClientHello it decrypts, would go on; and a hello with both a defect in
+/// its ECH extension, which only a configuration with ECH keys checks, and
+/// another defect may be refused here for the other one, with another
+/// error and alert than such a connection would report. A browntls
+/// client's outer
 /// ClientHello over QUIC carries the inner one's ALPN offer and transport
 /// parameters, but nothing makes another client's do so.
 ///

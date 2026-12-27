@@ -79,6 +79,16 @@ pub fn seeds() -> Vec<Vec<u8>> {
         // 0-RTT checks that accept and refuse
         (1, 0xff, 0, 1, 1, 0x82, 1 | 8 | 16, 0),
         (0, 0xff, 0, 1, 1, 0x82, 1 | 8, 0),
+        // through a `quic::Acceptor`: plain, HelloRetryRequest, resumption
+        // with 0-RTT checks, an unusable early data size, mismatched ALPN
+        // and damage
+        (1, 0xff, 0, 1, 1, 0, 32, 0),
+        (0, 0xff, 0x81, 1, 2, 0x82, 1 | 32, 0),
+        (1, 0xff, 0, 1, 1, 0x82, 1 | 8 | 16 | 32, 0),
+        (0, 0xff, 0, 1, 1, 0x82, 1 | 2 | 8 | 32, 0),
+        (1, 0xff, 0, 1, 1, 0x81, 32, 0),
+        (1, 0xff, 0, 1, 3, 0, 32, 0),
+        (1, 0xff, 0, 1, 1, 0, 32, 16),
     ];
     for &(native, suites, group, calpn, salpn, early, flags, damage) in configs {
         let mut seed = vec![4, native, suites, group, calpn, salpn];
@@ -93,7 +103,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
         put_short_field(&mut seed, b"\x00\x04\x00\x00\x01\x00");
         // delivery: whole, then one byte at a time, then whole
         let delivery: &[u8] = match flags {
-            7 => &[1; 64],
+            7 | 33 => &[1; 64],
             _ => &[0; 8],
         };
         put_field(&mut seed, delivery);

@@ -24,6 +24,12 @@
 //! * 0-RTT (§4.6). A server announces it in tickets with the sentinel size,
 //!   and lets the QUIC layer refuse it with what it remembered with the
 //!   session ([`ServerConnection::set_zero_rtt_check`]).
+//! * Choosing the server configuration from the ClientHello. [`Acceptor`]
+//!   reads the client's first ClientHello before a [`ServerConfig`] is
+//!   chosen; [`Accepted`] shows it and becomes a [`ServerConnection`] with
+//!   the configuration and transport parameters picked for it.
+//!
+//! [`ServerConfig`]: crate::ServerConfig
 //!
 //! The QUIC implementation remains responsible for everything RFC 9001
 //! assigns to QUIC: which packets carry which encryption level, discarding
@@ -42,11 +48,13 @@ use crate::error::Error;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::{hkdf_expand_label, hkdf_expand_label_block};
 
+mod accept;
 mod connection;
 mod state;
 pub(crate) mod tls;
 mod zero_rtt;
 
+pub use accept::{Accepted, Acceptor};
 pub use connection::{ClientConnection, Connection, ConnectionCommon, ServerConnection};
 pub(crate) use state::Quic;
 pub use zero_rtt::ZeroRttAttempt;

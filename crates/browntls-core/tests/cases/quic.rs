@@ -5,7 +5,9 @@
 // QUIC-TLS (RFC 9001): the Appendix A packet protection vectors, in-memory
 // handshakes driven through `read_hs`/`write_hs` with every key change
 // checked by protecting a packet on one side and opening it on the other,
-// the RFC 9001 TLS rules, and interoperability with rustls's QUIC API.
+// the RFC 9001 TLS rules, the server configuration chosen from the
+// ClientHello (`quic::Acceptor`), and interoperability with rustls's QUIC
+// API.
 
 use std::sync::Arc;
 
@@ -540,3 +542,4 @@ include!("quic/service_identity.rs");
 include!("quic/rules.rs");
 include!("quic/interop.rs");
 include!("quic/grease.rs");
+include!("quic/accept.rs");

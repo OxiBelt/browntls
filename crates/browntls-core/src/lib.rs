@@ -222,7 +222,7 @@ pub mod server {
     pub(crate) mod cookie;
     pub(crate) mod handy;
     mod hs;
-    mod server_conn;
+    pub(crate) mod server_conn;
     #[cfg(feature = "tls12")]
     mod tls12;
     mod tls13;

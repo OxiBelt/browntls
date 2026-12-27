@@ -6,8 +6,10 @@
 //! the Retry Integrity Tag, CRYPTO_ERROR codes, and QUIC handshakes between
 //! a client and a server in the same process on either provider, with
 //! fuzz-chosen suites, groups (HelloRetryRequest), ALPN, transport
-//! parameters, resumption with 0-RTT and the QUIC layer's 0-RTT check,
-//! CRYPTO data split into fuzz-chosen pieces and damaged bytes. Encrypted
+//! parameters, resumption with 0-RTT and the QUIC layer's 0-RTT check, a
+//! server that reads the first ClientHello with a `quic::Acceptor` before
+//! taking its configuration, CRYPTO data split into fuzz-chosen pieces and
+//! damaged bytes. Encrypted
 //! Client Hello (RFC 9849) over QUIC runs on the native provider: a real
 //! offer the server accepts, a stale one it rejects with retry
 //! configurations, GREASE and no offer, against a server with or without
@@ -24,8 +26,11 @@
 //! and needs TLS_AES_128_GCM_SHA256; CRYPTO_ERROR codes map back to their
 //! alert; an undamaged handshake whose ALPN can agree succeeds, delivers
 //! each side's transport parameters to the other and gives both sides the
-//! same keys at every level and the same exporter; a 0-RTT check runs at
-//! most once, only when TLS would accept 0-RTT, sees the session's
+//! same keys at every level and the same exporter; an acceptor accepts an
+//! undamaged ClientHello whatever the pieces, shows its server name and
+//! transport parameters, reads nothing once done, and its `into_connection`
+//! refuses an unusable configuration with `internal_error`; a 0-RTT check
+//! runs at most once, only when TLS would accept 0-RTT, sees the session's
 //! resumption data and the client's transport parameters, and decides; an
 //! accepted ECH offer reaches the hidden name with both sides reporting it
 //! accepted (in split mode: forwarded to the back-end server, which never
@@ -53,10 +58,12 @@ use browntls_core::{
 
 use crate::input::Input;
 
+mod accept;
 mod ech;
 mod keys;
 mod seeds;
 
+use self::accept::{Accept, ServerOptions, accept};
 use self::ech::ech;
 use self::keys::{codes, initial, retry, secrets};
 pub use self::seeds::seeds;
@@ -479,6 +486,8 @@ struct Setup {
     zero_rtt_check: Option<bool>,
     resumption_data: Vec<u8>,
     override_alpn: bool,
+    /// The server reads the first ClientHello with a `quic::Acceptor`.
+    accept: bool,
     damage: Option<(usize, usize, u8)>,
     after: Vec<u8>,
 }
@@ -519,6 +528,7 @@ fn setup(input: &mut Input) -> Setup {
         reject_early_data: flags & 2 != 0,
         override_alpn: flags & 4 != 0,
         zero_rtt_check: (flags & 8 != 0).then_some(flags & 16 != 0),
+        accept: flags & 32 != 0,
         resumption_data,
         damage,
         after,
@@ -621,54 +631,61 @@ fn handshake(input: &mut Input) {
                 setup.client_params.clone(),
             )
         };
-        let server = quic::ServerConnection::new(
-            server_config.clone(),
-            Version::V1,
-            setup.server_params.clone(),
-        );
-        let (client, mut server) = match (client, server) {
-            (Ok(c), Ok(s)) => {
-                assert!(
-                    usable && early_ok,
-                    "QUIC accepted a configuration it cannot use"
-                );
-                (c, s)
+        let client = match client {
+            Ok(client) => {
+                assert!(usable, "QUIC accepted a client configuration it cannot use");
+                client
             }
-            (c, s) => {
-                assert!(c.is_err() || s.is_err());
-                assert_eq!(c.is_ok(), usable, "client: {:?}", c.err());
-                assert_eq!(s.is_ok(), usable && early_ok, "server: {:?}", s.err());
+            Err(err) => {
+                assert!(!usable, "client: {err:?}");
                 return;
             }
         };
-        if round == 0 {
-            server.set_resumption_data(&setup.resumption_data);
-        } else {
-            if setup.reject_early_data {
-                server.reject_early_data();
-            }
-            if let Some(answer) = setup.zero_rtt_check {
-                let seen = seen.clone();
-                server.set_zero_rtt_check(move |attempt| {
-                    seen.lock().unwrap().push(ZeroRttSeen {
-                        resumption_data: attempt.resumption_data().to_vec(),
-                        transport_parameters: attempt.transport_parameters().to_vec(),
-                        alpn_protocol: attempt.alpn_protocol().map(<[u8]>::to_vec),
-                        server_name: attempt.server_name().map(str::to_string),
-                    });
-                    answer
-                });
-            }
-        }
         let zero_rtt = client.zero_rtt_keys();
         let early_data_sent = zero_rtt.is_some();
         assert_eq!(
             zero_rtt.is_some(),
             client.quic_transport_parameters().is_some()
         );
-
         let mut c = End::new(Connection::Client(client));
-        let mut s = End::new(Connection::Server(server));
+        let options = ServerOptions {
+            round,
+            setup: &setup,
+            seen: &seen,
+        };
+        let mut s = if setup.accept {
+            match accept(&mut c, &server_config, &options, &mut delivery) {
+                Accept::Server(server) => {
+                    assert!(early_ok, "into_connection took a config QUIC cannot use");
+                    End::new(Connection::Server(server))
+                }
+                Accept::Refused(err, alert) => {
+                    if !early_ok {
+                        // The configuration is refused before the hello.
+                        assert!(matches!(err, Error::General(_)), "{err:?}");
+                        assert_eq!(alert, Some(browntls_core::AlertDescription::InternalError));
+                    }
+                    return;
+                }
+                Accept::Failed => return,
+            }
+        } else {
+            match quic::ServerConnection::new(
+                server_config.clone(),
+                Version::V1,
+                setup.server_params.clone(),
+            ) {
+                Ok(mut server) => {
+                    assert!(early_ok, "QUIC accepted a server config it cannot use");
+                    options.apply(&mut server);
+                    End::new(Connection::Server(server))
+                }
+                Err(err) => {
+                    assert!(!early_ok, "server: {err:?}");
+                    return;
+                }
+            }
+        };
         let result = drive(&mut c, &mut s, &mut delivery);
         if result.is_err() || delivery.damaged {
             // A failed side reports a TLS alert or a protocol violation;

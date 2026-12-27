@@ -9,6 +9,11 @@
 //! configuration, [`configure`] applies it to the same core, which then
 //! continues exactly as a connection created with that configuration would
 //! (deframer, handshake joiner and CommonState carried over).
+//!
+//! The QUIC acceptor (`quic::Acceptor`, RFC 9001) shares the same steps on
+//! a core with QUIC state: [`read_quic_client_hello`] takes CRYPTO bytes
+//! instead of records, and [`configure_quic`] adds the QUIC checks of the
+//! configuration and the server's transport parameters.
 
 use alloc::boxed::Box;
 use alloc::vec::Vec;
@@ -16,9 +21,10 @@ use alloc::vec::Vec;
 use super::{ClientHello, ServerConfig, ServerConnectionData};
 use crate::common_state::{CommonState, Side};
 use crate::conn::{ConnectionCore, Context, State};
-use crate::enums::{HandshakeType, ProtocolVersion, SignatureScheme};
-use crate::error::Error;
+use crate::enums::{AlertDescription, HandshakeType, ProtocolVersion, SignatureScheme};
+use crate::error::{Error, InvalidMessage, PeerMisbehaved};
 use crate::msgs::base::Payload;
+use crate::msgs::codec::Reader as CodecReader;
 use crate::msgs::deframer::DeframerBuffer;
 use crate::msgs::handshake::{ClientHelloPayload, HandshakeMessagePayload, HandshakePayload};
 use crate::msgs::message::{Message, MessagePayload};
@@ -35,12 +41,21 @@ pub(super) fn accepting_core() -> ConnectionCore<ServerConnectionData> {
     )
 }
 
+/// A core for a QUIC acceptor: [`accepting_core`] with QUIC state, so that
+/// the ClientHello checks include the QUIC ones (RFC 9001 §8.2, §8.4) and
+/// alerts are recorded for CRYPTO_ERROR instead of queued as records.
+pub(crate) fn accepting_quic_core(quic: crate::quic::Quic) -> ConnectionCore<ServerConnectionData> {
+    let mut core = accepting_core();
+    core.common_state.quic = Some(Box::new(quic));
+    core
+}
+
 /// The ClientHello an acceptor read, checked by [`hs::process_client_hello`].
 ///
 /// The parsed payload is kept apart from its encoding, so that
 /// [`Self::client_hello`] needs no fallible match on a [`Message`]; the
 /// message is rebuilt (without copying) by [`configure`].
-pub(super) struct AcceptedHello {
+pub(crate) struct AcceptedHello {
     version: ProtocolVersion,
     payload: ClientHelloPayload,
     encoded: Payload<'static>,
@@ -49,7 +64,7 @@ pub(super) struct AcceptedHello {
 
 impl AcceptedHello {
     /// What a certificate resolver would see of the ClientHello.
-    pub(super) fn client_hello<'a>(&'a self, data: &'a ServerConnectionData) -> ClientHello<'a> {
+    pub(crate) fn client_hello<'a>(&'a self, data: &'a ServerConnectionData) -> ClientHello<'a> {
         ClientHello::new(data.sni.as_ref(), &self.sig_schemes, &self.payload)
     }
 
@@ -85,6 +100,87 @@ pub(super) fn read_client_hello(
         Err(err) => Err(err),
     };
     result.map_err(|err| failed(core, err))
+}
+
+/// QUIC (RFC 9001 §4.1.3): reads the first ClientHello from in-order
+/// CRYPTO bytes into `core` (made by [`accepting_quic_core`]).
+///
+/// Returns `None` while the ClientHello is incomplete, its bytes kept in the
+/// core's joiner. Once it is complete, also returns the bytes of `data` that
+/// did not fit in the joiner after it; the bytes that did stay in the
+/// joiner. Both belong to whatever follows the ClientHello, for
+/// [`configure_quic`] to judge. A malformed message, a first message that
+/// is not a ClientHello, or a ClientHello that fails the
+/// configuration-independent checks ends the core with an error and, unless
+/// RFC 9001 makes it a PROTOCOL_VIOLATION, a recorded alert.
+pub(crate) fn read_quic_client_hello(
+    core: &mut ConnectionCore<ServerConnectionData>,
+    data: &[u8],
+) -> Result<Option<(AcceptedHello, Vec<u8>)>, Error> {
+    let result = first_quic_message(core, data).and_then(|read| match read {
+        Some((message, rest)) => checked(core, message).map(|hello| Some((hello, rest))),
+        None => Ok(None),
+    });
+    result.map_err(|err| failed(core, err))
+}
+
+/// Pushes `data` into the joiner until a whole handshake message is there,
+/// as [`ConnectionCore::read_quic_handshake`] does, and returns that message
+/// with the bytes of `data` not pushed.
+fn first_quic_message(
+    core: &mut ConnectionCore<ServerConnectionData>,
+    mut data: &[u8],
+) -> Result<Option<(Message<'static>, Vec<u8>)>, Error> {
+    loop {
+        let joiner = &mut core.deframer.joiner;
+        let take = data.len().min(joiner.room());
+        if take > 0 {
+            if let Err(err) = joiner.push(&data[..take]) {
+                return Err(match err {
+                    Error::InvalidMessage(e) => core
+                        .common_state
+                        .send_fatal_alert(AlertDescription::from(e), err),
+                    other => other,
+                });
+            }
+            data = &data[take..];
+        }
+        if let Some(len) = joiner.complete_message_len() {
+            let bytes = &joiner.buffered()[..len];
+            let version = ProtocolVersion::TLSv1_2;
+            let parsed =
+                match HandshakeMessagePayload::read_version(&mut CodecReader::init(bytes), version)
+                {
+                    Ok(parsed) => parsed,
+                    Err(e) => {
+                        return Err(core
+                            .common_state
+                            .send_fatal_alert(AlertDescription::from(e), Error::from(e)));
+                    }
+                };
+            let message = Message {
+                version,
+                payload: MessagePayload::Handshake {
+                    parsed,
+                    encoded: Payload::Borrowed(bytes),
+                },
+            }
+            .into_owned();
+            joiner.consume(len);
+            return Ok(Some((message, data.to_vec())));
+        }
+        if data.is_empty() {
+            return Ok(None);
+        }
+        if take == 0 {
+            // Unreachable: the joiner refuses a declared length that does
+            // not fit before it fills up.
+            return Err(core.common_state.send_fatal_alert(
+                AlertDescription::DecodeError,
+                InvalidMessage::HandshakePayloadTooLarge,
+            ));
+        }
+    }
 }
 
 /// Runs the configuration-independent ClientHello checks on `message`.
@@ -151,6 +247,45 @@ pub(super) fn configure(
         }
         Err(err) => Err(failed(core, err)),
     }
+}
+
+/// [`configure`] for a QUIC core: checks `config` as a QUIC server
+/// connection does, answers with transport parameters `params`, handles
+/// the ClientHello, then the bytes that came after it (`rest`, and those
+/// left in the joiner).
+///
+/// Those bytes are refused as a PROTOCOL_VIOLATION when the ClientHello
+/// moved the client to the Handshake level (RFC 9001 §4.1.3), and are
+/// otherwise read as [`ConnectionCore::read_quic_handshake`] reads them
+/// (after a HelloRetryRequest, where the client has nothing more to send).
+/// On error the core has failed, with the alert recorded where there is one:
+/// `internal_error` when `config` itself is refused.
+pub(crate) fn configure_quic(
+    core: &mut ConnectionCore<ServerConnectionData>,
+    hello: AcceptedHello,
+    config: Arc<ServerConfig>,
+    params: Vec<u8>,
+    rest: &[u8],
+) -> Result<(), Error> {
+    if let Err(err) = ConnectionCore::check_quic_server_config(&config) {
+        return Err(failed(core, err));
+    }
+    let read_level = |core: &ConnectionCore<ServerConnectionData>| {
+        core.common_state.quic.as_ref().map(|q| q.read_level)
+    };
+    let before = read_level(core);
+    if let Some(quic) = &mut core.common_state.quic {
+        quic.local_params = params;
+    }
+    configure(core, hello, config)?;
+    let pending = !core.deframer.joiner.is_empty() || !rest.is_empty();
+    if !pending {
+        return Ok(());
+    }
+    if read_level(core) != before {
+        return Err(core.fail(PeerMisbehaved::KeyEpochWithPendingFragment.into()));
+    }
+    core.read_quic_handshake(rest)
 }
 
 fn handshake_with(

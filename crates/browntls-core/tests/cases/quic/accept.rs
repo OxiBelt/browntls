@@ -473,3 +473,82 @@ fn bytes_after_the_client_hello_are_refused_as_on_a_server_connection() {
         );
     }
 }
+
+/// `hello` (a ClientHello handshake message) with `ext` appended to its
+/// extensions.
+fn with_extension(hello: &[u8], ext: &[u8]) -> Vec<u8> {
+    let u16_at = |b: &[u8], i: usize| usize::from(u16::from_be_bytes([b[i], b[i + 1]]));
+    // type(1) length(3) legacy_version(2) random(32) legacy_session_id<0..32>
+    let mut i = 39 + usize::from(hello[38]);
+    i += 2 + u16_at(hello, i); // cipher_suites
+    i += 1 + usize::from(hello[i]); // legacy_compression_methods
+    let mut out = hello.to_vec();
+    let ext_len = u16::try_from(u16_at(hello, i) + ext.len()).unwrap();
+    out[i..i + 2].copy_from_slice(&ext_len.to_be_bytes());
+    out.extend_from_slice(ext);
+    let len = u32::try_from(out.len() - 4).unwrap();
+    out[1..4].copy_from_slice(&len.to_be_bytes()[1..]);
+    out
+}
+
+/// `hello` with a 32-byte `legacy_session_id`.
+fn with_session_id(hello: &[u8]) -> Vec<u8> {
+    assert_eq!(hello[38], 0);
+    let mut out = hello[..39].to_vec();
+    out[38] = 32;
+    out.extend_from_slice(&[0x11; 32]);
+    out.extend_from_slice(&hello[39..]);
+    let len = u32::try_from(out.len() - 4).unwrap();
+    out[1..4].copy_from_slice(&len.to_be_bytes()[1..]);
+    out
+}
+
+/// The acceptor checks a ClientHello in a connection's order: a hello with
+/// `ech_outer_extensions` (RFC 9849 §5.1, checked first by every ECH role,
+/// also without ECH keys) and a session ID is refused for the former, with
+/// `illegal_parameter`, as by a `ServerConnection`.
+#[test]
+fn acceptor_checks_in_the_order_of_a_server_connection() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let hello = quic_client_hello(&Arc::new(b_client_config(&chain)));
+    // ech_outer_extensions (0xfd00) naming ALPN.
+    let outer_ext = [0xfd, 0x00, 0x00, 0x03, 0x02, 0x00, 0x10];
+    let both = with_session_id(&with_extension(&hello, &outer_ext));
+    let session_id_only = with_session_id(&hello);
+    let outer_ext_only = with_extension(&hello, &outer_ext);
+    for (bytes, expected) in [
+        (
+            &both,
+            (
+                Error::PeerMisbehaved(PeerMisbehaved::IllegalEchOuterExtensions),
+                Some(AlertDescription::IllegalParameter),
+            ),
+        ),
+        (
+            &outer_ext_only,
+            (
+                Error::PeerMisbehaved(PeerMisbehaved::IllegalEchOuterExtensions),
+                Some(AlertDescription::IllegalParameter),
+            ),
+        ),
+        (
+            &session_id_only,
+            (
+                Error::PeerMisbehaved(PeerMisbehaved::NonEmptySessionIdInQuicClientHello),
+                None,
+            ),
+        ),
+    ] {
+        let mut server = b_server_conn(b_server_config(&chain));
+        assert_eq!(
+            (server.read_hs(bytes).unwrap_err(), server.alert()),
+            expected
+        );
+        assert_eq!(
+            bq::Acceptor::new(bq::Version::V1)
+                .read_hs(bytes)
+                .unwrap_err(),
+            expected
+        );
+    }
+}

@@ -89,7 +89,7 @@ impl ServerOptions<'_> {
 
 /// How the server's `quic::Acceptor` ended.
 pub(super) enum Accept {
-    Server(quic::ServerConnection),
+    Server(Box<quic::ServerConnection>),
     /// `into_connection` failed: the configuration itself, or the handshake.
     Refused(Error, Option<AlertDescription>),
     /// The ClientHello was refused (damage) or never completed, or a piece
@@ -116,21 +116,24 @@ pub(super) fn accept(
     let mut acceptor = quic::Acceptor::new(Version::V1);
     let mut accepted = None;
     let mut later = Vec::new();
+    let mut read = Vec::new();
     for piece in delivery.pieces(hello) {
         if accepted.is_some() {
             later.push(piece);
             continue;
         }
+        read.extend_from_slice(&piece);
         match acceptor.read_hs(&piece) {
             Ok(Some(hello)) => accepted = Some(hello),
             Ok(None) => {}
-            Err((_, alert)) => {
+            Err((err, alert)) => {
                 assert!(delivery.damaged, "an undamaged ClientHello was refused");
                 if let Some(alert) = alert {
                     assert!(
                         quic::alert_from_crypto_error(quic::crypto_error_code(alert)).is_some()
                     );
                 }
+                same_refusal(config, options, &read, &err, alert);
                 return Accept::Failed;
             }
         }
@@ -161,7 +164,7 @@ pub(super) fn accept(
                     return Accept::Failed;
                 }
             }
-            Accept::Server(server)
+            Accept::Server(Box::new(server))
         }
         Err((err, alert)) => {
             if let Some(alert) = alert {
@@ -170,4 +173,34 @@ pub(super) fn accept(
             Accept::Refused(err, alert)
         }
     }
+}
+
+/// A ClientHello the acceptor refused before any configuration is refused
+/// with the same error and alert by a `quic::ServerConnection` (without ECH
+/// keys) that reads the same bytes. Nothing was resumed yet, so this
+/// consumes no ticket.
+fn same_refusal(
+    config: &Arc<ServerConfig>,
+    options: &ServerOptions<'_>,
+    read: &[u8],
+    err: &Error,
+    alert: Option<AlertDescription>,
+) {
+    let Ok(mut server) = quic::ServerConnection::new(
+        config.clone(),
+        Version::V1,
+        options.setup.server_params.clone(),
+    ) else {
+        return;
+    };
+    assert_eq!(
+        server.read_hs(read).as_ref(),
+        Err(err),
+        "acceptor and connection differ"
+    );
+    assert_eq!(
+        server.alert(),
+        alert,
+        "acceptor and connection alerts differ"
+    );
 }

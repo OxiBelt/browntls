@@ -183,11 +183,18 @@ fn first_quic_message(
     }
 }
 
-/// Runs the configuration-independent ClientHello checks on `message`.
+/// Runs the configuration-independent ClientHello checks on `message`, in
+/// the order a connection runs them: `ech_outer_extensions` first (RFC 9849
+/// §5.1, which every ECH role checks before anything else), then
+/// [`hs::process_client_hello`].
 fn checked(
     core: &mut ConnectionCore<ServerConnectionData>,
     message: Message<'static>,
 ) -> Result<AcceptedHello, Error> {
+    if let Some((payload, _)) = crate::ech::server::client_hello(&message) {
+        crate::ech::server::check_outer_extensions(payload)
+            .map_err(|fatal| fatal.send(&mut core.common_state))?;
+    }
     let mut cx = Context {
         common: &mut core.common_state,
         data: &mut core.data,

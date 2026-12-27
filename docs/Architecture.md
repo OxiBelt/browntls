@@ -5802,9 +5802,15 @@ supported.
   followed the ClientHello in the same `read_hs` are kept and judged as a
   connection would (a PROTOCOL_VIOLATION once the client moved to the
   Handshake level, §4.1.3). Errors carry the alert for CRYPTO_ERROR, or
-  `None` for a PROTOCOL_VIOLATION. With ECH the acceptor sees the outer
-  ClientHello, which over QUIC keeps the ALPN offer and transport
-  parameters (below). Tests: `crates/browntls-core/tests/cases/quic/accept.rs`
+  `None` for a PROTOCOL_VIOLATION. As for the stream acceptors, the
+  checks run on the ClientHello as sent, in a connection's order
+  (`ech_outer_extensions` first): with ECH that is the outer one, so a
+  defect only there is refused, where a connection with the ECH keys that
+  checks only the decrypted inner hello would go on. A browntls client's
+  outer hello over QUIC keeps the ALPN offer and transport parameters
+  (below), but `Accepted::quic_transport_parameters` gives the outer
+  hello's, and the connection uses the inner one's once it accepts ECH.
+  Tests: `crates/browntls-core/tests/cases/quic/accept.rs`
   (choice by ALPN with different certificates and transport parameters,
   byte-by-byte input, HelloRetryRequest, 0-RTT decided on the accepted
   hello, refusals), an ECH case in `quic_ech.rs`, and the `tls_quic` fuzz

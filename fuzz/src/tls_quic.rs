@@ -638,6 +638,16 @@ fn handshake(input: &mut Input) {
             }
             Err(err) => {
                 assert!(!usable, "client: {err:?}");
+                // The server refuses the same suites.
+                let server = quic::ServerConnection::new(
+                    server_config.clone(),
+                    Version::V1,
+                    setup.server_params.clone(),
+                );
+                assert!(
+                    server.is_err(),
+                    "QUIC accepted a server config it cannot use"
+                );
                 return;
             }
         };
@@ -657,7 +667,7 @@ fn handshake(input: &mut Input) {
             match accept(&mut c, &server_config, &options, &mut delivery) {
                 Accept::Server(server) => {
                     assert!(early_ok, "into_connection took a config QUIC cannot use");
-                    End::new(Connection::Server(server))
+                    End::new(Connection::Server(*server))
                 }
                 Accept::Refused(err, alert) => {
                     if !early_ok {

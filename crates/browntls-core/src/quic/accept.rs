@@ -21,16 +21,21 @@ use crate::sync::Arc;
 /// configuration and transport parameters from its [`ClientHello`] (server
 /// name, ALPN offer, signature schemes, ...) and the client's transport
 /// parameters, then turn it into a [`ServerConnection`] with
-/// [`Accepted::into_connection`], which goes on exactly as a
+/// [`Accepted::into_connection`], which goes on as a
 /// [`ServerConnection::new`] with that configuration that read the same
 /// bytes.
 ///
 /// The QUIC rules on the ClientHello that need no configuration are
 /// checked here as there: transport parameters are required (§8.2,
 /// `missing_extension`) and a non-empty `legacy_session_id` is a QUIC
-/// PROTOCOL_VIOLATION without an alert (§8.4). With Encrypted Client Hello
-/// these checks see the outer ClientHello, which over QUIC carries the same
-/// ALPN offer and transport parameters as the inner one.
+/// PROTOCOL_VIOLATION without an alert (§8.4).
+///
+/// These checks see the ClientHello as sent. With Encrypted Client Hello
+/// that is the outer one, so a defect only there is refused here, although
+/// a connection created with the ECH keys, which checks only the inner
+/// ClientHello it decrypts, would go on. A browntls client's outer
+/// ClientHello over QUIC carries the inner one's ALPN offer and transport
+/// parameters, but nothing makes another client's do so.
 ///
 /// [`server::Acceptor`]: crate::server::Acceptor
 /// [`server::UnbufferedAcceptor`]: crate::server::UnbufferedAcceptor
@@ -111,6 +116,12 @@ impl Accepted {
     /// for the QUIC implementation to decode. Like the rest of the
     /// ClientHello they are not authenticated before the handshake
     /// completes.
+    ///
+    /// With Encrypted Client Hello these are the outer ClientHello's. When
+    /// the connection accepts the offer, it uses the inner ClientHello's
+    /// instead (its
+    /// [`quic_transport_parameters`](super::ConnectionCommon::quic_transport_parameters)
+    /// and the 0-RTT check see those).
     pub fn quic_transport_parameters(&self) -> &[u8] {
         self.core
             .common_state
@@ -146,8 +157,9 @@ impl Accepted {
     /// `config` (a stateless HelloRetryRequest cookie is opened with its
     /// sealer). The connection returned behaves as a
     /// `ServerConnection::new(config, version, params)` that read the same
-    /// bytes: its [`write_hs`](super::ConnectionCommon::write_hs) gives the
-    /// server's first flight. Bytes that came after the ClientHello are
+    /// bytes (apart from the outer ClientHello checks of [`Acceptor`]): its
+    /// [`write_hs`](super::ConnectionCommon::write_hs) gives the server's
+    /// first flight. Bytes that came after the ClientHello are
     /// refused as a QUIC PROTOCOL_VIOLATION
     /// ([`PeerMisbehaved::KeyEpochWithPendingFragment`]) when the ClientHello
     /// moved the client to the Handshake level (RFC 9001 §4.1.3).

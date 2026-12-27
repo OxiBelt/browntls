@@ -9,7 +9,7 @@ instructions and higher-priority runtime restrictions take precedence.
 
 | Provider | Permitted worker models |
 | --- | --- |
-| OpenAI | GPT-6.1-Terra, GPT-6.1-Sol, GPT-6-luna |
+| OpenAI | GPT-6.3-Astra, GPT-6.2-Sol, GPT-6.1-Terra, GPT-6-luna |
 | Anthropic | Claude Opus 5.5, Claude Fable 5.2, Claude Mythos 5.2, only when available |
 
 This is the permitted set, not an availability claim, price table, quality
@@ -24,7 +24,7 @@ below if DayBreak Blue is enabled:
 
 | Provider | Permitted alternative models |
 | --- | --- |
-| OpenAI | GPT-5.6 Sol xhigh or higher, GPT-6-Sol, GPT-6-Luna |
+| OpenAI | GPT-6.1 Sol xhigh or higher, GPT-6-Astra, GPT-6-Luna |
 
 ## Resolve against the active host
 
@@ -33,7 +33,7 @@ below if DayBreak Blue is enabled:
    A model offered by another client, the primary session, or a provider website
    is not evidence that this worker launcher can use it.
 2. Match a permitted model to the exact runtime identifier. For example, a host
-   may advertise `gpt-6.1-sol` or `gpt-6-luna`. Use those only when advertised.
+   may advertise `gpt-6.2-sol` or `gpt-6-luna`. Use those only when advertised.
    For Claude, require catalog or host configuration evidence tying the
    identifier to the permitted version; never construct a guessed provider
    prefix or silently map Fable 5.1 to Fable 5.2.

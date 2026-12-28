@@ -29,7 +29,7 @@ CRASH_MARKER = b"CRASH"
 # and `fuzz cmin`.
 FAKE_CARGO = textwrap.dedent(
     """\
-    import hashlib, os, sys
+    import hashlib, os, shutil, sys
     from pathlib import Path
 
     args = sys.argv[1:]
@@ -43,7 +43,44 @@ FAKE_CARGO = textwrap.dedent(
             corpus.mkdir(parents=True, exist_ok=True)
             (corpus / "seed-000").write_bytes(b"seed")
         sys.exit(0)
-    if args[:2] in (["fuzz", "build"], ["fuzz", "cmin"]):
+    if args[:2] == ["fuzz", "build"]:
+        sys.exit(0)
+    if args[:2] == ["fuzz", "cmin"]:
+        corpus = Path(next(a for a in args if a.startswith("corpus/")))
+        mode = os.environ.get("FAKE_CMIN_MODE", "nonzero")
+        control = next((a.split("=", 1)[1] for a in args if a.startswith("-merge_control_file=")), None)
+        if control:
+            assert not Path(control).exists(), "merge state must be fresh"
+            Path(control).write_text("PRIVATE_MERGE_CONTROL\\n")
+        if corpus.name in os.environ.get("FAKE_CMIN_FAILURES", "").split():
+            data = ("CMIN_PRIVATE_SENTINEL_" + os.environ.get("FAKE_ATTEMPT", "1")).encode()
+            # A minimizer may update its corpus before it fails.
+            (corpus / "partial-unit").write_bytes(data)
+            prefix = next((a.split("=", 1)[1] for a in args if a.startswith("-artifact_prefix=")),
+                          "artifacts/" + corpus.name + "/")
+            Path(prefix).mkdir(parents=True, exist_ok=True)
+            if mode not in ("cargo-zero", "retry", "no-success", "missing-corpus"):
+                Path(prefix + "crash-" + hashlib.sha1(data).hexdigest()).write_bytes(data)
+            print(data.decode(), file=sys.stderr)
+            if mode == "cargo-zero":
+                print("Failed to minimize corpus: exit status: 77", file=sys.stderr)
+                sys.exit(0)
+            if mode in ("retry", "no-success"):
+                print("MERGE-OUTER: attempt 1", file=sys.stderr)
+                if mode == "retry":
+                    print("MERGE-OUTER: attempt 2", file=sys.stderr)
+                    print("MERGE-OUTER: successful in 2 attempt(s)", file=sys.stderr)
+                sys.exit(0)
+            if mode in ("replaced-corpus", "missing-corpus"):
+                shutil.rmtree(corpus)
+                if mode == "replaced-corpus":
+                    corpus.mkdir()
+                    (corpus / "minimized").write_bytes(b"ok")
+                    sys.exit(0)
+            sys.exit(int(os.environ.get("FAKE_CMIN_EXIT", "77")))
+        if mode != "empty":
+            print("MERGE-OUTER: attempt 1", file=sys.stderr)
+            print("MERGE-OUTER: successful in 1 attempt(s)", file=sys.stderr)
         sys.exit(0)
     if args[:2] == ["fuzz", "run"]:
         corpus = Path(next(a for a in args if a.startswith("corpus/")))
@@ -170,6 +207,108 @@ class RunTargetsCorpusTests(unittest.TestCase):
         self.assertEqual(
             sorted(p.name for p in self.corpus("deframer").iterdir()), ["benign", "new-unit", "seed-000"]
         )
+        self.assertFalse((self.findings / "deframer").exists())
+
+    def test_failed_minimization_quarantines_corpus_and_keeps_private_diagnostics(self):
+        self.restore("deframer", {"benign": b"ok"})
+        self.restore("handshake_message", {"benign": b"ok"})
+        self.env["FAKE_CMIN_FAILURES"] = "deframer"
+
+        result = self.run_targets("deframer", "handshake_message")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertFalse(self.corpus("deframer").exists())
+        marker = b"CMIN_PRIVATE_SENTINEL_1"
+        quarantined = list((self.findings / "deframer").glob("corpus.*/deframer/partial-unit"))
+        self.assertEqual([p.read_bytes() for p in quarantined], [marker])
+        crashes = list((self.findings / "deframer").rglob("crash-*"))
+        self.assertEqual([p.read_bytes() for p in crashes], [marker])
+        self.assertTrue(any(marker in p.read_bytes() for p in self.findings.rglob("*.log")))
+        self.assertNotIn(marker.decode(), result.stdout + result.stderr)
+        self.assertFalse(self.published_hashes(result) & file_hashes(self.repo / "fuzz/corpus"))
+        self.assertTrue((self.corpus("handshake_message") / "new-unit").is_file())
+        self.assertRegex(self.log.read_text(), r"fuzz cmin .*handshake_message")
+
+    def test_nonzero_minimization_exits_keep_each_attempt(self):
+        self.env["FAKE_CMIN_FAILURES"] = "deframer"
+        for status in (2, 77, 137):
+            with self.subTest(status=status):
+                self.restore("deframer", {"benign": b"ok"})
+                self.env["FAKE_CMIN_EXIT"] = str(status)
+                self.env["FAKE_ATTEMPT"] = str(status)
+
+                result = self.run_targets("deframer")
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertFalse(self.corpus("deframer").exists())
+                self.assertNotIn("CMIN_PRIVATE_SENTINEL", result.stdout + result.stderr)
+        copies = list((self.findings / "deframer").glob("corpus.*/deframer/partial-unit"))
+        expected = {f"CMIN_PRIVATE_SENTINEL_{status}".encode() for status in (2, 77, 137)}
+        self.assertEqual({p.read_bytes() for p in copies}, expected)
+        logs = b"\n".join(p.read_bytes() for p in self.findings.rglob("*.log"))
+        for marker in expected:
+            self.assertIn(marker, logs)
+
+    def test_disabled_minimization_keeps_successful_corpus(self):
+        self.restore("deframer", {"benign": b"ok"})
+        self.env["FAKE_CMIN_FAILURES"] = "deframer"
+        self.env["FUZZ_MINIMIZE"] = "0"
+
+        result = self.run_targets("deframer")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertTrue((self.corpus("deframer") / "new-unit").is_file())
+        self.assertNotIn("fuzz cmin", self.log.read_text())
+        self.assertFalse(list(self.findings.rglob("*.log")))
+
+    def test_failed_fuzz_run_does_not_minimize(self):
+        self.restore("deframer", {"entry": CRASH_MARKER})
+
+        result = self.run_targets("deframer")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertNotIn("fuzz cmin", self.log.read_text())
+
+    def test_zero_exit_does_not_hide_minimizer_failures(self):
+        self.env["FAKE_CMIN_FAILURES"] = "deframer"
+        for mode in ("cargo-zero", "retry", "no-success", "replaced-corpus"):
+            with self.subTest(mode=mode):
+                self.restore("deframer", {"original-input": b"keep for diagnosis"})
+                self.env["FAKE_CMIN_MODE"] = mode
+
+                result = self.run_targets("deframer")
+
+                self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+                self.assertFalse(self.corpus("deframer").exists())
+                self.assertNotIn("CMIN_PRIVATE_SENTINEL", result.stdout + result.stderr)
+                self.assertNotIn("PRIVATE_MERGE_CONTROL", result.stdout + result.stderr)
+        snapshots = list((self.findings / "deframer").glob("cmin.*/before/original-input"))
+        self.assertEqual(len(snapshots), 4)
+        self.assertTrue(all(p.read_bytes() == b"keep for diagnosis" for p in snapshots))
+        controls = list((self.findings / "deframer").glob("cmin.*/merge-control"))
+        self.assertEqual(len(controls), 4)
+
+    def test_missing_corpus_after_failed_rename_keeps_snapshot_and_runs_next_target(self):
+        self.restore("deframer", {"original-input": b"keep for diagnosis"})
+        self.restore("handshake_message", {"benign": b"ok"})
+        self.env["FAKE_CMIN_FAILURES"] = "deframer"
+        self.env["FAKE_CMIN_MODE"] = "missing-corpus"
+
+        result = self.run_targets("deframer", "handshake_message")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        snapshots = list((self.findings / "deframer").glob("cmin.*/before/original-input"))
+        self.assertEqual([p.read_bytes() for p in snapshots], [b"keep for diagnosis"])
+        self.assertTrue((self.corpus("handshake_message") / "new-unit").is_file())
+
+    def test_success_without_merge_attempts_is_not_a_failure(self):
+        self.restore("deframer", {"benign": b"ok"})
+        self.env["FAKE_CMIN_MODE"] = "empty"
+
+        result = self.run_targets("deframer")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(list(self.findings.rglob("*.log")))
         self.assertFalse((self.findings / "deframer").exists())
 
 

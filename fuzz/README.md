@@ -482,7 +482,7 @@ one x86-64 runner (`ubuntu-26.04`); fuzzing does not run on Windows or macOS:
   target.
 - A weekly run fuzzes every target for twenty minutes and keeps each target's
   minimized corpus in the Actions cache, which later runs start from. A job
-  saves its corpus only when every target it ran was clean.
+  saves its corpus only when every target it ran and minimized was clean.
 - A manual run chooses the targets, the time per target and the
   granularity: one job per target, or one per topic running its targets one
   after another.
@@ -505,6 +505,25 @@ the input. Before fuzzing, the script prints the CPU model, its
 crypto-relevant flags and the backend `browntls-crypto` selects for each
 algorithm family (`cargo run --example cpu_features`), since runners of the
 same label differ in CPU and a finding may depend on the backend that ran.
+
+When `FUZZ_MINIMIZE=1`, minimization is part of a target's success condition.
+A nonzero exit, a reported child failure, an inner merge retry or an
+unfinished merge attempt, or a new artifact makes the target fail. A zero
+`cargo fuzz cmin` exit alone is insufficient: cargo-fuzz 0.13.2 can report a
+failed child and exit zero, and libFuzzer's crash-resistant merge can recover
+from failed inner processes. The script requests verbose merge diagnostics
+and checks them privately before accepting the result.
+
+Before minimizing, the script copies the corpus into a unique
+`FUZZ_FINDINGS/<target>/cmin.*/before` directory. The same attempt directory
+holds its log, artifacts and merge control file. A failed minimization
+keeps that evidence and moves any remaining corpus out of the cache tree;
+other targets still run, but the job fails and cannot save its corpus cache.
+A successful minimization removes only its own snapshot and diagnostics.
+Minimization runs on the normal corpus path so that cargo-fuzz's rename
+operations stay on the same filesystem, even when `FUZZ_FINDINGS` is on
+another mount. Its temporary corpora under `fuzz/` are outside the cached
+`fuzz/corpus` tree.
 
 The seed alone does not replay a run (the starting corpus and the generated
 certificates differ), so the workflow keeps a failing job's findings

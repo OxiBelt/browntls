@@ -28,7 +28,7 @@ use super::{TlsArgs, chain_and_key, close, handshake_error, pump, roots, runtime
 use crate::error::{Error, Result};
 use crate::output::Format;
 
-/// The longest HTTP request head read.
+/// The longest HTTP request head, including the final blank line.
 const MAX_REQUEST_HEAD: usize = 16 * 1024;
 
 /// What the server does with an established connection.
@@ -452,12 +452,23 @@ async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(
 ) -> Result<()> {
     let mut head = early;
     let mut buf = [0u8; 1024];
-    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
-        if head.len() > MAX_REQUEST_HEAD {
+    let mut search_from = 0;
+    loop {
+        let scan_end = head.len().min(MAX_REQUEST_HEAD);
+        if head[search_from..scan_end]
+            .windows(4)
+            .any(|w| w == b"\r\n\r\n")
+        {
+            return Ok(());
+        }
+        if head.len() >= MAX_REQUEST_HEAD {
             return Err(Error::new("HTTP request head too long"));
         }
+        // Retain the overlap needed for a delimiter split across reads.
+        search_from = head.len().saturating_sub(3);
+        let read_len = buf.len().min(MAX_REQUEST_HEAD - head.len());
         let n = tls
-            .read(&mut buf)
+            .read(&mut buf[..read_len])
             .await
             .map_err(|e| Error::new(format!("connection failed: {e}")))?;
         if n == 0 {
@@ -467,5 +478,106 @@ async fn read_request_head<S: tokio::io::AsyncRead + Unpin>(
         }
         head.extend_from_slice(&buf[..n]);
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    use super::{MAX_REQUEST_HEAD, read_request_head};
+
+    struct Fragmented<'a> {
+        remaining: &'a [u8],
+        chunk: usize,
+        read: usize,
+    }
+
+    impl AsyncRead for Fragmented<'_> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let n = self.remaining.len().min(self.chunk).min(buf.remaining());
+            buf.put_slice(&self.remaining[..n]);
+            self.remaining = &self.remaining[n..];
+            self.read += n;
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    fn head(len: usize) -> Vec<u8> {
+        let mut bytes = b"GET / HTTP/1.1\r\nX-Padding: ".to_vec();
+        bytes.resize(len - 4, b'a');
+        bytes.extend_from_slice(b"\r\n\r\n");
+        bytes
+    }
+
+    #[tokio::test]
+    async fn request_head_limit_includes_the_final_delimiter() {
+        for len in [
+            MAX_REQUEST_HEAD - 1,
+            MAX_REQUEST_HEAD,
+            MAX_REQUEST_HEAD + 1,
+            17_408,
+            17_409,
+        ] {
+            let bytes = head(len);
+            for chunk in [1, 3, 1023, 1024] {
+                let mut input = Fragmented {
+                    remaining: &bytes,
+                    chunk,
+                    read: 0,
+                };
+                let result = read_request_head(&mut input, Vec::new()).await;
+                assert_eq!(result.is_ok(), len <= MAX_REQUEST_HEAD, "{len}, {chunk}");
+                assert!(input.read <= MAX_REQUEST_HEAD, "read {} bytes", input.read);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_bytes_and_split_delimiters_obey_the_same_limit() {
+        for len in [MAX_REQUEST_HEAD, MAX_REQUEST_HEAD + 1] {
+            let bytes = head(len);
+            for split in [0, len - 3, len - 2, len - 1, len] {
+                let mut input = &bytes[split..];
+                let result = read_request_head(&mut input, bytes[..split].to_vec()).await;
+                assert_eq!(result.is_ok(), len <= MAX_REQUEST_HEAD, "{len}, {split}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn body_in_the_same_read_or_initial_buffer_is_not_a_header() {
+        for len in [128, MAX_REQUEST_HEAD] {
+            let mut bytes = head(len);
+            bytes.extend_from_slice(&[b'b'; MAX_REQUEST_HEAD]);
+            let mut input = bytes.as_slice();
+            read_request_head(&mut input, Vec::new()).await.unwrap();
+            let mut empty: &[u8] = &[];
+            read_request_head(&mut empty, bytes).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn incomplete_head_stops_at_the_limit_or_reports_eof() {
+        let bytes = vec![b'a'; MAX_REQUEST_HEAD * 2];
+        let mut input = Fragmented {
+            remaining: &bytes,
+            chunk: 1024,
+            read: 0,
+        };
+        let error = read_request_head(&mut input, Vec::new()).await.unwrap_err();
+        assert!(error.to_string().contains("HTTP request head too long"));
+        assert_eq!(input.read, MAX_REQUEST_HEAD);
+        let mut short: &[u8] = b"GET / HTTP/1.1\r\n";
+        let error = read_request_head(&mut short, Vec::new()).await.unwrap_err();
+        assert!(error.to_string().contains("closed before the end"));
+    }
 }

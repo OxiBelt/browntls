@@ -338,7 +338,7 @@ crates from their archives the way a release does.
 2. Merge it and wait for successful `push` runs on its exact `main` commit
    of Repository checks, Rust, Docker E2E and Revocation Kubernetes.
 3. Push a signed annotated tag named after the version, without a `v`:
-   `git tag -s 0.1.0 -m 0.1.0 && git push origin 0.1.0`. A tag is
+   `git tag -s X.Y.Z -m X.Y.Z && git push origin X.Y.Z`. A tag is
    immutable: fix a mistake with a new version, never a retag.
 4. The `Prepare release draft` workflow (`prepare-release-draft.yml`) runs
    the preflight (`release-preflight.yml`): GitHub must verify the tag's

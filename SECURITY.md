@@ -18,8 +18,8 @@ are versioned and released together, so one version number names all six.
 Before 1.0.0:
 
 - Only the latest published release is supported. A security fix ships as a
-  new release of all six crates: a patch release (for example 0.1.1) when the
-  fix keeps the public API, otherwise the next minor release (0.2.0).
+  new release of all six crates: a patch release (for example 0.2.1) when the
+  fix keeps the public API, otherwise the next minor release (0.3.0).
 - A release stops being supported when a newer one is published. There are
   no backports to earlier releases or earlier 0.x minor lines, and no fixed
   end-of-support date: upgrading to the latest release is the remedy.

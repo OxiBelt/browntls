@@ -6,6 +6,46 @@ are versioned together. Each release has one `## X.Y.Z` section, whose text
 becomes the notes of its GitHub release; see the
 [release process](CONTRIBUTING.md#cratesio-releases).
 
+## 0.2.0
+
+QUIC servers can choose their configuration from the ClientHello. The public
+API only gains items: code written for 0.1.0 needs no change other than the
+new version requirement (`browntls = "0.2"`; `"0.1"` does not select this
+release).
+
+Added, in `browntls-core` (`browntls::quic` through the facade):
+
+- `quic::Acceptor` reads the client's first ClientHello from the Initial
+  CRYPTO bytes before a `ServerConfig` is chosen. The `quic::Accepted` it
+  returns shows the ClientHello (server name, ALPN offer, signature schemes)
+  and the client's transport parameters, takes the server's 0-RTT options,
+  and becomes a `quic::ServerConnection` with the configuration and transport
+  parameters picked for that client. With Encrypted Client Hello it shows the
+  outer ClientHello; see [Architecture][quic-acceptor].
+
+Changed, in `browntls-core`:
+
+- `server::Acceptor` and `server::UnbufferedAcceptor` refuse a ClientHello
+  that carries the `ech_outer_extensions` extension (RFC 9849, section 5.1)
+  when they read it, before a configuration is chosen, and no longer in
+  `into_connection`. When such a ClientHello has another defect as well, the
+  error and alert are now the ones a connection without an acceptor gives.
+  Alone, the extension gets the same error and `illegal_parameter` alert as
+  before.
+
+The other five crates have no code changes; the six are versioned together.
+Requirements, defaults and supported platforms are those of
+[0.1.0][release-0.1.0].
+
+Status: browntls is in initial development and has not been independently
+reviewed or audited; do not rely on it to protect real traffic yet. Before
+1.0.0 a minor release may change the API, and only the latest release gets
+fixes ([support policy][support-policy-0.2.0]): 0.1.0 is no longer supported.
+
+[quic-acceptor]: https://github.com/OxiBelt/browntls/blob/0.2.0/docs/Architecture.md#quic-tls-rfc-9001
+[release-0.1.0]: https://github.com/OxiBelt/browntls/releases/tag/0.1.0
+[support-policy-0.2.0]: https://github.com/OxiBelt/browntls/blob/0.2.0/SECURITY.md#supported-versions
+
 ## 0.1.0
 
 The first release of browntls on crates.io: six crates, versioned and

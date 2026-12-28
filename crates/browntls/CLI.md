@@ -367,6 +367,11 @@ slot; `--max-connections` bounds how many such clients are served. A
 connection that times out is closed without `close_notify`. Standard I/O
 relaying has no idle limit.
 
+HTTP request heads are limited to 16 KiB, including the final blank line
+(`\r\n\r\n`). Bytes after that delimiter do not count toward the head
+limit. An incomplete head that fills the limit is rejected without reading
+more bytes.
+
 A handshake that fails because the peer's certificate was refused exits
 with status 1, like `cert verify`; other failures exit with status 2.
 

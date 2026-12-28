@@ -280,6 +280,45 @@ fn a_trickled_http_request_head_does_not_extend_the_deadline() {
 }
 
 #[test]
+fn http_request_head_has_an_exact_16_kib_limit() {
+    let tmp = TempDir::new("tls-http-head-limit");
+    let dir = tmp.dir();
+    pki(dir);
+    for (length, accepted) in [
+        (16_383, true),
+        (16_384, true),
+        (16_385, false),
+        (17_408, false),
+    ] {
+        let server = Server::start(dir, "--reply http");
+        let line = format!(
+            "connect {} --server-name localhost --roots root.pem -q",
+            server.addr
+        );
+        let mut request = b"GET / HTTP/1.1\r\nHost: localhost\r\nX-Padding: ".to_vec();
+        request.resize(length - 4, b'a');
+        request.extend_from_slice(b"\r\n\r\n");
+        let out = run_in(dir, &line, &request);
+        let (code, log) = server.finish();
+        assert_eq!(
+            out.stdout.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            accepted,
+            "{length}"
+        );
+        assert_eq!(code, Some(if accepted { 0 } else { 2 }), "{length}: {log}");
+        if accepted {
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        } else {
+            assert!(log.contains("HTTP request head too long"), "{log}");
+        }
+    }
+}
+
+#[test]
 fn option_errors() {
     let tmp = TempDir::new("tls-options");
     let dir = tmp.dir();

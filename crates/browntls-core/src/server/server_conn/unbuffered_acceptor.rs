@@ -59,8 +59,9 @@ impl UnbufferedAcceptor {
     /// than a handshake or `change_cipher_spec` record, a malformed record or
     /// message (a server name that is not a valid DNS name included), a first
     /// handshake message that is not a ClientHello, and a ClientHello that
-    /// fails the checks that need no configuration (duplicate key shares or
-    /// certificate compression algorithms, QUIC transport parameters, no
+    /// fails the checks that need no configuration (`ech_outer_extensions`
+    /// outside an inner ClientHello, duplicate key shares or certificate
+    /// compression algorithms, QUIC transport parameters, no
     /// `signature_algorithms` where certificates may be used) are refused
     /// with the error and the alert to send. Once a ClientHello or an error
     /// was returned, every call fails with an empty alert and discards

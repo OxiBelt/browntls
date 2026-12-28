@@ -294,6 +294,13 @@ impl ServerConnection {
         })
     }
 
+    /// Wraps a core that [`super::Accepted::into_connection`] configured.
+    pub(super) fn from_core(core: ConnectionCore<crate::server::ServerConnectionData>) -> Self {
+        Self {
+            inner: ConnectionCommon::new(core),
+        }
+    }
+
     /// The server name the client indicated, once its ClientHello was
     /// processed.
     pub fn server_name(&self) -> Option<&str> {

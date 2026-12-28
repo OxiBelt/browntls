@@ -55,6 +55,15 @@ impl ConnectionCore<ServerConnectionData> {
         config: Arc<ServerConfig>,
         quic: crate::quic::Quic,
     ) -> Result<Self, Error> {
+        Self::check_quic_server_config(&config)?;
+        Self::for_server_with(config, Some(quic), None)
+    }
+
+    /// What a QUIC server needs of its configuration (RFC 9001): TLS 1.3, a
+    /// QUIC-capable suite, and `max_early_data_size` 0 or `u32::MAX`
+    /// (§4.6.1). Checked when a `quic::ServerConnection` is created and
+    /// when a `quic::Accepted` gets its configuration.
+    pub(crate) fn check_quic_server_config(config: &ServerConfig) -> Result<(), Error> {
         if !config.supports_version(ProtocolVersion::TLSv1_3) {
             return Err(Error::General(
                 "TLS 1.3 support is required for QUIC".into(),
@@ -75,7 +84,7 @@ impl ConnectionCore<ServerConnectionData> {
                 "QUIC servers must set max_early_data_size to 0 or u32::MAX".into(),
             ));
         }
-        Self::for_server_with(config, Some(quic), None)
+        Ok(())
     }
 
     /// A DTLS server (RFC 9147, and RFC 6347 with `tls12`): a version that

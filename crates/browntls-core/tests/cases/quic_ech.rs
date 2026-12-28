@@ -222,6 +222,38 @@ fn ech_is_accepted_over_quic() {
     assert_full_handshake(&mut client, &mut server);
 }
 
+/// A server choosing its configuration from the ClientHello sees the outer
+/// one (the public name, with the ALPN offer and transport parameters QUIC
+/// needs); the connection it then becomes decrypts the inner one.
+#[test]
+fn quic_acceptor_sees_the_outer_hello_and_its_connection_accepts_ech() {
+    let certs = EchCerts::new();
+    let ech = ech_server_config(1);
+    let client_config = Arc::new(certs.client(ech_enable(ech.ech_config_list()), None));
+    let server_config = Arc::new(certs.server(Some(&ech), None));
+
+    let mut client = Peer::new(bq::Connection::Client(ech_quic_client(&client_config)));
+    let seen = SeenLog::default();
+    let log = seen.clone();
+    let mut server = Peer::new(AcceptingServer::new(move |accepted| {
+        log.lock().unwrap().push(HelloSeen::of(accepted));
+        (server_config.clone(), SERVER_PARAMS.to_vec())
+    }));
+    handshake(&mut client, &mut server).unwrap();
+    assert_eq!(
+        *seen.lock().unwrap(),
+        [HelloSeen {
+            server_name: Some(ECH_PUBLIC.to_owned()),
+            alpn: vec![ALPN.to_vec()],
+            transport_parameters: CLIENT_PARAMS.to_vec(),
+        }]
+    );
+    assert_eq!(client.conn.ech(), Some(EchStatus::Accepted));
+    assert_eq!(server.conn.ech(), Some(EchStatus::Accepted));
+    assert_eq!(server.conn.sni().as_deref(), Some(ECH_SECRET));
+    assert_full_handshake(&mut client, &mut server);
+}
+
 #[test]
 fn quic_server_without_an_offer_reports_none() {
     let certs = EchCerts::new();

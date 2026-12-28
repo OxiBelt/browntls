@@ -5784,6 +5784,39 @@ supported.
   Handshake or 1-RTT) instead of being written as records; no record layer
   keys are installed, no ChangeCipherSpec is sent (§8.4), no EndOfEarlyData
   is sent or expected (§8.3) and `legacy_session_id` is empty.
+- Choosing the configuration from the ClientHello: `quic::Acceptor` is the
+  QUIC counterpart of the stream `Acceptor` and `UnbufferedAcceptor` and
+  shares their code (`server_conn/accept.rs`). It takes Initial CRYPTO
+  bytes with `read_hs` until the first ClientHello is complete and runs
+  the checks that need no configuration, the QUIC ones included (§8.2
+  transport parameters, §8.4 empty session ID). The `quic::Accepted` it
+  returns shows the ClientHello (server name, ALPN offer, signature
+  schemes, groups, ...) and the client's transport parameters, takes the
+  0-RTT options a server must have before the ClientHello is processed
+  (`reject_early_data`, `set_zero_rtt_check`), and becomes a
+  `quic::ServerConnection` with `into_connection(config, params)`: the
+  configuration is checked as `ServerConnection::new` checks it
+  (`internal_error` when refused), ECH is decrypted with its keys and the
+  ClientHello handled with it, so the connection goes on as one created
+  with that configuration and those transport parameters. Bytes that
+  followed the ClientHello in the same `read_hs` are kept and judged as a
+  connection would (a PROTOCOL_VIOLATION once the client moved to the
+  Handshake level, §4.1.3). Errors carry the alert for CRYPTO_ERROR, or
+  `None` for a PROTOCOL_VIOLATION. As for the stream acceptors, the
+  checks run on the ClientHello as sent, in a connection's order
+  (`ech_outer_extensions` first): with ECH that is the outer one, so a
+  defect only there is refused, where a connection with the ECH keys that
+  checks only the decrypted inner hello would go on, and a hello with a
+  defect in its ECH extension (checked only with ECH keys) and another one
+  may be refused for the other. A browntls client's
+  outer hello over QUIC keeps the ALPN offer and transport parameters
+  (below), but `Accepted::quic_transport_parameters` gives the outer
+  hello's, and the connection uses the inner one's once it accepts ECH.
+  Tests: `crates/browntls-core/tests/cases/quic/accept.rs`
+  (choice by ALPN with different certificates and transport parameters,
+  byte-by-byte input, HelloRetryRequest, 0-RTT decided on the accepted
+  hello, refusals), an ECH case in `quic_ech.rs`, and the `tls_quic` fuzz
+  target.
 - Levels: `write_hs` emits one level's bytes per call and returns the next
   level's keys once they exist; the bytes written by that call belong to the
   previous level. `read_hs` refuses bytes that continue past a message that

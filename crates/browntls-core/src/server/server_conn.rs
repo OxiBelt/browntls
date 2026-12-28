@@ -1,6 +1,6 @@
 //! Server configuration and connections.
 
-mod accept;
+pub(crate) mod accept;
 #[cfg(feature = "std")]
 mod buffered;
 mod client_hello;

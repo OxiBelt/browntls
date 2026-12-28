@@ -293,7 +293,9 @@ impl Acceptor {
     /// Before it, only `change_cipher_spec` records are allowed (a stateless
     /// HelloRetryRequest, RFC 9846 §4.3.2). Anything else, a malformed
     /// record, or a ClientHello that fails the checks that do not depend on
-    /// the configuration, is refused; so is a call after the acceptor
+    /// the configuration (`ech_outer_extensions` outside an inner
+    /// ClientHello first, as a connection does), is refused; so is a call
+    /// after the acceptor
     /// returned a ClientHello or an error. A refusal comes with the alert to
     /// send to the client (empty for a call after completion).
     ///

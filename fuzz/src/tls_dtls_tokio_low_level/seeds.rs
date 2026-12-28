@@ -106,6 +106,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seed.push(1);
     put_short_field(&mut seed, b"while the client idles");
     seed.extend_from_slice(&[3, 4]);
+    seeds.push(seed.clone());
+    // The same, but a client send comes first, polled once: it cannot read
+    // past the unread datagram to the ACK, so it acts on the timer and the
+    // connection gives up, as the driver documents.
+    seed.extend_from_slice(&[6, 0]);
     seeds.push(seed);
     // Loopback UDP, borrowed and owned client sockets.
     for flags in [0x80, 0x93] {

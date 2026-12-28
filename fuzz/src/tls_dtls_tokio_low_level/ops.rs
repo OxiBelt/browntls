@@ -365,10 +365,11 @@ impl Session {
         flushed(&result, false, unsent, &mut self.failed);
     }
 
-    /// Operations polled once: their errors are not counted as failures,
-    /// but a refusal as too big is checked like any other.
+    /// Operations polled once, their results checked like any other's: one
+    /// may be where the connection fails for good. A client send does when
+    /// the retransmission limit is reached and data waits unread ahead of
+    /// the ACK (see the driver's module documentation).
     async fn cancel(&mut self, input: &mut Input<'_>) {
-        let mut ignored = false;
         match input.choose(4) {
             0 => {
                 let (id, datagram) = self.to_server.register(b"cancelled");
@@ -379,13 +380,13 @@ impl Session {
                         if result.is_ok() {
                             self.to_server.confirm(id);
                         }
-                        flushed(&result, true, &mut self.client_unsent, &mut ignored);
+                        flushed(&result, true, &mut self.client_unsent, &mut self.failed);
                     }
                 }
             }
             1 => {
                 if let Some(result) = poll_once(self.client.as_mut().expect(DRIVER).recv()).await {
-                    flushed(&result, false, &mut self.client_unsent, &mut ignored);
+                    flushed(&result, false, &mut self.client_unsent, &mut self.failed);
                     if let Ok(Some(record)) = result {
                         self.to_client.arrived(record, self.strict);
                     }
@@ -393,7 +394,7 @@ impl Session {
             }
             2 => {
                 if let Some(result) = poll_once(self.server.as_mut().expect(DRIVER).recv()).await {
-                    flushed(&result, false, &mut self.server_unsent, &mut ignored);
+                    flushed(&result, false, &mut self.server_unsent, &mut self.failed);
                     if let Ok(Some(record)) = result {
                         self.to_server.arrived(record, self.strict);
                     }
@@ -402,7 +403,7 @@ impl Session {
             _ => {
                 let client = self.client.as_mut().expect(DRIVER);
                 if let Some(result) = poll_once(client.refresh_traffic_keys()).await {
-                    flushed(&result, false, &mut self.client_unsent, &mut ignored);
+                    flushed(&result, false, &mut self.client_unsent, &mut self.failed);
                 }
             }
         }

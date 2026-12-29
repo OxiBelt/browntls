@@ -83,8 +83,8 @@ toolchain.
 The line count check fails when a Git-tracked `.rs` file has more than 1000
 lines. It counts every line, including comments, blank lines, tests and
 generated tables, and has no exceptions: split a file that would grow past the
-limit. CI enforces the limit on every push and pull request in the
-`Rust file line limit` job of the repository checks workflow.
+limit. CI enforces the limit in the `Rust file line limit` job of the
+repository checks workflow.
 
 The facade feature check reads the manifests of `crates/browntls` and of the
 crates it re-exports (`browntls-core`, `browntls-tokio`, `browntls-ktls`) and
@@ -326,10 +326,11 @@ Git always holds the fixed development version `0.0.0-dev` and
 workflows stage the tagged version in a disposable worktree instead: they
 replace `0.0.0-dev` with the tag's version in the root manifest and
 `Cargo.lock`, set `publish = ["crates-io"]` in the manifests of the
-published crates only, and package them there. The
-`Release contract and crate packages` job of the Rust workflow checks every
-commit of a pull request for that contract and packages and builds the
-crates from their archives the way a release does.
+published crates only, and package them there. In the Rust workflow, the
+`Development version of the pull request's commits` job checks every commit of
+a pull request for that contract, and the
+`Release contract and crate packages` job packages and builds the crates from
+their archives the way a release does.
 
 1. Prepare a release pull request with one `## X.Y.Z` (or
    `## X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`) section in

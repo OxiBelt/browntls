@@ -1,5 +1,8 @@
 name: Rust
 
+# A branch of this repository is tested by its push run; its pull request
+# would repeat it for the same commit, so the jobs skip that event and keep it
+# for forks (docs/Maintenance.md, "Workflow triggers").
 on:
   push:
   pull_request:
@@ -15,6 +18,7 @@ env:
 jobs:
   lint:
     name: Format, Clippy and docs
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -101,6 +105,7 @@ jobs:
 
   test-x86_64:
     name: Test x86-64 (${{ matrix.name }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -174,6 +179,7 @@ jobs:
   # natively rather than under QEMU.
   test-aarch64:
     name: Test aarch64 (native, ${{ matrix.name }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04-arm
     permissions:
       contents: read
@@ -215,6 +221,7 @@ jobs:
   # crate here), and the Docker end-to-end tests and fuzzing stay on Linux.
   test-windows-macos:
     name: Test ${{ matrix.name }} (native)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
     permissions:
       contents: read
@@ -291,6 +298,7 @@ jobs:
   # and Clippy for riscv64 are left to the native jobs and `lint`.
   build-riscv64:
     name: Build riscv64 tests (x86-64)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     permissions:
@@ -371,6 +379,7 @@ jobs:
   # glibc). riscv64 follows in `build-musl-riscv64` and `test-musl-riscv64`.
   test-musl:
     name: Test ${{ matrix.target }} (Alpine)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
@@ -432,6 +441,7 @@ jobs:
   # its musl-specific code in `test-musl`; doctests run in `test-musl`.
   build-musl-riscv64:
     name: Build riscv64gc-unknown-linux-musl tests (Alpine, x86-64)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -502,6 +512,7 @@ jobs:
 
   test-qemu:
     name: Test under QEMU (${{ matrix.profile }})
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
@@ -549,6 +560,7 @@ jobs:
 
   no-std:
     name: Build without std
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -587,6 +599,7 @@ jobs:
   # docs/Maintenance.md) still builds and passes.
   tokio-floor:
     name: Tokio lower bound
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
@@ -634,6 +647,7 @@ jobs:
   # first).
   facade:
     name: Facade feature sets
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -662,12 +676,35 @@ jobs:
           cargo test -p browntls --features openpgp --locked --test openpgp
           cargo test -p browntls --no-default-features --features std,native --locked
 
+  # Needs the pull request's base, so unlike the other jobs it runs on every
+  # pull request and never on a push.
+  development-version:
+    name: Development version of the pull request's commits
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Check every commit
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 -B scripts/release/release_contract.py check-dev "$HEAD" --base "$BASE"
+
   # The release contract (scripts/release/release_contract.py): Git keeps
   # the fixed 0.0.0-dev version and `publish = false` in every commit, and the
   # published crates can still be staged, packaged and built from their
   # archives the way a release tag does it (CONTRIBUTING.md, releases).
   packages:
     name: Release contract and crate packages
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -678,13 +715,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - name: Check the development version of the pull request's commits
-        if: github.event_name == 'pull_request'
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: python3 -B scripts/release/release_contract.py check-dev "$HEAD" --base "$BASE"
 
       - name: Install Rust
         run: scripts/ci/install-rust.sh
@@ -701,6 +731,7 @@ jobs:
   # and runs each harness over its generated seeds (fuzz/README.md).
   fuzz-harness:
     name: Fuzz harnesses (stable build and seeds)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -725,6 +756,7 @@ jobs:
 
   dependencies:
     name: Dependency policy (cargo-deny)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     permissions:
       contents: read

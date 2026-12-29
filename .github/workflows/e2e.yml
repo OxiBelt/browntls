@@ -6,6 +6,9 @@ name: Docker E2E
 # tests/e2e/e2e.py defines the matrix, the scenarios and the checks;
 # tests/e2e/README.md explains how to run them locally.
 
+# A branch of this repository is tested by its push run; its pull request
+# would repeat it for the same commit, so the jobs skip that event and keep it
+# for forks (docs/Maintenance.md, "Workflow triggers").
 on:
   push:
   pull_request:
@@ -20,6 +23,7 @@ env:
 jobs:
   matrix:
     name: Generate E2E matrices
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     permissions:
@@ -78,6 +82,7 @@ jobs:
 
   crl-signature:
     name: CLI Docker checks (digest, CRL and OCSP)
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -117,6 +122,7 @@ jobs:
 
   kernel-handoff:
     name: Unbuffered kernel handoff over Docker TCP
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -382,6 +388,7 @@ jobs:
   # CID route ownership under a forced multi-thread receive/close ordering.
   dtls-cid-route:
     name: DTLS ECH split CID route ownership
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 25
     permissions:
@@ -410,6 +417,7 @@ jobs:
   # Zstandard certificate compression.
   dns-zstd:
     name: DNS records and Zstandard interoperability
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -442,6 +450,7 @@ jobs:
 
   key-log:
     name: Key-log interoperability
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 40
     permissions:

@@ -18,7 +18,14 @@ fn handshake_every_quic_suite() {
         provider.cipher_suites = vec![*suite];
         let client_config = Arc::new(b_client_config_with(&chain, provider));
         let mut client = b_client(&client_config);
-        let mut server = b_server(&Arc::new(b_server_config(&chain)));
+        let server_config = Arc::new(b_server_config(&chain));
+        let mut server = b_server(&server_config);
+        v2_run(
+            &client_config,
+            &server_config,
+            bq::Version::V2,
+            bq::Version::V2,
+        );
         handshake(&mut client, &mut server).unwrap();
         assert_full_handshake(&mut client, &mut server);
         // Nothing of the TLS record layer is used.
@@ -111,7 +118,7 @@ fn quic_rfc9973_rejects_an_over_limit_offer_without_server_opt_in() {
 }
 
 #[test]
-fn quic_v1_negotiates_each_rfc10024_hybrid_and_pure_ml_kem_group() {
+fn quic_negotiates_each_rfc10024_hybrid_and_pure_ml_kem_group() {
     let chain = server_chain(KeyType::EcdsaP256);
     for group in [
         prov::kx_group::X25519MLKEM768,
@@ -134,7 +141,15 @@ fn quic_v1_negotiates_each_rfc10024_hybrid_and_pure_ml_kem_group() {
                 .unwrap();
         server_config.alpn_protocols = vec![ALPN.to_vec()];
         let mut client = b_client(&client_config);
-        let mut server = b_server(&Arc::new(server_config));
+        let server_config = Arc::new(server_config);
+        let mut server = b_server(&server_config);
+        let (v2, ..) = v2_run(
+            &client_config,
+            &server_config,
+            bq::Version::V2,
+            bq::Version::V2,
+        );
+        assert_eq!(v2.conn.negotiated_group(), Some(group.name()));
         handshake(&mut client, &mut server).unwrap();
         assert_full_handshake(&mut client, &mut server);
         assert_eq!(client.conn.negotiated_group(), Some(group.name()));

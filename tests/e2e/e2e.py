@@ -457,6 +457,8 @@ class Quic:
     close with no_application_protocol (CRYPTO_ERROR 0x0178).
     `extended_key_update` enables Extended Key Update on each browntls
     peer. With Go, the handshake and packet exchange proceed without it.
+    `v2` selects QUIC v2 at both endpoints and includes Version Information
+    in their transport parameters.
 
     `split` (with `ech`) puts ECH split mode between the client and the
     server: a browntls client-facing server (`quic-client-facing`) forwards
@@ -473,6 +475,7 @@ class Quic:
     alpn_mismatch: bool = False
     split: bool = False
     extended_key_update: bool = False
+    v2: bool = False
 
     @property
     def connections(self) -> int:
@@ -1223,6 +1226,8 @@ SCENARIOS: tuple[Scenario, ...] = (
     # rejected with retry configurations then retried, and GREASE, which
     # only browntls sends).
     _quic("quic-tls", Quic()),
+    _quic("quic-tls-v2", Quic(v2=True)),
+    _quic("quic-tls-v2-0rtt", Quic(v2=True, zero_rtt=True)),
     _quic("quic-tls-extended-key-update", Quic(extended_key_update=True)),
     _quic("quic-tls-aes256", Quic(), suite="TLS13_AES_256_GCM_SHA384"),
     _quic("quic-tls-hello-retry-request", Quic(hrr=True)),
@@ -2388,6 +2393,9 @@ QUIC_ALPN = "e2e-quic"
 QUIC_OTHER_ALPN = "e2e-other"
 QUIC_CLIENT_PARAMS = b"browntls-e2e client transport parameters".hex()
 QUIC_SERVER_PARAMS = b"browntls-e2e server transport parameters".hex()
+# Test connection IDs followed by Version Information (RFC 9368 §3).
+QUIC_V2_CLIENT_PARAMS = "0f0101" + "11086b3343cf6b3343cf"
+QUIC_V2_SERVER_PARAMS = "000103" + "0f0102" + "11086b3343cf6b3343cf"
 # CRYPTO_ERROR 0x0100 + alert (RFC 9001 §4.8).
 QUIC_ECH_REQUIRED = "0x0179"
 QUIC_NO_APPLICATION_PROTOCOL = "0x0178"
@@ -2413,6 +2421,8 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
             cmd += ["--sni-cert", f"{ECH_PUBLIC_NAME},{public}"]
             cmd += ["--ech-config", ech_file("current", "ech-config")]
             cmd += ["--ech-key", ech_file("current", "ech-key")]
+        if q.v2:
+            cmd.append("--quic-v2")
         if q.zero_rtt:
             cmd.append("--early-data")
         if q.refuse_zero_rtt:
@@ -2429,6 +2439,8 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
     if q.ech:
         cmd += ["-ech-config", ech_file("current", "ech-config")]
         cmd += ["-ech-key", ech_file("current", "ech-key")]
+    if q.v2:
+        cmd.append("-quic-v2")
     if q.zero_rtt:
         cmd.append("-early-data")
     if q.refuse_zero_rtt:
@@ -2526,6 +2538,8 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
             cmd += ["--ech-config-list", ech_list]
         if q.ech == "stale":
             cmd.append("--ech-retry")
+        if q.v2:
+            cmd.append("--quic-v2")
         if q.zero_rtt:
             cmd.append("--early-data")
         if q.extended_key_update:
@@ -2540,6 +2554,8 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
         cmd += ["-ech-config-list", ech_list]
     if q.ech == "stale":
         cmd.append("-retry")
+    if q.v2:
+        cmd.append("-quic-v2")
     if q.zero_rtt:
         cmd.append("-early-data")
     return cmd
@@ -2653,7 +2669,10 @@ def check_quic(
         problems.append(f"back-end server closes {closed('server')}")
     # The back-end server never sees the rejected first attempt.
     skipped = 1 if front is not None and q.ech == "stale" else 0
-    peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
+    if q.v2:
+        peer_params = {"client": QUIC_V2_SERVER_PARAMS, "server": QUIC_V2_CLIENT_PARAMS}
+    else:
+        peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
     eku = q.extended_key_update and client_impl == server_impl == "browntls"
     crypto_levels = QUIC_LEVELS.copy()
     if eku:
@@ -2673,6 +2692,7 @@ def check_quic(
             who = f"{impls[role]} {role} #{i}"
             want = {
                 "transport": "quic-tls",
+                "quic_version": "v2" if q.v2 else "v1",
                 "version": sc.expect_version,
                 "suite": sc.expect_suite,
                 "handshake": handshake,
@@ -2753,7 +2773,10 @@ def summarize_quic(containers: dict[str, Container], role: str) -> str:
         return "-"
     e = conns[-1]
     ech = e.get("ech", "Accepted" if e.get("ech_accepted") else "not accepted")
-    return f"QUIC-TLS {e.get('suite')} {e.get('handshake')} 0-RTT {e.get('zero_rtt')} ECH {ech}"
+    return (
+        f"QUIC-TLS {e.get('quic_version')} {e.get('suite')} {e.get('handshake')}"
+        f" 0-RTT {e.get('zero_rtt')} ECH {ech}"
+    )
 
 
 # ----------------------------------------------------------------- commands

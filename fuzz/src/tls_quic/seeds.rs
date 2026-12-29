@@ -136,3 +136,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(super::ech::seeds());
     seeds
 }
+
+/// Replay just the QUIC API corpus independently of the complete matrix.
+#[test]
+fn quic_driver_seeds() {
+    for seed in seeds() {
+        super::run(&seed);
+    }
+}

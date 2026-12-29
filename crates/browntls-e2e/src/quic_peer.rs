@@ -7,13 +7,13 @@
 //! browntls-e2e quic-server --listen ADDR --cert FILE --key FILE
 //!                          --alpn PROTO... [--accept N]
 //!                          [--early-data [--refuse-early-data]]
-//!                          [--extended-key-update]
+//!                          [--quic-v2] [--extended-key-update]
 //!                          [--sni-cert NAME,CERT,KEY]... [ECH-SERVER...]
 //!                          [--suite NAME]... [--group NAME]...
 //! browntls-e2e quic-client --connect HOST:PORT --server-name NAME --ca FILE
 //!                          --alpn PROTO... [--connections N] [--early-data]
 //!                          [--wait SECS] [ECH-CLIENT...]
-//!                          [--extended-key-update]
+//!                          [--quic-v2] [--extended-key-update]
 //!                          [--suite NAME]... [--group NAME]...
 //! ```
 //!
@@ -61,7 +61,8 @@ use super::quic_wire::{
     CLIENT_HANDSHAKE_PAYLOAD, CLIENT_PARAMS, CLIENT_PAYLOAD, EARLY_PAYLOAD, EXPORTER_CONTEXT,
     EXPORTER_LABEL, EXPORTER_LEN, Frame, HANDSHAKE, HANDSHAKE_PACKET, HANDSHAKE_PN, INITIAL,
     ONE_RTT, ONE_RTT_PACKET, ONE_RTT_PN, PROTOCOL_VIOLATION, SERVER_HANDSHAKE_PAYLOAD,
-    SERVER_PARAMS, SERVER_PAYLOAD, Wire, ZERO_RTT_PACKET, ZERO_RTT_PN, hex, level_name, open, seal,
+    SERVER_PARAMS, SERVER_PAYLOAD, V2_CLIENT_PARAMS, V2_SERVER_PARAMS, Wire, ZERO_RTT_PACKET,
+    ZERO_RTT_PN, hex, level_name, open, seal,
 };
 use super::{IO_TIMEOUT, Options, Result, connect_with_retry, required, roots, set_timeouts};
 
@@ -383,6 +384,12 @@ impl Driver {
             ("index", Value::Num(index)),
             ("transport", "quic-tls".into()),
         ];
+        let version = match self.conn.version() {
+            quic::Version::V1 => "v1",
+            quic::Version::V2 => "v2",
+            other => return Err(format!("unexpected QUIC version {other:?}")),
+        };
+        fields.push(("quic_version", version.into()));
         fields.extend(negotiated(&self.conn));
         let alpn = self.conn.alpn_protocol().map(String::from_utf8_lossy);
         fields.push(("alpn", alpn.map_or("none".into(), String::from).into()));
@@ -455,6 +462,11 @@ pub(super) fn client(o: &Options) -> Result<()> {
     let connect = required(o.connect.as_ref(), "--connect")?;
     let name = required(o.server_name.as_ref(), "--server-name")?;
     let server_name = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
+    let (version, params) = if o.quic_v2 {
+        (quic::Version::V2, V2_CLIENT_PARAMS)
+    } else {
+        (quic::Version::V1, CLIENT_PARAMS)
+    };
     let mut config = Arc::new(client_config(o)?);
     let mut retried = false;
     let mut completed = 0;
@@ -466,9 +478,9 @@ pub(super) fn client(o: &Options) -> Result<()> {
         set_timeouts(&sock)?;
         let conn = quic::ClientConnection::new(
             config.clone(),
-            quic::Version::V1,
+            version,
             server_name.clone(),
-            CLIENT_PARAMS.to_vec(),
+            params.to_vec(),
         )
         .map_err(|e| e.to_string())?;
         let mut driver = Driver::new(conn.into(), peer_wire(sock, o));
@@ -579,14 +591,16 @@ pub(super) fn serve(
     index: usize,
     received: Option<&[u8]>,
 ) -> Result<()> {
-    let mut conn = match quic::ServerConnection::new(
-        config.clone(),
-        quic::Version::V1,
-        SERVER_PARAMS.to_vec(),
-    ) {
-        Ok(conn) => conn,
-        Err(e) => return report_error(index, e.to_string()),
+    let (version, client_params, server_params) = if o.quic_v2 {
+        (quic::Version::V2, V2_CLIENT_PARAMS, V2_SERVER_PARAMS)
+    } else {
+        (quic::Version::V1, CLIENT_PARAMS, SERVER_PARAMS)
     };
+    let mut conn =
+        match quic::ServerConnection::new(config.clone(), version, server_params.to_vec()) {
+            Ok(conn) => conn,
+            Err(e) => return report_error(index, e.to_string()),
+        };
     conn.set_resumption_data(RESUMPTION_DATA);
     let check = Arc::new(Mutex::new(None));
     if o.early_data {
@@ -594,7 +608,7 @@ pub(super) fn serve(
         let refuse = o.refuse_early_data;
         conn.set_zero_rtt_check(move |attempt| {
             let ok = attempt.resumption_data() == RESUMPTION_DATA
-                && attempt.transport_parameters() == CLIENT_PARAMS;
+                && attempt.transport_parameters() == client_params;
             if let Ok(mut seen) = seen.lock() {
                 *seen = Some(ok);
             }

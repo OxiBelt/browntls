@@ -242,7 +242,8 @@ allows it, with browntls as server against the peer's client:
   `close_notify` unread, which the blocking relay also takes as the end);
 - QUIC-TLS (RFC 9001, suites `browntls` and `go`; see
   [QUIC-TLS interoperability](#quic-tls-interoperability)): `quic-tls`,
-  `quic-tls-aes256`, `quic-tls-hello-retry-request`,
+  `quic-tls-v2`, `quic-tls-v2-0rtt`, `quic-tls-aes256`,
+  `quic-tls-hello-retry-request`,
   `quic-tls-resumption`, `quic-tls-0rtt`, `quic-tls-0rtt-refused`,
   `quic-tls-alpn-mismatch`, `quic-tls-extended-key-update`,
   `quic-tls-ech`, `quic-tls-ech-resumption`, `quic-tls-ech-retry-configs`
@@ -415,6 +416,19 @@ scenario pins an AES-GCM suite on the browntls side: Go cannot restrict its
 TLS 1.3 suites and has no public ChaCha20-Poly1305 for the packet check, so
 ChaCha20-Poly1305 QUIC packet protection is covered by the in-process
 tests against rustls only.
+
+`quic-tls-v2` selects QUIC v2 at both endpoints. `quic-tls-v2-0rtt` also
+resumes a v2 session and opens a packet under the 0-RTT keys. Each runs with
+browntls as the client and as the server against Go, and between browntls
+peers. Both endpoints report their QUIC version separately from TLS 1.3,
+and the harness checks the received transport parameters, including the
+[RFC 9368 §3](https://www.rfc-editor.org/rfc/rfc9368.html#section-3)
+Version Information. Go derives packet and header keys using the v2 labels
+and checks them against
+[RFC 9369 Appendix A](https://www.rfc-editor.org/rfc/rfc9369.html#appendix-A)
+when building the peer image. These scenarios use fixed versions over the
+test transport. Compatible version switches and QUIC packet framing are
+outside the scope of these scenarios.
 
 `quic-tls-extended-key-update` opts in on each browntls peer. Two browntls
 containers alternate initiating three updates after transport confirmation.

@@ -368,7 +368,7 @@ let server = ServerConfig::builder_with_provider(provider)
 ```
 
 The same group policy applies through the core, Tokio and DTLS APIs, the
-QUIC v1 handshake, and the handshake that precedes a kTLS handoff. Use
+QUIC v1 or v2 handshake, and the handshake before a kTLS handoff. Use
 `negotiated_key_exchange_group()` on the connection to inspect the result.
 The matching RustCrypto provider and group are in `crypto::rustcrypto`.
 The opt-in pure ML-KEM groups of draft-ietf-tls-mlkem
@@ -398,6 +398,24 @@ let mut response = Vec::new();
 tls.read_to_end(&mut response)?;
 # Ok(())
 # }
+```
+
+## QUIC v1 and v2
+
+Use `browntls::quic` for the low-level connections and the ordered
+Sans-I/O driver. The `tokio` feature adds `browntls::tokio::quic` for
+asynchronous sessions over a caller-provided `CryptoIo` carrier.
+QUIC v1 remains the default. For v2 the transport must exchange and
+validate RFC 9368 version information. It also owns packet handling,
+reassembly, Retry, token policy, key retirement and loss recovery.
+
+Run the in-memory examples from the repository root. Both switch from
+v1 to v2, validate fixed transport parameters and drive a ticket after
+the handshake. They omit packet framing and network I/O.
+
+```sh
+cargo run -p browntls --example quic_v2
+cargo run -p browntls --features tokio --example quic_v2_tokio
 ```
 
 ## QUIC Extended Key Update example

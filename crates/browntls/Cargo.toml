@@ -13,7 +13,7 @@ documentation = "https://docs.rs/browntls"
 readme = "README.md"
 keywords = ["tls", "ssl", "tokio", "ktls", "cryptography"]
 categories = ["cryptography", "network-programming", "asynchronous"]
-include = ["/src/**/*.rs", "/examples/quic_eku.rs", "/README.md", "/CLI.md", "/LICENSE"]
+include = ["/src/**/*.rs", "/examples/quic_eku.rs", "/examples/quic_v2*.rs", "/examples/quic_v2_common/mod.rs", "/README.md", "/CLI.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -119,7 +119,7 @@ windows-sys = { version = "=0.101.0", features = ["Win32_Foundation", "Win32_Sec
 [dev-dependencies]
 # The tests name browntls items through this crate only, as an application
 # does; Tokio is the runtime an application brings itself.
-tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
+tokio = { workspace = true, features = ["rt", "macros", "net", "io-util", "time"] }
 # Certificates generated at test run time (no committed private keys).
 rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"] }
 # RSA key generation for the RFC 9963 legacy client key test
@@ -127,6 +127,14 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # and no generated private key is committed. Test data only; every TLS item
 # is still named through this crate.
 browntls-crypto = { workspace = true }
+
+[[example]]
+name = "quic_v2"
+required-features = ["std", "native"]
+
+[[example]]
+name = "quic_v2_tokio"
+required-features = ["tokio", "native"]
 
 [[example]]
 name = "quic_eku"

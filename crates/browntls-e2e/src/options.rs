@@ -86,6 +86,8 @@ pub(crate) struct Options {
     pub(crate) early_data: bool,
     /// `quic-server`: the 0-RTT check refuses (`--refuse-early-data`).
     pub(crate) refuse_early_data: bool,
+    /// Select QUIC version 2 for the framed test connection.
+    pub(crate) quic_v2: bool,
     /// Offer QUIC Extended Key Update and exercise it if negotiated.
     pub(crate) extended_key_update: bool,
     /// A KeyUpdate before this side's application data (`--key-update`).
@@ -237,6 +239,9 @@ impl Options {
                     if matches!(command, "client" | "server") || command.starts_with("dtls-") =>
                 {
                     Some(&mut o.key_update)
+                }
+                "--quic-v2" if matches!(command, "quic-client" | "quic-server") => {
+                    Some(&mut o.quic_v2)
                 }
                 "--extended-key-update" if matches!(command, "quic-client" | "quic-server") => {
                     Some(&mut o.extended_key_update)

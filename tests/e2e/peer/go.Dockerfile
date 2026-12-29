@@ -6,8 +6,8 @@
 FROM golang:1.27-alpine@sha256:8a75a689dd0c842764e6df05ff6d8a06fd2c2824f3668352f747bef28e6b39fa AS build
 WORKDIR /src
 COPY go/go.mod go/main.go go/quic.go go/quicprot.go ./
-# selftest checks the peer's own QUIC packet protection against RFC 9001
-# Appendix A, so a wrong derivation fails the build.
+# selftest checks the peer's QUIC packet protection against Appendix A
+# of RFC 9001 and RFC 9369.
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local GOFLAGS=-mod=mod go build -trimpath -o /out/go-peer . \
  && /out/go-peer selftest \
  && go version > /out/go-version

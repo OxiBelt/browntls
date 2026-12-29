@@ -5,10 +5,10 @@
 //
 //	go-peer quic-server -listen ADDR -cert FILE -key FILE [-cert FILE -key FILE]
 //	                    -alpn PROTO [-accept N] [-early-data [-refuse-early-data]]
-//	                    [-p256-only] [-ech-config FILE -ech-key FILE]
+//	                    [-quic-v2] [-p256-only] [-ech-config FILE -ech-key FILE]
 //	go-peer quic-client -connect HOST:PORT -server-name NAME -ca FILE
 //	                    -alpn PROTO [-connections N] [-early-data]
-//	                    [-ech-config-list FILE [-retry]]
+//	                    [-quic-v2] [-ech-config-list FILE [-retry]]
 //
 // Every frame is a type byte, a big-endian uint32 length and that many
 // bytes: types 0, 1 and 2 carry CRYPTO data at the Initial, Handshake and
@@ -55,7 +55,11 @@ const (
 	echRequired        = 0x100 + 121
 )
 
+// RFC 9368 §3 Version Information (0x11) follows the fixture connection IDs.
 var (
+	v2ClientParams = unhex("0f0101" + "11086b3343cf6b3343cf")
+	v2ServerParams = unhex("000103" + "0f0102" + "11086b3343cf6b3343cf")
+
 	clientParams    = []byte("browntls-e2e client transport parameters")
 	serverParams    = []byte("browntls-e2e server transport parameters")
 	exporterLabel   = "EXPORTER-browntls-e2e-quic"
@@ -136,6 +140,7 @@ type quicPeer struct {
 	conn      *tls.QUICConn
 	sock      net.Conn
 	client    bool
+	v2        bool
 	readable  [3]bool
 	hsIn      *protector
 	oneRTTIn  *protector
@@ -170,6 +175,19 @@ func (p *quicPeer) violation(format string, args ...any) error {
 	return p.closeWith(protocolViolation, fmt.Errorf(format, args...))
 }
 
+func (p *quicPeer) localParams() []byte {
+	if p.client {
+		if p.v2 {
+			return v2ClientParams
+		}
+		return clientParams
+	}
+	if p.v2 {
+		return v2ServerParams
+	}
+	return serverParams
+}
+
 // drain handles the connection's pending events.
 func (p *quicPeer) drain() error {
 	for {
@@ -178,11 +196,7 @@ func (p *quicPeer) drain() error {
 		case tls.QUICNoEvent:
 			return nil
 		case tls.QUICTransportParametersRequired:
-			if p.client {
-				p.conn.SetTransportParameters(clientParams)
-			} else {
-				p.conn.SetTransportParameters(serverParams)
-			}
+			p.conn.SetTransportParameters(p.localParams())
 		case tls.QUICTransportParameters:
 			p.params = append([]byte{}, ev.Data...)
 		case tls.QUICWriteData:
@@ -196,13 +210,13 @@ func (p *quicPeer) drain() error {
 		case tls.QUICSetReadSecret:
 			switch ev.Level {
 			case tls.QUICEncryptionLevelEarly:
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
 				p.early, p.earlyAccepted = prot, true
 			case tls.QUICEncryptionLevelHandshake:
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
@@ -210,7 +224,7 @@ func (p *quicPeer) drain() error {
 				// RFC 9001 §4.9.1: no Initial data follows.
 				p.readable = [3]bool{false, true, false}
 			case tls.QUICEncryptionLevelApplication:
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
@@ -227,7 +241,7 @@ func (p *quicPeer) drain() error {
 				if !p.sendEarly {
 					continue
 				}
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
@@ -241,7 +255,7 @@ func (p *quicPeer) drain() error {
 				p.early, p.earlyOffered = prot, true
 			case tls.QUICEncryptionLevelHandshake:
 				// The Handshake test packet goes out at once.
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
@@ -257,7 +271,7 @@ func (p *quicPeer) drain() error {
 					return err
 				}
 			case tls.QUICEncryptionLevelApplication:
-				prot, err := newProtector(ev.Suite, ev.Data)
+				prot, err := newProtector(ev.Suite, ev.Data, p.v2)
 				if err != nil {
 					return err
 				}
@@ -459,12 +473,17 @@ func (p *quicPeer) report(role string, index int) (map[string]any, error) {
 	case p.earlyOffered || p.earlyDropped:
 		zeroRTT = "rejected"
 	}
+	version := "v1"
+	if p.v2 {
+		version = "v2"
+	}
 	ev := map[string]any{
 		"event":                     "connection",
 		"role":                      role,
 		"index":                     index,
 		"transport":                 "quic-tls",
 		"version":                   versionName(state.Version),
+		"quic_version":              version,
 		"suite":                     suiteName(state.CipherSuite),
 		"group":                     groupName(state.CurveID),
 		"handshake":                 handshakeKind(state),
@@ -509,6 +528,7 @@ func quicServer(args []string) {
 	fs.Var(&keys, "key", "private key (PEM), one per -cert")
 	var alpn multi
 	fs.Var(&alpn, "alpn", "ALPN protocol, repeatable")
+	v2 := fs.Bool("quic-v2", false, "use QUIC v2 packet protection and transport parameters")
 	echConfig := fs.String("ech-config", "", "ECHConfig (binary)")
 	echKey := fs.String("ech-key", "", "ECH private key (raw)")
 	accept := fs.Int("accept", 1, "connections to serve")
@@ -567,12 +587,13 @@ func quicServer(args []string) {
 				EnableSessionEvents: *earlyData,
 			}),
 			sock:         sock,
+			v2:           *v2,
 			readable:     [3]bool{true, false, false},
 			issueEarly:   *earlyData,
 			refuseEarly:  *refuseEarly,
 			zeroRTTCheck: "not-run",
 		}
-		p.conn.SetTransportParameters(serverParams)
+		p.conn.SetTransportParameters(p.localParams())
 		err = p.run()
 		var ev map[string]any
 		if err == nil {
@@ -604,6 +625,7 @@ func quicClient(args []string) {
 	ca := fs.String("ca", "", "trusted CA (PEM)")
 	var alpn multi
 	fs.Var(&alpn, "alpn", "ALPN protocol, repeatable")
+	v2 := fs.Bool("quic-v2", false, "use QUIC v2 packet protection and transport parameters")
 	echList := fs.String("ech-config-list", "", "ECHConfigList (binary)")
 	retry := fs.Bool("retry", false, "retry once with the retry configurations")
 	connections := fs.Int("connections", 1, "connections; the later ones resume")
@@ -646,10 +668,11 @@ func quicClient(args []string) {
 			conn:      tls.QUICClient(&tls.QUICConfig{TLSConfig: config}),
 			sock:      sock,
 			client:    true,
+			v2:        *v2,
 			readable:  [3]bool{true, false, false},
 			sendEarly: *earlyData,
 		}
-		p.conn.SetTransportParameters(clientParams)
+		p.conn.SetTransportParameters(p.localParams())
 		err = p.run()
 		var ev map[string]any
 		if err == nil {

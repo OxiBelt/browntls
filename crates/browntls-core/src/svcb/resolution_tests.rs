@@ -242,10 +242,20 @@ fn dns_ech_reaches_quic_attempts() {
     let attempt = &result.alternatives[0];
     assert_eq!(attempt.endpoint().transport, Transport::Quic);
     assert!(matches!(attempt.config.ech_mode, Some(EchMode::Enable(_))));
-    let conn = attempt
-        .quic_connection(crate::quic::Version::V1, alloc::vec![1, 2, 3])
-        .unwrap();
-    assert_eq!(conn.ech_status(), crate::ech::EchStatus::Offered);
+    use crate::quic::{Driver, Event, Level, Version};
+    for v in [Version::V1, Version::V2] {
+        let conn = attempt.quic_connection(v, alloc::vec![1, 2, 3]).unwrap();
+        assert_eq!(conn.ech_status(), crate::ech::EchStatus::Offered);
+        let mut driver = Driver::client(conn).unwrap();
+        assert_eq!(driver.connection().original_version(), v);
+        assert!(matches!(
+            driver.next_event().unwrap(),
+            Event::Write {
+                level: Level::Initial,
+                ..
+            }
+        ));
+    }
 }
 
 #[test]

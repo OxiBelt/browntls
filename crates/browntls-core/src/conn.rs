@@ -222,45 +222,58 @@ impl<Data: SideData> ConnectionCore<Data> {
     /// QUIC (RFC 9001 §4.1.3): processes in-order handshake bytes taken from
     /// CRYPTO frames. There is no record layer; the bytes are TLS handshake
     /// messages, possibly fragmented or coalesced.
-    pub(crate) fn read_quic_handshake(&mut self, mut data: &[u8]) -> Result<(), Error> {
-        let mut state = match mem::replace(&mut self.state, Err(Error::HandshakeNotComplete)) {
-            Ok(state) => state,
-            Err(e) => {
-                self.state = Err(e.clone());
-                return Err(e);
-            }
-        };
+    pub(crate) fn read_quic_handshake(&mut self, data: &[u8]) -> Result<(), Error> {
+        let used = self.read_quic_handshake_partial(data)?;
+        self.deframer
+            .joiner
+            .defer(&data[used..])
+            .map_err(|err| self.quic_input_error(err))
+    }
 
-        loop {
-            let take = data.len().min(self.deframer.joiner.room());
-            if take > 0 {
-                if let Err(err) = self.deframer.joiner.push(&data[..take]) {
-                    let err = match err {
-                        Error::InvalidMessage(e) => self
-                            .common_state
-                            .send_fatal_alert(AlertDescription::from(e), err),
-                        other => other,
-                    };
-                    return Err(self.fail(err));
+    fn quic_input_error(&mut self, err: Error) -> Error {
+        let err = match err {
+            Error::InvalidMessage(e) => self
+                .common_state
+                .send_fatal_alert(AlertDescription::from(e), err),
+            other => other,
+        };
+        self.fail(err)
+    }
+
+    /// Process an exact prefix. In particular, leave a coalesced suffix
+    /// with the caller if a continuation is needed.
+    pub(crate) fn read_quic_handshake_partial(&mut self, mut data: &[u8]) -> Result<usize, Error> {
+        let mut state = self.take_state()?;
+        let initial = data.len();
+        while self.common_state.pending_revocation.is_none() {
+            let needed = self
+                .deframer
+                .joiner
+                .needed()
+                .map_err(|err| self.quic_input_error(err))?;
+            if needed != 0 {
+                if data.is_empty() {
+                    break;
                 }
+                let take = data.len().min(needed);
+                self.deframer
+                    .joiner
+                    .push(&data[..take])
+                    .map_err(|err| self.quic_input_error(err))?;
                 data = &data[take..];
             }
-
-            let mut progressed = false;
-            while self.common_state.pending_revocation.is_none()
-                && let Some(len) = self.deframer.joiner.complete_message_len()
-            {
-                progressed = true;
-                let read_level = self.common_state.quic.as_ref().map(|q| q.read_level);
-                let version = self
-                    .common_state
-                    .negotiated_version
-                    .unwrap_or(ProtocolVersion::TLSv1_2);
-                let bytes = &self.deframer.joiner.buffered()[..len];
-                let result = match HandshakeMessagePayload::read_version(
-                    &mut CodecReader::init(bytes),
-                    version,
-                ) {
+            let Some(len) = self.deframer.joiner.complete_message_len() else {
+                continue;
+            };
+            let read_level = self.common_state.quic.as_ref().map(|q| q.read_level);
+            let version = self
+                .common_state
+                .negotiated_version
+                .unwrap_or(ProtocolVersion::TLSv1_2);
+            let bytes = &self.deframer.joiner.buffered()[..len];
+            let result =
+                match HandshakeMessagePayload::read_version(&mut CodecReader::init(bytes), version)
+                {
                     Ok(parsed) => {
                         let msg = Message {
                             version,
@@ -275,39 +288,23 @@ impl<Data: SideData> ConnectionCore<Data> {
                         .common_state
                         .send_fatal_alert(AlertDescription::from(err), Error::from(err))),
                 };
-                self.deframer.joiner.consume(len);
-                state = match result {
-                    Ok(next) => next,
-                    Err(err) => return Err(self.fail(err)),
-                };
+            self.deframer.joiner.consume(len);
+            state = match result {
+                Ok(next) => next,
+                Err(err) => return Err(self.fail(err)),
+            };
 
-                // RFC 9001 §4.1.3: once the peer moves to a new encryption
-                // level, no data of the previous level may remain
-                // unconsumed. That is a QUIC PROTOCOL_VIOLATION, not a TLS
-                // alert.
-                let level_changed =
-                    self.common_state.quic.as_ref().map(|q| q.read_level) != read_level;
-                if level_changed && (!self.deframer.joiner.is_empty() || !data.is_empty()) {
-                    return Err(self.fail(PeerMisbehaved::KeyEpochWithPendingFragment.into()));
-                }
-            }
-
-            if data.is_empty() {
-                break;
-            }
-            if take == 0 && !progressed {
-                // Unreachable: the joiner rejects a declared length that
-                // does not fit before it fills up.
-                let err = self.common_state.send_fatal_alert(
-                    AlertDescription::DecodeError,
-                    InvalidMessage::HandshakePayloadTooLarge,
-                );
-                return Err(self.fail(err));
+            // RFC 9001 §4.1.3: once the peer moves to a new encryption
+            // level, no data of the previous level may remain
+            // unconsumed. That is a QUIC PROTOCOL_VIOLATION, not a TLS
+            // alert.
+            let level_changed = self.common_state.quic.as_ref().map(|q| q.read_level) != read_level;
+            if level_changed && (!self.deframer.joiner.is_empty() || !data.is_empty()) {
+                return Err(self.fail(PeerMisbehaved::KeyEpochWithPendingFragment.into()));
             }
         }
-
         self.state = Ok(state);
-        Ok(())
+        Ok(initial - data.len())
     }
 
     pub(crate) fn resolve_peer_revocation(

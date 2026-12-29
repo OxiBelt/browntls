@@ -191,11 +191,29 @@ impl HandshakeJoiner {
     const MAX_BUFFERED: usize = MAX_HANDSHAKE_SIZE as usize + 4 + super::message::MAX_PLAINTEXT_LEN;
 
     pub(crate) fn push(&mut self, fragment: &[u8]) -> Result<(), Error> {
-        if self.buf.len() + fragment.len() > Self::MAX_BUFFERED {
+        self.defer(fragment)?;
+        self.check_declared_length()
+    }
+
+    /// Bytes up to the next header or message boundary. QUIC can pause
+    /// after any message, so it must avoid reading ahead into the next.
+    pub(crate) fn needed(&self) -> Result<usize, Error> {
+        self.check_declared_length()?;
+        let total = match self.buf.get(1..4) {
+            Some(len) => 4 + u32::from_be_bytes([0, len[0], len[1], len[2]]) as usize,
+            None => 4,
+        };
+        Ok(total.saturating_sub(self.buf.len()))
+    }
+
+    /// Save a paused QUIC flight without interpreting the next header
+    /// until the caller resumes processing.
+    pub(crate) fn defer(&mut self, data: &[u8]) -> Result<(), Error> {
+        if data.len() > self.room() {
             return Err(InvalidMessage::HandshakePayloadTooLarge.into());
         }
-        self.buf.extend_from_slice(fragment);
-        self.check_declared_length()
+        self.buf.extend_from_slice(data);
+        Ok(())
     }
 
     /// Rejects a buffered header that declares an over-long message as soon as

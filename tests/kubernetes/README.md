@@ -265,3 +265,30 @@ Pods, because Kubernetes admission can race its creation in a fresh cluster.
 When `--profile` is omitted, the runner creates and removes a unique minikube
 profile. With `--profile`, it leaves that profile running. Run-owned image tags,
 namespace resources, PSK, certificates, and routing key are isolated per run.
+
+## Multipath QUIC packet protection
+
+Build the current checkout and run the two-route probe on x86-64 Linux.
+
+```sh
+python3 -B tests/e2e/e2e.py build --arch amd64 --tag browntls-e2e:quic-amd64
+python3 -B tests/kubernetes/quic_multipath.py --image browntls-e2e:quic-amd64
+python3 -B -m unittest discover -s tests/kubernetes -p 'test_quic_multipath.py'
+```
+
+The runner uses the same prerequisites as the revocation suite. It checks
+the image revision and source digest, then creates a temporary minikube
+profile on the system Docker daemon. Pass `--profile NAME` to reuse a running
+IPv4 profile. Cleanup covers the run's namespace, temporary image tag and
+any profile created by the runner. The dedicated QUIC multipath workflow
+runs on pushes, pull requests and manual dispatch.
+
+The pods drive the Tokio QUIC-TLS API over a test carrier. A TCP Service
+carries ordered CRYPTO data and server confirmation. The client validates a
+fresh certificate for the Service DNS name. Only the server pod mounts its
+private key. Each path uses a separate UDP Service and server socket. Both
+directions open packets at the same packet number on both paths, checking
+that changing only the path ID fails authentication. They repeat the
+exchange after an ordinary key update. Fixed test headers, paths and
+phases exercise RFC 10069 packet protection. QUIC wire framing, address
+validation, migration, loss recovery and live scheduling are out of scope.

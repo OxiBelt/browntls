@@ -256,6 +256,7 @@ mod options;
 mod output;
 mod pwd;
 mod quic_client_facing;
+mod quic_multipath;
 mod quic_peer;
 mod quic_wire;
 #[cfg(target_os = "linux")]
@@ -417,6 +418,7 @@ fn main() {
             dtls_relay_starvation::run(rest)
         }
         Some((cmd, rest)) if cmd == "svcb-client" => svcb_client::run(rest),
+        Some((cmd, rest)) if cmd == "quic-route-probe" => quic_multipath::run(rest),
         Some((cmd, rest)) if cmd == "quic-server" => {
             Options::parse(rest, cmd).and_then(|o| quic_peer::server(&o))
         }
@@ -462,7 +464,7 @@ fn main() {
             let usage = concat!(
                 "usage: browntls-e2e info | ech-keygen | openpgp-cert | server | client-facing | client",
                 " | dtls-server | dtls-client | dtls-client-facing | dtls-backend-relay",
-                " | quic-server | quic-client | quic-client-facing",
+                " | quic-server | quic-client | quic-client-facing | quic-route-probe",
                 " | svcb-client",
                 " | early-data-server | early-data-client",
                 " | half-rtt-refresh-server | half-rtt-refresh-client"

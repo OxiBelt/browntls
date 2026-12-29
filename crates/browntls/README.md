@@ -400,6 +400,19 @@ tls.read_to_end(&mut response)?;
 # }
 ```
 
+## QUIC Extended Key Update example
+
+Run the example from the repository root.
+
+```sh
+cargo run -p browntls --example quic_eku --features quic-extended-key-update
+```
+
+Two in-memory peers negotiate the experimental
+profile, exchange new packet keys and confirm both directions. Use only
+with controlled peers. This requires transport integration and disables
+ticket resumption and 0-RTT even on fallback.
+
 ## Features
 
 Every feature turns on the feature of the same name in the crates behind

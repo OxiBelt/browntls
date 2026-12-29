@@ -455,6 +455,8 @@ class Quic:
     restricts the server to P-256, for a HelloRetryRequest. With
     `alpn_mismatch` the client offers another protocol and the server must
     close with no_application_protocol (CRYPTO_ERROR 0x0178).
+    `extended_key_update` enables Extended Key Update on each browntls
+    peer. With Go, the handshake and packet exchange proceed without it.
 
     `split` (with `ech`) puts ECH split mode between the client and the
     server: a browntls client-facing server (`quic-client-facing`) forwards
@@ -470,6 +472,7 @@ class Quic:
     hrr: bool = False
     alpn_mismatch: bool = False
     split: bool = False
+    extended_key_update: bool = False
 
     @property
     def connections(self) -> int:
@@ -1220,6 +1223,7 @@ SCENARIOS: tuple[Scenario, ...] = (
     # rejected with retry configurations then retried, and GREASE, which
     # only browntls sends).
     _quic("quic-tls", Quic()),
+    _quic("quic-tls-extended-key-update", Quic(extended_key_update=True)),
     _quic("quic-tls-aes256", Quic(), suite="TLS13_AES_256_GCM_SHA384"),
     _quic("quic-tls-hello-retry-request", Quic(hrr=True)),
     _quic("quic-tls-resumption", Quic(resumption=True)),
@@ -2390,6 +2394,7 @@ QUIC_NO_APPLICATION_PROTOCOL = "0x0178"
 # The levels CRYPTO data reaches each side at: the server's tickets come at
 # 1-RTT, nothing else does.
 QUIC_LEVELS = {"client": "Initial,Handshake,OneRtt", "server": "Initial,Handshake"}
+QUIC_EKU_GENERATIONS = 3
 
 
 def quic_server_command(sc: Scenario, impl: str) -> list[str]:
@@ -2412,6 +2417,8 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
             cmd.append("--early-data")
         if q.refuse_zero_rtt:
             cmd.append("--refuse-early-data")
+        if q.extended_key_update:
+            cmd.append("--extended-key-update")
         if q.hrr:
             cmd += ["--group", "secp256r1"]
         return cmd
@@ -2521,6 +2528,8 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
             cmd.append("--ech-retry")
         if q.zero_rtt:
             cmd.append("--early-data")
+        if q.extended_key_update:
+            cmd.append("--extended-key-update")
         return cmd
     if q.ech == "grease":
         raise ValueError(f"{impl} sends no ECH GREASE")
@@ -2645,6 +2654,13 @@ def check_quic(
     # The back-end server never sees the rejected first attempt.
     skipped = 1 if front is not None and q.ech == "stale" else 0
     peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
+    eku = q.extended_key_update and client_impl == server_impl == "browntls"
+    crypto_levels = QUIC_LEVELS.copy()
+    if eku:
+        crypto_levels["server"] = QUIC_LEVELS["client"]
+    elif q.extended_key_update and server_impl == "browntls":
+        # The opted-in server suppresses its tickets even on fallback.
+        crypto_levels["client"] = QUIC_LEVELS["server"]
     for i, (c, s) in enumerate(zip(conns["client"], conns["server"])):
         resumed = i > 0
         handshake = "Resumed" if resumed else sc.expect_handshake
@@ -2662,11 +2678,16 @@ def check_quic(
                 "handshake": handshake,
                 "alpn": QUIC_ALPN,
                 "peer_transport_parameters": peer_params[role],
-                "crypto_levels": QUIC_LEVELS[role],
+                "crypto_levels": crypto_levels[role],
                 "packet_opened": True,
                 "handshake_packet_opened": True,
                 "zero_rtt": zero_rtt,
             }
+            if q.extended_key_update and impls[role] == "browntls":
+                want["extended_key_update"] = eku
+                want["extended_key_update_generations"] = QUIC_EKU_GENERATIONS if eku else 0
+                if eku:
+                    want["extended_key_update_exporter_agreement"] = True
             if not resumed:
                 want["group"] = sc.expect_group
             if role == "server":
@@ -2683,9 +2704,13 @@ def check_quic(
         index = s.get("index")
         if not isinstance(index, int) or c.get("index") != index + skipped:
             problems.append(f"#{i}: index {c.get('index')!r} on the client, {index!r} on the server")
-        exporter = c.get("exporter")
-        if not exporter or len(exporter) != 64 or exporter != s.get("exporter"):
-            problems.append(f"#{i}: exporters differ: {exporter!r}, {s.get('exporter')!r}")
+        if eku:
+            if "exporter" in c or "exporter" in s:
+                problems.append(f"#{i}: Extended Key Update peers reported an exporter value")
+        else:
+            exporter = c.get("exporter")
+            if not exporter or len(exporter) != 64 or exporter != s.get("exporter"):
+                problems.append(f"#{i}: exporters differ: {exporter!r}, {s.get('exporter')!r}")
     return problems
 
 

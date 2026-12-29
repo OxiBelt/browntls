@@ -13,7 +13,7 @@ documentation = "https://docs.rs/browntls"
 readme = "README.md"
 keywords = ["tls", "ssl", "tokio", "ktls", "cryptography"]
 categories = ["cryptography", "network-programming", "asynchronous"]
-include = ["/src/**/*.rs", "/README.md", "/CLI.md", "/LICENSE"]
+include = ["/src/**/*.rs", "/examples/quic_eku.rs", "/README.md", "/CLI.md", "/LICENSE"]
 
 [package.metadata.docs.rs]
 all-features = true
@@ -127,6 +127,10 @@ rcgen = { version = "0.14", default-features = false, features = ["ring", "pem"]
 # and no generated private key is committed. Test data only; every TLS item
 # is still named through this crate.
 browntls-crypto = { workspace = true }
+
+[[example]]
+name = "quic_eku"
+required-features = ["std", "native", "quic-extended-key-update"]
 
 [[bin]]
 name = "browntls"

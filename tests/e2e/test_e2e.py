@@ -1148,6 +1148,61 @@ class QuicTest(unittest.TestCase):
         self.assertIn(e2e.QUIC_OTHER_ALPN, e2e.quic_client_command(mismatch, "browntls"))
         self.assertIn(e2e.QUIC_ALPN, e2e.quic_server_command(mismatch, "go"))
 
+    def test_extended_key_update_commands(self):
+        sc = self.scenario("quic-tls-extended-key-update")
+        for command in (e2e.quic_client_command, e2e.quic_server_command):
+            self.assertIn("--extended-key-update", command(sc, "browntls"))
+            self.assertNotIn("--extended-key-update", command(sc, "go"))
+
+    def test_extended_key_update_requires_both_peers_to_report_success(self):
+        name = "quic-tls-extended-key-update"
+        fields = {
+            "crypto_levels": e2e.QUIC_LEVELS["client"],
+            "extended_key_update": True,
+            "extended_key_update_generations": 3,
+            "extended_key_update_exporter_agreement": True,
+        }
+
+        def event(role, **overrides):
+            event = json.loads(quic_events(role, **(fields | overrides)))
+            del event["exporter"]
+            return json.dumps(event)
+
+        client = event("client")
+        server = event("server")
+        self.assertEqual(self.check(name, [client], [server]), [])
+        for field, invalid in (
+            ("extended_key_update", False),
+            ("extended_key_update_generations", 2),
+            ("extended_key_update_exporter_agreement", False),
+        ):
+            with self.subTest(field=field):
+                bad_server = event("server", **{field: invalid})
+                self.assertIn(field, self.check(name, [client], [bad_server])[0])
+        logged = json.loads(server) | {"exporter": "never-print-this"}
+        problems = self.check(name, [client], [json.dumps(logged)])
+        self.assertEqual(problems, ["#0: Extended Key Update peers reported an exporter value"])
+
+    def test_extended_key_update_fallback_with_go_in_both_roles(self):
+        name = "quic-tls-extended-key-update"
+        disabled = {"extended_key_update": False, "extended_key_update_generations": 0}
+        rust_client = quic_events("client", **disabled)
+        go_server = quic_events("server", ech_accepted=False)
+        self.assertEqual(
+            self.check(name, [rust_client], [go_server], ("browntls", "go")), []
+        )
+        go_client = quic_events(
+            "client", ech_accepted=False, crypto_levels=e2e.QUIC_LEVELS["server"]
+        )
+        rust_server = quic_events("server", **disabled)
+        self.assertEqual(
+            self.check(name, [go_client], [rust_server], ("go", "browntls")), []
+        )
+        self.assertIn(
+            "extended_key_update",
+            self.check(name, [go_client], [quic_events("server")], ("go", "browntls"))[0],
+        )
+
     def test_images_of_each_side(self):
         class FakeRun:
             def __init__(self, suite):

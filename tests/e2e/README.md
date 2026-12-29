@@ -244,7 +244,7 @@ allows it, with browntls as server against the peer's client:
   [QUIC-TLS interoperability](#quic-tls-interoperability)): `quic-tls`,
   `quic-tls-aes256`, `quic-tls-hello-retry-request`,
   `quic-tls-resumption`, `quic-tls-0rtt`, `quic-tls-0rtt-refused`,
-  `quic-tls-alpn-mismatch`,
+  `quic-tls-alpn-mismatch`, `quic-tls-extended-key-update`,
   `quic-tls-ech`, `quic-tls-ech-resumption`, `quic-tls-ech-retry-configs`
   and `quic-tls-ech-grease` (browntls client only: Go sends no GREASE ECH).
 
@@ -387,7 +387,7 @@ frames of a type byte, a big-endian 32-bit length and a body
   handshake failed: CRYPTO_ERROR `0x0100 + alert` (RFC 9001 §4.8).
 
 Both sides send fixed, distinct transport parameters and use ALPN
-`e2e-quic`. For each connection the harness requires the same exporter
+`e2e-quic`. For ordinary connections the harness requires the same exporter
 value (32 bytes, label `EXPORTER-browntls-e2e-quic`) on both sides, the
 negotiated version, suite and ALPN protocol, the other side's transport
 parameters, the CRYPTO levels each side received data at (the client
@@ -415,6 +415,24 @@ scenario pins an AES-GCM suite on the browntls side: Go cannot restrict its
 TLS 1.3 suites and has no public ChaCha20-Poly1305 for the packet check, so
 ChaCha20-Poly1305 QUIC packet protection is covered by the in-process
 tests against rustls only.
+
+`quic-tls-extended-key-update` opts in on each browntls peer. Two browntls
+containers alternate initiating three updates after transport confirmation.
+Each generation opens protected packets in both directions with the original
+header keys, the expected Key Phase bit and increasing packet numbers. The
+responder sends a final old-phase packet before it authenticates the
+initiator's new-phase packet. Before starting the next exchange, it must
+receive a protected acknowledgment naming its first new-phase packet.
+This models ACK gating on the ordered test transport. It does not test
+QUIC ACK frames, loss recovery or pacing.
+Both peers check exporter agreement from
+generation 0 onward using digests carried inside protected test packets.
+They verify that new-phase packets fail to open with the previous packet
+key and that discarded exporters cannot be read. Reports contain the
+completed generation count and exporter agreement result.
+With Go, the same scenario tests an opted-in browntls client and server
+against a peer without the extension. Both roles complete an ordinary
+QUIC-TLS exchange with the extension unnegotiated.
 
 Run them alone with, for example,
 `python3 -B tests/e2e/e2e.py run --arch amd64 --suite go --scenario quic-tls`.

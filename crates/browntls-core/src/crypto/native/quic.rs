@@ -117,6 +117,10 @@ impl<A: Aead + 'static> quic::Algorithm for QuicAead<A> {
     fn aead_key_len(&self) -> usize {
         A::KEY_LEN
     }
+
+    fn supports_multipath(&self) -> bool {
+        true
+    }
 }
 
 impl<A> fmt::Debug for QuicAead<A> {
@@ -135,22 +139,24 @@ struct NativePacketKey<A> {
     limits: Limits,
 }
 
-impl<A: Aead> PacketKey for NativePacketKey<A> {
-    fn encrypt_in_place(
+impl<A: Aead> NativePacketKey<A> {
+    fn seal(
         &self,
+        path_id: u32,
         packet_number: u64,
         header: &[u8],
         payload: &mut [u8],
     ) -> Result<Tag, Error> {
-        let nonce = quic::nonce_for(&self.iv, packet_number);
+        let nonce = quic::nonce_for_path(&self.iv, path_id, packet_number);
         self.cipher
             .seal_in_place(&nonce, header, payload)
             .map(Tag::from)
             .map_err(|_| Error::EncryptError)
     }
 
-    fn decrypt_in_place<'a>(
+    fn open<'a>(
         &self,
+        path_id: u32,
         packet_number: u64,
         header: &[u8],
         payload: &'a mut [u8],
@@ -161,12 +167,54 @@ impl<A: Aead> PacketKey for NativePacketKey<A> {
             .ok_or(Error::DecryptError)?;
         let (body, tag) = payload.split_at_mut(plain_len);
         let tag: [u8; TAG_LEN] = (&*tag).try_into().map_err(|_| Error::DecryptError)?;
-        let nonce = quic::nonce_for(&self.iv, packet_number);
+        let nonce = quic::nonce_for_path(&self.iv, path_id, packet_number);
         // On failure `browntls-crypto` zeroes `body`.
         self.cipher
             .open_in_place(&nonce, header, body, &tag)
             .map_err(|_| Error::DecryptError)?;
         Ok(&payload[..plain_len])
+    }
+}
+
+impl<A: Aead> PacketKey for NativePacketKey<A> {
+    fn encrypt_in_place(
+        &self,
+        packet_number: u64,
+        header: &[u8],
+        payload: &mut [u8],
+    ) -> Result<Tag, Error> {
+        self.seal(0, packet_number, header, payload)
+    }
+
+    fn encrypt_in_place_for_path(
+        &self,
+        path_id: u32,
+        packet_number: u64,
+        header: &[u8],
+        payload: &mut [u8],
+    ) -> Result<Tag, Error> {
+        quic::check_packet_number(packet_number)?;
+        self.seal(path_id, packet_number, header, payload)
+    }
+
+    fn decrypt_in_place<'a>(
+        &self,
+        packet_number: u64,
+        header: &[u8],
+        payload: &'a mut [u8],
+    ) -> Result<&'a [u8], Error> {
+        self.open(0, packet_number, header, payload)
+    }
+
+    fn decrypt_in_place_for_path<'a>(
+        &self,
+        path_id: u32,
+        packet_number: u64,
+        header: &[u8],
+        payload: &'a mut [u8],
+    ) -> Result<&'a [u8], Error> {
+        quic::check_packet_number(packet_number)?;
+        self.open(path_id, packet_number, header, payload)
     }
 
     fn tag_len(&self) -> usize {
@@ -258,5 +306,17 @@ impl PacketKey for InvalidKey {
 impl HeaderProtectionKey for InvalidKey {
     fn mask(&self, _: &[u8]) -> Result<[u8; 5], Error> {
         Err(Error::General("invalid QUIC header protection key".into()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn multipath_packet_keys_tell_paths_apart() {
+        for algorithm in [AES_128_GCM, AES_256_GCM, CHACHA20_POLY1305, AES_128_CCM] {
+            quic::tests::check_multipath(algorithm);
+        }
     }
 }

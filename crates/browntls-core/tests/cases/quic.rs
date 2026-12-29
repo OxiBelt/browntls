@@ -21,6 +21,8 @@ use rustls::quic as rq;
 
 /// Seals and opens packet payloads, for either library.
 trait Prot {
+    fn path_packet(&self, path: u32) -> Vec<u8>;
+    fn opens_on(&self, path: u32, packet: &[u8]) -> bool;
     fn seal(&self, pn: u64, header: &[u8], payload: &[u8]) -> Vec<u8>;
     fn open(&self, pn: u64, header: &[u8], body: &[u8]) -> Option<Vec<u8>>;
 }
@@ -31,7 +33,26 @@ trait Hp {
     fn protect(&self, sample: &[u8]) -> (u8, [u8; 4]);
 }
 
+macro_rules! path_operations {
+    () => {
+        fn path_packet(&self, path: u32) -> Vec<u8> {
+            let mut data = b"multipath".to_vec();
+            let tag = self
+                .encrypt_in_place_for_path(path, (1 << 62) - 1, b"header", &mut data)
+                .unwrap();
+            data.extend_from_slice(tag.as_ref());
+            data
+        }
+
+        fn opens_on(&self, path: u32, packet: &[u8]) -> bool {
+            self.decrypt_in_place_for_path(path, (1 << 62) - 1, b"header", &mut packet.to_vec())
+                .is_ok_and(|plain| plain == b"multipath")
+        }
+    };
+}
+
 impl Prot for Box<dyn bq::PacketKey> {
+    path_operations!();
     fn seal(&self, pn: u64, header: &[u8], payload: &[u8]) -> Vec<u8> {
         seal(&**self, pn, header, payload)
     }
@@ -44,6 +65,7 @@ impl Prot for Box<dyn bq::PacketKey> {
 }
 
 impl Prot for Box<dyn rq::PacketKey> {
+    path_operations!();
     fn seal(&self, pn: u64, header: &[u8], payload: &[u8]) -> Vec<u8> {
         let mut body = payload.to_vec();
         let tag = self.encrypt_in_place(pn, header, &mut body).unwrap();
@@ -553,3 +575,5 @@ include!("quic/driver.rs");
 
 #[cfg(feature = "quic-extended-key-update")]
 include!("quic/eku.rs");
+
+include!("quic/multipath.rs");

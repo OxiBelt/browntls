@@ -126,6 +126,9 @@ sources = ["crates/browntls-core/src/supplemental.rs", "crates/browntls-core/src
 topic = "tls-extensions"
 sources = [
   "crates/browntls-core/src/msgs/persist.rs",
+  "crates/browntls-tokio/src/quic.rs",
+  "crates/browntls-tokio/src/quic/**",
+  "crates/browntls-tokio/src/common/**",
   "crates/browntls-core/src/quic/**",
   "crates/browntls-core/src/msgs/handshake/**",
   "crates/browntls-core/src/quic.rs",

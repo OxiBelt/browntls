@@ -76,7 +76,7 @@ dtls = ["tokio", "browntls-tokio/dtls"]
 # does.
 std = ["alloc", "browntls-core/std"]
 alloc = ["browntls-core/alloc"]
-quic-extended-key-update = ["browntls-core/quic-extended-key-update"]
+quic-extended-key-update = ["browntls-core/quic-extended-key-update", "browntls-tokio?/quic-extended-key-update"]
 tls12 = ["browntls-core/tls12", "browntls-tokio?/tls12", "browntls-ktls?/tls12"]
 openpgp = ["browntls-core/openpgp", "browntls-tokio?/openpgp"]
 logging = ["browntls-core/logging", "browntls-tokio?/logging", "browntls-ktls?/logging"]

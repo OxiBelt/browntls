@@ -277,6 +277,7 @@ mod heartbeat;
 pub mod kernel;
 mod key_update;
 pub mod pool;
+pub mod quic;
 #[cfg(feature = "ocsp")]
 pub mod revocation;
 pub mod server;

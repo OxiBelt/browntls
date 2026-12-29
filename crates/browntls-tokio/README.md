@@ -873,6 +873,30 @@ their records.
   blocked inside a Tokio task: a spent budget waits for Tokio's scheduler,
   which does not run meanwhile.
 
+## QUIC-TLS
+
+Use `browntls::tokio::quic` with the facade's `tokio` feature. Implement
+`CryptoIo` on an existing QUIC transport. It supplies ordered CRYPTO
+bytes per level, chooses and validates the version and accepts packet
+keys. Support for v1 and v2 includes compatible version switching.
+The transport retains responsibility for RFC 9368 parameter checks,
+key retirement, packet processing, retransmission and deadlines.
+
+Use `Connector::connect` or `Acceptor::accept` to create a session, then
+await `Session::handshake`. For dynamic routing, await
+`PendingAcceptance::accept`, inspect the outer hello, choose configuration
+and use `into_session`. Validate the effective parameters even after
+inspecting an ECH outer hello. Server 0-RTT requires an explicit check.
+Use `Session::new` with a fresh core driver for custom setup.
+
+Keep the session if a wait is cancelled. It retains partial writes, input
+suffixes, verification state and key handoffs. Continue with `step` or
+`poll_step` after TLS completion to process tickets and key updates. The
+`quic-extended-key-update` feature exposes experimental EKU. Both peers
+must also opt in at runtime. Enable this feature on the Tokio crate
+when using it directly. If only core enables EKU through another dependency,
+the session refuses a negotiated EKU handoff.
+
 ## Features
 
 `native` (default), `rustcrypto`, `tls12` (default), `openpgp` (RFC 6091

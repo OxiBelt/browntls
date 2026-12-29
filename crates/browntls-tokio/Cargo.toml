@@ -38,6 +38,7 @@ ocsp = ["tokio/time"]
 # registering the duplicate of a replaced socket).
 dtls = ["tokio/net", "tokio/rt", "tokio/sync", "tokio/time", "tokio/macros"]
 # Feature pass-through to `browntls-core`; see its manifest for what each does.
+quic-extended-key-update = ["browntls-core/quic-extended-key-update"]
 native = ["browntls-core/native"]
 rustcrypto = ["browntls-core/rustcrypto"]
 tls12 = ["browntls-core/tls12"]

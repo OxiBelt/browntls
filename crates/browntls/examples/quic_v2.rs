@@ -3,15 +3,15 @@
 //! the client's version information. The first server flight models v2
 //! packets, which tell the client to make the same switch.
 //!
-//! The carrier omits QUIC packet protection and models just this fixed
-//! version-negotiation case. Use a QUIC transport for network traffic.
+//! After the handshake, protect two 1-RTT payloads on distinct paths.
+//! Use a QUIC transport for packet framing and network traffic.
 
 mod quic_v2_common;
 
 use std::collections::VecDeque;
 
 use browntls::pki_types::ServerName;
-use browntls::quic::{ClientConnection, Driver, Event, ServerConnection, Side, Version};
+use browntls::quic::{ClientConnection, Driver, Event, Install, ServerConnection, Side, Version};
 
 use quic_v2_common::{
     CLIENT_PARAMS, CarrierState, Flight, Result, SERVER_PARAMS, configs, invalid, report,
@@ -58,10 +58,8 @@ impl Peer {
                     .inbound
                     .push_back(Flight::new(level, self.carrier.version, bytes));
             }
-            Event::Keys(_keys) => {
-                // A real carrier installs these keys for their indicated
-                // levels. This example simply delivers plaintext CRYPTO.
-            }
+            Event::Keys(keys @ Install::OneRtt { .. }) => self.carrier.application = Some(keys),
+            Event::Keys(_) => {}
             Event::ValidateParameters(params) => {
                 let accepted = self.carrier.validate(&params);
                 if accepted && self.driver.connection().version() != self.carrier.version {
@@ -80,6 +78,9 @@ impl Peer {
 
 fn main() -> Result<()> {
     let (client_config, server_config) = configs()?;
+    if !client_config.supports_quic_multipath() || !server_config.supports_quic_multipath() {
+        return Err(invalid("multipath support required for this example").into());
+    }
     let origin = ServerName::try_from("localhost")?;
     let client = ClientConnection::new(client_config, Version::V1, origin, CLIENT_PARAMS.to_vec())?;
     let server = ServerConnection::new(server_config, Version::V1, SERVER_PARAMS.to_vec())?;
@@ -92,7 +93,12 @@ fn main() -> Result<()> {
         client.step(&mut server)?;
         server.step(&mut client)?;
         if client.complete && server.complete && ticket_received(client.driver.connection()) {
-            return report(client.driver.connection(), server.driver.connection());
+            return report(
+                client.driver.connection(),
+                server.driver.connection(),
+                &client.carrier,
+                &server.carrier,
+            );
         }
     }
     Err(invalid("handshake or ticket delivery did not finish").into())

@@ -24,6 +24,12 @@ pub struct Connector {
 }
 
 impl Connector {
+    /// Check local packet protection support before constructing transport
+    /// parameters. The carrier still negotiates and authorizes paths.
+    pub fn supports_quic_multipath(&self) -> bool {
+        self.config.supports_quic_multipath()
+    }
+
     /// Use this TLS configuration for each connection.
     pub fn new(config: Arc<ClientConfig>) -> Self {
         Self {
@@ -66,6 +72,12 @@ pub struct Acceptor {
 }
 
 impl Acceptor {
+    /// Check local packet protection support before constructing transport
+    /// parameters. The carrier still negotiates and authorizes paths.
+    pub fn supports_quic_multipath(&self) -> bool {
+        self.config.supports_quic_multipath()
+    }
+
     /// Use this TLS configuration for each connection.
     pub fn new(config: Arc<ServerConfig>) -> Self {
         Self {

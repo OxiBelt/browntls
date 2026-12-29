@@ -889,6 +889,13 @@ and use `into_session`. Validate the effective parameters even after
 inspecting an ECH outer hello. Server 0-RTT requires an explicit check.
 Use `Session::new` with a fresh core driver for custom setup.
 
+For RFC 10069, check `supports_quic_multipath()` before encoding local
+parameters. Keep the installed 1-RTT handoff and check
+`Session::selected_suite_supports_multipath()`. The carrier validates
+fresh parameters, decides the path mode and calls `one_rtt_packet_keys`.
+Additional paths require successful negotiation and handshake completion.
+See the [Tokio example](../browntls/examples/quic_v2_tokio.rs).
+
 Keep the session if a wait is cancelled. It retains partial writes, input
 suffixes, verification state and key handoffs. Continue with `step` or
 `poll_step` after TLS completion to process tickets and key updates. The

@@ -27,3 +27,13 @@ Rust: the workspace's pinned toolchain, Rust 1.101.0.
 ## License
 
 [Apache-2.0](LICENSE).
+
+## Multipath QUIC
+
+Use `supports_quic_multipath()` before offering multiple paths. After
+the transport validates fresh parameters and TLS completes, borrow the
+1-RTT keys with `one_rtt_packet_keys` or use the path-aware `PacketKey`
+methods directly. See the
+[packet protection contract][paths].
+
+[paths]: ../../docs/Architecture.md#multipath-quic-packet-protection

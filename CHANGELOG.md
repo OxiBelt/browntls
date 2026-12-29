@@ -8,6 +8,12 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+QUIC 1-RTT packet keys support RFC 10069 path IDs. Both providers,
+the Sans-I/O driver and Tokio expose multipath capability checks.
+New accessors distinguish fresh transport parameters from ticket data.
+Existing calls retain path-zero behavior. The caller negotiates and
+manages paths, packet numbers and aggregate packet limits.
+
 QUIC-TLS supports v2 (RFC 9369) alongside the default v1. A caller can
 select a compatible version before the first server CRYPTO flight.
 Tickets and early data respect the starting version. New tickets use

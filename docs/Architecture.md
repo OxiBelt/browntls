@@ -5959,6 +5959,53 @@ A version mismatch cannot resume a session or authorize early data.
   rejected with retry configurations (the client closes with `0x0179`)
   then retried; and GREASE, with a browntls client only.
 
+#### Multipath QUIC packet protection
+
+[RFC 10069 §2.4](https://www.rfc-editor.org/rfc/rfc10069.html#section-2.4)
+defines packet protection for multiple paths in QUIC v1. The same API also
+works with the v2 key schedule, including after a compatible switch.
+Multipath is a transport choice. No browntls feature or default enables it
+on the wire.
+
+1. Before encoding local parameters, check `supports_quic_multipath()` on
+   the chosen configuration, Tokio connector or acceptor. Both native and
+   RustCrypto support all their QUIC suites. A custom provider must opt in
+   on every eligible algorithm and implement both path operations. An empty
+   set fails preflight. A server choosing its configuration dynamically
+   checks that configuration before constructing its response.
+2. The carrier validates the fresh, effective transport parameters,
+   including `initial_max_path_id` and the connection ID requirements in
+   [§2.1](https://www.rfc-editor.org/rfc/rfc10069.html#section-2.1).
+   Use `fresh_quic_transport_parameters()` or the driver's validation
+   event. Ignore remembered path limits on resumption. The ECH outer
+   ClientHello alone cannot authorize paths. Parameters become
+   authenticated only on successful TLS completion.
+3. Check `selected_suite_supports_multipath()` once a suite is known.
+   This reports local capability only. Keep `PathMode::SinglePath` unless
+   both peers negotiated the extension. Reject an incompatible negotiated
+   suite at the transport layer. Wait for handshake completion and path
+   authorization before using additional paths.
+4. Borrow `one_rtt_packet_keys(mode)` from `KeyChange`, an installed
+   `Install` or the updated `PacketKeySet`. The view seals with the local
+   key and opens with the remote key. Low-level transports can use the
+   corresponding `PacketKey` methods directly. Restrict them to 1-RTT.
+   Initial, Handshake, 0-RTT, Retry and header protection are unchanged.
+
+The nonce is the 12-byte IV XORed with the network-order path ID (four
+bytes) followed by the reconstructed packet number (eight bytes). The
+new packet operations reject numbers outside the 62-bit range and
+unsupported paths with `Error::General` before modifying the buffer.
+A wrong supported path fails authentication. Discard the buffer on error.
+Path zero shares the existing nonce space, including across API calls.
+
+The transport owns packet numbers, authorized path IDs, replay handling,
+key phase transitions and retirement. Never reuse a path and packet number
+pair under a sending key. Count confidentiality usage per key across all
+paths and authentication failures across the connection's lifetime.
+Retain the original header keys on ordinary and extended updates. See
+[RFC 10069 §2.5](https://www.rfc-editor.org/rfc/rfc10069.html#section-2.5)
+for update pacing using the largest path probe timeout.
+
 #### Experimental Extended Key Update for QUIC
 
 This implementation pins [TLS EKU draft 14][eku-tls],

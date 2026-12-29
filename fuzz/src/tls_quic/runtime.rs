@@ -96,6 +96,11 @@ impl CryptoIo for End {
     }
 
     fn install_keys(&mut self, keys: Install) {
+        assert_eq!(
+            keys.one_rtt_packet_keys(browntls_core::quic::PathMode::SinglePath)
+                .is_some(),
+            matches!(keys, Install::OneRtt { .. } | Install::Extended(_))
+        );
         match keys {
             Install::Handshake(_) => {
                 assert_eq!(self.level, Level::Initial);
@@ -173,7 +178,9 @@ pub(super) fn run(input: &mut Input<'_>) {
     let fetcher = Arc::new(RevocationFetcher::new(|_, _| async {
         Err(io::ErrorKind::Unsupported.into())
     }));
-    let mut client = Connector::new(client_config)
+    let connector = Connector::new(client_config);
+    assert!(connector.supports_quic_multipath());
+    let mut client = connector
         .revocation_fetcher(fetcher.clone())
         .connect(
             ServerName::try_from("localhost").unwrap(),
@@ -202,7 +209,9 @@ pub(super) fn run(input: &mut Input<'_>) {
         );
         pending.into_session(server_config, vec![2]).unwrap()
     } else {
-        Acceptor::new(server_config)
+        let acceptor = Acceptor::new(server_config);
+        assert!(acceptor.supports_quic_multipath());
+        acceptor
             .revocation_fetcher(fetcher)
             .accept(Version::V1, vec![2], io)
             .unwrap()
@@ -229,6 +238,7 @@ pub(super) fn run(input: &mut Input<'_>) {
         if client.is_complete() && server.is_complete() {
             assert!(!reject);
             for side in [&client, &server] {
+                assert_eq!(side.selected_suite_supports_multipath(), Some(true));
                 assert_eq!(side.connection().version(), selected);
                 assert_eq!(side.io().level, Level::OneRtt);
                 assert_eq!(side.io().decisions, 1);

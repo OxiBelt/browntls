@@ -275,6 +275,10 @@ fn quic_acceptor_switches_version_and_exposes_effective_ech_parameters() {
         .unwrap();
     assert_eq!(server.server_name(), Some(ECH_SECRET));
     assert_eq!(server.quic_transport_parameters(), Some(CLIENT_PARAMS));
+    assert_eq!(
+        server.fresh_quic_transport_parameters(),
+        Some(CLIENT_PARAMS)
+    );
     assert_eq!(server.original_version(), bq::Version::V1);
     assert_eq!(server.version(), bq::Version::V2);
 

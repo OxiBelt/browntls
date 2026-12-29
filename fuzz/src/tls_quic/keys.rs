@@ -113,23 +113,23 @@ pub(super) fn secrets(input: &mut Input) {
         let s = at_server.next_packet_keys();
         check_packet_keys(&*c.local, &*s.remote, &packet, input);
         check_packet_keys(&*s.local, &*c.remote, &packet, input);
-        assert!(quic.quic.supports_multipath());
+        assert!(quic.quic.supports_multipath() && quic.supports_multipath());
+        let mode = quic::PathMode::Multipath;
+        let send = c.one_rtt_packet_keys(mode);
+        let recv = s.one_rtt_packet_keys(mode);
         let path = input.u32() | 1;
         let mut body = packet.payload.clone();
         let pn = packet.packet_number;
-        let tag = c
-            .local
+        let tag = send
             .encrypt_in_place_for_path(path, pn, &packet.header, &mut body)
             .unwrap();
         body.extend_from_slice(tag.as_ref());
         assert!(
-            s.remote
-                .decrypt_in_place_for_path(path ^ 1, pn, &packet.header, &mut body.clone())
+            recv.decrypt_in_place_for_path(path ^ 1, pn, &packet.header, &mut body.clone())
                 .is_err()
         );
         assert_eq!(
-            s.remote
-                .decrypt_in_place_for_path(path, pn, &packet.header, &mut body)
+            recv.decrypt_in_place_for_path(path, pn, &packet.header, &mut body)
                 .unwrap(),
             packet.payload
         );

@@ -245,6 +245,8 @@ fn dns_ech_reaches_quic_attempts() {
     use crate::quic::{Driver, Event, Level, Version};
     for v in [Version::V1, Version::V2] {
         let conn = attempt.quic_connection(v, alloc::vec![1, 2, 3]).unwrap();
+        assert_eq!(conn.selected_suite_supports_multipath(), None);
+        assert_eq!(conn.fresh_quic_transport_parameters(), None);
         assert_eq!(conn.ech_status(), crate::ech::EchStatus::Offered);
         let mut driver = Driver::client(conn).unwrap();
         assert_eq!(driver.connection().original_version(), v);

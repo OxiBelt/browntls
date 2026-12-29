@@ -385,6 +385,12 @@ impl End {
 
     /// Keeps the keys of a change `write_hs` returned.
     fn keep(&mut self, change: KeyChange) {
+        assert_eq!(
+            change
+                .one_rtt_packet_keys(quic::PathMode::SinglePath)
+                .is_some(),
+            matches!(change, KeyChange::OneRtt { .. })
+        );
         match change {
             KeyChange::Handshake { keys } => {
                 assert!(self.keys[HANDSHAKE].is_none(), "Handshake keys twice");
@@ -828,6 +834,11 @@ fn check_agreement(
     server_params: &[u8],
     input: &mut Input,
 ) -> Packet {
+    assert_eq!(
+        client.conn.fresh_quic_transport_parameters(),
+        Some(server_params)
+    );
+    assert_eq!(server.conn.selected_suite_supports_multipath(), Some(true));
     assert_eq!(client.conn.quic_transport_parameters(), Some(server_params));
     assert_eq!(server.conn.quic_transport_parameters(), Some(client_params));
     assert!(client.conn.alert().is_none() && server.conn.alert().is_none());

@@ -6,6 +6,29 @@ are versioned together. Each release has one `## X.Y.Z` section, whose text
 becomes the notes of its GitHub release; see the
 [release process](CONTRIBUTING.md#cratesio-releases).
 
+## 0.2.1
+
+`browntls serve --reply http` now enforces the [16 KiB request-head
+limit][http-limit-0.2.1] exactly. Previously, it could accept a longer
+head if the final read crossed the limit. The final blank line counts
+toward the limit, so a head ending at exactly 16 KiB is accepted. If
+the head is still incomplete at that point, the server rejects it
+without reading more. Bytes after the first `\r\n\r\n` do not count.
+
+The workspace lockfile updates Tokio to 1.55.1 and `curve25519-dalek` to
+5.1.1 and refreshes build, macro and encoding dependencies. The minimum
+dependency versions and public Rust APIs are unchanged. All six crates
+are released together. The existing `browntls = "0.2"` requirement covers
+this release.
+
+browntls is in initial development and has not been independently
+reviewed or audited. Do not rely on it to protect real traffic yet. Under
+the [support policy][support-policy-0.2.1], only the latest release gets
+fixes. Support for 0.2.0 ends when 0.2.1 is published.
+
+[http-limit-0.2.1]: https://github.com/OxiBelt/browntls/blob/0.2.1/crates/browntls/CLI.md#tls-connections
+[support-policy-0.2.1]: https://github.com/OxiBelt/browntls/blob/0.2.1/SECURITY.md#supported-versions
+
 ## 0.2.0
 
 QUIC servers can choose their configuration from the ClientHello. The public

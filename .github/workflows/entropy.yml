@@ -8,8 +8,14 @@ name: Entropy
 # separate job on one x86-64 runner; the other architectures' OS-entropy
 # paths run at smoke size in the native test jobs of rust.yml.
 
+# Pushes run only for main and tags. The path filter of a branch push does not
+# compare with the pull request's base and can miss its changes, so branches
+# are covered by the pull request event (docs/Maintenance.md, "Workflow
+# triggers").
 on:
   push:
+    branches: [main]
+    tags: ['**']
     paths:
       - '.github/workflows/entropy.yml'
       - 'Cargo.lock'

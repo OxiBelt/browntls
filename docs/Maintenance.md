@@ -48,6 +48,35 @@ reporting link. Recheck it after repository setting changes. Hosted branch rules
 and other security features require a separate decision; these documents do not
 claim they are configured.
 
+### Workflow triggers
+
+A commit of a branch in this repository is tested once, by its `push` run, even
+when a pull request is open for it. Repository checks, Rust, Docker E2E,
+DTLS CID route Kubernetes and Revocation Kubernetes also start on
+`pull_request`, but there each job skips itself unless the pull request comes
+from a fork, whose pushes do not run here:
+
+```yaml
+if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+```
+
+Give every new job of a workflow with both triggers this condition. A job with
+`needs` is skipped together with the job it needs and does not repeat it.
+
+- A push run tests the branch as pushed, not merged with its base. Bring a
+  branch up to date with `main` when changes there could interact with it; the
+  `push` run on `main` tests the merged result.
+- The jobs that need the pull request itself still run on that event only: the
+  Fuzz workflow, and the Rust workflow's
+  `Development version of the pull request's commits`.
+- Entropy is the other way round. It has a path filter, and a branch push does
+  not compare with the pull request's base, so it can miss the pull request's
+  changes. Entropy therefore runs on every matching pull request, and on pushes
+  to `main` and tags only.
+- GitHub reports a skipped job as successful. Before making one of these jobs a
+  required status check, make sure that the skipped `pull_request` job cannot
+  satisfy it ahead of the `push` job of the same name.
+
 ## Rust workspace requirements
 
 The workspace was introduced with the toolchain pin (now Rust 1.101.0, also the

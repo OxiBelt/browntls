@@ -86,6 +86,8 @@ pub(crate) struct ClientExtensions {
     /// is ignored as any unknown extension is.
     pub(crate) cert_type: Option<Payload<'static>>,
     pub(crate) transport_parameters: Option<Payload<'static>>,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) tls_flags: Option<crate::tls13::flags::Flags>,
     /// Only ever valid inside an EncodedClientHelloInner (RFC 9849 §5.1);
     /// parsed so a server can reject it anywhere else.
     pub(crate) ech_outer_extensions: Option<Vec<ExtensionType>>,
@@ -238,6 +240,8 @@ impl ClientExtensions {
             ExtensionType::RecordSizeLimit,
         );
         add(self.ticket_request.is_some(), ExtensionType::TicketRequest);
+        #[cfg(feature = "quic-extended-key-update")]
+        add(self.tls_flags.is_some(), ExtensionType::TLS_FLAGS);
         add(self.cached_info.is_some(), ExtensionType::CachedInfo);
         add(self.heartbeat.is_some(), ExtensionType::Heartbeat);
         add(
@@ -438,6 +442,10 @@ impl ClientExtensions {
         if let Some(request) = &self.ticket_request {
             encode_extension(ExtensionType::TicketRequest, out, |b| request.encode(b));
         }
+        #[cfg(feature = "quic-extended-key-update")]
+        if let Some(flags) = &self.tls_flags {
+            encode_extension(ExtensionType::TLS_FLAGS, out, |b| flags.encode(b));
+        }
         if let Some(hash) = &self.external_id_hash {
             encode_extension(ExtensionType::ExternalIdHash, out, |b| hash.encode(b));
         }
@@ -602,6 +610,10 @@ impl Codec<'_> for ClientExtensions {
                 }
                 ExtensionType::TicketRequest => {
                     out.ticket_request = Some(ClientTicketRequest::read(body)?);
+                }
+                #[cfg(feature = "quic-extended-key-update")]
+                ExtensionType::TLS_FLAGS => {
+                    out.tls_flags = Some(crate::tls13::flags::Flags::read(body.rest()));
                 }
                 ExtensionType::ExternalIdHash => {
                     out.external_id_hash = Some(ExternalIdHash::read(body)?);

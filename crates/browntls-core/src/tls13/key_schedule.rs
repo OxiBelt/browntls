@@ -22,6 +22,11 @@ use crate::key_log::KeyLog;
 use crate::suites::PartiallyExtractedSecrets;
 use crate::tls13::Tls13CipherSuite;
 
+#[cfg(feature = "quic-extended-key-update")]
+mod eku;
+#[cfg(feature = "quic-extended-key-update")]
+pub(crate) use eku::{EkuExporter, EkuSchedule};
+
 /// The labels of RFC 8446 §7.1 and §7.5.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SecretKind {
@@ -185,19 +190,22 @@ impl KeySchedule {
         self.derive(SecretKind::DerivedSecret, empty_hash.as_ref())
     }
 
+    /// Returns the secret and whether a log callback was made for it.
     fn derive_logged_secret(
         &self,
         kind: SecretKind,
         hs_hash: &[u8],
         _key_log: &dyn KeyLog,
         _client_random: &[u8; 32],
-    ) -> OkmBlock {
+    ) -> (OkmBlock, bool) {
         let output = self.derive(kind, hs_hash);
         #[cfg(feature = "key-log")]
-        if let Some(label) = kind.log_label() {
-            crate::key_log::emit(_key_log, label, _client_random, output.as_ref());
-        }
-        output
+        let logged = kind.log_label().is_some_and(|label| {
+            crate::key_log::emit(_key_log, label, _client_random, output.as_ref())
+        });
+        #[cfg(not(feature = "key-log"))]
+        let logged = false;
+        (output, logged)
     }
 
     /// Feeds the next input secret
@@ -387,7 +395,7 @@ impl KeyScheduleEarly {
         common: &mut CommonState,
         record_size_limit: u16,
     ) {
-        let secret = self.ks.derive_logged_secret(
+        let (secret, _) = self.ks.derive_logged_secret(
             SecretKind::ClientEarlyTrafficSecret,
             hs_hash,
             key_log,
@@ -428,12 +436,15 @@ impl KeyScheduleEarly {
         EarlyExporter {
             suite: self.ks.suite,
             prefix: self.ks.prefix,
-            secret: self.ks.derive_logged_secret(
-                SecretKind::EarlyExporterMasterSecret,
-                hs_hash,
-                key_log,
-                client_random,
-            ),
+            secret: self
+                .ks
+                .derive_logged_secret(
+                    SecretKind::EarlyExporterMasterSecret,
+                    hs_hash,
+                    key_log,
+                    client_random,
+                )
+                .0,
         }
     }
 
@@ -497,7 +508,18 @@ impl KeyScheduleHandshakeStart {
         client_random: &[u8; 32],
         common: &mut CommonState,
     ) -> KeyScheduleHandshake {
-        let (client_secret, server_secret) = self.derive(hs_hash, key_log, client_random);
+        let (client_secret, _client_logged) = self.ks.derive_logged_secret(
+            SecretKind::ClientHandshakeTrafficSecret,
+            hs_hash,
+            key_log,
+            client_random,
+        );
+        let (server_secret, _server_logged) = self.ks.derive_logged_secret(
+            SecretKind::ServerHandshakeTrafficSecret,
+            hs_hash,
+            key_log,
+            client_random,
+        );
         if let Some(quic) = &mut common.quic {
             // RFC 9001 §5.1: the Handshake packet keys, both directions.
             quic.set_handshake_secrets(client_secret.clone(), server_secret.clone(), self.ks.suite);
@@ -518,28 +540,9 @@ impl KeyScheduleHandshakeStart {
             ks: self.ks,
             client_handshake_traffic_secret: client_secret,
             server_handshake_traffic_secret: server_secret,
+            #[cfg(all(feature = "quic-extended-key-update", feature = "key-log"))]
+            logged: _client_logged || _server_logged,
         }
-    }
-
-    fn derive(
-        &self,
-        hs_hash: &[u8],
-        key_log: &dyn KeyLog,
-        client_random: &[u8; 32],
-    ) -> (OkmBlock, OkmBlock) {
-        let client = self.ks.derive_logged_secret(
-            SecretKind::ClientHandshakeTrafficSecret,
-            hs_hash,
-            key_log,
-            client_random,
-        );
-        let server = self.ks.derive_logged_secret(
-            SecretKind::ServerHandshakeTrafficSecret,
-            hs_hash,
-            key_log,
-            client_random,
-        );
-        (client, server)
     }
 }
 
@@ -548,6 +551,8 @@ pub(crate) struct KeyScheduleHandshake {
     ks: KeySchedule,
     client_handshake_traffic_secret: OkmBlock,
     server_handshake_traffic_secret: OkmBlock,
+    #[cfg(all(feature = "quic-extended-key-update", feature = "key-log"))]
+    logged: bool,
 }
 
 impl KeyScheduleHandshake {
@@ -599,7 +604,16 @@ impl KeyScheduleHandshake {
         common: &mut CommonState,
     ) -> KeyScheduleTrafficWithClientFinishedPending {
         self.ks.input_empty();
-        let traffic = KeyScheduleTraffic::new(self.ks, hs_hash, key_log, client_random);
+        let traffic = KeyScheduleTraffic::new(
+            self.ks,
+            hs_hash,
+            key_log,
+            client_random,
+            #[cfg(feature = "quic-extended-key-update")]
+            common.quic.as_ref().is_some_and(|q| q.eku_negotiated),
+            #[cfg(all(feature = "quic-extended-key-update", feature = "key-log"))]
+            self.logged,
+        );
         let side = common.side;
         if let Some(quic) = &mut common.quic {
             // RFC 9001 §5.1: the 1-RTT packet keys, both directions.
@@ -741,6 +755,8 @@ pub(crate) struct KeyScheduleTraffic {
     current_client_traffic_secret: OkmBlock,
     current_server_traffic_secret: OkmBlock,
     current_exporter_secret: OkmBlock,
+    #[cfg(feature = "quic-extended-key-update")]
+    eku: Option<Box<eku::Initial>>,
 }
 
 impl KeyScheduleTraffic {
@@ -749,26 +765,39 @@ impl KeyScheduleTraffic {
         hs_hash: &[u8],
         key_log: &dyn KeyLog,
         client_random: &[u8; 32],
+        #[cfg(feature = "quic-extended-key-update")] eku_negotiated: bool,
+        #[cfg(all(feature = "quic-extended-key-update", feature = "key-log"))]
+        handshake_logged: bool,
     ) -> Self {
-        let current_client_traffic_secret = ks.derive_logged_secret(
+        let (current_client_traffic_secret, _client_logged) = ks.derive_logged_secret(
             SecretKind::ClientApplicationTrafficSecret,
             hs_hash,
             key_log,
             client_random,
         );
-        let current_server_traffic_secret = ks.derive_logged_secret(
+        let (current_server_traffic_secret, _server_logged) = ks.derive_logged_secret(
             SecretKind::ServerApplicationTrafficSecret,
             hs_hash,
             key_log,
             client_random,
         );
-        let current_exporter_secret = ks.derive_logged_secret(
+        let (current_exporter_secret, _exporter_logged) = ks.derive_logged_secret(
             SecretKind::ExporterMasterSecret,
             hs_hash,
             key_log,
             client_random,
         );
         Self {
+            #[cfg(feature = "quic-extended-key-update")]
+            eku: eku_negotiated.then(|| {
+                Box::new(eku::Initial::new(
+                    &ks,
+                    hs_hash,
+                    #[cfg(feature = "key-log")]
+                    (handshake_logged || _client_logged || _server_logged || _exporter_logged)
+                        .then_some(*client_random),
+                ))
+            }),
             ks,
             current_client_traffic_secret,
             current_server_traffic_secret,

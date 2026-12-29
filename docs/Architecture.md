@@ -5925,6 +5925,91 @@ supported.
   rejected with retry configurations (the client closes with `0x0179`)
   then retried; and GREASE, with a browntls client only.
 
+#### Experimental Extended Key Update for QUIC
+
+This implementation pins [TLS EKU draft 14][eku-tls],
+[QUIC EKU draft 03][eku-quic] and [TLS Flags draft 17][eku-flags].
+Use it only with controlled peers. The [extension registry][eku-iana]
+lists `tls_flags` as 62. Flag 63 and handshake type 253 are experimental
+choices and may collide with other assignments. Recheck the registries
+before changing this profile. There is no probing of other values.
+
+Enable the `quic-extended-key-update` Cargo feature on the facade or core
+and set `extended_key_update = true` on each participating configuration.
+The option affects QUIC v1 only. It defaults to false. A client offers the
+flag in ClientHello, inside the encrypted inner hello for real ECH. A
+server that accepts it returns the flag in EncryptedExtensions. A retry
+preserves all flags, including with a sealed retry cookie. Unknown offered
+flags are ignored. Invalid encodings and unsolicited acknowledgments cause
+`illegal_parameter`.
+
+Enabling EKU disables NewSessionTicket resumption, ticket storage and
+issuance, and QUIC 0-RTT even when the peer declines. It leaves previously
+stored tickets alone. External PSKs remain available. A peer that declines
+the offer can complete an ordinary QUIC handshake. Applications requiring
+EKU must check the result before using the connection.
+
+**Transport responsibilities**
+
+1. Check `is_extended_key_update_negotiated()` when receiving
+   `KeyChange::OneRtt`. If true, install the initial keys and immediately
+   drop `next`. Never call `next_packet_keys` for this connection. TLS
+   KeyUpdate remains forbidden. An unexplained authenticated phase change
+   is a QUIC `KEY_UPDATE_ERROR` (0x0e).
+2. Call `confirm_handshake()` after TLS completion and QUIC confirmation
+   (RFC 9001 §4.1.2). Before initiating subsequent updates, require an ACK
+   for the current phase. Enforce per-connection update frequency, handshake
+   and exchange deadlines, packet number ordering and AEAD usage limits.
+   Close if an update cannot finish safely within those limits.
+3. Either side can call `start_extended_key_update()`. Exchange the bytes
+   from `write_hs` as ordered 1-RTT CRYPTO data under the old keys. The
+   transport owns retransmission. The response is the last EKU message.
+   There is no TLS finish subtype on QUIC.
+4. Input pauses at a message that produces packet keys. A responder drains
+   the response with `write_hs` first. Take the `ExtendedKeyUpdate` once
+   with `take_extended_key_update()`. Resume with the unconsumed suffix of
+   `read_hs_partial` or `read_hs(&[])` for bytes buffered by `read_hs`.
+   Drain this old input before confirming the new phase. An overlapping
+   request is fatal. A pause never authorizes unlimited buffering.
+5. Keep the header protection keys. Install new read keys alongside the old
+   ones. The initiator switches write keys and toggles the phase at handoff.
+   The responder waits until it authenticates a packet in the new phase.
+   Each side calls `confirm_extended_key_update(generation)` upon that
+   first successful decryption, before delivering new-phase CRYPTO data.
+   Retire old read keys after the reordering window. Never reuse packet
+   numbers or switch back to an old write key.
+
+**Secret lifecycle**
+
+Use the negotiated group for every fresh exchange. The initiator generates
+the KEM encapsulation key even when it was the TLS server. Both providers
+support their existing named formats. An unknown configured TLS 1.3 group
+prevents opting in. For simultaneous requests the greater public share
+wins. Equality aborts. Only the winning request and its response enter the
+next digest, with their handshake headers, after the prior digest. The
+first digest covers the effective handshake through client Finished.
+
+The TLS layer retains the next derived salt and digest and drops its
+obsolete secrets. Provider-internal copies and packet keys held by the
+transport follow their owners' lifetimes. The static TLS exporter stays
+available. `export_keying_material_at` uses a separate generation zero
+derived through server Finished with the label `exporter eku`. Subsequent
+exporters become active at the local write switch. Only the active and
+preceding generations are exportable. A responder can also hold one
+inaccessible pending exporter. `discard_exporter` erases exactly the
+specified available generation, including the active one if requested.
+
+With `key-log`, a sink used for the handshake can receive numbered client
+and server traffic secrets and exporter secrets from generation one.
+These logs defeat secret erasure for the values recorded. Use only for
+controlled tests. An update does not reauthenticate a peer and cannot
+defend against an adversary that retains endpoint access.
+
+[eku-tls]: https://www.ietf.org/archive/id/draft-ietf-tls-extended-key-update-14.html
+[eku-quic]: https://www.ietf.org/archive/id/draft-ietf-quic-extended-key-update-03.html
+[eku-flags]: https://datatracker.ietf.org/doc/html/draft-ietf-tls-tlsflags-17
+[eku-iana]: https://www.iana.org/assignments/tls-extensiontype-values/tls-extensiontype-values.xhtml
+
 ### DTLS 1.3 (RFC 9147)
 
 `browntls_core::dtls` runs the TLS 1.3 handshake over datagrams. It is a

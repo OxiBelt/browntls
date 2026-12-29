@@ -43,6 +43,8 @@ impl Codec<'_> for NewSessionTicketPayload {
 pub(crate) struct NewSessionTicketExtensions {
     pub(crate) max_early_data_size: Option<u32>,
     pub(crate) unknown: Vec<ExtensionType>,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) invalid_tls_flags: bool,
     /// RFC 8701 §4.1: an empty GREASE extension of this type, encoded
     /// first. Only for encoding; a GREASE extension reads back as an
     /// unknown one.
@@ -72,6 +74,10 @@ impl Codec<'_> for NewSessionTicketExtensions {
         read_extensions(r, |typ, body| {
             match typ {
                 ExtensionType::EarlyData => out.max_early_data_size = Some(u32::read(body)?),
+                #[cfg(feature = "quic-extended-key-update")]
+                ExtensionType::TLS_FLAGS => {
+                    out.invalid_tls_flags = crate::tls13::flags::invalid_proposal(body.rest());
+                }
                 other => {
                     out.unknown.push(other);
                     body.rest();

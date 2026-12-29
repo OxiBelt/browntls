@@ -2,6 +2,8 @@
 
 pub(crate) mod dtls;
 pub(crate) mod extensions;
+#[cfg(feature = "quic-extended-key-update")]
+pub(crate) mod flags;
 pub(crate) mod key_schedule;
 #[cfg(all(test, feature = "std"))]
 mod rfc8448;

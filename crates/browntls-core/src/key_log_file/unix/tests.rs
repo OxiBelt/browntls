@@ -387,3 +387,48 @@ fn file_warnings_omit_path_and_record_data() {
         assert!(!stderr.contains(marker), "warning contains diagnostic data");
     }
 }
+
+#[test]
+fn numbered_eku_records_require_the_feature_and_canonical_labels() {
+    let dir = TestDir::new();
+    let path = dir.path();
+    let sink = KeyLogFile::try_from_path(&path).unwrap();
+    for invalid in [
+        "EXPORTER_SECRET_0",
+        "CLIENT_TRAFFIC_SECRET_01",
+        "SERVER_TRAFFIC_SECRET_",
+        "CLIENT_TRAFFIC_SECRET_+1",
+        "SERVER_TRAFFIC_SECRET_-1",
+        "EXPORTER_SECRET_1\n",
+        "EXPORTER_SECRET_1 00",
+        "EXPORTER_SECRET_18446744073709551616",
+        "CLIENT_HANDSHAKE_TRAFFIC_SECRET_1",
+        "client_traffic_secret_1",
+    ] {
+        assert!(!sink.will_log(invalid));
+        sink.log(invalid, &RANDOM, &SECRET);
+    }
+
+    let mut expected = String::new();
+    for label in [
+        "CLIENT_TRAFFIC_SECRET_1",
+        "SERVER_TRAFFIC_SECRET_234",
+        "EXPORTER_SECRET_7",
+        "CLIENT_TRAFFIC_SECRET_18446744073709551615",
+    ] {
+        assert_eq!(
+            sink.will_log(label),
+            cfg!(feature = "quic-extended-key-update")
+        );
+        sink.log(label, &RANDOM, &SECRET[1..]);
+        sink.log(label, &RANDOM, &[0; 65]);
+        sink.log(label, &RANDOM[1..], &SECRET);
+        for len in [32, 48, 64] {
+            sink.log(label, &RANDOM, &vec![0xcd; len]);
+            if cfg!(feature = "quic-extended-key-update") {
+                expected += &format!("{label} {} {}\n", "ab".repeat(32), "cd".repeat(len));
+            }
+        }
+    }
+    assert_eq!(disk::read_to_string(&path).unwrap(), expected);
+}

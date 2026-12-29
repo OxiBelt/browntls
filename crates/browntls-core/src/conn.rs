@@ -246,6 +246,16 @@ impl<Data: SideData> ConnectionCore<Data> {
         let mut state = self.take_state()?;
         let initial = data.len();
         while self.common_state.pending_revocation.is_none() {
+            #[cfg(feature = "quic-extended-key-update")]
+            if self
+                .common_state
+                .quic
+                .as_ref()
+                .and_then(|q| q.eku.as_ref())
+                .is_some_and(|eku| eku.paused())
+            {
+                break;
+            }
             let needed = self
                 .deframer
                 .joiner
@@ -283,6 +293,13 @@ impl<Data: SideData> ConnectionCore<Data> {
                             },
                         };
                         Self::process_msg(&mut self.common_state, &mut self.data, state, msg)
+                    }
+                    #[cfg(feature = "quic-extended-key-update")]
+                    Err(InvalidMessage::UnsolicitedCertificateFlags) => {
+                        Err(self.common_state.send_fatal_alert(
+                            AlertDescription::IllegalParameter,
+                            InvalidMessage::DisallowedCertificateExtension,
+                        ))
                     }
                     Err(err) => Err(self
                         .common_state
@@ -513,6 +530,11 @@ impl<Data: SideData> ConnectionCore<Data> {
     /// Records `err` as the connection's final state and lets the side data
     /// forget any session the failed connection was using.
     pub(crate) fn fail(&mut self, err: Error) -> Error {
+        #[cfg(feature = "quic-extended-key-update")]
+        if let Some(quic) = &mut self.common_state.quic {
+            quic.eku = None;
+            quic.eku_negotiated = false;
+        }
         self.common_state.pending_revocation = None;
         self.common_state.pending_certificate_url = None;
         self.data

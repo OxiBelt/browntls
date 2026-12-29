@@ -137,6 +137,14 @@ pub(super) fn validate_server_hello(
     common: &mut CommonState,
     server_hello: &ServerHelloPayload,
 ) -> Result<(), Error> {
+    // Extended Key Update can be acknowledged only in EncryptedExtensions.
+    #[cfg(feature = "quic-extended-key-update")]
+    if common.is_quic() && server_hello.extensions.tls_flags.is_some() {
+        return Err(common.send_fatal_alert(
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::UnexpectedCleartextExtension,
+        ));
+    }
     // RFC 9846 §4.3: a recognised extension that Table 1 does not allow in
     // a ServerHello is illegal_parameter.
     if first_disallowed(
@@ -439,6 +447,12 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
         debug!("TLS1.3 encrypted extensions: {:?}", exts);
         self.transcript.add_message(&m);
 
+        #[cfg(feature = "quic-extended-key-update")]
+        crate::tls13::flags::check_answer(
+            cx.common,
+            &self.hello.sent_extensions,
+            exts.tls_flags.as_ref(),
+        )?;
         let received = exts.present_types();
         // RFC 9846 §4.3: a recognised extension that Table 1 does not allow
         // in EncryptedExtensions is illegal_parameter; checked before the
@@ -656,6 +670,13 @@ fn certificate_request_sigschemes(
 ) -> Result<Vec<crate::enums::SignatureScheme>, Error> {
     // RFC 9846 §4.3: a recognised extension that may not appear in a
     // CertificateRequest is illegal_parameter.
+    #[cfg(feature = "quic-extended-key-update")]
+    if common.is_quic() && certreq.extensions.invalid_tls_flags {
+        return Err(common.send_fatal_alert(
+            AlertDescription::IllegalParameter,
+            PeerMisbehaved::DisallowedCertificateRequestExtension,
+        ));
+    }
     if first_disallowed(
         certreq.extensions.unknown.iter().copied(),
         Tls13Message::CertificateRequest,

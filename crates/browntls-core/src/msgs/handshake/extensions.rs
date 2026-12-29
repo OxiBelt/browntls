@@ -365,6 +365,8 @@ pub(crate) struct ServerExtensions {
     pub(crate) supported_versions: Option<ProtocolVersion>,
     pub(crate) early_data: Option<()>,
     pub(crate) transport_parameters: Option<Payload<'static>>,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) tls_flags: Option<crate::tls13::flags::Flags>,
     pub(crate) client_certificate_type: Option<CertificateType>,
     pub(crate) server_certificate_type: Option<CertificateType>,
     /// RFC 6091 §3.2: the certificate type for both directions (TLS 1.2
@@ -496,6 +498,8 @@ impl ServerExtensions {
             ExtensionType::RecordSizeLimit,
         );
         add(self.ticket_request.is_some(), ExtensionType::TicketRequest);
+        #[cfg(feature = "quic-extended-key-update")]
+        add(self.tls_flags.is_some(), ExtensionType::TLS_FLAGS);
         add(self.cached_info.is_some(), ExtensionType::CachedInfo);
         add(self.heartbeat.is_some(), ExtensionType::Heartbeat);
         add(
@@ -616,6 +620,10 @@ impl Codec<'_> for ServerExtensions {
         if let Some(count) = self.ticket_request {
             encode_extension(ExtensionType::TicketRequest, out, |b| count.encode(b));
         }
+        #[cfg(feature = "quic-extended-key-update")]
+        if let Some(flags) = &self.tls_flags {
+            encode_extension(ExtensionType::TLS_FLAGS, out, |b| flags.encode(b));
+        }
         if let Some(hash) = &self.external_id_hash {
             encode_extension(ExtensionType::ExternalIdHash, out, |b| hash.encode(b));
         }
@@ -716,6 +724,10 @@ impl Codec<'_> for ServerExtensions {
                     out.record_size_limit = Some(u16::read(body)?);
                 }
                 ExtensionType::TicketRequest => out.ticket_request = Some(u8::read(body)?),
+                #[cfg(feature = "quic-extended-key-update")]
+                ExtensionType::TLS_FLAGS => {
+                    out.tls_flags = Some(crate::tls13::flags::Flags::read(body.rest()));
+                }
                 ExtensionType::ExternalIdHash => {
                     out.external_id_hash = Some(ExternalIdHash::read(body)?);
                 }

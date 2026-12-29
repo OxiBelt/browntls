@@ -97,6 +97,17 @@ impl State<ServerConnectionData> for ExpectFinished {
 
         cx.common.start_traffic();
 
+        #[cfg(feature = "quic-extended-key-update")]
+        if cx.common.quic.as_ref().is_some_and(|q| q.eku_negotiated) {
+            return Ok(crate::quic::eku::Traffic::new(
+                cx.common,
+                key_schedule,
+                st.transcript.current_hash().as_ref(),
+                st.suite,
+                st.config.key_log.clone(),
+            )?);
+        }
+
         // Post-handshake authentications each continue the transcript
         // through the client Finished (RFC 9846 §4.5).
         let post_handshake_auth = cx

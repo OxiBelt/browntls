@@ -101,6 +101,13 @@ impl CompleteClientHelloHandling {
                     if cert_with_extern_psk_offered {
                         continue;
                     }
+                    // External PSKs were considered above. Skip both
+                    // ticket lookup and preview before a retry. RFC 9973
+                    // ticket rejection is a separate, earlier check.
+                    #[cfg(feature = "quic-extended-key-update")]
+                    if cx.common.is_quic() && self.config.extended_key_update {
+                        continue;
+                    }
                     let Some(resume) =
                         self.attempt_tls13_ticket_decryption(&psk_id.identity.0, peek)
                     else {

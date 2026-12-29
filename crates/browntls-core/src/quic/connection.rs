@@ -7,6 +7,9 @@ use core::ops::{Deref, DerefMut};
 
 use browntls_pki::ServerName;
 
+#[cfg(feature = "quic-extended-key-update")]
+mod eku;
+
 use super::{DirectionalKeys, KeyChange, Quic, Version};
 use crate::common_state::CommonState;
 use crate::conn::{ConnectionCore, SideData};

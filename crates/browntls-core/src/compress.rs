@@ -298,6 +298,15 @@ pub(crate) fn receive_compressed_certificate(
     CertificatePayloadTls13::read_bytes(&body)
         .map(CertificatePayloadTls13::into_owned)
         .map_err(|error| {
+            #[cfg(feature = "quic-extended-key-update")]
+            if common.is_quic()
+                && error == crate::error::InvalidMessage::UnsolicitedCertificateFlags
+            {
+                return common.send_fatal_alert(
+                    AlertDescription::IllegalParameter,
+                    crate::error::InvalidMessage::DisallowedCertificateExtension,
+                );
+            }
             if error == crate::error::InvalidMessage::DisallowedCertificateExtension {
                 return common.send_fatal_alert(AlertDescription::IllegalParameter, error);
             }
@@ -393,6 +402,53 @@ impl CompressionCache {
 mod tests {
     use super::*;
     use crate::msgs::base::{Payload, PayloadU24};
+
+    #[cfg(feature = "quic-extended-key-update")]
+    #[test]
+    fn certificate_flags_keep_non_quic_alerts() {
+        use crate::common_state::Side;
+        use crate::quic::{Quic, Version};
+        #[derive(Debug)]
+        struct CopyBody;
+        impl CertDecompressor for CopyBody {
+            fn decompress(
+                &self,
+                input: &[u8],
+                output: &mut [u8],
+            ) -> Result<(), DecompressionFailed> {
+                output.copy_from_slice(input);
+                Ok(())
+            }
+
+            fn algorithm(&self) -> CertificateCompressionAlgorithm {
+                CertificateCompressionAlgorithm::Zlib
+            }
+        }
+        let body = [0, 0, 0, 10, 0, 0, 1, 1, 0, 4, 0, 62, 0, 0];
+        let error = CertificatePayloadTls13::read_bytes(&body).unwrap_err();
+        assert_eq!(
+            AlertDescription::from(error),
+            AlertDescription::UnsupportedExtension
+        );
+        let compressed = CompressedCertificatePayload {
+            alg: CertificateCompressionAlgorithm::Zlib,
+            uncompressed_len: 14,
+            compressed: PayloadU24(Payload::Borrowed(&body)),
+        };
+        let mut tls = CommonState::new(Side::Client);
+        assert_eq!(
+            receive_compressed_certificate(&mut tls, &[&CopyBody], 1024.into(), &compressed)
+                .unwrap_err(),
+            PeerMisbehaved::InvalidCertCompression.into()
+        );
+        let mut quic = CommonState::new(Side::Client);
+        quic.quic = Some(alloc::boxed::Box::new(Quic::new(Version::V1, Vec::new())));
+        assert_eq!(
+            receive_compressed_certificate(&mut quic, &[&CopyBody], 1024.into(), &compressed)
+                .unwrap_err(),
+            crate::InvalidMessage::DisallowedCertificateExtension.into()
+        );
+    }
 
     #[derive(Debug)]
     struct Reverse;

@@ -96,6 +96,8 @@ pub(super) struct ExpectClientHello {
     pub(super) session_id: SessionId,
     pub(super) done_retry: bool,
     pub(super) retry_cert_with_extern_psk: bool,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(super) retry_tls_flags: Option<crate::tls13::flags::Flags>,
     /// What our HelloRetryRequest selected, which the second ClientHello
     /// must follow (RFC 9846 §4.2.4).
     pub(super) retry_choice: Option<RetryChoice>,
@@ -134,6 +136,8 @@ impl ExpectClientHello {
             session_id: SessionId::empty(),
             done_retry: false,
             retry_cert_with_extern_psk: false,
+            #[cfg(feature = "quic-extended-key-update")]
+            retry_tls_flags: None,
             retry_choice: None,
             sent_cookie: None,
             send_tickets: 0,
@@ -150,6 +154,13 @@ impl ExpectClientHello {
         cx: &mut ServerContext<'_>,
     ) -> NextStateOrError {
         self.process_cookie(client_hello, cx)?;
+        #[cfg(feature = "quic-extended-key-update")]
+        crate::tls13::flags::check_offer(
+            cx.common,
+            client_hello.extensions.tls_flags.as_ref(),
+            self.done_retry,
+            self.retry_tls_flags.as_ref(),
+        )?;
         // RFC 9261: what exported authenticators need after the handshake.
         cx.data.authenticators.config = Some(self.config.clone());
         cx.data.authenticators.client_sig_schemes = sig_schemes.clone();

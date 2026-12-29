@@ -105,3 +105,42 @@ fn ticket_search_is_bounded() {
     assert_eq!(dtls.ticket(), [0]);
     assert_eq!(drain(&store), [7, 6, 5, 4, 3, 2, 1]);
 }
+
+#[cfg(all(feature = "quic-extended-key-update", feature = "native"))]
+#[test]
+fn quic_eku_offer_skips_ticket_lookup_and_requests() {
+    use crate::client::{Resumption, TicketRequest};
+    use crate::quic::{ClientConnection, Version};
+
+    let store = Arc::new(Stack::default());
+    store.insert_tls13_ticket(name(), ticket(9, Protocol::Tls13));
+    let provider = Arc::new(crate::crypto::native::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider)
+        .with_protocol_versions(&[&crate::version::TLS13])
+        .unwrap()
+        .with_root_certificates(crate::RootCertStore::empty())
+        .with_no_client_auth();
+    assert!(!config.extended_key_update);
+    config.extended_key_update = true;
+    config.resumption = Resumption::store(store.clone());
+    config.enable_early_data = true;
+    config.tls13_ticket_request = Some(TicketRequest {
+        new_session_count: 1,
+        resumption_count: 1,
+    });
+    let mut client =
+        ClientConnection::new(Arc::new(config), Version::V1, name(), Vec::new()).unwrap();
+    let mut flight = Vec::new();
+    assert!(client.write_hs(&mut flight).is_none());
+    let hello = ClientHelloPayload::read_bytes(&flight[4..]).unwrap();
+    assert_eq!(
+        hello.extensions.tls_flags,
+        Some(crate::tls13::flags::Flags::eku())
+    );
+    assert!(hello.extensions.ticket_request.is_none());
+    assert!(hello.extensions.psk_modes.is_none());
+    assert!(hello.extensions.preshared_key.is_none());
+    assert!(hello.extensions.early_data.is_none());
+    assert!(client.zero_rtt_keys().is_none());
+    assert_eq!(drain(&*store), [9]);
+}

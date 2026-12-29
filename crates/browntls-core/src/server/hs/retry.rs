@@ -161,6 +161,10 @@ impl ExpectClientHello {
         self.transcript = HandshakeHashOrBuffer::Hash(transcript);
         self.done_retry = true;
         self.retry_cert_with_extern_psk = state.cert_with_extern_psk;
+        #[cfg(feature = "quic-extended-key-update")]
+        {
+            self.retry_tls_flags = state.tls_flags;
+        }
         self.retry_choice = Some(RetryChoice {
             suite,
             group,

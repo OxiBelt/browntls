@@ -577,6 +577,16 @@ pub(super) fn emit_client_hello_for_retry(
             new_session_count: request.new_session_count.min(ticket_limit),
             resumption_count: request.resumption_count.min(ticket_limit),
         });
+    #[cfg(feature = "quic-extended-key-update")]
+    if quic && config.extended_key_update {
+        exts.tls_flags = Some(crate::tls13::flags::Flags::eku());
+        exts.ticket_request = None;
+        // Keep the modes required for external PSKs, even if a retry
+        // drops the last PSK. The ECH outer keeps its usual offer too.
+        if config.external_psks.is_empty() && !ech_tls13_only {
+            exts.psk_modes = None;
+        }
+    }
     // RFC 8844: the same values in every ClientHello.
     crate::external_binding::handshake::client_offer(config.external_binding.as_ref(), &mut exts);
     // RFC 6520 §2: the same mode in every ClientHello.

@@ -77,6 +77,13 @@ impl CompleteClientHelloHandling {
             HrrEch::Random(_) => dtls_retry.is_some(),
             HrrEch::Confirm(_) => false,
         };
+        #[cfg(feature = "quic-extended-key-update")]
+        let retry_tls_flags = client_hello
+            .extensions
+            .tls_flags
+            .as_ref()
+            .filter(|_| cx.common.is_quic())
+            .cloned();
         let cookie = match &self.config.hello_retry_cookies {
             Some(sealer) if (!early_data_requested || dtls_retry.is_some()) && stateless_ech => {
                 RetryCookie {
@@ -99,6 +106,8 @@ impl CompleteClientHelloHandling {
                         .map(|name| name.as_ref().as_bytes().to_vec())
                         .unwrap_or_default(),
                     cert_with_extern_psk: client_hello.extensions.cert_with_extern_psk.is_some(),
+                    #[cfg(feature = "quic-extended-key-update")]
+                    tls_flags: retry_tls_flags.clone(),
                     dtls: dtls_retry,
                 }
                 .seal(&**sealer)
@@ -142,6 +151,8 @@ impl CompleteClientHelloHandling {
             session_id: SessionId::empty(),
             done_retry: true,
             retry_cert_with_extern_psk: client_hello.extensions.cert_with_extern_psk.is_some(),
+            #[cfg(feature = "quic-extended-key-update")]
+            retry_tls_flags,
             retry_choice: Some(hs::RetryChoice {
                 suite: self.suite,
                 group: selected_kxg,

@@ -18,6 +18,9 @@ use crate::rand::GetRandomFailed;
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Clone)]
 pub enum Error {
+    /// A local QUIC Extended Key Update error.
+    #[cfg(feature = "quic-extended-key-update")]
+    ExtendedKeyUpdate(crate::quic::ExtendedKeyUpdateError),
     /// A record of an unexpected content type arrived.
     InappropriateMessage {
         /// The content types that were acceptable.
@@ -215,6 +218,11 @@ pub enum InvalidMessage {
     UnknownHelloRetryRequestExtension,
     /// A certificate entry carried an extension we did not solicit.
     UnknownCertificateExtension,
+    /// A certificate entry contained unsolicited TLS flags. Only QUIC
+    /// interprets flags, so other transports use the unknown-extension
+    /// alert.
+    #[cfg(feature = "quic-extended-key-update")]
+    UnsolicitedCertificateFlags,
     /// A certificate entry carried a recognised extension that RFC 9846
     /// §4.3 does not allow there.
     DisallowedCertificateExtension,
@@ -255,6 +263,8 @@ impl From<InvalidMessage> for AlertDescription {
             InvalidMessage::DisallowedCertificateExtension => Self::IllegalParameter,
             // RFC 9846 §4.3: a response to an extension we never sent.
             InvalidMessage::UnknownCertificateExtension => Self::UnsupportedExtension,
+            #[cfg(feature = "quic-extended-key-update")]
+            InvalidMessage::UnsolicitedCertificateFlags => Self::UnsupportedExtension,
             // RFC 5246 §6, RFC 8446 §5: an unknown record type.
             InvalidMessage::InvalidContentType => Self::UnexpectedMessage,
             // RFC 9846 §5: a change_cipher_spec record whose value is not
@@ -527,6 +537,8 @@ impl fmt::Display for Error {
                 "received unexpected handshake message: got {got_type:?} when expecting {}",
                 join::<HandshakeType>(expect_types)
             ),
+            #[cfg(feature = "quic-extended-key-update")]
+            Self::ExtendedKeyUpdate(e) => write!(f, "QUIC extended key update: {e:?}"),
             Self::InvalidMessage(e) => write!(f, "received corrupt message of type {e:?}"),
             Self::PeerIncompatible(e) => write!(f, "peer is incompatible: {e:?}"),
             Self::PeerMisbehaved(e) => write!(f, "peer misbehaved: {e:?}"),

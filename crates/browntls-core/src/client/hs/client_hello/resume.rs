@@ -24,6 +24,12 @@ pub(super) fn find_session(
     config: &ClientConfig,
     cx: &mut ClientContext<'_>,
 ) -> Option<Retrieved<ClientSessionValue>> {
+    // draft-ietf-tls-extended-key-update-14 §8: do not even take a
+    // ticket from a potentially shared store, including on fallback.
+    #[cfg(feature = "quic-extended-key-update")]
+    if cx.common.is_quic() && config.extended_key_update {
+        return None;
+    }
     // RFC 8844 §5: a bound connection uses nothing from another one.
     if config.external_binding.is_some() {
         return None;

@@ -266,6 +266,10 @@ impl ClientEch {
                 if !quic {
                     exts.protocols = None;
                 }
+                #[cfg(feature = "quic-extended-key-update")]
+                {
+                    exts.tls_flags = None;
+                }
                 crate::external_binding::handshake::strip_from_outer(exts);
             }
         }
@@ -346,6 +350,11 @@ impl EchOffer {
         exts.early_data = None;
         // RFC 9973: says that the inner hello offers an external PSK.
         exts.cert_with_extern_psk = None;
+        // The experimental EKU offer belongs only in the inner hello.
+        #[cfg(feature = "quic-extended-key-update")]
+        {
+            exts.tls_flags = None;
+        }
         // RFC 8844: they identify the signaling session.
         crate::external_binding::handshake::strip_from_outer(exts);
         exts.encrypted_client_hello = None;

@@ -25,6 +25,7 @@ features = [
   "tls12",
   "logging",
   "key-log",
+  "quic-extended-key-update",
   "prefer-post-quantum",
   "openpgp",
   "zlib",
@@ -40,6 +41,8 @@ rustc-args = ["-C", "target-cpu=x86-64-v3"]
 default = ["std", "native", "tls12", "logging", "prefer-post-quantum"]
 std = ["alloc", "browntls-pki/std", "browntls-crypto?/std", "ruzstd?/std", "rustix?/std"]
 alloc = []
+# Experimental QUIC EKU. Both peers must also opt in at runtime.
+quic-extended-key-update = ["alloc"]
 tls12 = []
 logging = ["dep:log"]
 # Session-secret diagnostics. Omit this feature from production builds.

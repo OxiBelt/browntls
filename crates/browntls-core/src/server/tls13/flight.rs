@@ -257,6 +257,16 @@ pub(super) fn emit_encrypted_extensions(
         use_srtp: crate::dtls::srtp::server_answer(cx.common),
         ..Default::default()
     };
+    #[cfg(feature = "quic-extended-key-update")]
+    if let Some(quic) = &mut cx.common.quic {
+        quic.eku_negotiated = config.extended_key_update
+            && client_hello
+                .extensions
+                .tls_flags
+                .as_ref()
+                .is_some_and(|flags| flags.offers_eku());
+        exts.tls_flags = quic.eku_negotiated.then(crate::tls13::flags::Flags::eku);
+    }
     // RFC 8844 §3.2, §4.3: answered in EncryptedExtensions.
     crate::external_binding::handshake::server_answer(
         config.external_binding.as_ref(),

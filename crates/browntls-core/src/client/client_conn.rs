@@ -94,6 +94,14 @@ pub struct ClientConfig {
     /// Whether to send 0-RTT data when a session allows it.
     pub enable_early_data: bool,
 
+    /// Offer experimental Extended Key Update over QUIC. Off by default.
+    /// Uses a provisional flag and handshake message number. The handshake
+    /// can succeed without negotiation. Enabling the offer disables ticket
+    /// resumption, ticket requests, ticket storage and 0-RTT over QUIC even
+    /// on fallback. External PSKs remain available.
+    #[cfg(feature = "quic-extended-key-update")]
+    pub extended_key_update: bool,
+
     /// Whether to offer TLS 1.3 post-handshake client authentication
     /// (RFC 9846 §4.7.2, the `post_handshake_auth` extension). Off by
     /// default. When on, and [`Self::client_auth_cert_resolver`] has

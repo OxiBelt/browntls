@@ -127,6 +127,39 @@ pub(crate) fn first_disallowed(
         .find(|ext| allowed_in(*ext, msg) == Some(false))
 }
 
+/// Validate tickets before deriving any PSK, including when local policy
+/// discards every ticket. The connection maps these errors to
+/// illegal_parameter or the RFC 9001 §4.6.1 QUIC PROTOCOL_VIOLATION.
+pub(crate) fn validate_ticket(
+    nst: &crate::msgs::handshake::NewSessionTicketPayloadTls13,
+    quic: bool,
+) -> Result<(), crate::Error> {
+    use crate::error::PeerMisbehaved;
+
+    #[cfg(feature = "quic-extended-key-update")]
+    if quic && nst.exts.invalid_tls_flags {
+        return Err(PeerMisbehaved::DisallowedNewSessionTicketExtension.into());
+    }
+    // RFC 9846 §4.3 and §4.7.1: ignore unknown extensions.
+    if first_disallowed(
+        nst.exts.unknown.iter().copied(),
+        Tls13Message::NewSessionTicket,
+    )
+    .is_some()
+    {
+        return Err(PeerMisbehaved::DisallowedNewSessionTicketExtension.into());
+    }
+    if quic
+        && nst
+            .exts
+            .max_early_data_size
+            .is_some_and(|size| size != u32::MAX)
+    {
+        return Err(PeerMisbehaved::InvalidMaxEarlyDataSize.into());
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

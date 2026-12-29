@@ -76,6 +76,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
         (1, 0x10, 0, 1, 1, 0, 0, 0),
         (1, 0xff, 0, 1, 1, 0, 0, 2),
         (0, 0xff, 0, 1, 1, 0x82, 3, 4),
+        // Fixed v2 and compatible changes in both directions.
+        (1, 0xff, 0, 1, 1, 0x82, 129, 0),
+        (0, 0xff, 0, 1, 1, 64, 32, 0),
+        (1, 0xff, 0, 1, 1, 64, 128, 0),
         // Extended Key Update after a full handshake on both providers.
         (1, 0xff, 0, 1, 1, 0, 64, 0),
         (0, 0xff, 0, 1, 1, 0, 64 | 32, 0),

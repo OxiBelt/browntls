@@ -18,6 +18,8 @@ use crate::rand::GetRandomFailed;
 #[non_exhaustive]
 #[derive(Debug, PartialEq, Clone)]
 pub enum Error {
+    /// A local QUIC version selection error.
+    QuicVersion(crate::quic::VersionError),
     /// A local QUIC Extended Key Update error.
     #[cfg(feature = "quic-extended-key-update")]
     ExtendedKeyUpdate(crate::quic::ExtendedKeyUpdateError),
@@ -539,6 +541,7 @@ impl fmt::Display for Error {
             ),
             #[cfg(feature = "quic-extended-key-update")]
             Self::ExtendedKeyUpdate(e) => write!(f, "QUIC extended key update: {e:?}"),
+            Self::QuicVersion(e) => write!(f, "QUIC version: {e:?}"),
             Self::InvalidMessage(e) => write!(f, "received corrupt message of type {e:?}"),
             Self::PeerIncompatible(e) => write!(f, "peer is incompatible: {e:?}"),
             Self::PeerMisbehaved(e) => write!(f, "peer misbehaved: {e:?}"),

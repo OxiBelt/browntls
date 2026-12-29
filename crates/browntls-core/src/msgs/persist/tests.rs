@@ -506,3 +506,27 @@ impl crate::crypto::cipher::Tls13AeadAlgorithm for DummyAead {
         Err(crate::crypto::cipher::UnsupportedOperationError)
     }
 }
+
+#[test]
+fn quic_ticket_format() {
+    use crate::quic::Version;
+    let mut value = sample();
+    let mut expected = value.get_encoding();
+    let decode = |bytes: &[u8]| ServerSessionValue::read_bytes(bytes).map(|v| v.quic_version);
+    assert_eq!(decode(&expected).unwrap(), Version::V1);
+    value.quic_version = Version::V2;
+    expected.push(16);
+    assert_eq!(value.get_encoding(), expected);
+    assert_eq!(decode(&expected).unwrap(), Version::V2);
+    for flag in [0, 32, 64, 255] {
+        *expected.last_mut().unwrap() = flag;
+        assert!(decode(&expected).is_err());
+    }
+    value.early_data_record_size_limit = Some(1024);
+    assert!(decode(&value.get_encoding()).is_err());
+    value.early_data_record_size_limit = None;
+    for protocol in [ProtocolVersion::TLSv1_2, ProtocolVersion::DTLSv1_3] {
+        value.version = protocol;
+        assert!(decode(&value.get_encoding()).is_err());
+    }
+}

@@ -67,6 +67,11 @@ pub(super) fn find_session(
             &*config.resumption.store,
             server_name,
             Protocol::of(cx.common),
+            cx.common
+                .quic
+                .as_ref()
+                .map(|quic| quic.original_version())
+                .unwrap_or_default(),
         )
     } else {
         None
@@ -208,6 +213,7 @@ pub(super) fn take_tls13_ticket(
     store: &dyn ClientSessionStore,
     server_name: &ServerName<'static>,
     protocol: Protocol,
+    quic_version: crate::quic::Version,
 ) -> Option<Tls13ClientSessionValue> {
     let mut skipped = Vec::new();
     let mut found = None;
@@ -215,7 +221,7 @@ pub(super) fn take_tls13_ticket(
         let Some(ticket) = store.take_tls13_ticket(server_name) else {
             break;
         };
-        if ticket.protocol() == protocol {
+        if ticket.protocol() == protocol && ticket.quic_version() == quic_version {
             found = Some(ticket);
             break;
         }

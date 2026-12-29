@@ -421,6 +421,9 @@ impl ExpectTraffic {
         if let Some(params) = cx.common.quic.as_ref().and_then(|q| q.peer_params.as_ref()) {
             value.set_quic_params(params);
         }
+        if let Some(quic) = &cx.common.quic {
+            value.set_quic_version(quic.version());
+        }
         self.config
             .resumption
             .store

@@ -5,6 +5,11 @@
 //! (RFC 9000); a QUIC implementation supplies those and drives a connection
 //! through this API:
 //!
+//! * Versions. V1 is the default. For V2 (RFC 9369) the transport must
+//!   exchange and validate version_information (RFC 9368), including the
+//!   effective parameters after ECH. It handles version negotiation packets,
+//!   Retry, NEW_TOKEN and the Initial keys for each version. Use
+//!   [`ConnectionCommon::set_version`] for a compatible switch.
 //! * Handshake bytes. [`ConnectionCommon::read_hs`] takes the in-order
 //!   contents of CRYPTO frames; [`ConnectionCommon::write_hs`] returns the
 //!   bytes to send in CRYPTO frames at the current sending encryption level,
@@ -16,7 +21,7 @@
 //!   keys come from the TLS key schedule (§5.1). Each direction has a
 //!   [`PacketKey`] (AEAD, §5.3) and a [`HeaderProtectionKey`] (§5.4).
 //! * Key update. [`Secrets::next_packet_keys`] derives the next 1-RTT packet
-//!   keys with the "quic ku" label (§6); TLS KeyUpdate messages are refused.
+//!   keys with the version-specific label. TLS KeyUpdate is refused.
 //! * Experimental Extended Key Update. With the non-default
 //!   `quic-extended-key-update` feature, both configurations can set
 //!   `extended_key_update`. This disables ticket resumption and 0-RTT
@@ -77,6 +82,39 @@ pub enum Version {
     /// QUIC version 1 (RFC 9000, RFC 9001).
     #[default]
     V1,
+    /// QUIC version 2 (RFC 9369).
+    V2,
+}
+
+/// Local version selection and wire identifier errors.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VersionError {
+    /// This wire identifier has no supported TLS mapping.
+    Unsupported(u32),
+    /// A different version was already selected or server CRYPTO began.
+    Locked,
+}
+
+impl From<Version> for u32 {
+    fn from(version: Version) -> Self {
+        match version {
+            Version::V1 => 1,
+            Version::V2 => 0x6b33_43cf,
+        }
+    }
+}
+
+impl TryFrom<u32> for Version {
+    type Error = VersionError;
+
+    fn try_from(id: u32) -> Result<Self, Self::Error> {
+        match id {
+            1 => Ok(Self::V1),
+            0x6b33_43cf => Ok(Self::V2),
+            _ => Err(VersionError::Unsupported(id)),
+        }
+    }
 }
 
 impl Version {
@@ -86,6 +124,10 @@ impl Version {
             Self::V1 => &[
                 0x38, 0x76, 0x2c, 0xf7, 0xf5, 0x59, 0x34, 0xb3, 0x4d, 0x17, 0x9a, 0xe6, 0xa4, 0xc8,
                 0x0c, 0xad, 0xcc, 0xbb, 0x7f, 0x0a,
+            ],
+            Self::V2 => &[
+                0x0d, 0xed, 0xe3, 0xde, 0xf7, 0x00, 0xa6, 0xdb, 0x81, 0x93, 0x81, 0xbe, 0x6e, 0x26,
+                0x9d, 0xcb, 0xf9, 0xbd, 0x2e, 0xd9,
             ],
         }
     }
@@ -98,6 +140,12 @@ impl Version {
                 iv: b"quic iv",
                 hp: b"quic hp",
                 ku: b"quic ku",
+            },
+            Self::V2 => Labels {
+                key: b"quicv2 key",
+                iv: b"quicv2 iv",
+                hp: b"quicv2 hp",
+                ku: b"quicv2 ku",
             },
         }
     }
@@ -113,6 +161,15 @@ impl Version {
                 ],
                 [
                     0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
+                ],
+            ),
+            Self::V2 => (
+                [
+                    0x8f, 0xb4, 0xb0, 0x1b, 0x56, 0xac, 0x48, 0xe2, 0x60, 0xfb, 0xcb, 0xce, 0xad,
+                    0x7c, 0xcc, 0x92,
+                ],
+                [
+                    0xd8, 0x69, 0x69, 0xbc, 0x2d, 0x7c, 0x6d, 0x99, 0x90, 0xef, 0xb0, 0x4a,
                 ],
             ),
         }
@@ -133,10 +190,10 @@ struct Labels {
 /// A [`Tls13CipherSuite`] usable with QUIC names one in its `quic` field;
 /// TLS_AES_128_CCM_8_SHA256 has none (RFC 9001 §5.3).
 pub trait Algorithm: Send + Sync {
-    /// A packet protection key from the "quic key" and "quic iv" outputs.
+    /// A packet protection key from the version-specific key and IV.
     fn packet_key(&self, key: AeadKey, iv: Iv) -> Box<dyn PacketKey>;
 
-    /// A header protection key from the "quic hp" output.
+    /// A header protection key from the version-specific hp output.
     fn header_protection_key(&self, key: AeadKey) -> Box<dyn HeaderProtectionKey>;
 
     /// The AEAD key length, which is also the header protection key length.
@@ -474,8 +531,7 @@ impl Secrets {
     }
 
     /// The packet keys of the next key phase, advancing these secrets
-    /// (`secret_<n+1> = HKDF-Expand-Label(secret_<n>, "quic ku", "",
-    /// Hash.length)`, RFC 9001 §6.1).
+    /// with "quic ku" (RFC 9001 §6.1) or "quicv2 ku" (RFC 9369 §3.3).
     ///
     /// The `next` secrets of [`KeyChange::OneRtt`] are already one phase
     /// ahead of the keys returned with it, so the first call yields the keys

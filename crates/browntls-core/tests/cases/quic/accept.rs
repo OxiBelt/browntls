@@ -234,8 +234,10 @@ fn acceptor_reads_a_client_hello_byte_by_byte() {
     assert_full_handshake(&mut client, &mut server);
 }
 
-#[test]
-fn accepted_connection_goes_on_after_a_hello_retry_request() {
+fn quic_retry_configs() -> (
+    Arc<browntls_core::ClientConfig>,
+    Arc<browntls_core::ServerConfig>,
+) {
     let chain = server_chain(KeyType::Ed25519);
     let mut client_provider = prov::default_provider();
     client_provider.kx_groups = vec![prov::kx_group::X25519, prov::kx_group::SECP256R1];
@@ -250,8 +252,12 @@ fn accepted_connection_goes_on_after_a_hello_retry_request() {
             .with_single_cert(chain.cert_chain(), chain.private_key())
             .unwrap();
     server_config.alpn_protocols = vec![ALPN.to_vec()];
-    let server_config = Arc::new(server_config);
+    (client_config, Arc::new(server_config))
+}
 
+#[test]
+fn accepted_connection_goes_on_after_a_hello_retry_request() {
+    let (client_config, server_config) = quic_retry_configs();
     let mut client = b_client(&client_config);
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = calls.clone();
@@ -267,6 +273,62 @@ fn accepted_connection_goes_on_after_a_hello_retry_request() {
     client.sent_at.remove(0);
     server.sent_at.remove(0);
     assert_full_handshake(&mut client, &mut server);
+}
+
+#[test]
+fn accepted_quic_version_is_committed_at_hello_retry_request() {
+    for (original, selected) in [
+        (bq::Version::V1, bq::Version::V1),
+        (bq::Version::V1, bq::Version::V2),
+        (bq::Version::V2, bq::Version::V1),
+    ] {
+        // Each client starts without a cached hint about the server's group.
+        let (client_config, server_config) = quic_retry_configs();
+        let mut client = bq::ClientConnection::new(
+            client_config,
+            original,
+            server_name(),
+            CLIENT_PARAMS.to_vec(),
+        )
+        .unwrap();
+        let mut hello = Vec::new();
+        assert!(client.write_hs(&mut hello).is_none());
+        let mut server = bq::Acceptor::new(original)
+            .read_hs(&hello)
+            .unwrap()
+            .unwrap()
+            .into_connection_with_version(server_config, selected, SERVER_PARAMS.to_vec())
+            .unwrap();
+
+        let mut retry = Vec::new();
+        assert!(server.write_hs(&mut retry).is_none());
+        assert!(!retry.is_empty());
+        let other = match selected {
+            bq::Version::V1 => bq::Version::V2,
+            _ => bq::Version::V1,
+        };
+        assert!(server.set_version(other).is_err());
+        client.set_version(selected).unwrap();
+        client.read_hs(&retry[..1]).unwrap();
+        assert!(client.set_version(other).is_err());
+        client.read_hs(&retry[1..]).unwrap();
+        client.set_version(selected).unwrap();
+        server.set_version(selected).unwrap();
+        assert_eq!(
+            (client.original_version(), client.version()),
+            (original, selected)
+        );
+        assert_eq!(
+            (server.original_version(), server.version()),
+            (original, selected)
+        );
+
+        // The harness now starts at the second ClientHello.
+        let mut client = Peer::new(bq::Connection::Client(client));
+        let mut server = Peer::new(bq::Connection::Server(server));
+        handshake(&mut client, &mut server).unwrap();
+        assert_full_handshake(&mut client, &mut server);
+    }
 }
 
 /// RFC 9001 §4.6: 0-RTT decided on the accepted ClientHello, with the

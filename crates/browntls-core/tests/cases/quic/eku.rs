@@ -31,6 +31,15 @@ fn eku_connect(
     s: Arc<browntls_core::ServerConfig>,
     accept: bool,
 ) -> (bq::Connection, bq::Connection) {
+    eku_connect_with_version(c, s, accept, bq::Version::V1)
+}
+
+fn eku_connect_with_version(
+    c: Arc<browntls_core::ClientConfig>,
+    s: Arc<browntls_core::ServerConfig>,
+    accept: bool,
+    selected: bq::Version,
+) -> (bq::Connection, bq::Connection) {
     let mut client: bq::Connection =
         bq::ClientConnection::new(c, bq::Version::V1, server_name(), vec![])
             .unwrap()
@@ -42,7 +51,7 @@ fn eku_connect(
             .read_hs(&hello)
             .unwrap()
             .unwrap()
-            .into_connection(s, vec![])
+            .into_connection_with_version(s, selected, vec![])
             .unwrap()
             .into()
     } else {
@@ -50,6 +59,8 @@ fn eku_connect(
             .unwrap()
             .into()
     };
+    client.set_version(selected).unwrap();
+    server.set_version(selected).unwrap();
     for _ in 0..6 {
         eku_flush(&mut client, &mut server);
         eku_flush(&mut server, &mut client);
@@ -105,7 +116,7 @@ fn eku_start(conn: &mut bq::Connection) -> Vec<u8> {
     request
 }
 
-fn eku_finish(a: &mut bq::Connection, b: &mut bq::Connection, n: u64) {
+fn eku_finish(a: &mut bq::Connection, b: &mut bq::Connection, n: u64) -> bq::ExtendedKeyUpdate {
     assert!(b.take_extended_key_update().is_none());
     let response = eku_write(b);
     assert_eq!(response[4], 1);
@@ -152,6 +163,7 @@ fn eku_finish(a: &mut bq::Connection, b: &mut bq::Connection, n: u64) {
         Err(EkuError::IncorrectGeneration.into())
     );
     assert_eq!(eku_export(a, n - 1), eku_export(b, n - 1));
+    ar
 }
 
 #[test]
@@ -196,6 +208,60 @@ fn eku_both_roles_and_every_group() {
             assert_eq!(peer.exporter(), legacy);
         }
     }
+}
+
+#[test]
+fn eku_uses_the_negotiated_quic_version() {
+    #[cfg(feature = "key-log")]
+    #[derive(Debug, Default)]
+    struct ClientUpdateSecret(std::sync::Mutex<Option<browntls_core::crypto::tls13::OkmBlock>>);
+
+    #[cfg(feature = "key-log")]
+    impl browntls_core::KeyLog for ClientUpdateSecret {
+        fn log(&self, label: &str, _: &[u8], secret: &[u8]) {
+            if label == "CLIENT_TRAFFIC_SECRET_1" {
+                *self.0.lock().unwrap() = Some(browntls_core::crypto::tls13::OkmBlock::new(secret));
+            }
+        }
+    }
+
+    let (client_config, server_config) = eku_configs();
+    #[cfg(feature = "key-log")]
+    let (client_config, update_secret) = {
+        let mut client_config = client_config;
+        let log = Arc::new(ClientUpdateSecret::default());
+        client_config.key_log = log.clone();
+        (client_config, log)
+    };
+    let (mut client, mut server) = eku_connect_with_version(
+        Arc::new(client_config),
+        Arc::new(server_config),
+        true,
+        bq::Version::V2,
+    );
+    for side in [&mut client, &mut server] {
+        assert_eq!(side.original_version(), bq::Version::V1);
+        assert_eq!(side.version(), bq::Version::V2);
+        assert!(side.is_extended_key_update_negotiated());
+        side.confirm_handshake().unwrap();
+    }
+    server.read_hs(&eku_start(&mut client)).unwrap();
+    let update = eku_finish(&mut client, &mut server, 1);
+
+    #[cfg(feature = "key-log")]
+    {
+        let secret = update_secret.0.lock().unwrap().take().unwrap();
+        let suite = quic_suite(&client.negotiated_cipher_suite().unwrap());
+        let expected = bq::DirectionalKeys::new(suite.suite, suite.quic, &secret, bq::Version::V2);
+        let original = bq::DirectionalKeys::new(suite.suite, suite.quic, &secret, bq::Version::V1);
+        let payload = update.keys.local.seal(7, b"header", b"data");
+        assert_eq!(
+            expected.packet.open(7, b"header", &payload).as_deref(),
+            Some(&b"data"[..])
+        );
+        assert!(original.packet.open(7, b"header", &payload).is_none());
+    }
+    drop(update);
 }
 
 #[test]

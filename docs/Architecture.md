@@ -5775,8 +5775,25 @@ QUIC implementation feeds the contents of CRYPTO frames to `read_hs`, takes the
 bytes to send from `write_hs`, and receives the keys of each encryption level
 as a `KeyChange`. Packets, frames, transport parameters, loss recovery and
 the choice of packet number space stay with the QUIC implementation; browntls
-does not implement QUIC transport (RFC 9000). Only QUIC version 1 is
-supported.
+does not implement QUIC transport (RFC 9000). QUIC v1 remains the
+default. QUIC v2 (RFC 9369) uses a different Initial salt, Retry key and
+nonce, and the `quicv2` packet protection and update labels.
+
+The transport exchanges and validates `version_information` (RFC 9368),
+including the effective ClientHello after ECH, and owns Retry, NEW_TOKEN
+and Initial key lifetimes. Pass the starting version to the constructor.
+Select a compatible version once with `set_version` before the first byte
+of server CRYPTO is read by the client or written by the server, including
+HelloRetryRequest. For dynamic selection use
+`Accepted::into_connection_with_version` and matching server parameters.
+`original_version()` governs ticket selection and 0-RTT. `version()`
+governs Handshake, 1-RTT, both update mechanisms and new tickets.
+
+The server ticket format marks v2 with bit 4 in its optional flags.
+Unmarked TLS 1.3 and v1 tickets keep their existing sharing behavior.
+Older servers reject the new marker and fall back to a full handshake.
+Clients skip up to eight incompatible tickets and restore their order.
+A version mismatch cannot resume a session or authorize early data.
 
 - Input backpressure. `read_hs_partial` reports the prefix accepted up to
   a pause, including any incomplete message it buffered. Retain the suffix
@@ -5831,14 +5848,15 @@ supported.
   providers, AES-128-CCM on the native one; TLS_AES_128_CCM_8_SHA256 has none
   (§5.3) and is never offered. The RustCrypto provider computes the ChaCha20
   header protection block itself, since the `chacha20` crate refuses block
-  counter 0xffffffff, which a peer can choose. Keys come from "quic key", "quic
+  counter 0xffffffff, peer-controlled. V1 keys come from "quic key", "quic
   iv" and "quic hp" (§5.1); Initial keys from the client's Destination
   Connection ID (§5.2). Header protection masks the packet number without
   branching on its length (§9.5). Each packet key reports the §6.6
   confidentiality and integrity limits; counting packets is the QUIC
   implementation's job.
 - Key update: `Secrets::next_packet_keys` derives the next phase with
-  "quic ku" (§6); a TLS KeyUpdate message is `unexpected_message`.
+  "quic ku" (§6) or "quicv2 ku" (RFC 9369 §3.3). A TLS KeyUpdate message
+  is `unexpected_message`.
 - Other TLS extensions: `record_size_limit` is neither offered nor
   acknowledged, since QUIC has no TLS records. An external PSK can
   authenticate a QUIC handshake but never carries 0-RTT, because 0-RTT

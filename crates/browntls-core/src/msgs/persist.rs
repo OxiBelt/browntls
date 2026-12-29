@@ -92,6 +92,8 @@ pub struct Tls13ClientSessionValue {
     /// the binder's label prefix differs between TLS and DTLS (RFC 9147
     /// §5.9).
     protocol: Protocol,
+    /// The QUIC version the ticket belongs to (RFC 9369 §5).
+    quic_version: crate::quic::Version,
 }
 
 impl Tls13ClientSessionValue {
@@ -125,6 +127,7 @@ impl Tls13ClientSessionValue {
             external_psk: None,
             delegated_credential_expiry: None,
             protocol: Protocol::Tls13,
+            quic_version: crate::quic::Version::V1,
         }
     }
 
@@ -133,6 +136,14 @@ impl Tls13ClientSessionValue {
     pub(crate) fn with_protocol(mut self, protocol: Protocol) -> Self {
         self.protocol = protocol;
         self
+    }
+
+    pub(crate) fn set_quic_version(&mut self, version: crate::quic::Version) {
+        self.quic_version = version;
+    }
+
+    pub(crate) fn quic_version(&self) -> crate::quic::Version {
+        self.quic_version
     }
 
     /// The protocol the ticket was issued over.
@@ -497,6 +508,8 @@ pub(crate) struct ServerSessionValue {
     /// The SRP user name (RFC 5054) a TLS 1.2 session authenticated, which
     /// a resumption re-binds (§2.5.1.1). Never set for other sessions.
     pub(crate) srp_username: Option<alloc::string::String>,
+    /// The QUIC version the ticket belongs to (RFC 9369 §5).
+    pub(crate) quic_version: crate::quic::Version,
 }
 
 impl ServerSessionValue {
@@ -546,6 +559,7 @@ impl ServerSessionValue {
             early_data_record_size_limit: None,
             peer_address: None,
             srp_username: None,
+            quic_version: crate::quic::Version::V1,
         }
     }
 
@@ -678,7 +692,8 @@ impl Codec<'_> for ServerSessionValue {
         let flags = u8::from(self.certificate_free)
             | u8::from(self.early_data_record_size_limit.is_some()) << 1
             | u8::from(self.peer_address.is_some()) << 2
-            | u8::from(self.srp_username.is_some()) << 3;
+            | u8::from(self.srp_username.is_some()) << 3
+            | u8::from(self.quic_version == crate::quic::Version::V2) << 4;
         if flags != 0 {
             flags.encode(bytes);
         }
@@ -778,9 +793,10 @@ impl Codec<'_> for ServerSessionValue {
         // The optional tail used to encode only the certificate-free
         // marker (1). Bit 1 introduces the stream 0-RTT cap, bit 2 the
         // address of a DTLS 1.3 client, bit 3 an SRP user name (TLS 1.2).
+        // Bit 4 is QUIC v2. Unmarked TLS 1.3 and v1 remain compatible.
         let flags = if r.any_left() {
             let flags = u8::read(r)?;
-            if !(1..=15).contains(&flags) {
+            if !(1..=31).contains(&flags) {
                 return Err(InvalidMessage::IllegalEmptyValue);
             }
             flags
@@ -830,6 +846,14 @@ impl Codec<'_> for ServerSessionValue {
         } else {
             None
         };
+        let quic_version = if flags & 16 != 0 {
+            if version != ProtocolVersion::TLSv1_3 || flags & 0b1110 != 0 {
+                return Err(InvalidMessage::IllegalEmptyValue);
+            }
+            crate::quic::Version::V2
+        } else {
+            crate::quic::Version::V1
+        };
         Ok(Self {
             sni,
             version,
@@ -849,6 +873,7 @@ impl Codec<'_> for ServerSessionValue {
             early_data_record_size_limit,
             peer_address,
             srp_username,
+            quic_version,
         })
     }
 }

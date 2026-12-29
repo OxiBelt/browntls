@@ -246,6 +246,14 @@ impl<Data: SideData> ConnectionCore<Data> {
         let mut state = self.take_state()?;
         let initial = data.len();
         while self.common_state.pending_revocation.is_none() {
+            if self
+                .common_state
+                .quic
+                .as_ref()
+                .is_some_and(|q| q.validate_params)
+            {
+                break;
+            }
             #[cfg(feature = "quic-extended-key-update")]
             if self
                 .common_state

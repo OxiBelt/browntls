@@ -59,6 +59,7 @@ pub(crate) fn read_client_hello(
                 );
             };
             quic.peer_params = Some(params.bytes().to_vec());
+            quic.validate_params = quic.managed;
             // RFC 9001 §8.4: QUIC clients MUST NOT use the middlebox
             // compatibility mode; servers SHOULD refuse a non-empty
             // legacy_session_id as a QUIC PROTOCOL_VIOLATION, which is not

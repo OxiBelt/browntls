@@ -394,3 +394,63 @@ fn matched_identity_waits_for_revocation_and_finished() {
     do_handshake(&mut client, &mut server).unwrap();
     assert_eq!(client.matched_service_identity(), Some(&expected));
 }
+
+#[test]
+fn quic_driver_validates_then_resumes_coalesced_v2_flight() {
+    use browntls_core::quic::{self, Driver, Event, Level, Version};
+    let (c, s) = configs(
+        &browntls_core::version::TLS13,
+        &server_chain(KeyType::EcdsaP256),
+    );
+    let mut client = Driver::client(
+        quic::ClientConnection::new(c, Version::V2, common::server_name(), vec![]).unwrap(),
+    )
+    .unwrap();
+    let mut server = quic::ServerConnection::new(s, Version::V2, vec![]).unwrap();
+    if let Event::Write { bytes, .. } = client.next_event().unwrap() {
+        server.read_hs(&bytes).unwrap();
+    }
+    let mut hello = vec![];
+    assert!(server.write_hs(&mut hello).is_some());
+    assert!(matches!(
+        client.next_event().unwrap(),
+        Event::Read(Level::Initial)
+    ));
+    client.read(Level::Initial, &hello).unwrap();
+    assert!(matches!(client.next_event().unwrap(), Event::Keys(_)));
+    let mut flight = vec![];
+    assert!(server.write_hs(&mut flight).is_some());
+    let read = |d: &mut Driver, input: &[u8]| {
+        assert!(matches!(
+            d.next_event().unwrap(),
+            Event::Read(Level::Handshake)
+        ));
+        d.read(Level::Handshake, input).unwrap()
+    };
+    let n = read(&mut client, &flight);
+    assert!(matches!(
+        client.next_event().unwrap(),
+        Event::ValidateParameters(_)
+    ));
+    client.validate_parameters(true).unwrap();
+    let used = n + read(&mut client, &flight[n..]);
+    assert!(used < flight.len());
+    assert!(matches!(client.next_event().unwrap(), Event::Revocation(_)));
+    let id = client.connection().pending_revocation().unwrap().id();
+    assert!(client.connection().peer_certificates().is_none());
+    client
+        .resolve_peer_revocation(id, RevocationResponse::Der(vec![1]))
+        .unwrap();
+    assert_eq!(read(&mut client, &flight[used..]), flight.len() - used);
+    assert_eq!(
+        client.connection().peer_revocation_status(),
+        Some(RevocationStatus::Good)
+    );
+    assert!(matches!(
+        client.next_event().unwrap(),
+        Event::Write {
+            level: Level::Handshake,
+            ..
+        }
+    ));
+}

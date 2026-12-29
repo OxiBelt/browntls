@@ -30,7 +30,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Self { core }
     }
 
-    fn quic(&self) -> &Quic {
+    pub(super) fn quic(&self) -> &Quic {
         // Every QUIC connection is created with its QUIC state.
         match &self.core.common_state.quic {
             Some(quic) => quic,
@@ -38,7 +38,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
     }
 
-    fn quic_mut(&mut self) -> &mut Quic {
+    pub(super) fn quic_mut(&mut self) -> &mut Quic {
         match &mut self.core.common_state.quic {
             Some(quic) => quic,
             None => unreachable!("QUIC connection without QUIC state"),
@@ -86,6 +86,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// implementation that took them earlier stops using them once
     /// `is_early_data_accepted` stays false at the end of the handshake.
     pub fn zero_rtt_keys(&self) -> Option<DirectionalKeys> {
+        if self.quic().validate_params && self.core.common_state.side == super::Side::Server {
+            return None;
+        }
         self.quic().zero_rtt_keys()
     }
 
@@ -102,6 +105,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// bounded handshake buffer or the connection fails. Use
     /// [`Self::read_hs_partial`] to keep excess bytes in the transport.
     pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
+        self.quic_mut().started |= !plaintext.is_empty();
         self.core.read_quic_handshake(plaintext)?;
         self.note_input(plaintext.len());
         Ok(())
@@ -119,6 +123,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// continuation. While paused no input is consumed. Do not spin on
     /// a zero return. The same encryption-level rules apply.
     pub fn read_hs_partial(&mut self, plaintext: &[u8]) -> Result<usize, Error> {
+        self.quic_mut().started |= !plaintext.is_empty();
         let used = self.core.read_quic_handshake_partial(plaintext)?;
         self.note_input(used);
         Ok(used)
@@ -142,7 +147,10 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// previous level's keys. Call this until it returns `None`.
     pub fn write_hs(&mut self, buf: &mut Vec<u8>) -> Option<KeyChange> {
         let side = self.core.common_state.side;
-        self.quic_mut().write_hs(buf, side)
+        let before = buf.len();
+        let change = self.quic_mut().write_hs(buf, side);
+        self.quic_mut().started |= buf.len() != before || change.is_some();
+        change
     }
 
     /// The TLS alert that ended the connection, if this side raised one.
@@ -347,6 +355,12 @@ impl ServerConnection {
     pub(super) fn from_core(core: ConnectionCore<crate::server::ServerConnectionData>) -> Self {
         Self {
             inner: ConnectionCommon::new(core),
+        }
+    }
+
+    pub(super) fn require_check(&mut self) {
+        if !self.inner.core.data.zero_rtt_check.configured() {
+            self.reject_early_data();
         }
     }
 

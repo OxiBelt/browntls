@@ -13,9 +13,12 @@ use crate::tls13::Tls13CipherSuite;
 /// The encryption levels that carry TLS handshake messages (RFC 9001 §4.1.4;
 /// 0-RTT carries none).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Level {
+pub enum Level {
+    /// ClientHello, HelloRetryRequest and ServerHello.
     Initial,
+    /// Protected handshake flight through Finished.
     Handshake,
+    /// Post-handshake CRYPTO.
     OneRtt,
 }
 
@@ -31,6 +34,10 @@ pub(crate) struct Quic {
     original_version: Version,
     pub(super) version: Version,
     version_locked: bool,
+    /// The event driver pauses after processing fresh peer parameters.
+    pub(crate) managed: bool,
+    pub(crate) validate_params: bool,
+    pub(super) started: bool,
     #[cfg(feature = "quic-extended-key-update")]
     pub(crate) eku_negotiated: bool,
     #[cfg(feature = "quic-extended-key-update")]
@@ -61,6 +68,9 @@ impl Quic {
             original_version: version,
             version,
             version_locked: false,
+            managed: false,
+            validate_params: false,
+            started: false,
             #[cfg(feature = "quic-extended-key-update")]
             eku_negotiated: false,
             #[cfg(feature = "quic-extended-key-update")]

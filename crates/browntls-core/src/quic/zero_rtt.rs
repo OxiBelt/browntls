@@ -55,6 +55,10 @@ type CheckFn = dyn FnOnce(&ZeroRttAttempt<'_>) -> bool + Send + Sync;
 pub(crate) struct ZeroRttCheck(Option<Box<CheckFn>>);
 
 impl ZeroRttCheck {
+    pub(super) fn configured(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub(crate) fn set(&mut self, check: Box<CheckFn>) {
         self.0 = Some(check);
     }

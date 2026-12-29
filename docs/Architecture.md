@@ -5795,6 +5795,15 @@ Older servers reject the new marker and fall back to a full handshake.
 Clients skip up to eight incompatible tickets and restore their order.
 A version mismatch cannot resume a session or authorize early data.
 
+- Ordered Sans-I/O. `quic::Driver` owns a fresh connection or converts
+  an accepted hello. Handle each `next_event()` in order, retaining
+  outgoing data across backpressure and installing keys after the
+  preceding bytes. Use bounded Initial chunks with the acceptor and
+  bound reassembly at the transport. `Read` takes one level at a time.
+  Retain unconsumed suffixes across validation, revocation and EKU.
+  Approve fresh peer parameters explicitly, including after ECH. The
+  driver refuses 0-RTT without a preinstalled compatibility check.
+  Continue after TLS completion for session tickets and key updates.
 - Input backpressure. `read_hs_partial` reports the prefix accepted up to
   a pause, including any incomplete message it buffered. Retain the suffix
   and resubmit it after resolving the pause. A zero count means no input

@@ -106,6 +106,16 @@ pub struct Accepted {
 }
 
 impl Accepted {
+    pub(super) fn manage(&mut self) {
+        if !self.core.data.zero_rtt_check.configured() {
+            self.reject_early_data();
+        }
+        if let Some(q) = self.core.common_state.quic.as_mut() {
+            q.managed = true;
+            q.validate_params = true;
+        }
+    }
+
     /// Like [`Self::into_connection`], selecting the version for the
     /// server flight atomically. Supply matching server parameters and
     /// verify the effective client parameters after ECH before sending.
@@ -194,7 +204,11 @@ impl Accepted {
         params: Vec<u8>,
     ) -> Result<ServerConnection, (Error, Option<AlertDescription>)> {
         match accept::configure_quic(&mut self.core, self.hello, config, params, &self.rest) {
-            Ok(()) => Ok(ServerConnection::from_core(self.core)),
+            Ok(()) => {
+                let mut conn = ServerConnection::from_core(self.core);
+                conn.quic_mut().started = true;
+                Ok(conn)
+            }
             Err(err) => Err((err, alert(&self.core))),
         }
     }

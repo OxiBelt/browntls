@@ -10,12 +10,12 @@ type HandshakeSeed = (u8, u8, u8, u8, u8, u8, u8, u8);
 #[must_use]
 pub fn seeds() -> Vec<Vec<u8>> {
     crate::init();
-    let mut seeds = Vec::new();
+    let mut seeds = vec![vec![6, 0], vec![6, 1], vec![6, 2], vec![6, 3]];
 
     // 0: Initial keys for the RFC 9001 Appendix A connection ID, both
     // providers, both sides, a long and a short header.
     for (rustcrypto, side, first) in [(0u8, 0u8, 0xc3u8), (1, 1, 0x41), (0, 1, 0x40)] {
-        let mut seed = vec![0, rustcrypto, 0, side];
+        let mut seed = vec![0, rustcrypto, rustcrypto, 0, side];
         put_short_field(&mut seed, &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]);
         seed.push(first);
         seed.extend_from_slice(&2u64.to_be_bytes());
@@ -27,7 +27,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
 
     // 1: secrets for each suite, with key updates.
     for suite in 0..5u8 {
-        let mut seed = vec![1, suite & 1, suite];
+        let mut seed = vec![1, suite & 1, suite & 1, suite];
         put_short_field(&mut seed, &[0x11; 32]);
         put_short_field(&mut seed, &[0x22; 32]);
         seed.push(3);
@@ -41,7 +41,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // 2: a Retry tag with the RFC 9001 §A.4 connection ID, and with other
     // suites (refused).
     for suite in 0..4u8 {
-        let mut seed = vec![2, 0, suite];
+        let mut seed = vec![2, suite & 1, 0, suite];
         put_short_field(&mut seed, &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]);
         put_field(
             &mut seed,

@@ -61,6 +61,9 @@ use crate::tls13::key_schedule::{hkdf_expand_label, hkdf_expand_label_block};
 
 mod accept;
 mod connection;
+mod driver;
+pub use driver::{Driver, Event, Install};
+pub use state::Level;
 #[cfg(feature = "quic-extended-key-update")]
 pub(crate) mod eku;
 #[cfg(feature = "quic-extended-key-update")]

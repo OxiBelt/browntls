@@ -59,6 +59,7 @@ use browntls_core::{
 use crate::input::Input;
 
 mod accept;
+mod driver;
 mod ech;
 mod eku;
 mod keys;
@@ -94,7 +95,8 @@ const ALPNS: &[&[&[u8]]] = &[&[], &[b"h3"], &[b"hq-interop", b"h3"], &[b"doq"]];
 /// 3. codes: a 64-bit CRYPTO_ERROR code and an alert byte;
 /// 4. handshake: configuration, delivery and damage (see [`handshake`]);
 /// 5. ECH handshake: client mode, server keys, server group, transport
-///    parameters, delivery and damage (see [`ech`]).
+///    parameters, delivery and damage (see [`ech`]);
+/// 6. ordered driver actions and version selection.
 pub fn run(data: &[u8]) {
     crate::init();
     let mut input = Input::new(data);
@@ -103,7 +105,7 @@ pub fn run(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        match input.choose(6) {
+        match input.choose(7) {
             0 => initial(&mut input),
             1 => secrets(&mut input),
             2 => retry(&mut input),
@@ -111,7 +113,9 @@ pub fn run(data: &[u8]) {
             op => {
                 if handshakes < MAX_HANDSHAKES {
                     handshakes += 1;
-                    if op == 4 {
+                    if op == 6 {
+                        driver::run(&mut input);
+                    } else if op == 4 {
                         handshake(&mut input);
                     } else {
                         let _ = ech(&mut input);

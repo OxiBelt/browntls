@@ -549,6 +549,7 @@ include!("quic/rules.rs");
 include!("quic/interop.rs");
 include!("quic/grease.rs");
 include!("quic/accept.rs");
+include!("quic/driver.rs");
 
 #[cfg(feature = "quic-extended-key-update")]
 include!("quic/eku.rs");

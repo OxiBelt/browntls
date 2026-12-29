@@ -206,6 +206,15 @@ pub trait Algorithm: Send + Sync {
     fn fips(&self) -> bool {
         false
     }
+
+    /// Whether the packet keys protect packets of every path
+    /// ([`PacketKey::encrypt_in_place_for_path`]).
+    ///
+    /// A QUIC implementation offers multiple paths only if this is true for
+    /// all cipher suites that the handshake may choose.
+    fn supports_multipath(&self) -> bool {
+        false
+    }
 }
 
 /// The length of the header protection sample and of every QUIC AEAD tag
@@ -323,15 +332,70 @@ pub trait PacketKey: Send + Sync {
         payload: &'a mut [u8],
     ) -> Result<&'a [u8], Error>;
 
+    /// Encrypts like [`Self::encrypt_in_place`], for a 1-RTT packet on path
+    /// `path_id` of a connection that negotiated multiple paths (RFC 10069).
+    ///
+    /// The nonce contains the path ID, because every path numbers its packets
+    /// from zero. For path 0 the result is that of `encrypt_in_place`. No pair
+    /// of path ID and packet number may be used twice with one key.
+    ///
+    /// Implementations must reject packet numbers outside the 62-bit QUIC
+    /// range and unsupported paths with [`Error::General`] before modifying
+    /// the payload. The default supports only path zero. Check
+    /// [`Algorithm::supports_multipath`] before offering multipath.
+    fn encrypt_in_place_for_path(
+        &self,
+        path_id: u32,
+        packet_number: u64,
+        header: &[u8],
+        payload: &mut [u8],
+    ) -> Result<Tag, Error> {
+        check_packet_number(packet_number)?;
+        if path_id != 0 {
+            return Err(no_multipath());
+        }
+        self.encrypt_in_place(packet_number, header, payload)
+    }
+
+    /// Decrypts like [`Self::decrypt_in_place`] what
+    /// [`Self::encrypt_in_place_for_path`] encrypted. The same input bounds
+    /// apply. A valid but incorrect path ID fails authentication with
+    /// [`Error::DecryptError`]. Discard the payload on any error.
+    fn decrypt_in_place_for_path<'a>(
+        &self,
+        path_id: u32,
+        packet_number: u64,
+        header: &[u8],
+        payload: &'a mut [u8],
+    ) -> Result<&'a [u8], Error> {
+        check_packet_number(packet_number)?;
+        if path_id != 0 {
+            return Err(no_multipath());
+        }
+        self.decrypt_in_place(packet_number, header, payload)
+    }
+
     /// The tag length in bytes.
     fn tag_len(&self) -> usize;
 
-    /// How many packets may be encrypted with this key (RFC 9001 §6.6).
+    /// How many packets may be encrypted with this key (RFC 9001 §6.6), those
+    /// of all paths together.
     fn confidentiality_limit(&self) -> u64;
 
     /// How many packets may fail authentication across the connection for
     /// this AEAD before the connection must close (RFC 9001 §6.6).
     fn integrity_limit(&self) -> u64;
+}
+
+pub(crate) fn check_packet_number(number: u64) -> Result<(), Error> {
+    if number >= 1 << 62 {
+        return Err(Error::general("QUIC packet number exceeds 62 bits"));
+    }
+    Ok(())
+}
+
+fn no_multipath() -> Error {
+    Error::General("this QUIC packet key supports only path 0".into())
 }
 
 /// An AEAD authentication tag.
@@ -360,6 +424,14 @@ impl fmt::Debug for Tag {
 /// packet number (RFC 9001 §5.3).
 pub fn nonce_for(iv: &Iv, packet_number: u64) -> [u8; NONCE_LEN] {
     crate::crypto::cipher::Nonce::new(iv, packet_number).0
+}
+
+/// The AEAD nonce for `packet_number` on path `path_id`: the IV XORed with the
+/// path ID, 32 bits, and the packet number, 64 bits (RFC 10069 §2.4). For path
+/// 0 it is that of [`nonce_for`]. The caller must supply a reconstructed
+/// packet number below 2^62. This helper never masks or truncates it.
+pub fn nonce_for_path(iv: &Iv, path_id: u32, packet_number: u64) -> [u8; NONCE_LEN] {
+    crate::crypto::cipher::Nonce::for_path(iv, path_id, packet_number).0
 }
 
 /// A cipher suite with the QUIC algorithm that goes with it.
@@ -716,7 +788,7 @@ pub fn verify_retry_integrity(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     struct XorMask([u8; 5]);
@@ -758,6 +830,86 @@ mod tests {
                 .is_err()
         );
         assert!(key.mask(&[0u8; 15]).is_err());
+    }
+
+    /// The example of RFC 10069 §2.4.
+    #[test]
+    fn multipath_nonce_vector() {
+        let iv = Iv::new([
+            0x6b, 0x26, 0x11, 0x4b, 0x9c, 0xba, 0x2b, 0x63, 0xa9, 0xe8, 0xdd, 0x4f,
+        ]);
+        let nonce = [
+            0x6b, 0x26, 0x11, 0x48, 0x9c, 0xba, 0x2b, 0x63, 0xa9, 0xe8, 0x09, 0x7e,
+        ];
+        assert_eq!(nonce_for_path(&iv, 3, 54321), nonce);
+        assert_eq!(nonce_for_path(&iv, 0, 54321), nonce_for(&iv, 54321));
+    }
+
+    /// For every algorithm of a provider, the packet keys tell paths apart.
+    #[cfg(any(feature = "native", feature = "rustcrypto"))]
+    pub(crate) fn check_multipath(algorithm: &dyn Algorithm) {
+        assert!(algorithm.supports_multipath());
+        let key = AeadKey::new(&[7; 32][..algorithm.aead_key_len()]);
+        let key = algorithm.packet_key(key, Iv::new([9; NONCE_LEN]));
+        let mut buf = [0x55; 32];
+        for n in [1 << 62, u64::MAX] {
+            for path in [0, 1] {
+                assert!(matches!(
+                    key.encrypt_in_place_for_path(path, n, b"h", &mut buf),
+                    Err(Error::General(_))
+                ));
+                assert!(matches!(
+                    key.decrypt_in_place_for_path(path, n, b"h", &mut buf),
+                    Err(Error::General(_))
+                ));
+                assert_eq!(buf, [0x55; 32]);
+            }
+            let mut old = b"old".to_vec();
+            let tag = key.encrypt_in_place(n, b"h", &mut old).unwrap();
+            old.extend_from_slice(tag.as_ref());
+            assert_eq!(key.decrypt_in_place(n, b"h", &mut old).unwrap(), b"old");
+        }
+        let invalid = algorithm.packet_key(AeadKey::new(&[7; 1]), Iv::new([9; NONCE_LEN]));
+        for path in [0, 1] {
+            assert!(
+                invalid
+                    .encrypt_in_place_for_path(path, 0, b"h", &mut buf)
+                    .is_err()
+            );
+            assert!(
+                invalid
+                    .decrypt_in_place_for_path(path, 0, b"h", &mut buf)
+                    .is_err()
+            );
+        }
+        let seal = |path_id| {
+            let mut packet = b"payload".to_vec();
+            let tag = key.encrypt_in_place_for_path(path_id, 5, b"header", &mut packet);
+            packet.extend_from_slice(tag.unwrap().as_ref());
+            packet
+        };
+        let mut single = b"payload".to_vec();
+        let tag = key.encrypt_in_place(5, b"header", &mut single).unwrap();
+        single.extend_from_slice(tag.as_ref());
+        assert_eq!(seal(0), single);
+
+        for path_id in [0, 1, 3, u32::MAX] {
+            let packet = seal(path_id);
+            for other in [0, 1, 3, u32::MAX] {
+                let mut packet = packet.clone();
+                let opened = key.decrypt_in_place_for_path(other, 5, b"header", &mut packet);
+                if other == path_id {
+                    assert_eq!(opened.unwrap(), b"payload");
+                } else {
+                    assert!(matches!(opened, Err(Error::DecryptError)));
+                    assert_eq!(&packet[..7], &[0; 7]);
+                }
+            }
+            let result = key
+                .decrypt_in_place(5, b"header", &mut packet.clone())
+                .is_ok();
+            assert_eq!(result, path_id == 0);
+        }
     }
 
     #[test]

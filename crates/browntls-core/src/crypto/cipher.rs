@@ -524,6 +524,18 @@ impl Nonce {
         Self(nonce)
     }
 
+    /// Derives the nonce for packet `packet_number` on path `path_id` of a
+    /// multipath QUIC connection (RFC 10069 §2.4). The caller must supply
+    /// a 62-bit reconstructed packet number. No bits are discarded.
+    #[inline]
+    pub fn for_path(iv: &Iv, path_id: u32, packet_number: u64) -> Self {
+        let mut nonce = Self::new(iv, packet_number);
+        for (n, p) in nonce.0.iter_mut().zip(path_id.to_be_bytes()) {
+            *n ^= p;
+        }
+        nonce
+    }
+
     /// The TLS 1.2 AES-GCM nonce of record `seq` (RFC 5288 §3): the 4-byte
     /// fixed IV, then the explicit nonce, which is the IV's last eight bytes
     /// plus `seq` (big-endian, modulo 2^64).

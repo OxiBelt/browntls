@@ -71,8 +71,21 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// at otherwise is for the QUIC implementation to check: this call
     /// takes no level, so for example Handshake-level data arriving after
     /// the handshake is read as post-handshake messages.
+    ///
+    /// While processing is paused the unread suffix must fit in the
+    /// bounded handshake buffer or the connection fails. Use
+    /// [`Self::read_hs_partial`] to keep excess bytes in the transport.
     pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
         self.core.read_quic_handshake(plaintext)
+    }
+
+    /// Like [`Self::read_hs`], but returns the exact prefix accepted,
+    /// including any buffered incomplete message. On a pause (such as
+    /// pending revocation), retain the suffix and submit it after the
+    /// continuation. While paused no input is consumed. Do not spin on
+    /// a zero return. The same encryption-level rules apply.
+    pub fn read_hs_partial(&mut self, plaintext: &[u8]) -> Result<usize, Error> {
+        self.core.read_quic_handshake_partial(plaintext)
     }
 
     /// Supplies the result of the current OCSP query and processes buffered
@@ -411,6 +424,14 @@ impl Connection {
         match self {
             Self::Client(conn) => conn.read_hs(plaintext),
             Self::Server(conn) => conn.read_hs(plaintext),
+        }
+    }
+
+    /// See [`ConnectionCommon::read_hs_partial`].
+    pub fn read_hs_partial(&mut self, plaintext: &[u8]) -> Result<usize, Error> {
+        match self {
+            Self::Client(conn) => conn.read_hs_partial(plaintext),
+            Self::Server(conn) => conn.read_hs_partial(plaintext),
         }
     }
 

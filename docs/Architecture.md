@@ -5778,6 +5778,11 @@ the choice of packet number space stay with the QUIC implementation; browntls
 does not implement QUIC transport (RFC 9000). Only QUIC version 1 is
 supported.
 
+- Input backpressure. `read_hs_partial` reports the prefix accepted up to
+  a pause, including any incomplete message it buffered. Retain the suffix
+  and resubmit it after resolving the pause. A zero count means no input
+  was consumed. `read_hs` instead retains the suffix in the bounded
+  handshake buffer and fails the connection if it does not fit.
 - Connections: `quic::ClientConnection` and `quic::ServerConnection` share
   the TLS 1.3 state machines through `CommonState::quic`. In that mode
   handshake messages are queued with the level that protects them (Initial,

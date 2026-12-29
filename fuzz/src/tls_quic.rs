@@ -438,7 +438,8 @@ fn pump(from: &mut End, to: &mut End, delivery: &mut Delivery) -> Result<bool, E
                 from.initial_flights += 1;
             }
             for piece in delivery.pieces(buf) {
-                to.conn.read_hs(&piece)?;
+                // These fixtures never pause for an application query.
+                assert_eq!(to.conn.read_hs_partial(&piece)?, piece.len());
             }
         }
         match change {

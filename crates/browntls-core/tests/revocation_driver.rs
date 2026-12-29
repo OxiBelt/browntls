@@ -268,6 +268,15 @@ fn tls13_coalesced_finished_resumes_and_each_connection_is_checked() {
 
 #[test]
 fn quic_resumes_with_coalesced_server_finished_and_no_new_crypto_bytes() {
+    quic_revocation(false);
+}
+
+#[test]
+fn quic_partial_read_leaves_the_coalesced_suffix_with_the_caller() {
+    quic_revocation(true);
+}
+
+fn quic_revocation(partial: bool) {
     use browntls_core::quic::{ClientConnection, KeyChange, ServerConnection, Version};
 
     let (client, server) = configs(
@@ -296,7 +305,16 @@ fn quic_resumes_with_coalesced_server_finished_and_no_new_crypto_bytes() {
         server.write_hs(&mut flight),
         Some(KeyChange::OneRtt { .. })
     ));
-    client.read_hs(&flight).unwrap();
+    let suffix = if partial {
+        assert_eq!(client.read_hs_partial(&flight[..3]).unwrap(), 3);
+        let used = 3 + client.read_hs_partial(&flight[3..]).unwrap();
+        assert!(used < flight.len());
+        assert_eq!(client.read_hs_partial(&flight[used..]).unwrap(), 0);
+        flight[used..].to_vec()
+    } else {
+        client.read_hs(&flight).unwrap();
+        Vec::new()
+    };
     flight.clear();
     assert!(client.write_hs(&mut flight).is_none());
     assert!(flight.is_empty());
@@ -306,6 +324,10 @@ fn quic_resumes_with_coalesced_server_finished_and_no_new_crypto_bytes() {
     client
         .resolve_peer_revocation(id, RevocationResponse::Der(vec![1]))
         .unwrap();
+    if partial {
+        assert!(client.is_handshaking());
+        assert_eq!(client.read_hs_partial(&suffix).unwrap(), suffix.len());
+    }
     assert_eq!(
         client.peer_revocation_status(),
         Some(RevocationStatus::Good)

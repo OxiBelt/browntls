@@ -242,7 +242,8 @@ allows it, with browntls as server against the peer's client:
   `close_notify` unread, which the blocking relay also takes as the end);
 - QUIC-TLS (RFC 9001, suites `browntls` and `go`; see
   [QUIC-TLS interoperability](#quic-tls-interoperability)): `quic-tls`,
-  `quic-tls-v2`, `quic-tls-v2-0rtt`, `quic-tls-aes256`,
+  `quic-tls-v2`, `quic-tls-v2-0rtt`, `quic-tls-aes256`, `quic-tls-multipath`,
+  `quic-tls-v2-multipath`,
   `quic-tls-hello-retry-request`,
   `quic-tls-resumption`, `quic-tls-0rtt`, `quic-tls-0rtt-refused`,
   `quic-tls-alpn-mismatch`, `quic-tls-extended-key-update`,
@@ -430,12 +431,28 @@ when building the peer image. These scenarios use fixed versions over the
 test transport. Compatible version switches and QUIC packet framing are
 outside the scope of these scenarios.
 
+The multipath test modes exclude 0-RTT so the peers never reuse a
+remembered path limit. Resumption is exercised separately.
+
+`quic-tls-multipath` and `quic-tls-v2-multipath` exchange fixed transport
+parameters including `initial_max_path_id` set to 1. After the initial
+1-RTT exchange each peer sends paired packets on logical paths 0 and 1,
+then repeats the check after an ordinary key update. Frame order identifies
+each path. Both packets in a pair use the same packet number, header and
+payload. Each must open only on its own path, and the original packet key
+must reject the updated packets. Both directions retain their original
+header keys. The Go image build checks its nonce against the example in
+[RFC 10069 §2.4](https://www.rfc-editor.org/rfc/rfc10069.html#section-2.4).
+This tests packet protection over a single TCP connection. Path creation,
+validation, packet scheduling and QUIC wire interoperability are outside
+the scope of this test carrier.
+
 `quic-tls-extended-key-update` opts in on each browntls peer. Two browntls
 containers alternate initiating three updates after transport confirmation.
-Each generation opens protected packets in both directions with the original
-header keys, the expected Key Phase bit and increasing packet numbers. The
-responder sends a final old-phase packet before it authenticates the
-initiator's new-phase packet. Before starting the next exchange, it must
+Each generation opens pairs on paths 0 and 1 in both directions with the
+original header keys, expected Key Phase bit and increasing packet numbers.
+The responder sends a final old-phase pair before it authenticates the
+initiator's new-phase pair. Before starting the next exchange, it must
 receive a protected acknowledgment naming its first new-phase packet.
 This models ACK gating on the ordered test transport. It does not test
 QUIC ACK frames, loss recovery or pacing.
@@ -445,8 +462,8 @@ They verify that new-phase packets fail to open with the previous packet
 key and that discarded exporters cannot be read. Reports contain the
 completed generation count and exporter agreement result.
 With Go, the same scenario tests an opted-in browntls client and server
-against a peer without the extension. Both roles complete an ordinary
-QUIC-TLS exchange with the extension unnegotiated.
+against a peer without the extension. Both roles use an ordinary key
+update on the two paths when the extension is unnegotiated.
 
 Run them alone with, for example,
 `python3 -B tests/e2e/e2e.py run --arch amd64 --suite go --scenario quic-tls`.

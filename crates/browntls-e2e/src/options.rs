@@ -88,6 +88,8 @@ pub(crate) struct Options {
     pub(crate) refuse_early_data: bool,
     /// Select QUIC version 2 for the framed test connection.
     pub(crate) quic_v2: bool,
+    /// Test packets on paths 0 and 1 after a QUIC-TLS handshake.
+    pub(crate) quic_multipath: bool,
     /// Offer QUIC Extended Key Update and exercise it if negotiated.
     pub(crate) extended_key_update: bool,
     /// A KeyUpdate before this side's application data (`--key-update`).
@@ -242,6 +244,9 @@ impl Options {
                 }
                 "--quic-v2" if matches!(command, "quic-client" | "quic-server") => {
                     Some(&mut o.quic_v2)
+                }
+                "--quic-multipath" if matches!(command, "quic-client" | "quic-server") => {
+                    Some(&mut o.quic_multipath)
                 }
                 "--extended-key-update" if matches!(command, "quic-client" | "quic-server") => {
                     Some(&mut o.extended_key_update)
@@ -512,6 +517,9 @@ impl Options {
         }
         if o.zstd_cert_compression && !cfg!(feature = "zstd") {
             return Err("--zstd-cert-compression requires a build with the zstd feature".into());
+        }
+        if o.quic_multipath && o.early_data {
+            return Err("multipath test fixtures exclude 0-RTT".into());
         }
         Ok(o)
     }

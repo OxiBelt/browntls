@@ -25,6 +25,8 @@ pub(super) fn configs() -> (Arc<ClientConfig>, Arc<ServerConfig>) {
             PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pki.key.clone())),
         )
         .unwrap();
+    assert!(client.supports_quic_multipath() && server.supports_quic_multipath());
+    assert!(client.crypto_provider().supports_quic_multipath());
     (Arc::new(client), Arc::new(server))
 }
 
@@ -69,6 +71,11 @@ pub(super) fn run(input: &mut Input) {
         let hello = Acceptor::new(v).read_hs(&bytes).unwrap().unwrap();
         Driver::accepted(hello, server, selected, vec![]).unwrap()
     };
+    assert_eq!(c.selected_suite_supports_multipath(), None);
+    assert_eq!(
+        s.connection().fresh_quic_transport_parameters(),
+        Some(params)
+    );
     s.set_resumption_data(input.short_field()).unwrap();
     assert_eq!(s.connection().original_version(), v);
     assert_eq!(s.connection().version(), selected);

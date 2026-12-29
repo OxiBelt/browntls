@@ -46,6 +46,61 @@ mod multipath {
     }
 
     #[test]
+    fn capability_requires_a_nonempty_universal_set() {
+        let mut provider = prov::default_provider();
+        assert!(provider.supports_quic_multipath());
+        let chain = server_chain(KeyType::EcdsaP256);
+        assert!(b_client_config(&chain).supports_quic_multipath());
+        assert!(b_server_config(&chain).supports_quic_multipath());
+        let suite = quic_suite(&prov::cipher_suite::TLS13_AES_128_GCM_SHA256).suite;
+        let legacy = Box::leak(Box::new(browntls_core::Tls13CipherSuite {
+            common: browntls_core::CipherSuiteCommon {
+                suite: suite.common.suite,
+                hash_provider: suite.common.hash_provider,
+                confidentiality_limit: suite.common.confidentiality_limit,
+            },
+            hkdf_provider: suite.hkdf_provider,
+            aead_alg: suite.aead_alg,
+            quic: Some(&Legacy),
+        }));
+        provider
+            .cipher_suites
+            .push(browntls_core::SupportedCipherSuite::Tls13(legacy));
+        assert!(!provider.supports_quic_multipath());
+        assert!(!b_client_config_with(&chain, provider.clone()).supports_quic_multipath());
+        // The standard constructor remains available to a single-path
+        // transport. Its selected suite must report the actual algorithm.
+        let mut only_legacy = provider.clone();
+        only_legacy.cipher_suites = vec![browntls_core::SupportedCipherSuite::Tls13(legacy)];
+        let mut client = bq::ClientConnection::new(
+            Arc::new(b_client_config_with(&chain, only_legacy)),
+            bq::Version::V1,
+            server_name(),
+            CLIENT_PARAMS.to_vec(),
+        )
+        .unwrap();
+        let mut server = bq::ServerConnection::new(
+            Arc::new(b_server_config(&chain)),
+            bq::Version::V1,
+            SERVER_PARAMS.to_vec(),
+        )
+        .unwrap();
+        let mut hello = Vec::new();
+        client.write_hs(&mut hello);
+        server.read_hs(&hello).unwrap();
+        let mut flight = Vec::new();
+        server.write_hs(&mut flight);
+        client.read_hs(&flight).unwrap();
+        assert_eq!(client.selected_suite_supports_multipath(), Some(false));
+        assert_eq!(server.selected_suite_supports_multipath(), Some(true));
+
+        provider.cipher_suites.retain(|s| !s.usable_for_quic());
+        assert!(!provider.supports_quic_multipath());
+        provider.cipher_suites.clear();
+        assert!(!provider.supports_quic_multipath());
+    }
+
+    #[test]
     fn legacy_provider_defaults_are_path_zero_only() {
         assert!(!Legacy.supports_multipath());
         let mut body = [0];

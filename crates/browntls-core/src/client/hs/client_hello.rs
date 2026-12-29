@@ -534,7 +534,7 @@ pub(super) fn emit_client_hello_for_retry(
             // RFC 9000 §7.4.1: 0-RTT runs under the server's remembered
             // transport parameters until EncryptedExtensions brings new ones.
             if let (Some(quic), Some(resuming)) = (&mut cx.common.quic, &tls13_session) {
-                quic.peer_params = Some(resuming.quic_params().to_vec());
+                quic.remember_parameters(resuming.quic_params());
             }
         }
     }

@@ -501,8 +501,7 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
                     .common
                     .missing_extension(PeerMisbehaved::MissingQuicTransportParameters));
             };
-            quic.peer_params = Some(params.bytes().to_vec());
-            quic.validate_params = quic.managed;
+            quic.receive_parameters(params.bytes());
             // RFC 9001 §8.1: with ALPN offered, a server that selects no
             // protocol ends the connection (no_application_protocol).
             if !self.alpn_protocols.is_empty() && cx.common.alpn_protocol.is_none() {

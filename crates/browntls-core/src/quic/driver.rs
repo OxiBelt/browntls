@@ -242,7 +242,7 @@ impl Driver {
         if self.state().validate_params {
             let params = self
                 .conn
-                .quic_transport_parameters()
+                .fresh_quic_transport_parameters()
                 .ok_or_else(|| Error::general("missing QUIC parameters"))?;
             return Ok(Event::ValidateParameters(params.to_vec()));
         }

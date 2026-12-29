@@ -47,6 +47,7 @@ pub(crate) struct Quic {
     /// The peer's transport parameters (on a client offering 0-RTT, those
     /// remembered with the ticket until EncryptedExtensions replaces them).
     pub(crate) peer_params: Option<Vec<u8>>,
+    remembered_params: bool,
     /// The first fatal alert this side raised.
     pub(super) alert: Option<AlertDescription>,
     /// Handshake messages to send, with the level that protects each.
@@ -77,6 +78,7 @@ impl Quic {
             eku: None,
             local_params,
             peer_params: None,
+            remembered_params: false,
             alert: None,
             queue: VecDeque::new(),
             write_level: Level::Initial,
@@ -86,6 +88,23 @@ impl Quic {
             handshake: None,
             traffic: None,
         }
+    }
+
+    pub(crate) fn remember_parameters(&mut self, params: &[u8]) {
+        self.peer_params = Some(params.to_vec());
+        self.remembered_params = true;
+    }
+
+    pub(crate) fn receive_parameters(&mut self, params: &[u8]) {
+        self.peer_params = Some(params.to_vec());
+        self.remembered_params = false;
+        self.validate_params = self.managed;
+    }
+
+    pub(super) fn fresh_parameters(&self) -> Option<&[u8]> {
+        self.peer_params
+            .as_deref()
+            .filter(|_| !self.remembered_params)
     }
 
     pub(crate) fn original_version(&self) -> Version {

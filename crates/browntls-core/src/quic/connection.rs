@@ -73,7 +73,7 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// They are authenticated only once the handshake completes. A client
     /// that offered 0-RTT sees the parameters remembered with its ticket
     /// until the server's EncryptedExtensions replaces them (RFC 9000
-    /// §7.4.1).
+    /// §7.4.1). Use [`Self::fresh_quic_transport_parameters`] for multipath.
     pub fn quic_transport_parameters(&self) -> Option<&[u8]> {
         self.quic().peer_params.as_deref()
     }

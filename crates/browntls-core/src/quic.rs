@@ -20,6 +20,13 @@
 //!   client's Destination Connection ID (§5.2); handshake, 0-RTT and 1-RTT
 //!   keys come from the TLS key schedule (§5.1). Each direction has a
 //!   [`PacketKey`] (AEAD, §5.3) and a [`HeaderProtectionKey`] (§5.4).
+//! * Multipath (RFC 10069 §2.4). Check
+//!   [`crate::ClientConfig::supports_quic_multipath`] or
+//!   [`crate::ServerConfig::supports_quic_multipath`] before advertising
+//!   support. The transport negotiates and authorizes paths. After TLS
+//!   completion use [`Install::one_rtt_packet_keys`] or
+//!   [`KeyChange::one_rtt_packet_keys`] with the resulting [`PathMode`].
+//!   Initial, Handshake, 0-RTT and Retry protection remain unchanged.
 //! * Key update. [`Secrets::next_packet_keys`] derives the next 1-RTT packet
 //!   keys with the version-specific label. TLS KeyUpdate is refused.
 //! * Experimental Extended Key Update. With the non-default
@@ -62,7 +69,9 @@ use crate::tls13::key_schedule::{hkdf_expand_label, hkdf_expand_label_block};
 mod accept;
 mod connection;
 mod driver;
+mod multipath;
 pub use driver::{Driver, Event, Install};
+pub use multipath::{OneRttPacketKeys, PathMode};
 pub use state::Level;
 #[cfg(feature = "quic-extended-key-update")]
 pub(crate) mod eku;

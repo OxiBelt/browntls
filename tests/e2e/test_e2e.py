@@ -1061,6 +1061,7 @@ def quic_events(role, index=0, **fields):
         "role": role,
         "index": index,
         "transport": "quic-tls",
+        "quic_version": "v1",
         "version": "TLSv1_3",
         "suite": e2e.QUIC_SUITE,
         "handshake": "Full",
@@ -1147,6 +1148,44 @@ class QuicTest(unittest.TestCase):
         mismatch = self.scenario("quic-tls-alpn-mismatch")
         self.assertIn(e2e.QUIC_OTHER_ALPN, e2e.quic_client_command(mismatch, "browntls"))
         self.assertIn(e2e.QUIC_ALPN, e2e.quic_server_command(mismatch, "go"))
+
+    def test_v2_commands_and_roles(self):
+        go = e2e.SUITES["go"]
+        for name in ("quic-tls-v2", "quic-tls-v2-0rtt"):
+            sc = self.scenario(name)
+            self.assertEqual(sc.roles_for(go), ("client", "server"))
+            for command in (e2e.quic_client_command, e2e.quic_server_command):
+                self.assertIn("--quic-v2", command(sc, "browntls"))
+                self.assertIn("-quic-v2", command(sc, "go"))
+                self.assertNotIn("--quic-v2", command(self.scenario("quic-tls"), "browntls"))
+                self.assertNotIn("-quic-v2", command(self.scenario("quic-tls"), "go"))
+
+    def test_v2_checks_both_versions_and_transport_parameters(self):
+        name = "quic-tls-v2"
+        client = quic_events(
+            "client",
+            quic_version="v2",
+            peer_transport_parameters=e2e.QUIC_V2_SERVER_PARAMS,
+            ech_accepted=False,
+        )
+        server = quic_events(
+            "server",
+            quic_version="v2",
+            peer_transport_parameters=e2e.QUIC_V2_CLIENT_PARAMS,
+            ech_accepted=False,
+        )
+        for impls in (("browntls", "go"), ("go", "browntls")):
+            self.assertEqual(self.check(name, [client], [server], impls), [])
+            for field, invalid in (
+                ("quic_version", "v1"),
+                ("version", "TLSv1_2"),
+                ("peer_transport_parameters", e2e.QUIC_CLIENT_PARAMS),
+            ):
+                with self.subTest(impls=impls, field=field):
+                    bad = json.dumps(json.loads(server) | {field: invalid})
+                    problems = self.check(name, [client], [bad], impls)
+                    self.assertEqual(len(problems), 1)
+                    self.assertIn(f"{impls[1]} server #0: {field}=", problems[0])
 
     def test_extended_key_update_commands(self):
         sc = self.scenario("quic-tls-extended-key-update")

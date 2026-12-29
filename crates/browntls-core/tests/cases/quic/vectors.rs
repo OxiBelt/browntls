@@ -387,6 +387,49 @@ fn crypto_error_codes() {
     assert_eq!(bq::alert_from_crypto_error(0x0200), None);
 }
 
+/// RFC 9369 Appendix A.1 intermediate values. A.2 and A.3 exercise the
+/// complete packet API with the same inputs.
+#[test]
+fn rfc9369_initial_derivation() {
+    let hkdf = quic_suite(&prov::cipher_suite::TLS13_AES_128_GCM_SHA256)
+        .suite
+        .hkdf_provider;
+    let initial = hkdf.extract_from_secret(
+        Some(&hex("0dede3def700a6db819381be6e269dcbf9bd2ed9")),
+        &hex(DCID),
+    );
+    for (label, expected, key, iv, hp) in [
+        (
+            "00200f746c73313320636c69656e7420696e00",
+            "14ec9d6eb9fd7af83bf5a668bc17a7e283766aade7ecd0891f70f9ff7f4bf47b",
+            "8b1a0bc121284290a29e0971b5cd045d",
+            "91f73e2351d8fa91660e909f",
+            "45b95e15235d6f45a6b19cbcb0294ba9",
+        ),
+        (
+            "00200f746c7331332073657276657220696e00",
+            "0263db1782731bf4588e7e4d93b7463907cb8cd8200b5da55a8bd488eafc37c1",
+            "82db637861d55e1d011f19ea71d5d2a7",
+            "dd13c276499c0249d3310652",
+            "edf6d05c83121201b436e16877593c3a",
+        ),
+    ] {
+        let secret = initial.expand_block(&[&hex(label)]);
+        assert_eq!(secret.as_ref(), hex(expected));
+        let expander = hkdf.expander_for_okm(&secret);
+        for (info, value) in [
+            ("001010746c73313320717569637632206b657900", key),
+            ("000c0f746c7331332071756963763220697600", iv),
+            ("00100f746c7331332071756963763220687000", hp),
+        ] {
+            let expected = hex(value);
+            let mut result = vec![0; expected.len()];
+            expander.expand_slice(&[&hex(info)], &mut result).unwrap();
+            assert_eq!(result, expected);
+        }
+    }
+}
+
 #[test]
 fn rfc9369_client_initial() {
     let suite = quic_suite(&prov::cipher_suite::TLS13_AES_128_GCM_SHA256);

@@ -6,6 +6,18 @@ are versioned together. Each release has one `## X.Y.Z` section, whose text
 becomes the notes of its GitHub release; see the
 [release process](CONTRIBUTING.md#cratesio-releases).
 
+## Unreleased
+
+QUIC-TLS supports v2 (RFC 9369) alongside the default v1. A caller can
+select a compatible version before the first server CRYPTO flight.
+Tickets and early data respect the starting version. New tickets use
+the negotiated version. The existing v1 ticket encoding is unchanged.
+
+The new Sans-I/O driver and Tokio sessions sequence CRYPTO output, key
+changes and transport-parameter decisions. The caller supplies the QUIC
+transport and validates RFC 9368 version information. See the
+[QUIC examples](crates/browntls/README.md#quic-v1-and-v2).
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

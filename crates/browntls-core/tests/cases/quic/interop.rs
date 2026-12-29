@@ -93,12 +93,15 @@ fn initial_keys_match_rustls() {
         .and_then(|s| s.quic_suite())
         .unwrap();
     for dcid in [&hex(DCID)[..], &[], &[0xab; 20]] {
-        let b: LevelKeys = ours.keys(dcid, bq::Side::Client, bq::Version::V1).into();
-        let r: LevelKeys = theirs
-            .keys(dcid, rustls::Side::Server, rq::Version::V1)
-            .into();
-        assert_dirs_match(&b.local, &r.remote, "Initial");
-        assert_dirs_match(&r.local, &b.remote, "Initial");
+        for (local, remote) in [
+            (bq::Version::V1, rq::Version::V1),
+            (bq::Version::V2, rq::Version::V2),
+        ] {
+            let b: LevelKeys = ours.keys(dcid, bq::Side::Client, local).into();
+            let r: LevelKeys = theirs.keys(dcid, rustls::Side::Server, remote).into();
+            assert_dirs_match(&b.local, &r.remote, "Initial");
+            assert_dirs_match(&r.local, &b.remote, "Initial");
+        }
     }
 }
 
@@ -226,28 +229,33 @@ fn rustls_client_browntls_server() {
 #[test]
 fn quic_v2_interoperates_with_rustls_in_both_roles() {
     let chain = server_chain(KeyType::EcdsaP256);
-    let client_config = Arc::new(b_client_config(&chain));
-    let server_config = Arc::new(b_server_config(&chain));
-
-    let mut client = Peer::new(bq::Connection::Client(
-        bq::ClientConnection::new(
-            client_config,
-            bq::Version::V2,
-            server_name(),
-            CLIENT_PARAMS.to_vec(),
-        )
-        .unwrap(),
-    ));
-    let mut server = r_server_with_version(&r_server_config(&chain), rq::Version::V2);
-    handshake(&mut client, &mut server).unwrap();
-    assert_full_handshake(&mut client, &mut server);
-
-    let mut client = r_client_with_version(&r_client_config(&chain), rq::Version::V2);
-    let mut server = Peer::new(bq::Connection::Server(
-        bq::ServerConnection::new(server_config, bq::Version::V2, SERVER_PARAMS.to_vec()).unwrap(),
-    ));
-    handshake(&mut client, &mut server).unwrap();
-    assert_full_handshake(&mut client, &mut server);
+    let (c, s) = zero_rtt_configs(&chain);
+    let rc = r_client_config(&chain);
+    let rs = r_server_config(&chain);
+    for resumed in [false, true] {
+        for (mut client, mut server) in [
+            (
+                v2_client(&c, bq::Version::V2),
+                r_server_with_version(&rs, rq::Version::V2),
+            ),
+            (
+                r_client_with_version(&rc, rq::Version::V2),
+                v2_server(&s, bq::Version::V2),
+            ),
+        ] {
+            let early = client.conn.zero_rtt();
+            assert_eq!(early.is_some(), resumed);
+            pump(&mut client, &mut server).unwrap();
+            if let Some(keys) = early {
+                assert_dirs_match(&keys, &server.conn.zero_rtt().unwrap(), "0-RTT");
+            }
+            handshake(&mut client, &mut server).unwrap();
+            assert_eq!(client.conn.resumed(), resumed);
+            assert_eq!(server.conn.resumed(), resumed);
+            assert_eq!(client.conn.early_accepted(), resumed);
+            assert_full_handshake(&mut client, &mut server);
+        }
+    }
 }
 
 #[test]

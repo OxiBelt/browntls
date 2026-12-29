@@ -59,6 +59,12 @@ pub(super) const PROTOCOL_VIOLATION: u64 = 0x0a;
 pub(super) const CLIENT_PARAMS: &[u8] = b"browntls-e2e client transport parameters";
 pub(super) const SERVER_PARAMS: &[u8] = b"browntls-e2e server transport parameters";
 
+/// QUIC v2 parameters with distinct test connection IDs and RFC 9368 §3
+/// Version Information (0x11): chosen v2, available v2.
+pub(super) const V2_CLIENT_PARAMS: &[u8] = b"\x0f\x01\x01\x11\x08\x6b\x33\x43\xcf\x6b\x33\x43\xcf";
+pub(super) const V2_SERVER_PARAMS: &[u8] =
+    b"\x00\x01\x03\x0f\x01\x02\x11\x08\x6b\x33\x43\xcf\x6b\x33\x43\xcf";
+
 /// The exporter both sides print (RFC 8446 §7.5 as RFC 9846 §7.5 keeps it).
 pub(super) const EXPORTER_LABEL: &[u8] = b"EXPORTER-browntls-e2e-quic";
 pub(super) const EXPORTER_CONTEXT: &[u8] = b"quic-tls";

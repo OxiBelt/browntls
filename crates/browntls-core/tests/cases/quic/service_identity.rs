@@ -59,6 +59,12 @@ fn identity_handshake(
 
 #[test]
 fn quic_client_authenticates_typed_uri_identity_separately_from_routing_name() {
+    for v in [bq::Version::V1, bq::Version::V2] {
+        check_quic_identity(v);
+    }
+}
+
+fn check_quic_identity(v: bq::Version) {
     let chain = quic_identity_chain();
     let mut roots = RootCertStore::empty();
     roots.add(chain.ca.clone()).unwrap();
@@ -81,19 +87,14 @@ fn quic_client_authenticates_typed_uri_identity_separately_from_routing_name() {
     let mut client = bq::Connection::Client(
         bq::ClientConnection::new_with_identity(
             client_config.clone(),
-            bq::Version::V1,
+            v,
             identity,
             CLIENT_PARAMS.to_vec(),
         )
         .unwrap(),
     );
     let mut server = bq::Connection::Server(
-        bq::ServerConnection::new(
-            server_config.clone(),
-            bq::Version::V1,
-            SERVER_PARAMS.to_vec(),
-        )
-        .unwrap(),
+        bq::ServerConnection::new(server_config.clone(), v, SERVER_PARAMS.to_vec()).unwrap(),
     );
     assert!(client.matched_service_identity().is_none());
     identity_handshake(&mut client, &mut server).unwrap();
@@ -107,16 +108,11 @@ fn quic_client_authenticates_typed_uri_identity_separately_from_routing_name() {
         ServiceIdentity::new(vec![quic_uri("other")]).unwrap(),
     );
     let mut client = bq::Connection::Client(
-        bq::ClientConnection::new_with_identity(
-            client_config,
-            bq::Version::V1,
-            identity,
-            CLIENT_PARAMS.to_vec(),
-        )
-        .unwrap(),
+        bq::ClientConnection::new_with_identity(client_config, v, identity, CLIENT_PARAMS.to_vec())
+            .unwrap(),
     );
     let mut server = bq::Connection::Server(
-        bq::ServerConnection::new(server_config, bq::Version::V1, SERVER_PARAMS.to_vec()).unwrap(),
+        bq::ServerConnection::new(server_config, v, SERVER_PARAMS.to_vec()).unwrap(),
     );
     assert!(identity_handshake(&mut client, &mut server).is_err());
     let bq::Connection::Client(client) = client else {

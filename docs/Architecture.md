@@ -1616,7 +1616,7 @@ authentication is tested (`browntls-ktls` `authenticated_handoff`).
 
 Both the native and RustCrypto providers implement the three
 [RFC 10024](https://www.rfc-editor.org/rfc/rfc10024.html) groups. They work
-with TLS 1.3, DTLS 1.3, and TLS 1.3 over QUIC v1. `X25519MLKEM768` is the
+with TLS 1.3, DTLS 1.3, and TLS 1.3 over QUIC v1 or v2. `X25519MLKEM768` is the
 only default group (`DEFAULT_KX_GROUPS`), whatever the
 `prefer-post-quantum` feature, and leads `COMPAT_KX_GROUPS`. The P-256 and
 P-384 hybrids are opt-in through each provider's `kx_group` module or
@@ -1653,7 +1653,7 @@ an application offers or accepts them only by naming them. The draft's
 IANA entries are Recommended N; the hybrids stay the default.
 
 The groups work with TLS 1.3, DTLS 1.3 (the draft marks them DTLS-OK) and
-TLS 1.3 over QUIC v1, through the same configurations as every other group,
+TLS 1.3 over QUIC v1 or v2, using the same configurations as other groups,
 so the buffered, unbuffered, QUIC, DTLS and Tokio APIs and the kTLS handoff
 reach them. TLS 1.2 cannot use them. The client's key share is the
 encapsulation key (800, 1184 or 1568 bytes), the server's the ciphertext
@@ -5804,6 +5804,12 @@ A version mismatch cannot resume a session or authorize early data.
   Approve fresh peer parameters explicitly, including after ECH. The
   driver refuses 0-RTT without a preinstalled compatibility check.
   Continue after TLS completion for session tickets and key updates.
+- Asynchronous integration. `browntls::tokio::quic::Session` drives the
+  same events over a caller-provided `CryptoIo`. Await `handshake()`, then
+  use `step()` for tickets and updates. Keep the session across cancelled
+  waits. The carrier supplies the selected version before the client
+  processes server CRYPTO and when the server accepts peer parameters.
+  See the [Tokio integration](../crates/browntls-tokio/README.md#quic-tls).
 - Input backpressure. `read_hs_partial` reports the prefix accepted up to
   a pause, including any incomplete message it buffered. Retain the suffix
   and resubmit it after resolving the pause. A zero count means no input
@@ -5943,8 +5949,9 @@ A version mismatch cannot resume a session or authorize early data.
   sends one test packet at the Handshake and 1-RTT levels (and the client
   one at 0-RTT), whose packet and header protection browntls derives with
   `browntls_core::quic` and the Go peer with its own RFC 9001 §5 code from
-  the secrets crypto/tls hands out (checked against RFC 9001 Appendix A
-  when its image is built); the other side must open it. This is done with
+  the secrets crypto/tls hands out. The image checks the Go derivations
+  against Appendix A of RFC 9001 and RFC 9369. Both roles exercise v2
+  and v2 resumption with 0-RTT. The v1 matrix uses
   an AES-GCM suite, because Go has no public ChaCha20-Poly1305, for a full
   handshake, a HelloRetryRequest, resumption, 0-RTT accepted and refused
   by the server (the client reports the rejection and still resumes), a
@@ -5963,7 +5970,7 @@ before changing this profile. There is no probing of other values.
 
 Enable the `quic-extended-key-update` Cargo feature on the facade or core
 and set `extended_key_update = true` on each participating configuration.
-The option affects QUIC v1 only. It defaults to false. A client offers the
+The option affects QUIC v1 and v2. It defaults to false. A client offers the
 flag in ClientHello, inside the encrypted inner hello for real ECH. A
 server that accepts it returns the flag in EncryptedExtensions. A retry
 preserves all flags, including with a sealed retry cookie. Unknown offered

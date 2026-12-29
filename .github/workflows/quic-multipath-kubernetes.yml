@@ -1,5 +1,8 @@
 name: QUIC multipath Kubernetes
 
+# A branch of this repository is tested by its push run; its pull request
+# would repeat it for the same commit, so the jobs skip that event and keep it
+# for forks (docs/Maintenance.md, "Workflow triggers").
 on:
   push:
   pull_request:
@@ -11,6 +14,7 @@ permissions:
 jobs:
   quic-multipath-kubernetes:
     name: QUIC multipath Kubernetes
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:

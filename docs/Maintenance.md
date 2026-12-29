@@ -52,9 +52,9 @@ claim they are configured.
 
 A commit of a branch in this repository is tested once, by its `push` run, even
 when a pull request is open for it. Repository checks, Rust, Docker E2E,
-DTLS CID route Kubernetes and Revocation Kubernetes also start on
-`pull_request`, but there each job skips itself unless the pull request comes
-from a fork, whose pushes do not run here:
+DTLS CID route Kubernetes, QUIC multipath Kubernetes and Revocation Kubernetes
+also start on `pull_request`, but there each job skips itself unless the pull
+request comes from a fork, whose pushes do not run here:
 
 ```yaml
 if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository

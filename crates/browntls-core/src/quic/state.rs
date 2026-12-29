@@ -28,7 +28,9 @@ struct SecretPair {
 
 /// The QUIC side of a connection's [`CommonState`].
 pub(crate) struct Quic {
+    original_version: Version,
     pub(super) version: Version,
+    version_locked: bool,
     #[cfg(feature = "quic-extended-key-update")]
     pub(crate) eku_negotiated: bool,
     #[cfg(feature = "quic-extended-key-update")]
@@ -56,7 +58,9 @@ pub(crate) struct Quic {
 impl Quic {
     pub(crate) fn new(version: Version, local_params: Vec<u8>) -> Self {
         Self {
+            original_version: version,
             version,
+            version_locked: false,
             #[cfg(feature = "quic-extended-key-update")]
             eku_negotiated: false,
             #[cfg(feature = "quic-extended-key-update")]
@@ -72,6 +76,29 @@ impl Quic {
             handshake: None,
             traffic: None,
         }
+    }
+
+    pub(crate) fn original_version(&self) -> Version {
+        self.original_version
+    }
+
+    pub(crate) fn version(&self) -> Version {
+        self.version
+    }
+
+    pub(super) fn set_version(&mut self, version: Version) -> Result<(), crate::Error> {
+        if self.version != version {
+            if self.version_locked {
+                return Err(crate::Error::QuicVersion(super::VersionError::Locked));
+            }
+            self.version = version;
+            self.version_locked = true;
+        }
+        Ok(())
+    }
+
+    pub(super) fn lock_version(&mut self) {
+        self.version_locked = true;
     }
 
     /// Queues an encoded handshake message at the current sending level.
@@ -151,6 +178,9 @@ impl Quic {
             .is_some_and(|(level, _)| *level == self.emitted_level)
         {
             if let Some((_, bytes)) = self.queue.pop_front() {
+                if side == Side::Server && !bytes.is_empty() {
+                    self.lock_version();
+                }
                 buf.extend_from_slice(&bytes);
             }
         }
@@ -205,7 +235,7 @@ impl Quic {
             suite,
             suite.quic?,
             secret,
-            self.version,
+            self.original_version,
         ))
     }
 }

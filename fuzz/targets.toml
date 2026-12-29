@@ -125,6 +125,7 @@ sources = ["crates/browntls-core/src/supplemental.rs", "crates/browntls-core/src
 [targets.tls_quic]
 topic = "tls-extensions"
 sources = [
+  "crates/browntls-core/src/msgs/persist.rs",
   "crates/browntls-core/src/quic/**",
   "crates/browntls-core/src/msgs/handshake/**",
   "crates/browntls-core/src/quic.rs",

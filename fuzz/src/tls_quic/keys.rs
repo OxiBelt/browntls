@@ -11,6 +11,11 @@ use super::{check_keys, check_packet_keys, other, packet, provider, suite};
 use crate::input::Input;
 
 pub(super) fn initial(input: &mut Input) {
+    let version = if input.bool() {
+        Version::V2
+    } else {
+        Version::V1
+    };
     let provider = provider(input);
     let (_, quic) = suite(input, &provider);
     let Some(quic) = quic else { return };
@@ -22,8 +27,8 @@ pub(super) fn initial(input: &mut Input) {
     let dcid = input.short_field();
     let packet = packet(input);
 
-    let ours = quic.keys(dcid, side, Version::V1);
-    let theirs = Keys::initial(Version::V1, quic.suite, quic.quic, dcid, other(side));
+    let ours = quic.keys(dcid, side, version);
+    let theirs = Keys::initial(version, quic.suite, quic.quic, dcid, other(side));
     check_keys(&ours.local, &theirs.remote, &packet, input);
     check_keys(&theirs.local, &ours.remote, &packet, input);
 
@@ -44,7 +49,7 @@ pub(super) fn initial(input: &mut Input) {
     );
     let mut dcid2 = dcid.to_vec();
     dcid2.push(input.byte());
-    let elsewhere = quic.keys(&dcid2, other(side), Version::V1);
+    let elsewhere = quic.keys(&dcid2, other(side), version);
     assert!(
         elsewhere
             .remote
@@ -66,6 +71,11 @@ pub(super) fn initial(input: &mut Input) {
 }
 
 pub(super) fn secrets(input: &mut Input) {
+    let version = if input.bool() {
+        Version::V2
+    } else {
+        Version::V1
+    };
     let provider = provider(input);
     let (_, quic) = suite(input, &provider);
     let Some(quic) = quic else { return };
@@ -75,8 +85,8 @@ pub(super) fn secrets(input: &mut Input) {
     let packet = packet(input);
 
     // Both sides derive the same directional keys from one secret.
-    let a = quic::DirectionalKeys::new(quic.suite, quic.quic, &client, Version::V1);
-    let b = quic::DirectionalKeys::new(quic.suite, quic.quic, &client, Version::V1);
+    let a = quic::DirectionalKeys::new(quic.suite, quic.quic, &client, version);
+    let b = quic::DirectionalKeys::new(quic.suite, quic.quic, &client, version);
     check_keys(&a, &b, &packet, input);
 
     let mut at_client = Secrets::new(
@@ -85,16 +95,9 @@ pub(super) fn secrets(input: &mut Input) {
         quic.suite,
         quic.quic,
         Side::Client,
-        Version::V1,
+        version,
     );
-    let mut at_server = Secrets::new(
-        client,
-        server,
-        quic.suite,
-        quic.quic,
-        Side::Server,
-        Version::V1,
-    );
+    let mut at_server = Secrets::new(client, server, quic.suite, quic.quic, Side::Server, version);
     let mut previous: Option<Box<dyn quic::PacketKey>> = None;
     for _ in 0..updates {
         let c = at_client.next_packet_keys();
@@ -119,6 +122,11 @@ pub(super) fn secrets(input: &mut Input) {
 }
 
 pub(super) fn retry(input: &mut Input) {
+    let version = if input.bool() {
+        Version::V2
+    } else {
+        Version::V1
+    };
     let provider = provider(input);
     let (_, quic) = suite(input, &provider);
     let Some(quic) = quic else { return };
@@ -127,38 +135,27 @@ pub(super) fn retry(input: &mut Input) {
     let tamper = input.byte();
 
     let aes_128_gcm = quic.suite.common.suite == CipherSuite::TLS13_AES_128_GCM_SHA256;
-    let tag = quic::retry_integrity_tag(Version::V1, &quic, odcid, body);
+    let tag = quic::retry_integrity_tag(version, &quic, odcid, body);
     if !aes_128_gcm || odcid.len() > 20 {
         assert!(tag.is_err());
         let mut packet = body.to_vec();
         packet.extend_from_slice(&[0; quic::SAMPLE_LEN]);
         assert!(!quic::verify_retry_integrity(
-            Version::V1,
-            &quic,
-            odcid,
-            &packet
+            version, &quic, odcid, &packet
         ));
         return;
     }
     let tag = tag.unwrap();
     let mut packet = body.to_vec();
     packet.extend_from_slice(tag.as_ref());
-    assert!(quic::verify_retry_integrity(
-        Version::V1,
-        &quic,
-        odcid,
-        &packet
-    ));
+    assert!(quic::verify_retry_integrity(version, &quic, odcid, &packet));
 
     // Any changed byte, another connection ID or a truncated packet fails.
     let mut damaged = packet.clone();
     let at = usize::from(tamper) % damaged.len();
     damaged[at] ^= 0x01;
     assert!(!quic::verify_retry_integrity(
-        Version::V1,
-        &quic,
-        odcid,
-        &damaged
+        version, &quic, odcid, &damaged
     ));
     let mut odcid2 = odcid.to_vec();
     if odcid2.is_empty() {
@@ -167,13 +164,10 @@ pub(super) fn retry(input: &mut Input) {
         odcid2.pop();
     }
     assert!(!quic::verify_retry_integrity(
-        Version::V1,
-        &quic,
-        &odcid2,
-        &packet
+        version, &quic, &odcid2, &packet
     ));
     assert!(!quic::verify_retry_integrity(
-        Version::V1,
+        version,
         &quic,
         odcid,
         &packet[..packet.len().min(quic::SAMPLE_LEN - 1)]

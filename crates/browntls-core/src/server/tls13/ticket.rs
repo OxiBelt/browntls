@@ -124,6 +124,12 @@ pub(super) fn emit_ticket(
     value.set_delegated_credential_expiry(cx.data.delegated_credential_expiry);
     value.client_delegated_credential_expiry = cx.data.client_delegated_credential_expiry;
     value.certificate_free = cx.data.certificate_free;
+    value.quic_version = cx
+        .common
+        .quic
+        .as_ref()
+        .map(|quic| quic.version())
+        .unwrap_or_default();
     // RFC 9147 §5.1: the address a DTLS ticket was issued to, which lets a
     // later 0-RTT handshake from that address skip the cookie exchange.
     value.peer_address = cx

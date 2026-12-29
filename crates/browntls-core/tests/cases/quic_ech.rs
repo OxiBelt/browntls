@@ -255,6 +255,40 @@ fn quic_acceptor_sees_the_outer_hello_and_its_connection_accepts_ech() {
 }
 
 #[test]
+fn quic_acceptor_switches_version_and_exposes_effective_ech_parameters() {
+    let certs = EchCerts::new();
+    let ech = ech_server_config(1);
+    let client_config = Arc::new(certs.client(ech_enable(ech.ech_config_list()), None));
+    let server_config = Arc::new(certs.server(Some(&ech), None));
+
+    let mut client = ech_quic_client(&client_config);
+    let mut outer = Vec::new();
+    assert!(client.write_hs(&mut outer).is_none());
+    let accepted = bq::Acceptor::new(bq::Version::V1)
+        .read_hs(&outer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(accepted.client_hello().server_name(), Some(ECH_PUBLIC));
+    assert_eq!(accepted.quic_transport_parameters(), CLIENT_PARAMS);
+    let server = accepted
+        .into_connection_with_version(server_config, bq::Version::V2, SERVER_PARAMS.to_vec())
+        .unwrap();
+    assert_eq!(server.server_name(), Some(ECH_SECRET));
+    assert_eq!(server.quic_transport_parameters(), Some(CLIENT_PARAMS));
+    assert_eq!(server.original_version(), bq::Version::V1);
+    assert_eq!(server.version(), bq::Version::V2);
+
+    client.set_version(bq::Version::V2).unwrap();
+    let mut client = Peer::new(bq::Connection::Client(client));
+    client.sent_at.push(INITIAL);
+    let mut server = Peer::new(bq::Connection::Server(server));
+    handshake(&mut client, &mut server).unwrap();
+    assert_eq!(client.conn.ech(), Some(EchStatus::Accepted));
+    assert_eq!(server.conn.ech(), Some(EchStatus::Accepted));
+    assert_full_handshake(&mut client, &mut server);
+}
+
+#[test]
 fn quic_server_without_an_offer_reports_none() {
     let certs = EchCerts::new();
     let ech = ech_server_config(1);

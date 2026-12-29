@@ -476,6 +476,8 @@ fn drive(client: &mut End, server: &mut End, delivery: &mut Delivery) -> Result<
 
 /// The configuration of one handshake, decoded from the input.
 struct Setup {
+    original: Version,
+    selected: Version,
     native: bool,
     suite_mask: u8,
     server_group: Option<usize>,
@@ -520,7 +522,21 @@ fn setup(input: &mut Input) -> Setup {
         )),
     };
     let after = input.short_field().to_vec();
+    let original = if flags & 128 == 0 {
+        Version::V1
+    } else {
+        Version::V2
+    };
+    let selected = if early_data & 64 == 0 {
+        original
+    } else if original == Version::V1 {
+        Version::V2
+    } else {
+        Version::V1
+    };
     Setup {
+        original,
+        selected,
         native,
         suite_mask,
         server_group,
@@ -626,7 +642,7 @@ fn handshake(input: &mut Input) {
         let client = if setup.override_alpn {
             quic::ClientConnection::new_with_alpn(
                 client_config.clone(),
-                Version::V1,
+                setup.original,
                 name.clone(),
                 setup.client_params.clone(),
                 client_config.alpn_protocols.clone(),
@@ -634,7 +650,7 @@ fn handshake(input: &mut Input) {
         } else {
             quic::ClientConnection::new(
                 client_config.clone(),
-                Version::V1,
+                setup.original,
                 name.clone(),
                 setup.client_params.clone(),
             )
@@ -649,7 +665,7 @@ fn handshake(input: &mut Input) {
                 // The server refuses the same suites.
                 let server = quic::ServerConnection::new(
                     server_config.clone(),
-                    Version::V1,
+                    setup.original,
                     setup.server_params.clone(),
                 );
                 assert!(
@@ -690,7 +706,7 @@ fn handshake(input: &mut Input) {
         } else {
             match quic::ServerConnection::new(
                 server_config.clone(),
-                Version::V1,
+                setup.original,
                 setup.server_params.clone(),
             ) {
                 Ok(mut server) => {
@@ -704,6 +720,11 @@ fn handshake(input: &mut Input) {
                 }
             }
         };
+        for end in [&mut c, &mut s] {
+            assert_eq!(end.conn.original_version(), setup.original);
+            end.conn.set_version(setup.selected).unwrap();
+            assert_eq!(end.conn.version(), setup.selected);
+        }
         let result = drive(&mut c, &mut s, &mut delivery);
         if result.is_err() || delivery.damaged {
             // A failed side reports a TLS alert or a protocol violation;
@@ -715,6 +736,15 @@ fn handshake(input: &mut Input) {
             return;
         }
         assert!(alpn_agrees, "handshake completed without agreeing on ALPN");
+        for end in [&mut c, &mut s] {
+            let other = if setup.selected == Version::V1 {
+                Version::V2
+            } else {
+                Version::V1
+            };
+            assert!(end.conn.set_version(other).is_err());
+            assert_eq!(end.conn.version(), setup.selected);
+        }
         check_handshake(&mut c, &mut s, &setup, zero_rtt, round, input);
 
         let (Connection::Client(client), Connection::Server(server)) = (c.conn, s.conn) else {

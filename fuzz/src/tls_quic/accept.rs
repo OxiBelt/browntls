@@ -4,7 +4,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use browntls_core::quic::{self, Version};
+use browntls_core::quic;
 use browntls_core::{AlertDescription, Error, ServerConfig};
 
 use super::{Delivery, End, Setup, ZeroRttSeen};
@@ -113,7 +113,7 @@ pub(super) fn accept(
         "keys before the ClientHello"
     );
     client.initial_flights += 1;
-    let mut acceptor = quic::Acceptor::new(Version::V1);
+    let mut acceptor = quic::Acceptor::new(options.setup.original);
     let mut accepted = None;
     let mut later = Vec::new();
     let mut read = Vec::new();
@@ -156,7 +156,13 @@ pub(super) fn accept(
         );
     }
     options.zero_rtt(&mut accepted);
-    match accepted.into_connection(config.clone(), options.setup.server_params.clone()) {
+    let params = options.setup.server_params.clone();
+    let connection = if options.setup.selected == options.setup.original {
+        accepted.into_connection(config.clone(), params)
+    } else {
+        accepted.into_connection_with_version(config.clone(), options.setup.selected, params)
+    };
+    match connection {
         Ok(mut server) => {
             options.resumption(&mut server);
             for piece in later {
@@ -188,7 +194,7 @@ fn same_refusal(
 ) {
     let Ok(mut server) = quic::ServerConnection::new(
         config.clone(),
-        Version::V1,
+        options.setup.original,
         options.setup.server_params.clone(),
     ) else {
         return;

@@ -45,6 +45,29 @@ impl<Data: SideData> ConnectionCommon<Data> {
         }
     }
 
+    /// Starting version used for ticket selection and 0-RTT.
+    pub fn original_version(&self) -> Version {
+        self.quic().original_version()
+    }
+
+    /// The QUIC version whose Handshake and 1-RTT keys this connection gives.
+    pub fn version(&self) -> Version {
+        self.quic().version()
+    }
+
+    /// Select the negotiated version once (RFC 9368 §2.3, RFC 9369 §4.1).
+    /// Do this before consuming (client) or emitting (server) any server
+    /// CRYPTO bytes, even a HelloRetryRequest. Validate the effective
+    /// transport parameters after ECH. Repeating the current version is
+    /// harmless. A late or second change returns [`Error::QuicVersion`]
+    /// and leaves the connection unchanged.
+    pub fn set_version(&mut self, version: Version) -> Result<(), Error> {
+        if self.core.state.is_err() && version != self.version() {
+            return Err(Error::QuicVersion(super::VersionError::Locked));
+        }
+        self.quic_mut().set_version(version)
+    }
+
     /// The peer's transport parameters, once received (RFC 9001 §8.2).
     ///
     /// They are authenticated only once the handshake completes. A client
@@ -79,7 +102,15 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// bounded handshake buffer or the connection fails. Use
     /// [`Self::read_hs_partial`] to keep excess bytes in the transport.
     pub fn read_hs(&mut self, plaintext: &[u8]) -> Result<(), Error> {
-        self.core.read_quic_handshake(plaintext)
+        self.core.read_quic_handshake(plaintext)?;
+        self.note_input(plaintext.len());
+        Ok(())
+    }
+
+    fn note_input(&mut self, used: usize) {
+        if used != 0 && self.core.common_state.side == super::Side::Client {
+            self.quic_mut().lock_version();
+        }
     }
 
     /// Like [`Self::read_hs`], but returns the exact prefix accepted,
@@ -88,7 +119,9 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// continuation. While paused no input is consumed. Do not spin on
     /// a zero return. The same encryption-level rules apply.
     pub fn read_hs_partial(&mut self, plaintext: &[u8]) -> Result<usize, Error> {
-        self.core.read_quic_handshake_partial(plaintext)
+        let used = self.core.read_quic_handshake_partial(plaintext)?;
+        self.note_input(used);
+        Ok(used)
     }
 
     /// Supplies the result of the current OCSP query and processes buffered
@@ -456,6 +489,30 @@ impl Connection {
         match self {
             Self::Client(conn) => conn.write_hs(buf),
             Self::Server(conn) => conn.write_hs(buf),
+        }
+    }
+
+    /// See [`ConnectionCommon::original_version`].
+    pub fn original_version(&self) -> Version {
+        match self {
+            Self::Client(conn) => conn.original_version(),
+            Self::Server(conn) => conn.original_version(),
+        }
+    }
+
+    /// See [`ConnectionCommon::version`].
+    pub fn version(&self) -> Version {
+        match self {
+            Self::Client(conn) => conn.version(),
+            Self::Server(conn) => conn.version(),
+        }
+    }
+
+    /// See [`ConnectionCommon::set_version`].
+    pub fn set_version(&mut self, version: Version) -> Result<(), Error> {
+        match self {
+            Self::Client(conn) => conn.set_version(version),
+            Self::Server(conn) => conn.set_version(version),
         }
     }
 

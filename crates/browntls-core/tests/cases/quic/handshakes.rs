@@ -421,3 +421,178 @@ fn zero_rtt_check_sees_the_stored_session_and_can_refuse() {
     assert!(!server.conn.early_accepted());
     assert!(log.lock().unwrap().is_empty());
 }
+
+// ---- QUIC version 2 (RFC 9369)
+
+fn v2_client(config: &Arc<browntls_core::ClientConfig>, version: bq::Version) -> Peer {
+    Peer::new(bq::Connection::Client(
+        bq::ClientConnection::new(
+            config.clone(),
+            version,
+            server_name(),
+            CLIENT_PARAMS.to_vec(),
+        )
+        .unwrap(),
+    ))
+}
+
+fn v2_server(config: &Arc<browntls_core::ServerConfig>, version: bq::Version) -> Peer {
+    Peer::new(bq::Connection::Server(
+        bq::ServerConnection::new(config.clone(), version, SERVER_PARAMS.to_vec()).unwrap(),
+    ))
+}
+
+/// Starts in `first`, goes on in `then`. Returns whether the server took 0-RTT.
+fn v2_run(
+    client_config: &Arc<browntls_core::ClientConfig>,
+    server_config: &Arc<browntls_core::ServerConfig>,
+    first: bq::Version,
+    then: bq::Version,
+) -> (Peer, Peer, bool) {
+    let mut client = v2_client(client_config, first);
+    let early = client.conn.zero_rtt();
+    let mut server = v2_server(server_config, first);
+    client.poll();
+    for (level, bytes) in std::mem::take(&mut client.outbox) {
+        client.sent_at.push(level);
+        server.conn.read_hs(&bytes).unwrap();
+    }
+    server.conn.set_version(then).unwrap();
+    client.conn.set_version(then).unwrap();
+    let server_early = server.conn.zero_rtt();
+    if let (Some(a), Some(b)) = (&early, &server_early) {
+        assert_dirs_match(a, b, "0-RTT");
+    }
+    let accepted = server_early.is_some();
+    handshake(&mut client, &mut server).unwrap();
+    assert_full_handshake(&mut client, &mut server);
+    // Too late now, unless nothing changes.
+    let other = if then == bq::Version::V1 {
+        bq::Version::V2
+    } else {
+        bq::Version::V1
+    };
+    for peer in [&mut client, &mut server] {
+        assert!(peer.conn.set_version(other).is_err());
+        assert!(peer.conn.set_version(then).is_ok());
+    }
+    (client, server, accepted)
+}
+
+#[test]
+fn v2_change_and_tickets() {
+    use bq::Version::{V1, V2};
+    let chain = server_chain(KeyType::EcdsaP256);
+    for (first, then) in [(V1, V1), (V2, V2), (V1, V2), (V2, V1)] {
+        let (client_config, server_config) = zero_rtt_configs(&chain);
+        let (client, ..) = v2_run(&client_config, &server_config, first, then);
+        assert!(!client.conn.resumed());
+        // The ticket belongs to `then`: not offered in the other version ...
+        let other = if then == V1 { V2 } else { V1 };
+        let (client, _, early) = v2_run(&client_config, &server_config, other, other);
+        assert!(!client.conn.resumed() && !early);
+        // ... but offered in its own, with 0-RTT, also across a change.
+        let (client, _, early) = v2_run(&client_config, &server_config, then, other);
+        assert!(client.conn.resumed() && early, "{first:?} {then:?}");
+    }
+}
+
+/// A client that offers a ticket in the wrong version gets a full handshake.
+#[test]
+fn v2_server_refuses_a_ticket_of_another_version() {
+    use bq::Version::{V1, V2};
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (client_config, server_config) = zero_rtt_configs(&chain);
+    v2_run(&client_config, &server_config, V1, V1);
+    let mut client = v2_client(&client_config, V1);
+    assert!(client.conn.zero_rtt().is_some());
+    // To the server the connection starts in version 2.
+    let mut server = v2_server(&server_config, V2);
+    client.poll();
+    for (_, bytes) in std::mem::take(&mut client.outbox) {
+        server.conn.read_hs(&bytes).unwrap();
+    }
+    assert!(server.conn.zero_rtt().is_none() && !server.conn.early_accepted());
+    client.conn.set_version(V2).unwrap();
+    handshake(&mut client, &mut server).unwrap();
+    assert!(!client.conn.resumed() && !server.conn.resumed());
+}
+
+/// Without the change on one side, the keys differ from Handshake on.
+#[test]
+fn v2_keys_differ() {
+    let (a, b) = (bq::Version::V1, bq::Version::V2);
+    let suite = quic_suite(&prov::default_provider().cipher_suites[0]);
+    let dcid = hex(DCID);
+    let k = |v| bq::Keys::initial(v, suite.suite, suite.quic, &dcid, bq::Side::Client);
+    let seal = |k: &bq::Keys| {
+        let mut b = b"x".to_vec();
+        k.local.packet.encrypt_in_place(0, b"h", &mut b).unwrap();
+        b
+    };
+    assert_ne!(seal(&k(a)), seal(&k(b)));
+}
+
+#[test]
+fn version_selection_locks_on_first_server_byte() {
+    use bq::Version::{V1, V2};
+    assert_eq!(bq::Version::default(), V1);
+    for (v, id) in [(V1, 1u32), (V2, 0x6b33_43cf)] {
+        assert_eq!(u32::from(v), id);
+        assert_eq!(bq::Version::try_from(id), Ok(v));
+    }
+    for id in [0, 2, 0xaaaa_aaaa] {
+        assert_eq!(
+            bq::Version::try_from(id),
+            Err(bq::VersionError::Unsupported(id))
+        );
+    }
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (c, s) = zero_rtt_configs(&chain);
+    let mut client = bq::ClientConnection::new(c.clone(), V1, server_name(), vec![]).unwrap();
+    client.read_hs(&[]).unwrap();
+    client.set_version(V2).unwrap();
+    assert_eq!(client.original_version(), V1);
+    assert_eq!(
+        client.set_version(V1),
+        Err(Error::QuicVersion(bq::VersionError::Locked))
+    );
+    assert_eq!(client.version(), V2);
+    let mut server = bq::ServerConnection::new(s, V1, vec![]).unwrap();
+    assert!(server.write_hs(&mut vec![]).is_none());
+    server.set_version(V2).unwrap();
+    for partial in [true, false] {
+        let mut failed = bq::ClientConnection::new(c.clone(), V1, server_name(), vec![]).unwrap();
+        if partial {
+            assert!(failed.read_hs_partial(&[2, 0, 0, 0]).is_err());
+        } else {
+            assert!(failed.read_hs(&[2, 0, 0, 0]).is_err());
+        }
+        failed.set_version(V1).unwrap();
+        assert_eq!(
+            failed.set_version(V2),
+            Err(Error::QuicVersion(bq::VersionError::Locked))
+        );
+        let mut client = bq::ClientConnection::new(c.clone(), V1, server_name(), vec![]).unwrap();
+        if partial {
+            assert_eq!(client.read_hs_partial(&[2]).unwrap(), 1);
+        } else {
+            client.read_hs(&[2]).unwrap();
+        }
+        assert!(client.set_version(V2).is_err());
+        client.set_version(V1).unwrap();
+    }
+}
+
+#[test]
+fn stateless_quic_tickets_follow_selected_version() {
+    use bq::Version::{V1, V2};
+    let chain = server_chain(KeyType::EcdsaP256);
+    let c = Arc::new(b_client_config(&chain));
+    let mut s = b_server_config(&chain);
+    s.ticketer = prov::Ticketer::new().unwrap();
+    let s = Arc::new(s);
+    v2_run(&c, &s, V1, V2);
+    assert!(!v2_run(&c, &s, V1, V1).0.conn.resumed());
+    assert!(v2_run(&c, &s, V2, V2).0.conn.resumed());
+}

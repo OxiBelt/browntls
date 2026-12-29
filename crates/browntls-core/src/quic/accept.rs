@@ -106,6 +106,21 @@ pub struct Accepted {
 }
 
 impl Accepted {
+    /// Like [`Self::into_connection`], selecting the version for the
+    /// server flight atomically. Supply matching server parameters and
+    /// verify the effective client parameters after ECH before sending.
+    /// The acceptor’s original version still governs tickets and 0-RTT.
+    pub fn into_connection_with_version(
+        self,
+        config: Arc<ServerConfig>,
+        version: Version,
+        params: Vec<u8>,
+    ) -> Result<ServerConnection, (Error, Option<AlertDescription>)> {
+        let mut conn = self.into_connection(config, params)?;
+        conn.set_version(version).map_err(|err| (err, None))?;
+        Ok(conn)
+    }
+
     /// The ClientHello, as the client sent it: nothing in it is
     /// authenticated yet.
     ///

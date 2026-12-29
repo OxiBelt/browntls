@@ -60,10 +60,14 @@ fn r_server_config(chain: &Chain) -> Arc<rustls::ServerConfig> {
 }
 
 fn r_client(config: &Arc<rustls::ClientConfig>) -> Peer {
+    r_client_with_version(config, rq::Version::V1)
+}
+
+fn r_client_with_version(config: &Arc<rustls::ClientConfig>, version: rq::Version) -> Peer {
     Peer::new(rq::Connection::Client(
         rq::ClientConnection::new(
             config.clone(),
-            rq::Version::V1,
+            version,
             rustls_pki_types::ServerName::try_from("localhost").unwrap(),
             CLIENT_PARAMS.to_vec(),
         )
@@ -72,8 +76,12 @@ fn r_client(config: &Arc<rustls::ClientConfig>) -> Peer {
 }
 
 fn r_server(config: &Arc<rustls::ServerConfig>) -> Peer {
+    r_server_with_version(config, rq::Version::V1)
+}
+
+fn r_server_with_version(config: &Arc<rustls::ServerConfig>, version: rq::Version) -> Peer {
     Peer::new(rq::Connection::Server(
-        rq::ServerConnection::new(config.clone(), rq::Version::V1, SERVER_PARAMS.to_vec()).unwrap(),
+        rq::ServerConnection::new(config.clone(), version, SERVER_PARAMS.to_vec()).unwrap(),
     ))
 }
 
@@ -212,6 +220,33 @@ fn rustls_client_browntls_server() {
     handshake(&mut client, &mut server).unwrap();
     assert!(client.conn.resumed() && server.conn.resumed());
     assert!(client.conn.early_accepted());
+    assert_full_handshake(&mut client, &mut server);
+}
+
+#[test]
+fn quic_v2_interoperates_with_rustls_in_both_roles() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let client_config = Arc::new(b_client_config(&chain));
+    let server_config = Arc::new(b_server_config(&chain));
+
+    let mut client = Peer::new(bq::Connection::Client(
+        bq::ClientConnection::new(
+            client_config,
+            bq::Version::V2,
+            server_name(),
+            CLIENT_PARAMS.to_vec(),
+        )
+        .unwrap(),
+    ));
+    let mut server = r_server_with_version(&r_server_config(&chain), rq::Version::V2);
+    handshake(&mut client, &mut server).unwrap();
+    assert_full_handshake(&mut client, &mut server);
+
+    let mut client = r_client_with_version(&r_client_config(&chain), rq::Version::V2);
+    let mut server = Peer::new(bq::Connection::Server(
+        bq::ServerConnection::new(server_config, bq::Version::V2, SERVER_PARAMS.to_vec()).unwrap(),
+    ));
+    handshake(&mut client, &mut server).unwrap();
     assert_full_handshake(&mut client, &mut server);
 }
 

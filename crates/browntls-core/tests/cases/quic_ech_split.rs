@@ -27,6 +27,7 @@ struct QuicSplit {
     backend_config: Arc<browntls_core::ServerConfig>,
     local_config: Arc<browntls_core::ServerConfig>,
     server: Terminator,
+    server_version: bq::Version,
     server_level: usize,
     /// The levels the client sent its flights at.
     client_sent: Vec<usize>,
@@ -50,6 +51,7 @@ impl QuicSplit {
             backend_config: Arc::new(backend_config),
             local_config: Arc::new(certs.server(Some(ech), None)),
             server: Terminator::Undecided,
+            server_version: bq::Version::V1,
             server_level: INITIAL,
             client_sent: Vec::new(),
         }
@@ -82,14 +84,14 @@ impl QuicSplit {
             front.read_client(bytes).map_err(EchFailure::Server)?;
             match (front.decision(), &mut self.server) {
                 (Some(ClientFacingDecision::Forward), Terminator::Undecided) => {
-                    self.server = Terminator::Backend(
-                        bq::ServerConnection::new(
-                            self.backend_config.clone(),
-                            bq::Version::V1,
-                            SERVER_PARAMS.to_vec(),
-                        )
-                        .unwrap(),
-                    );
+                    let mut backend = bq::ServerConnection::new(
+                        self.backend_config.clone(),
+                        bq::Version::V1,
+                        SERVER_PARAMS.to_vec(),
+                    )
+                    .unwrap();
+                    backend.set_version(self.server_version).unwrap();
+                    self.server = Terminator::Backend(backend);
                 }
                 (Some(ClientFacingDecision::Local), Terminator::Undecided) => {
                     let (mut conn, received) = self
@@ -102,6 +104,7 @@ impl QuicSplit {
                             SERVER_PARAMS.to_vec(),
                         )
                         .unwrap();
+                    conn.set_version(self.server_version).unwrap();
                     conn.read_hs(&received).map_err(EchFailure::Server)?;
                     self.server = Terminator::Local(conn);
                     return Ok(());
@@ -150,6 +153,11 @@ impl QuicSplit {
                 } else {
                     bytes
                 };
+                // The caller selects the version before forwarding the first
+                // server CRYPTO bytes, which may contain a HelloRetryRequest.
+                if self.client.version() != self.server_version {
+                    self.client.set_version(self.server_version).unwrap();
+                }
                 self.client.read_hs(&bytes).map_err(EchFailure::Client)?;
             }
             let done = match &self.server {
@@ -186,7 +194,11 @@ impl QuicSplit {
 
 #[test]
 fn quic_split_mode_forwards_an_accepted_offer() {
-    for hrr in [false, true] {
+    for (hrr, server_version) in [
+        (false, bq::Version::V1),
+        (true, bq::Version::V1),
+        (true, bq::Version::V2),
+    ] {
         let certs = EchCerts::new();
         let ech = ech_server_config(11);
         let backend_groups = [prov::kx_group::SECP256R1];
@@ -196,7 +208,12 @@ fn quic_split_mode_forwards_an_accepted_offer() {
             &ech,
             hrr.then_some(&backend_groups[..]),
         );
+        split.server_version = server_version;
         split.run().unwrap();
+        assert_eq!(split.client.original_version(), bq::Version::V1);
+        assert_eq!(split.server().original_version(), bq::Version::V1);
+        assert_eq!(split.client.version(), server_version);
+        assert_eq!(split.server().version(), server_version);
         assert!(matches!(split.server, Terminator::Backend(_)));
         let front = split.front.as_ref().unwrap();
         assert_eq!(front.decision(), Some(ClientFacingDecision::Forward));
@@ -261,6 +278,22 @@ fn quic_split_mode_completes_other_handshakes_locally() {
     split.run().unwrap();
     assert!(matches!(split.server, Terminator::Backend(_)));
     assert_eq!(split.client.ech_status(), EchStatus::Accepted);
+}
+
+#[test]
+fn quic_split_mode_switches_version_when_completing_locally() {
+    let certs = EchCerts::new();
+    let ech = ech_server_config(12);
+    let mut split = QuicSplit::new(&certs, None, &ech, None);
+    split.server_version = bq::Version::V2;
+    split.run().unwrap();
+
+    assert!(matches!(split.server, Terminator::Local(_)));
+    assert_eq!(split.client.original_version(), bq::Version::V1);
+    assert_eq!(split.server().original_version(), bq::Version::V1);
+    assert_eq!(split.client.version(), bq::Version::V2);
+    assert_eq!(split.server().version(), bq::Version::V2);
+    split.exporters_agree();
 }
 
 #[test]

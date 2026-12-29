@@ -146,6 +146,9 @@ enum Change {
 
 /// The QUIC-TLS connection API, for either library.
 trait Endpoint {
+    fn set_version(&mut self, _: bq::Version) -> Result<(), String> {
+        Err("no such call".into())
+    }
     fn write_hs(&mut self, buf: &mut Vec<u8>) -> Option<Change>;
     fn read_hs(&mut self, data: &[u8]) -> Result<(), String>;
     fn handshaking(&self) -> bool;
@@ -177,6 +180,9 @@ trait Endpoint {
 }
 
 impl Endpoint for bq::Connection {
+    fn set_version(&mut self, version: bq::Version) -> Result<(), String> {
+        bq::Connection::set_version(self, version).map_err(|e| format!("{e:?}"))
+    }
     fn ech(&self) -> Option<QuicEchStatus> {
         Some(match self {
             Self::Client(c) => c.ech_status(),

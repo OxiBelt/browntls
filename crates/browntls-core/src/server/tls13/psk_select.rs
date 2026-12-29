@@ -116,7 +116,15 @@ impl CompleteClientHelloHandling {
                     // A ticket issued over the other protocol (TLS or DTLS)
                     // is not resumed: its binder would take the other label
                     // prefix (RFC 9147 §5.9).
-                    if resume.version != ticket::ticket_version(cx.common) {
+                    let quic_version = cx
+                        .common
+                        .quic
+                        .as_ref()
+                        .map(|quic| quic.original_version())
+                        .unwrap_or_default();
+                    if resume.version != ticket::ticket_version(cx.common)
+                        || resume.quic_version != quic_version
+                    {
                         continue;
                     }
                     // Even a previous connection without a client

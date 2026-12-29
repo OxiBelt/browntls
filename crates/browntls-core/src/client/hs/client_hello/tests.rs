@@ -36,16 +36,16 @@ fn tickets_are_taken_by_protocol() {
     store.insert_tls13_ticket(name(), ticket(2, Protocol::Tls13));
     store.insert_tls13_ticket(name(), ticket(3, Protocol::Tls13));
 
-    let dtls = take_tls13_ticket(&store, &name(), Protocol::Dtls13).unwrap();
+    let dtls = take_tls13_ticket(&store, &name(), Protocol::Dtls13, Default::default()).unwrap();
     assert_eq!(dtls.ticket(), [1]);
     assert_eq!(dtls.protocol(), Protocol::Dtls13);
     // No DTLS ticket is left, and the TLS ones are untouched.
-    assert!(take_tls13_ticket(&store, &name(), Protocol::Dtls13).is_none());
+    assert!(take_tls13_ticket(&store, &name(), Protocol::Dtls13, Default::default()).is_none());
     assert_eq!(drain(&store), [3, 2]);
 
     store.insert_tls13_ticket(name(), ticket(4, Protocol::Tls13));
     store.insert_tls13_ticket(name(), ticket(5, Protocol::Dtls13));
-    let tls = take_tls13_ticket(&store, &name(), Protocol::Tls13).unwrap();
+    let tls = take_tls13_ticket(&store, &name(), Protocol::Tls13, Default::default()).unwrap();
     assert_eq!(tls.ticket(), [4]);
     assert_eq!(drain(&store), [5]);
 }
@@ -98,10 +98,10 @@ fn ticket_search_is_bounded() {
     for id in 1..=8 {
         store.insert_tls13_ticket(name(), ticket(id, Protocol::Tls13));
     }
-    assert!(take_tls13_ticket(&store, &name(), Protocol::Dtls13).is_none());
+    assert!(take_tls13_ticket(&store, &name(), Protocol::Dtls13, Default::default()).is_none());
     // One fewer TLS ticket in the way, and the DTLS ticket is reached.
     assert_eq!(store.take_tls13_ticket(&name()).unwrap().ticket(), [8]);
-    let dtls = take_tls13_ticket(&store, &name(), Protocol::Dtls13).unwrap();
+    let dtls = take_tls13_ticket(&store, &name(), Protocol::Dtls13, Default::default()).unwrap();
     assert_eq!(dtls.ticket(), [0]);
     assert_eq!(drain(&store), [7, 6, 5, 4, 3, 2, 1]);
 }
@@ -143,4 +143,30 @@ fn quic_eku_offer_skips_ticket_lookup_and_requests() {
     assert!(hello.extensions.early_data.is_none());
     assert!(client.zero_rtt_keys().is_none());
     assert_eq!(drain(&*store), [9]);
+}
+
+#[test]
+fn mixed_quic_ticket_order_and_limit() {
+    use crate::quic::Version::{V1, V2};
+    let store = Stack::default();
+    let mut second = ticket(0, Protocol::Tls13);
+    second.set_quic_version(V2);
+    store.insert_tls13_ticket(name(), second);
+    for id in 1..=8 {
+        store.insert_tls13_ticket(name(), ticket(id, Protocol::Tls13));
+    }
+    assert!(take_tls13_ticket(&store, &name(), Protocol::Tls13, V2).is_none());
+    assert_eq!(
+        take_tls13_ticket(&store, &name(), Protocol::Tls13, V1)
+            .unwrap()
+            .ticket(),
+        [8]
+    );
+    assert_eq!(
+        take_tls13_ticket(&store, &name(), Protocol::Tls13, V2)
+            .unwrap()
+            .ticket(),
+        [0]
+    );
+    assert_eq!(drain(&store), [7, 6, 5, 4, 3, 2, 1]);
 }

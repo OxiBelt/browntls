@@ -9,7 +9,7 @@
 //!   encryption levels (0-RTT carries no CRYPTO data, RFC 9001 §4.1.4);
 //! * type 0x11: one test packet protected with the 0-RTT keys, client to
 //!   server;
-//! * type 0x12: one test packet protected with the 1-RTT keys, each way;
+//! * type 0x12: test packets protected with the 1-RTT keys, each way;
 //! * type 0x13: one test packet protected with the Handshake keys, each way,
 //!   sent as soon as a side has them;
 //! * type 0xff: a close, whose body is the `u64` QUIC error code (a
@@ -17,13 +17,13 @@
 //!   0x0a), sent by the side whose handshake failed.
 //!
 //! A test packet is a short-header packet with a 4-byte packet number
-//! ([`header`]; a different non-zero number for each level, so the nonce is
-//! the IV XORed with it): its payload is sealed with the packet key and the
-//! header as associated data, then the header protection of RFC 9001 §5.4
-//! is applied. The receiver removes the header protection, checks the header
-//! and opens the payload. browntls derives these keys with `browntls::quic`;
-//! the Go peer of the matrix (`tests/e2e/peer/go/quic.go`) derives them
-//! with its own RFC 9001 §5 code from the secrets crypto/tls hands out, so
+//! ([`header`]; non-zero and distinct per packet within each direction,
+//! so the nonce is the IV XORed with it): its payload is sealed with the
+//! packet key and the header as associated data, then the header protection
+//! of RFC 9001 §5.4 is applied. The receiver removes the header protection,
+//! checks the header and opens the payload. browntls derives these keys
+//! with `browntls::quic`. The Go peer (`tests/e2e/peer/go/quic.go`) derives
+//! them with its own RFC 9001 §5 code from the secrets crypto/tls hands out, so
 //! an opened packet shows that both derivations agree on the secrets of that
 //! level (the Go code checks itself against RFC 9001 Appendix A when its
 //! image is built).
@@ -32,7 +32,7 @@ use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::time::{Duration, Instant};
 
-use browntls::quic::DirectionalKeys;
+use browntls::quic::{DirectionalKeys, HeaderProtectionKey, PacketKey};
 
 use super::Result;
 
@@ -78,10 +78,11 @@ pub(super) const ZERO_RTT_PN: u32 = 7;
 pub(super) const HANDSHAKE_PN: u32 = 0x0102;
 pub(super) const ONE_RTT_PN: u32 = 0x1a2b;
 
-/// The unprotected header of a test packet: short header with a 4-byte
-/// packet number (0x43), an 8-byte connection ID, then the packet number.
-fn header(pn: u32) -> [u8; SAMPLE_OFFSET] {
+/// A short test packet header with the Key Phase bit, an 8-byte connection
+/// ID and a 4-byte packet number.
+fn header(pn: u32, key_phase: bool) -> [u8; SAMPLE_OFFSET] {
     let mut header = *b"\x43quic-e2e\x00\x00\x00\x00";
+    header[0] |= u8::from(key_phase) << 2;
     header[PN_OFFSET..].copy_from_slice(&pn.to_be_bytes());
     header
 }
@@ -296,21 +297,31 @@ impl Wire {
 
 /// Protects `payload` as test packet `pn` with `keys`.
 pub(super) fn seal(keys: &DirectionalKeys, pn: u32, payload: &[u8]) -> Result<Vec<u8>> {
-    let header = header(pn);
+    seal_phase(&*keys.header, &*keys.packet, pn, false, payload)
+}
+
+/// Protects the packet while retaining the original header protection key.
+pub(super) fn seal_phase(
+    header_key: &dyn HeaderProtectionKey,
+    packet_key: &dyn PacketKey,
+    pn: u32,
+    key_phase: bool,
+    payload: &[u8],
+) -> Result<Vec<u8>> {
+    let header = header(pn, key_phase);
     let mut packet = header.to_vec();
     let mut body = payload.to_vec();
-    let tag = keys
-        .packet
+    let tag = packet_key
         .encrypt_in_place(u64::from(pn), &header, &mut body)
         .map_err(|e| format!("packet protection: {e}"))?;
     body.extend_from_slice(tag.as_ref());
     packet.extend_from_slice(&body);
     let (header, rest) = packet.split_at_mut(SAMPLE_OFFSET);
     let sample = rest
-        .get(..keys.header.sample_len())
+        .get(..header_key.sample_len())
         .ok_or("test packet too short to sample")?;
     let (first, pn_bytes) = header.split_at_mut(PN_OFFSET);
-    keys.header
+    header_key
         .encrypt_in_place(sample, &mut first[0], pn_bytes)
         .map_err(|e| format!("header protection: {e}"))?;
     Ok(packet)
@@ -319,26 +330,37 @@ pub(super) fn seal(keys: &DirectionalKeys, pn: u32, payload: &[u8]) -> Result<Ve
 /// Removes the protection of test packet `pn` with `keys`: checks the
 /// header and returns the payload.
 pub(super) fn open(keys: &DirectionalKeys, pn: u32, packet: &[u8]) -> Result<Vec<u8>> {
+    open_phase(&*keys.header, &*keys.packet, pn, false, packet)
+}
+
+/// Opens a packet with the original header key and expected Key Phase bit.
+pub(super) fn open_phase(
+    header_key: &dyn HeaderProtectionKey,
+    packet_key: &dyn PacketKey,
+    pn: u32,
+    key_phase: bool,
+    packet: &[u8],
+) -> Result<Vec<u8>> {
     let mut packet = packet.to_vec();
     if packet.len() < SAMPLE_OFFSET {
         return Err("test packet shorter than its header".into());
     }
     let (header, rest) = packet.split_at_mut(SAMPLE_OFFSET);
     let sample = rest
-        .get(..keys.header.sample_len())
+        .get(..header_key.sample_len())
         .ok_or("test packet too short to sample")?;
     let (first, pn_bytes) = header.split_at_mut(PN_OFFSET);
-    keys.header
+    header_key
         .decrypt_in_place(sample, &mut first[0], pn_bytes)
         .map_err(|e| format!("header protection: {e}"))?;
-    if *header != self::header(pn) {
+    if *header != self::header(pn, key_phase) {
         return Err(format!(
             "test packet header {} after removing header protection",
             hex(header)
         ));
     }
     let (header, body) = packet.split_at_mut(SAMPLE_OFFSET);
-    keys.packet
+    packet_key
         .decrypt_in_place(u64::from(pn), header, body)
         .map(<[u8]>::to_vec)
         .map_err(|e| format!("test packet does not open: {e}"))

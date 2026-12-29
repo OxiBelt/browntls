@@ -7,11 +7,13 @@
 //! browntls-e2e quic-server --listen ADDR --cert FILE --key FILE
 //!                          --alpn PROTO... [--accept N]
 //!                          [--early-data [--refuse-early-data]]
+//!                          [--extended-key-update]
 //!                          [--sni-cert NAME,CERT,KEY]... [ECH-SERVER...]
 //!                          [--suite NAME]... [--group NAME]...
 //! browntls-e2e quic-client --connect HOST:PORT --server-name NAME --ca FILE
 //!                          --alpn PROTO... [--connections N] [--early-data]
 //!                          [--wait SECS] [ECH-CLIENT...]
+//!                          [--extended-key-update]
 //!                          [--suite NAME]... [--group NAME]...
 //! ```
 //!
@@ -46,8 +48,9 @@
 //! closed with `ech_required` (CRYPTO_ERROR 0x0179) counts that as the
 //! expected first half of a retry, not as an error.
 
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use browntls::pki_types::ServerName;
 use browntls::quic::{self, DirectionalKeys, KeyChange, Keys};
@@ -60,7 +63,17 @@ use super::quic_wire::{
     ONE_RTT, ONE_RTT_PACKET, ONE_RTT_PN, PROTOCOL_VIOLATION, SERVER_HANDSHAKE_PAYLOAD,
     SERVER_PARAMS, SERVER_PAYLOAD, Wire, ZERO_RTT_PACKET, ZERO_RTT_PN, hex, level_name, open, seal,
 };
-use super::{Options, Result, connect_with_retry, required, roots, set_timeouts};
+use super::{IO_TIMEOUT, Options, Result, connect_with_retry, required, roots, set_timeouts};
+
+mod extended_key_update;
+
+fn peer_wire(sock: TcpStream, o: &Options) -> Wire {
+    if o.extended_key_update {
+        Wire::with_deadline(sock, Instant::now() + IO_TIMEOUT)
+    } else {
+        Wire::new(sock)
+    }
+}
 
 /// What the server stores with each session for its 0-RTT check (RFC 9001
 /// §4.6.3: the state the QUIC layer needs to judge a 0-RTT attempt).
@@ -145,6 +158,7 @@ struct Driver {
     sent_packet: bool,
     peer_packet: bool,
     peer_handshake_packet: bool,
+    extended_key_updates: Option<usize>,
 }
 
 impl Driver {
@@ -164,6 +178,7 @@ impl Driver {
             sent_packet: false,
             peer_packet: false,
             peer_handshake_packet: false,
+            extended_key_updates: None,
         }
     }
 
@@ -218,7 +233,7 @@ impl Driver {
     }
 
     /// Runs the handshake and the packet exchange.
-    fn run(&mut self, send_early: bool) -> Result<(), Failure> {
+    fn run(&mut self, send_early: bool, extended_key_update: bool) -> Result<(), Failure> {
         self.flush()?;
         if send_early && let Some(keys) = self.conn.zero_rtt_keys() {
             let packet = seal(&keys, ZERO_RTT_PN, EARLY_PAYLOAD)?;
@@ -245,6 +260,9 @@ impl Driver {
                     self.sent_packet = true;
                 }
                 if self.peer_packet {
+                    if extended_key_update {
+                        self.exercise_extended_key_updates()?;
+                    }
                     return Ok(());
                 }
             }
@@ -265,24 +283,32 @@ impl Driver {
                 level_name(level)
             )));
         }
-        let name = level_name(level);
-        if self.levels.last() != Some(&name) {
-            self.levels.push(name);
-        }
-        if let Err(error) = self.conn.read_hs(data) {
-            // No alert: the peer broke a rule RFC 9001 makes a QUIC
-            // PROTOCOL_VIOLATION.
-            let code = self
-                .conn
-                .alert()
-                .map_or(PROTOCOL_VIOLATION, quic::crypto_error_code);
-            self.wire.close(code);
-            return Err(Failure::Tls { error, code });
-        }
+        self.record_crypto_level(level);
+        self.conn
+            .read_hs(data)
+            .map_err(|error| self.tls_failure(error))?;
         if !self.is_client() && self.early.is_none() && self.conn.is_handshaking() {
             self.early = self.conn.zero_rtt_keys();
         }
         Ok(self.flush()?)
+    }
+
+    fn record_crypto_level(&mut self, level: u8) {
+        let name = level_name(level);
+        if self.levels.last() != Some(&name) {
+            self.levels.push(name);
+        }
+    }
+
+    fn tls_failure(&mut self, error: Error) -> Failure {
+        // No alert: the peer broke a rule RFC 9001 makes a QUIC
+        // PROTOCOL_VIOLATION.
+        let code = self
+            .conn
+            .alert()
+            .map_or(PROTOCOL_VIOLATION, quic::crypto_error_code);
+        self.wire.close(code);
+        Failure::Tls { error, code }
     }
 
     /// A server receives the client's 0-RTT packet: opened if it accepted
@@ -351,10 +377,6 @@ impl Driver {
 
     /// The `connection` event.
     fn report(&self, role: &str, index: usize) -> Result<Vec<(&'static str, Value)>> {
-        let exporter = self
-            .conn
-            .export_keying_material([0u8; EXPORTER_LEN], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))
-            .map_err(|e| format!("exporter: {e}"))?;
         let mut fields = vec![
             ("event", "connection".into()),
             ("role", role.into()),
@@ -364,7 +386,20 @@ impl Driver {
         fields.extend(negotiated(&self.conn));
         let alpn = self.conn.alpn_protocol().map(String::from_utf8_lossy);
         fields.push(("alpn", alpn.map_or("none".into(), String::from).into()));
-        fields.push(("exporter", hex(&exporter).into()));
+        let updated = self.extended_key_updates.is_some_and(|count| count > 0);
+        if let Some(count) = self.extended_key_updates {
+            fields.push(("extended_key_update", Value::Bool(updated)));
+            fields.push(("extended_key_update_generations", Value::Num(count)));
+        }
+        if updated {
+            fields.push(("extended_key_update_exporter_agreement", Value::Bool(true)));
+        } else {
+            let exporter = self
+                .conn
+                .export_keying_material([0u8; EXPORTER_LEN], EXPORTER_LABEL, Some(EXPORTER_CONTEXT))
+                .map_err(|e| format!("exporter: {e}"))?;
+            fields.push(("exporter", hex(&exporter).into()));
+        }
         let params = self.conn.quic_transport_parameters().unwrap_or_default();
         fields.push(("peer_transport_parameters", hex(params).into()));
         fields.push(("crypto_levels", self.levels.join(",").into()));
@@ -411,6 +446,7 @@ fn client_config(o: &Options) -> Result<ClientConfig> {
         .with_no_client_auth();
     config.alpn_protocols = alpn(o);
     config.enable_early_data = o.early_data;
+    config.extended_key_update = o.extended_key_update;
     config.ech_mode = o.ech_client(None)?;
     Ok(config)
 }
@@ -435,8 +471,8 @@ pub(super) fn client(o: &Options) -> Result<()> {
             CLIENT_PARAMS.to_vec(),
         )
         .map_err(|e| e.to_string())?;
-        let mut driver = Driver::new(conn.into(), Wire::new(sock));
-        let failure = match driver.run(o.early_data) {
+        let mut driver = Driver::new(conn.into(), peer_wire(sock, o));
+        let failure = match driver.run(o.early_data, o.extended_key_update) {
             Ok(()) => {
                 let fields = driver.report("client", index)?;
                 driver.finish();
@@ -492,6 +528,7 @@ pub(super) fn server_config(
     // RFC 9001 §4.6.1: 0-RTT is the sentinel size or nothing.
     config.max_early_data_size = if o.early_data { u32::MAX } else { 0 };
     config.send_half_rtt_data = false;
+    config.extended_key_update = o.extended_key_update;
     Ok(Arc::new(config))
 }
 
@@ -523,7 +560,7 @@ pub(super) fn server(o: &Options) -> Result<()> {
     for index in 0..o.accept {
         let (sock, _) = listener.accept().map_err(|e| format!("accept: {e}"))?;
         set_timeouts(&sock)?;
-        if let Err(e) = serve(o, &config, Wire::new(sock), index, None) {
+        if let Err(e) = serve(o, &config, peer_wire(sock, o), index, None) {
             failed = Some(format!("connection {index}: {e}"));
         }
     }
@@ -570,7 +607,7 @@ pub(super) fn serve(
         Some(received) => driver.crypto(INITIAL, received),
         None => Ok(()),
     }
-    .and_then(|()| driver.run(false));
+    .and_then(|()| driver.run(false, o.extended_key_update));
     let fields = match &result {
         Ok(()) => Some(driver.report("server", index)),
         Err(_) => None,

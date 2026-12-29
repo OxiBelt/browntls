@@ -86,6 +86,8 @@ pub(crate) struct Options {
     pub(crate) early_data: bool,
     /// `quic-server`: the 0-RTT check refuses (`--refuse-early-data`).
     pub(crate) refuse_early_data: bool,
+    /// Offer QUIC Extended Key Update and exercise it if negotiated.
+    pub(crate) extended_key_update: bool,
     /// A KeyUpdate before this side's application data (`--key-update`).
     pub(crate) key_update: bool,
     pub(crate) external_psk_file: Option<String>,
@@ -235,6 +237,9 @@ impl Options {
                     if matches!(command, "client" | "server") || command.starts_with("dtls-") =>
                 {
                     Some(&mut o.key_update)
+                }
+                "--extended-key-update" if matches!(command, "quic-client" | "quic-server") => {
+                    Some(&mut o.extended_key_update)
                 }
                 "--refuse-early-data" if command == "quic-server" => Some(&mut o.refuse_early_data),
                 "--heartbeat" if matches!(command, "client" | "server") => Some(&mut o.heartbeat),

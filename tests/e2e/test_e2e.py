@@ -1187,6 +1187,45 @@ class QuicTest(unittest.TestCase):
                     self.assertEqual(len(problems), 1)
                     self.assertIn(f"{impls[1]} server #0: {field}=", problems[0])
 
+    @staticmethod
+    def multipath_event(role, updates=1, v2=False, **fields):
+        if v2:
+            params = e2e.QUIC_V2_SERVER_PARAMS if role == "client" else e2e.QUIC_V2_CLIENT_PARAMS
+        else:
+            params = "0001030f0102" if role == "client" else "0f0101"
+        return quic_events(
+            role,
+            quic_version="v2" if v2 else "v1",
+            peer_transport_parameters=params + "3e0101",
+            multipath_paths=2,
+            multipath_updates=updates,
+            **fields,
+        )
+
+    def test_multipath_requires_both_paths_and_update_in_both_roles(self):
+        for name in ("quic-tls-multipath", "quic-tls-v2-multipath"):
+            sc = self.scenario(name)
+            for command in (e2e.quic_client_command, e2e.quic_server_command):
+                self.assertIn("--quic-multipath", command(sc, "browntls"))
+                self.assertIn("-quic-multipath", command(sc, "go"))
+            for impls in (("browntls", "go"), ("go", "browntls"), ("browntls", "browntls")):
+                pair = [
+                    self.multipath_event(role, v2=sc.quic.v2, ech_accepted=False)
+                    for role in ("client", "server")
+                ]
+                self.assertEqual(self.check(name, [pair[0]], [pair[1]], impls), [])
+                for index in (0, 1):
+                    for field, invalid in (
+                        ("multipath_paths", 1),
+                        ("multipath_updates", 0),
+                        ("peer_transport_parameters", e2e.QUIC_CLIENT_PARAMS),
+                    ):
+                        bad = pair.copy()
+                        bad[index] = json.dumps(json.loads(pair[index]) | {field: invalid})
+                        problems = self.check(name, [bad[0]], [bad[1]], impls)
+                        self.assertEqual(len(problems), 1)
+                        self.assertIn(field, problems[0])
+
     def test_extended_key_update_commands(self):
         sc = self.scenario("quic-tls-extended-key-update")
         for command in (e2e.quic_client_command, e2e.quic_server_command):
@@ -1203,7 +1242,7 @@ class QuicTest(unittest.TestCase):
         }
 
         def event(role, **overrides):
-            event = json.loads(quic_events(role, **(fields | overrides)))
+            event = json.loads(self.multipath_event(role, updates=3, **(fields | overrides)))
             del event["exporter"]
             return json.dumps(event)
 
@@ -1225,21 +1264,21 @@ class QuicTest(unittest.TestCase):
     def test_extended_key_update_fallback_with_go_in_both_roles(self):
         name = "quic-tls-extended-key-update"
         disabled = {"extended_key_update": False, "extended_key_update_generations": 0}
-        rust_client = quic_events("client", **disabled)
-        go_server = quic_events("server", ech_accepted=False)
+        rust_client = self.multipath_event("client", **disabled)
+        go_server = self.multipath_event("server", ech_accepted=False)
         self.assertEqual(
             self.check(name, [rust_client], [go_server], ("browntls", "go")), []
         )
-        go_client = quic_events(
+        go_client = self.multipath_event(
             "client", ech_accepted=False, crypto_levels=e2e.QUIC_LEVELS["server"]
         )
-        rust_server = quic_events("server", **disabled)
+        rust_server = self.multipath_event("server", **disabled)
         self.assertEqual(
             self.check(name, [go_client], [rust_server], ("go", "browntls")), []
         )
         self.assertIn(
             "extended_key_update",
-            self.check(name, [go_client], [quic_events("server")], ("go", "browntls"))[0],
+            self.check(name, [go_client], [self.multipath_event("server")], ("go", "browntls"))[0],
         )
 
     def test_images_of_each_side(self):

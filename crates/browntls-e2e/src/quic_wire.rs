@@ -17,8 +17,9 @@
 //!   0x0a), sent by the side whose handshake failed.
 //!
 //! A test packet is a short-header packet with a 4-byte packet number
-//! ([`header`]; non-zero and distinct per packet within each direction,
-//! so the nonce is the IV XORed with it): its payload is sealed with the
+//! ([`header`]), unique per path and direction at each encryption level.
+//! Paired 1-RTT frames reuse the same number on different paths, in order
+//! of path ID, with the RFC 10069 §2.4 nonce. The payload is sealed with the
 //! packet key and the header as associated data, then the header protection
 //! of RFC 9001 §5.4 is applied. The receiver removes the header protection,
 //! checks the header and opens the payload. browntls derives these keys
@@ -303,7 +304,7 @@ impl Wire {
 
 /// Protects `payload` as test packet `pn` with `keys`.
 pub(super) fn seal(keys: &DirectionalKeys, pn: u32, payload: &[u8]) -> Result<Vec<u8>> {
-    seal_phase(&*keys.header, &*keys.packet, pn, false, payload)
+    seal_phase(&*keys.header, &*keys.packet, pn, false, None, payload)
 }
 
 /// Protects the packet while retaining the original header protection key.
@@ -312,14 +313,17 @@ pub(super) fn seal_phase(
     packet_key: &dyn PacketKey,
     pn: u32,
     key_phase: bool,
+    path: Option<u32>,
     payload: &[u8],
 ) -> Result<Vec<u8>> {
     let header = header(pn, key_phase);
     let mut packet = header.to_vec();
     let mut body = payload.to_vec();
-    let tag = packet_key
-        .encrypt_in_place(u64::from(pn), &header, &mut body)
-        .map_err(|e| format!("packet protection: {e}"))?;
+    let tag = match path {
+        Some(id) => packet_key.encrypt_in_place_for_path(id, pn.into(), &header, &mut body),
+        None => packet_key.encrypt_in_place(pn.into(), &header, &mut body),
+    }
+    .map_err(|e| format!("packet protection: {e}"))?;
     body.extend_from_slice(tag.as_ref());
     packet.extend_from_slice(&body);
     let (header, rest) = packet.split_at_mut(SAMPLE_OFFSET);
@@ -336,7 +340,7 @@ pub(super) fn seal_phase(
 /// Removes the protection of test packet `pn` with `keys`: checks the
 /// header and returns the payload.
 pub(super) fn open(keys: &DirectionalKeys, pn: u32, packet: &[u8]) -> Result<Vec<u8>> {
-    open_phase(&*keys.header, &*keys.packet, pn, false, packet)
+    open_phase(&*keys.header, &*keys.packet, pn, false, None, packet)
 }
 
 /// Opens a packet with the original header key and expected Key Phase bit.
@@ -345,6 +349,7 @@ pub(super) fn open_phase(
     packet_key: &dyn PacketKey,
     pn: u32,
     key_phase: bool,
+    path: Option<u32>,
     packet: &[u8],
 ) -> Result<Vec<u8>> {
     let mut packet = packet.to_vec();
@@ -366,10 +371,12 @@ pub(super) fn open_phase(
         ));
     }
     let (header, body) = packet.split_at_mut(SAMPLE_OFFSET);
-    packet_key
-        .decrypt_in_place(u64::from(pn), header, body)
-        .map(<[u8]>::to_vec)
-        .map_err(|e| format!("test packet does not open: {e}"))
+    match path {
+        Some(id) => packet_key.decrypt_in_place_for_path(id, pn.into(), header, body),
+        None => packet_key.decrypt_in_place(pn.into(), header, body),
+    }
+    .map(<[u8]>::to_vec)
+    .map_err(|e| format!("test packet does not open: {e}"))
 }
 
 /// Lower-case hexadecimal.

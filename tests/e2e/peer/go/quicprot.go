@@ -103,13 +103,14 @@ func newProtector(suite uint16, secret []byte, v2 bool) (*protector, error) {
 	return &protector{aead: aead, iv: iv, hp: hp}, nil
 }
 
-// nonce is the IV XORed with the left-padded packet number (RFC 9001 §5.3).
-func (p *protector) nonce(pn uint64) []byte {
+// RFC 10069 §2.4. Path zero is the RFC 9001 §5.3 nonce.
+func (p *protector) nonce(path uint32, pn uint64) []byte {
 	nonce := append([]byte{}, p.iv...)
-	var n [8]byte
-	binary.BigEndian.PutUint64(n[:], pn)
+	var n [12]byte
+	binary.BigEndian.PutUint32(n[:4], path)
+	binary.BigEndian.PutUint64(n[4:], pn)
 	for i := range n {
-		nonce[len(nonce)-8+i] ^= n[i]
+		nonce[i] ^= n[i]
 	}
 	return nonce
 }
@@ -140,21 +141,59 @@ func (p *protector) mask(packet []byte) error {
 
 // seal protects payload as test packet pn.
 func (p *protector) seal(pn uint32, payload []byte) ([]byte, error) {
+	return p.sealPath(0, pn, false, payload)
+}
+
+func testHeader(pn uint32, phase bool) []byte {
 	header := packetHeader(pn)
-	packet := p.aead.Seal(append([]byte{}, header...), p.nonce(uint64(pn)), payload, header)
+	if phase {
+		header[0] |= 4
+	}
+	return header
+}
+
+func (p *protector) sealPath(path, pn uint32, phase bool, payload []byte) ([]byte, error) {
+	header := testHeader(pn, phase)
+	packet := p.aead.Seal(append([]byte{}, header...), p.nonce(path, uint64(pn)), payload, header)
 	return packet, p.mask(packet)
 }
 
 // open removes the protection of test packet pn and checks its header.
 func (p *protector) open(pn uint32, packet []byte) ([]byte, error) {
+	return p.openPath(0, pn, false, packet)
+}
+
+func (p *protector) openPath(path, pn uint32, phase bool, packet []byte) ([]byte, error) {
 	packet = append([]byte{}, packet...)
 	if err := p.mask(packet); err != nil {
 		return nil, err
 	}
-	if !bytes.Equal(packet[:sampleOffset], packetHeader(pn)) {
+	if !bytes.Equal(packet[:sampleOffset], testHeader(pn, phase)) {
 		return nil, fmt.Errorf("test packet header %x after removing header protection", packet[:sampleOffset])
 	}
-	return p.aead.Open(nil, p.nonce(uint64(pn)), packet[sampleOffset:], packet[:sampleOffset])
+	return p.aead.Open(nil, p.nonce(path, uint64(pn)), packet[sampleOffset:], packet[:sampleOffset])
+}
+
+// Derive one ordinary 1-RTT update, retaining the initial header key.
+func (p *protector) updated(suite uint16, secret []byte, v2 bool) (*protector, error) {
+	label := "quic ku"
+	if v2 {
+		label = "quicv2 ku"
+	}
+	h := sha256.New
+	if suite == tls.TLS_AES_256_GCM_SHA384 {
+		h = sha512.New384
+	}
+	traffic, err := expandLabel(h, secret, label, h().Size())
+	if err != nil {
+		return nil, err
+	}
+	next, err := newProtector(suite, traffic, v2)
+	if err != nil {
+		return nil, err
+	}
+	next.hp = p.hp
+	return next, nil
 }
 
 func unhex(s string) []byte {
@@ -176,6 +215,10 @@ type initialVector struct {
 // selftest checks the client Initial derivation (A.1), client header
 // protection mask (A.2), and protected server Initial (A.3).
 func selftest() error {
+	example := protector{iv: unhex("6b26114b9cba2b63a9e8dd4f")}
+	if !bytes.Equal(example.nonce(3, 54321), unhex("6b2611489cba2b63a9e8097e")) {
+		return errors.New("RFC 10069 section 2.4 nonce mismatch")
+	}
 	vectors := []initialVector{
 		{
 			rfc:          "RFC 9001",
@@ -265,7 +308,7 @@ func checkInitial(vector initialVector) error {
 		"0d89690b84d08a60993c144eca684d1081287c834d5311bcf32bb9da1a002b00" +
 		"020304")
 	want := unhex(vector.packet)
-	packet := server.aead.Seal(append([]byte{}, header...), server.nonce(1), payload, header)
+	packet := server.aead.Seal(append([]byte{}, header...), server.nonce(0, 1), payload, header)
 	// A long header protects four bits of the first byte; the packet
 	// number (2 bytes) ends the header.
 	m := server.headerMask(packet[len(header)-2+4 : len(header)-2+4+16])

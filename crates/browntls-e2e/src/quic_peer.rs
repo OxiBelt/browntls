@@ -7,13 +7,15 @@
 //! browntls-e2e quic-server --listen ADDR --cert FILE --key FILE
 //!                          --alpn PROTO... [--accept N]
 //!                          [--early-data [--refuse-early-data]]
-//!                          [--quic-v2] [--extended-key-update]
+//!                          [--quic-v2] [--quic-multipath]
+//!                          [--extended-key-update]
 //!                          [--sni-cert NAME,CERT,KEY]... [ECH-SERVER...]
 //!                          [--suite NAME]... [--group NAME]...
 //! browntls-e2e quic-client --connect HOST:PORT --server-name NAME --ca FILE
 //!                          --alpn PROTO... [--connections N] [--early-data]
 //!                          [--wait SECS] [ECH-CLIENT...]
-//!                          [--quic-v2] [--extended-key-update]
+//!                          [--quic-v2] [--quic-multipath]
+//!                          [--extended-key-update]
 //!                          [--suite NAME]... [--group NAME]...
 //! ```
 //!
@@ -27,6 +29,10 @@
 //! negotiated parameters, the ALPN protocol, an exporter value, the peer's
 //! transport parameters, the CRYPTO levels it received data at and whether
 //! the peer's packets opened, for the harness to compare with the peer's.
+//!
+//! With `--quic-multipath`, follow this exchange with pairs of 1-RTT
+//! packets on paths 0 and 1 before and after a key update. If Extended
+//! Key Update is negotiated, send pairs throughout those updates instead.
 //!
 //! With `--connections 2` (`--accept 2`) the second connection resumes the
 //! first. `--early-data` makes a server issue tickets that allow 0-RTT
@@ -67,9 +73,10 @@ use super::quic_wire::{
 use super::{IO_TIMEOUT, Options, Result, connect_with_retry, required, roots, set_timeouts};
 
 mod extended_key_update;
+mod multipath;
 
 fn peer_wire(sock: TcpStream, o: &Options) -> Wire {
-    if o.extended_key_update {
+    if o.extended_key_update || o.quic_multipath {
         Wire::with_deadline(sock, Instant::now() + IO_TIMEOUT)
     } else {
         Wire::new(sock)
@@ -149,6 +156,8 @@ struct Driver {
     readable: [bool; 3],
     handshake: Option<Keys>,
     one_rtt: Option<Keys>,
+    multipath: bool,
+    next: Option<quic::Secrets>,
     /// A client's 0-RTT keys for sending, a server's for receiving.
     early: Option<DirectionalKeys>,
     early_offered: bool,
@@ -163,7 +172,7 @@ struct Driver {
 }
 
 impl Driver {
-    fn new(conn: quic::Connection, wire: Wire) -> Self {
+    fn new(conn: quic::Connection, wire: Wire, multipath: bool) -> Self {
         Self {
             conn,
             wire,
@@ -171,6 +180,8 @@ impl Driver {
             readable: [true, false, false],
             handshake: None,
             one_rtt: None,
+            multipath,
+            next: None,
             early: None,
             early_offered: false,
             early_opened: false,
@@ -213,7 +224,10 @@ impl Driver {
                 }
                 // RFC 9001 §5.7: a server reads nothing at 1-RTT before the
                 // handshake is complete.
-                Some(KeyChange::OneRtt { keys, .. }) => {
+                Some(KeyChange::OneRtt { keys, next }) => {
+                    if self.multipath && !self.conn.is_extended_key_update_negotiated() {
+                        self.next = Some(next);
+                    }
                     self.write_level = ONE_RTT;
                     if self.is_client() {
                         self.readable[usize::from(ONE_RTT)] = true;
@@ -261,8 +275,14 @@ impl Driver {
                     self.sent_packet = true;
                 }
                 if self.peer_packet {
+                    if self.multipath {
+                        self.check_multipath_parameters()?;
+                    }
                     if extended_key_update {
                         self.exercise_extended_key_updates()?;
+                    }
+                    if self.multipath && !self.conn.is_extended_key_update_negotiated() {
+                        self.exercise_multipath()?;
                     }
                     return Ok(());
                 }
@@ -398,6 +418,11 @@ impl Driver {
             fields.push(("extended_key_update", Value::Bool(updated)));
             fields.push(("extended_key_update_generations", Value::Num(count)));
         }
+        if self.multipath {
+            fields.push(("multipath_paths", Value::Num(2)));
+            let count = self.extended_key_updates.unwrap_or_default().max(1);
+            fields.push(("multipath_updates", Value::Num(count)));
+        }
         if updated {
             fields.push(("extended_key_update_exporter_agreement", Value::Bool(true)));
         } else {
@@ -462,12 +487,15 @@ pub(super) fn client(o: &Options) -> Result<()> {
     let connect = required(o.connect.as_ref(), "--connect")?;
     let name = required(o.server_name.as_ref(), "--server-name")?;
     let server_name = ServerName::try_from(name.to_owned()).map_err(|e| e.to_string())?;
-    let (version, params) = if o.quic_v2 {
-        (quic::Version::V2, V2_CLIENT_PARAMS)
+    let version = if o.quic_v2 {
+        quic::Version::V2
     } else {
-        (quic::Version::V1, CLIENT_PARAMS)
+        quic::Version::V1
     };
     let mut config = Arc::new(client_config(o)?);
+    if o.quic_multipath && !config.supports_quic_multipath() {
+        return Err("client configuration lacks multipath support".into());
+    }
     let mut retried = false;
     let mut completed = 0;
     // The attempt number: a retry after an ECH rejection is a new
@@ -480,10 +508,10 @@ pub(super) fn client(o: &Options) -> Result<()> {
             config.clone(),
             version,
             server_name.clone(),
-            params.to_vec(),
+            multipath::parameters(o.quic_v2, true, o.quic_multipath),
         )
         .map_err(|e| e.to_string())?;
-        let mut driver = Driver::new(conn.into(), peer_wire(sock, o));
+        let mut driver = Driver::new(conn.into(), peer_wire(sock, o), o.quic_multipath);
         let failure = match driver.run(o.early_data, o.extended_key_update) {
             Ok(()) => {
                 let fields = driver.report("client", index)?;
@@ -591,16 +619,20 @@ pub(super) fn serve(
     index: usize,
     received: Option<&[u8]>,
 ) -> Result<()> {
-    let (version, client_params, server_params) = if o.quic_v2 {
-        (quic::Version::V2, V2_CLIENT_PARAMS, V2_SERVER_PARAMS)
+    let version = if o.quic_v2 {
+        quic::Version::V2
     } else {
-        (quic::Version::V1, CLIENT_PARAMS, SERVER_PARAMS)
+        quic::Version::V1
     };
-    let mut conn =
-        match quic::ServerConnection::new(config.clone(), version, server_params.to_vec()) {
-            Ok(conn) => conn,
-            Err(e) => return report_error(index, e.to_string()),
-        };
+    if o.quic_multipath && !config.supports_quic_multipath() {
+        return report_error(index, "server configuration lacks multipath support".into());
+    }
+    let server_params = multipath::parameters(o.quic_v2, false, o.quic_multipath);
+    let client_params = multipath::parameters(o.quic_v2, true, o.quic_multipath);
+    let mut conn = match quic::ServerConnection::new(config.clone(), version, server_params) {
+        Ok(conn) => conn,
+        Err(e) => return report_error(index, e.to_string()),
+    };
     conn.set_resumption_data(RESUMPTION_DATA);
     let check = Arc::new(Mutex::new(None));
     if o.early_data {
@@ -616,7 +648,7 @@ pub(super) fn serve(
             ok && !refuse
         });
     }
-    let mut driver = Driver::new(conn.into(), wire);
+    let mut driver = Driver::new(conn.into(), wire, o.quic_multipath);
     let result = match received {
         Some(received) => driver.crypto(INITIAL, received),
         None => Ok(()),

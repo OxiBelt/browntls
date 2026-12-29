@@ -3,12 +3,9 @@
 
 use browntls::crypto::hash::Output;
 use browntls::crypto::native::hash::SHA256;
-use browntls::quic::{DirectionalKeys, HeaderProtectionKey, Keys, PacketKey, PacketKeySet};
 
-use super::super::quic_wire::{open_phase, seal_phase};
 use super::{
-    Driver, EXPORTER_CONTEXT, EXPORTER_LABEL, EXPORTER_LEN, Failure, Frame, ONE_RTT,
-    ONE_RTT_PACKET, ONE_RTT_PN, Result, Wire,
+    Driver, EXPORTER_CONTEXT, EXPORTER_LABEL, EXPORTER_LEN, Failure, Frame, ONE_RTT, Result,
 };
 
 const UPDATE_COUNT: usize = 3;
@@ -24,25 +21,7 @@ impl Driver {
         self.conn
             .confirm_handshake()
             .map_err(|error| self.tls_failure(error))?;
-        let Keys { local, remote } = self
-            .one_rtt
-            .take()
-            .ok_or_else(|| "missing initial 1-RTT keys for Extended Key Update".to_owned())?;
-        let DirectionalKeys {
-            header: local_header,
-            packet: local,
-        } = local;
-        let DirectionalKeys {
-            header: remote_header,
-            packet: remote,
-        } = remote;
-        let mut packets = Packets {
-            local_header,
-            remote_header,
-            next_send: ONE_RTT_PN + 1,
-            next_recv: ONE_RTT_PN + 1,
-        };
-        let mut current = PacketKeySet { local, remote };
+        let (mut packets, mut current) = self.take_packets()?;
         let mut proof = self.exporter_proof(0)?;
         if self.legacy_exporter_proof()?.as_ref() == proof.as_ref() {
             return Err(self.violation("generation 0 exporter equals the TLS exporter".into()));
@@ -209,59 +188,5 @@ impl Driver {
         } else {
             Err(self.violation("Extended Key Update exporters differ".into()))
         }
-    }
-}
-
-struct Packets {
-    local_header: Box<dyn HeaderProtectionKey>,
-    remote_header: Box<dyn HeaderProtectionKey>,
-    next_send: u32,
-    next_recv: u32,
-}
-
-impl Packets {
-    fn send(
-        &mut self,
-        wire: &mut Wire,
-        key: &dyn PacketKey,
-        generation: u64,
-        payload: &[u8],
-    ) -> Result<(), Failure> {
-        let packet = seal_phase(
-            &*self.local_header,
-            key,
-            self.next_send,
-            generation & 1 != 0,
-            payload,
-        )?;
-        wire.send(ONE_RTT_PACKET, &packet)?;
-        self.next_send += 1;
-        Ok(())
-    }
-
-    fn receive(
-        &mut self,
-        wire: &mut Wire,
-        key: &dyn PacketKey,
-        generation: u64,
-        previous: Option<&dyn PacketKey>,
-    ) -> Result<Vec<u8>, Failure> {
-        let packet = match wire.recv()? {
-            Frame::Packet(ONE_RTT_PACKET, packet) => packet,
-            Frame::Close(code) => return Err(Failure::Peer(code)),
-            _ => return Err("expected a protected 1-RTT test packet".to_owned().into()),
-        };
-        let pn = self.next_recv;
-        let phase = generation & 1 != 0;
-        let payload = open_phase(&*self.remote_header, key, pn, phase, &packet)?;
-        if let Some(previous) = previous
-            && open_phase(&*self.remote_header, previous, pn, phase, &packet).is_ok()
-        {
-            return Err("new 1-RTT packet opened with previous keys"
-                .to_owned()
-                .into());
-        }
-        self.next_recv += 1;
-        Ok(payload)
     }
 }

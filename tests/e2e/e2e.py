@@ -458,7 +458,8 @@ class Quic:
     `extended_key_update` enables Extended Key Update on each browntls
     peer. With Go, the handshake and packet exchange proceed without it.
     `v2` selects QUIC v2 at both endpoints and includes Version Information
-    in their transport parameters.
+    in their transport parameters. `multipath` tests paths 0 and 1 on
+    both sides of a packet key update.
 
     `split` (with `ech`) puts ECH split mode between the client and the
     server: a browntls client-facing server (`quic-client-facing`) forwards
@@ -476,6 +477,7 @@ class Quic:
     split: bool = False
     extended_key_update: bool = False
     v2: bool = False
+    multipath: bool = False
 
     @property
     def connections(self) -> int:
@@ -1228,7 +1230,9 @@ SCENARIOS: tuple[Scenario, ...] = (
     _quic("quic-tls", Quic()),
     _quic("quic-tls-v2", Quic(v2=True)),
     _quic("quic-tls-v2-0rtt", Quic(v2=True, zero_rtt=True)),
-    _quic("quic-tls-extended-key-update", Quic(extended_key_update=True)),
+    _quic("quic-tls-multipath", Quic(multipath=True)),
+    _quic("quic-tls-v2-multipath", Quic(v2=True, multipath=True)),
+    _quic("quic-tls-extended-key-update", Quic(extended_key_update=True, multipath=True)),
     _quic("quic-tls-aes256", Quic(), suite="TLS13_AES_256_GCM_SHA384"),
     _quic("quic-tls-hello-retry-request", Quic(hrr=True)),
     _quic("quic-tls-resumption", Quic(resumption=True)),
@@ -2423,6 +2427,8 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
             cmd += ["--ech-key", ech_file("current", "ech-key")]
         if q.v2:
             cmd.append("--quic-v2")
+        if q.multipath:
+            cmd.append("--quic-multipath")
         if q.zero_rtt:
             cmd.append("--early-data")
         if q.refuse_zero_rtt:
@@ -2441,6 +2447,8 @@ def quic_server_command(sc: Scenario, impl: str) -> list[str]:
         cmd += ["-ech-key", ech_file("current", "ech-key")]
     if q.v2:
         cmd.append("-quic-v2")
+    if q.multipath:
+        cmd.append("-quic-multipath")
     if q.zero_rtt:
         cmd.append("-early-data")
     if q.refuse_zero_rtt:
@@ -2540,6 +2548,8 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
             cmd.append("--ech-retry")
         if q.v2:
             cmd.append("--quic-v2")
+        if q.multipath:
+            cmd.append("--quic-multipath")
         if q.zero_rtt:
             cmd.append("--early-data")
         if q.extended_key_update:
@@ -2556,6 +2566,8 @@ def quic_client_command(sc: Scenario, impl: str) -> list[str]:
         cmd.append("-retry")
     if q.v2:
         cmd.append("-quic-v2")
+    if q.multipath:
+        cmd.append("-quic-multipath")
     if q.zero_rtt:
         cmd.append("-early-data")
     return cmd
@@ -2673,6 +2685,10 @@ def check_quic(
         peer_params = {"client": QUIC_V2_SERVER_PARAMS, "server": QUIC_V2_CLIENT_PARAMS}
     else:
         peer_params = {"client": QUIC_SERVER_PARAMS, "server": QUIC_CLIENT_PARAMS}
+    if q.multipath:
+        if not q.v2:
+            peer_params = {"client": "0001030f0102", "server": "0f0101"}
+        peer_params = {role: params + "3e0101" for role, params in peer_params.items()}
     eku = q.extended_key_update and client_impl == server_impl == "browntls"
     crypto_levels = QUIC_LEVELS.copy()
     if eku:
@@ -2703,6 +2719,9 @@ def check_quic(
                 "handshake_packet_opened": True,
                 "zero_rtt": zero_rtt,
             }
+            if q.multipath:
+                want["multipath_paths"] = 2
+                want["multipath_updates"] = QUIC_EKU_GENERATIONS if eku else 1
             if q.extended_key_update and impls[role] == "browntls":
                 want["extended_key_update"] = eku
                 want["extended_key_update_generations"] = QUIC_EKU_GENERATIONS if eku else 0

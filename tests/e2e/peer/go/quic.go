@@ -5,10 +5,10 @@
 //
 //	go-peer quic-server -listen ADDR -cert FILE -key FILE [-cert FILE -key FILE]
 //	                    -alpn PROTO [-accept N] [-early-data [-refuse-early-data]]
-//	                    [-quic-v2] [-p256-only] [-ech-config FILE -ech-key FILE]
+//	                    [-quic-v2] [-quic-multipath] [-p256-only] [-ech-config FILE -ech-key FILE]
 //	go-peer quic-client -connect HOST:PORT -server-name NAME -ca FILE
 //	                    -alpn PROTO [-connections N] [-early-data]
-//	                    [-quic-v2] [-ech-config-list FILE [-retry]]
+//	                    [-quic-v2] [-quic-multipath] [-ech-config-list FILE [-retry]]
 //
 // Every frame is a type byte, a big-endian uint32 length and that many
 // bytes: types 0, 1 and 2 carry CRYPTO data at the Initial, Handshake and
@@ -137,16 +137,18 @@ func (e *closeError) Unwrap() error { return e.err }
 
 // quicPeer drives one tls.QUICConn over one TCP connection.
 type quicPeer struct {
-	conn      *tls.QUICConn
-	sock      net.Conn
-	client    bool
-	v2        bool
-	readable  [3]bool
-	hsIn      *protector
-	oneRTTIn  *protector
-	oneRTTOut *protector
-	early     *protector // the client's 0-RTT keys out, the server's in
-	params    []byte
+	conn            *tls.QUICConn
+	sock            net.Conn
+	client          bool
+	v2              bool
+	multipath       bool
+	nextIn, nextOut *protector
+	readable        [3]bool
+	hsIn            *protector
+	oneRTTIn        *protector
+	oneRTTOut       *protector
+	early           *protector // the client's 0-RTT keys out, the server's in
+	params          []byte
 
 	sendEarly, earlyOffered, earlyRejected   bool
 	earlyAccepted, earlyOpened, earlyDropped bool
@@ -175,8 +177,19 @@ func (p *quicPeer) violation(format string, args ...any) error {
 	return p.closeWith(protocolViolation, fmt.Errorf(format, args...))
 }
 
-func (p *quicPeer) localParams() []byte {
-	if p.client {
+func (p *quicPeer) parameters(client bool) []byte {
+	if p.multipath {
+		ids := unhex("0001030f0102")
+		if client {
+			ids = unhex("0f0101")
+		}
+		if p.v2 {
+			ids = append(ids, unhex("11086b3343cf6b3343cf")...)
+		}
+		// initial_max_path_id = 1.
+		return append(ids, 0x3e, 1, 1)
+	}
+	if client {
 		if p.v2 {
 			return v2ClientParams
 		}
@@ -196,7 +209,7 @@ func (p *quicPeer) drain() error {
 		case tls.QUICNoEvent:
 			return nil
 		case tls.QUICTransportParametersRequired:
-			p.conn.SetTransportParameters(p.localParams())
+			p.conn.SetTransportParameters(p.parameters(p.client))
 		case tls.QUICTransportParameters:
 			p.params = append([]byte{}, ev.Data...)
 		case tls.QUICWriteData:
@@ -229,6 +242,12 @@ func (p *quicPeer) drain() error {
 					return err
 				}
 				p.oneRTTIn = prot
+				if p.multipath {
+					p.nextIn, err = prot.updated(ev.Suite, ev.Data, p.v2)
+					if err != nil {
+						return err
+					}
+				}
 				// RFC 9001 §5.7: a server reads nothing at 1-RTT before
 				// the handshake is complete.
 				if p.client {
@@ -276,6 +295,12 @@ func (p *quicPeer) drain() error {
 					return err
 				}
 				p.oneRTTOut = prot
+				if p.multipath {
+					p.nextOut, err = prot.updated(ev.Suite, ev.Data, p.v2)
+					if err != nil {
+						return err
+					}
+				}
 			}
 		case tls.QUICResumeSession:
 			// The server's 0-RTT check (EnableSessionEvents): the session
@@ -366,6 +391,9 @@ func (p *quicPeer) run() error {
 				p.sentPacket = true
 			}
 			if p.peerPacket {
+				if p.multipath {
+					return p.exerciseMultipath()
+				}
 				return nil
 			}
 		}
@@ -444,6 +472,56 @@ func (p *quicPeer) run() error {
 	}
 }
 
+// The order of frames identifies each path. Use matching headers and
+// payloads on both paths, so a path mismatch tests only nonce separation.
+func (p *quicPeer) exerciseMultipath() error {
+	if !bytes.Equal(p.params, p.parameters(!p.client)) {
+		return p.violation("expected multipath transport parameters")
+	}
+	send, want := serverPayload, clientPayload
+	if p.client {
+		send, want = want, send
+	}
+	for phase, pair := range [][2]*protector{{p.oneRTTOut, p.oneRTTIn}, {p.nextOut, p.nextIn}} {
+		pn := uint32(oneRTTPN + 1 + phase)
+		out, in := pair[0], pair[1]
+		if out == nil || in == nil {
+			return errors.New("missing multipath keys")
+		}
+		for path := uint32(0); path <= 1; path++ {
+			packet, err := out.sealPath(path, pn, phase != 0, send)
+			if err != nil {
+				return err
+			}
+			if err := p.send(frameOneRTTPacket, packet); err != nil {
+				return err
+			}
+		}
+		for path := uint32(0); path <= 1; path++ {
+			kind, packet, err := p.recv()
+			if err != nil {
+				return err
+			}
+			if kind != frameOneRTTPacket {
+				return p.violation("expected 1-RTT test packet")
+			}
+			payload, err := in.openPath(path, pn, phase != 0, packet)
+			if err != nil || !bytes.Equal(payload, want) {
+				return p.violation("wrong multipath payload on path %d, phase %d: %v", path, phase, err)
+			}
+			if _, err := in.openPath(path^1, pn, phase != 0, packet); err == nil {
+				return p.violation("packet opened on wrong path")
+			}
+			if phase != 0 {
+				if _, err := p.oneRTTIn.openPath(path, pn, true, packet); err == nil {
+					return p.violation("packet opened under old key")
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // finish half-closes the connection and drains what the peer still sends.
 func (p *quicPeer) finish() {
 	p.conn.Close()
@@ -497,6 +575,10 @@ func (p *quicPeer) report(role string, index int) (map[string]any, error) {
 		"zero_rtt":                  zeroRTT,
 		"ech_accepted":              state.ECHAccepted,
 	}
+	if p.multipath {
+		ev["multipath_paths"] = 2
+		ev["multipath_updates"] = 1
+	}
 	if !p.client {
 		ev["zero_rtt_opened"] = p.earlyOpened
 		ev["server_name"] = state.ServerName
@@ -528,6 +610,7 @@ func quicServer(args []string) {
 	fs.Var(&keys, "key", "private key (PEM), one per -cert")
 	var alpn multi
 	fs.Var(&alpn, "alpn", "ALPN protocol, repeatable")
+	multipath := fs.Bool("quic-multipath", false, "exercise path-aware packet keys")
 	v2 := fs.Bool("quic-v2", false, "use QUIC v2 packet protection and transport parameters")
 	echConfig := fs.String("ech-config", "", "ECHConfig (binary)")
 	echKey := fs.String("ech-key", "", "ECH private key (raw)")
@@ -536,6 +619,9 @@ func quicServer(args []string) {
 	refuseEarly := fs.Bool("refuse-early-data", false, "refuse 0-RTT after checking the session")
 	p256Only := fs.Bool("p256-only", false, "accept only P-256 key shares")
 	_ = fs.Parse(args)
+	if *multipath && *earlyData {
+		fail(errors.New("multipath test fixtures exclude 0-RTT"))
+	}
 
 	config := &tls.Config{MinVersion: tls.VersionTLS13, NextProtos: alpn}
 	if *p256Only {
@@ -582,6 +668,7 @@ func quicServer(args []string) {
 		}
 		_ = sock.SetDeadline(time.Now().Add(30 * time.Second))
 		p := &quicPeer{
+			multipath: *multipath,
 			conn: tls.QUICServer(&tls.QUICConfig{
 				TLSConfig:           config,
 				EnableSessionEvents: *earlyData,
@@ -593,7 +680,7 @@ func quicServer(args []string) {
 			refuseEarly:  *refuseEarly,
 			zeroRTTCheck: "not-run",
 		}
-		p.conn.SetTransportParameters(p.localParams())
+		p.conn.SetTransportParameters(p.parameters(p.client))
 		err = p.run()
 		var ev map[string]any
 		if err == nil {
@@ -625,6 +712,7 @@ func quicClient(args []string) {
 	ca := fs.String("ca", "", "trusted CA (PEM)")
 	var alpn multi
 	fs.Var(&alpn, "alpn", "ALPN protocol, repeatable")
+	multipath := fs.Bool("quic-multipath", false, "exercise path-aware packet keys")
 	v2 := fs.Bool("quic-v2", false, "use QUIC v2 packet protection and transport parameters")
 	echList := fs.String("ech-config-list", "", "ECHConfigList (binary)")
 	retry := fs.Bool("retry", false, "retry once with the retry configurations")
@@ -632,6 +720,9 @@ func quicClient(args []string) {
 	earlyData := fs.Bool("early-data", false, "send a 0-RTT packet when resuming")
 	wait := fs.Int("wait", 30, "seconds to wait for the server")
 	_ = fs.Parse(args)
+	if *multipath && *earlyData {
+		fail(errors.New("multipath test fixtures exclude 0-RTT"))
+	}
 
 	pem, err := os.ReadFile(*ca)
 	if err != nil {
@@ -665,6 +756,7 @@ func quicClient(args []string) {
 		}
 		_ = sock.SetDeadline(time.Now().Add(30 * time.Second))
 		p := &quicPeer{
+			multipath: *multipath,
 			conn:      tls.QUICClient(&tls.QUICConfig{TLSConfig: config}),
 			sock:      sock,
 			client:    true,
@@ -672,7 +764,7 @@ func quicClient(args []string) {
 			readable:  [3]bool{true, false, false},
 			sendEarly: *earlyData,
 		}
-		p.conn.SetTransportParameters(p.localParams())
+		p.conn.SetTransportParameters(p.parameters(p.client))
 		err = p.run()
 		var ev map[string]any
 		if err == nil {

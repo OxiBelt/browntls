@@ -109,6 +109,8 @@ impl ConfigBuilder<ServerConfig, WantsServerCert> {
             max_early_data_size: 0,
             send_half_rtt_data: false,
             send_tls13_tickets: 2,
+            #[cfg(feature = "quic-extended-key-update")]
+            extended_key_update: false,
             request_client_auth_after_handshake: false,
             hello_retry_cookies: None,
             require_ems,

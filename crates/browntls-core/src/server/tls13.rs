@@ -596,6 +596,13 @@ impl CompleteClientHelloHandling {
         // in EncryptedExtensions when the client sent ticket_request.
         let (mut send_tickets, mut expected_tickets) =
             hs::tls13_tickets_to_send(&self.config, client_hello, resumedata.is_some());
+        // draft-ietf-tls-extended-key-update-14 §8: the local policy
+        // applies even if the peer did not offer Extended Key Update.
+        #[cfg(feature = "quic-extended-key-update")]
+        if cx.common.is_quic() && self.config.extended_key_update {
+            send_tickets = 0;
+            expected_tickets = expected_tickets.map(|_| 0);
+        }
         // RFC 8844 §5: no session of a bound connection is kept for later.
         if (client_revocation_enabled(&self.config) && !cx.data.certificate_free)
             || self.config.external_binding.is_some()

@@ -79,6 +79,10 @@ impl ConnectionCore<ServerConnectionData> {
                 "no cipher suite of the configuration is usable with QUIC".into(),
             ));
         }
+        #[cfg(feature = "quic-extended-key-update")]
+        if config.extended_key_update {
+            crate::quic::eku::check_groups(config.kx_groups())?;
+        }
         if config.max_early_data_size != 0 && config.max_early_data_size != u32::MAX {
             return Err(Error::General(
                 "QUIC servers must set max_early_data_size to 0 or u32::MAX".into(),

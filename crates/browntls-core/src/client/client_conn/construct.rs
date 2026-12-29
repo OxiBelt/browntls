@@ -45,6 +45,10 @@ impl ConnectionCore<ClientConnectionData> {
                 "no cipher suite of the configuration is usable with QUIC".into(),
             ));
         }
+        #[cfg(feature = "quic-extended-key-update")]
+        if config.extended_key_update {
+            crate::quic::eku::check_groups(&config.provider.kx_groups)?;
+        }
         Self::for_client_with(config, name, identity, alpn_protocols, Some(quic), None)
     }
 

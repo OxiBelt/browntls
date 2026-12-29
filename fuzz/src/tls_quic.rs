@@ -60,6 +60,7 @@ use crate::input::Input;
 
 mod accept;
 mod ech;
+mod eku;
 mod keys;
 mod seeds;
 
@@ -384,7 +385,9 @@ impl End {
                 assert!(self.keys[HANDSHAKE].is_some(), "1-RTT before Handshake");
                 assert!(self.keys[ONE_RTT].is_none(), "1-RTT keys twice");
                 self.keys[ONE_RTT] = Some(keys);
-                self.next = Some(next);
+                if !self.conn.is_extended_key_update_negotiated() {
+                    self.next = Some(next);
+                }
             }
         }
     }
@@ -481,6 +484,7 @@ struct Setup {
     client_params: Vec<u8>,
     server_params: Vec<u8>,
     early_data: u8,
+    eku: bool,
     resume: bool,
     reject_early_data: bool,
     /// The answer of a 0-RTT check on the resumed connection, if any.
@@ -525,6 +529,7 @@ fn setup(input: &mut Input) -> Setup {
         client_params,
         server_params,
         early_data,
+        eku: flags & 64 != 0,
         resume: flags & 1 != 0,
         reject_early_data: flags & 2 != 0,
         override_alpn: flags & 4 != 0,
@@ -584,6 +589,7 @@ fn handshake(input: &mut Input) {
         1 => u32::from(setup.early_data),
         _ => u32::MAX,
     };
+    server_config.extended_key_update = setup.eku;
     let server_config = Arc::new(server_config);
 
     let store = Arc::new(ClientSessionMemoryCache::new(4));
@@ -596,6 +602,7 @@ fn handshake(input: &mut Input) {
         .iter()
         .map(|p| p.to_vec())
         .collect();
+    client_config.extended_key_update = setup.eku;
     client_config.resumption = Resumption::store(store.clone());
     client_config.enable_early_data = setup.early_data & 0x80 != 0;
     let client_config = Arc::new(client_config);
@@ -731,7 +738,7 @@ fn handshake(input: &mut Input) {
             store.insert_tls13_ticket(name.clone(), ticket);
         }
         // Fuzzed bytes after the handshake: post-handshake messages, of
-        // which QUIC takes only NewSessionTicket from a server.
+        // including negotiated EKU and server tickets.
         post_handshake(client, server, &setup.after);
     }
 }
@@ -803,6 +810,11 @@ fn check_agreement(
         let s = server.keys[level].as_ref().expect("server keys");
         check_keys(&c.local, &s.remote, &packet, input);
         check_keys(&s.local, &c.remote, &packet, input);
+    }
+    if client.conn.is_extended_key_update_negotiated() {
+        assert!(server.conn.is_extended_key_update_negotiated());
+        eku::exercise(&mut client.conn, &mut server.conn, &packet, input);
+        return packet;
     }
     let (c_next, s_next) = (client.next.as_mut().unwrap(), server.next.as_mut().unwrap());
     let (c_keys, s_keys) = (c_next.next_packet_keys(), s_next.next_packet_keys());

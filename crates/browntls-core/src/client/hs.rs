@@ -632,6 +632,13 @@ impl ExpectServerHelloOrHelloRetryRequest {
         // RFC 9846 §4.3: a recognised extension that may not appear in a
         // HelloRetryRequest is illegal_parameter; any other extension we
         // did not offer is unsupported_extension (§4.2.4).
+        #[cfg(feature = "quic-extended-key-update")]
+        if cx.common.is_quic() && hrr.extensions.unknown.contains(&ExtensionType::TLS_FLAGS) {
+            return Err(cx.common.send_fatal_alert(
+                AlertDescription::IllegalParameter,
+                PeerMisbehaved::DisallowedHelloRetryRequestExtension,
+            ));
+        }
         if first_disallowed(
             hrr.extensions.unknown.iter().copied(),
             Tls13Message::HelloRetryRequest,

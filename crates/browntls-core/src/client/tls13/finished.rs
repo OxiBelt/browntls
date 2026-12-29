@@ -39,7 +39,6 @@ use crate::sign::{CertifiedKey, Signer};
 use crate::suites::PartiallyExtractedSecrets;
 use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
-use crate::tls13::extensions::{Tls13Message, first_disallowed};
 use crate::tls13::key_schedule::{KeyScheduleHandshake, KeyScheduleTraffic, Protocol};
 use crate::verify::{
     DigitallySignedStruct, FinishedMessageVerified, HandshakeSignatureValid, ServerCertVerified,
@@ -295,6 +294,17 @@ impl State<ClientConnectionData> for ExpectFinished {
                 .set_kx_hint(st.server_name.clone(), group.name());
         }
 
+        #[cfg(feature = "quic-extended-key-update")]
+        if cx.common.quic.as_ref().is_some_and(|q| q.eku_negotiated) {
+            return Ok(crate::quic::eku::Traffic::new(
+                cx.common,
+                key_schedule,
+                st.transcript.current_hash().as_ref(),
+                st.suite,
+                st.config.key_log.clone(),
+            )?);
+        }
+
         // Post-handshake authentications each continue the transcript
         // through our Finished (RFC 9846 §4.5); keep it only if offered.
         let post_handshake_transcript = cx
@@ -342,37 +352,18 @@ impl ExpectTraffic {
         cx: &mut ClientContext<'_>,
         nst: &NewSessionTicketPayloadTls13,
     ) -> Result<(), Error> {
-        // RFC 9846 §4.3: a recognised extension that may not appear in a
-        // NewSessionTicket is illegal_parameter; unrecognised ones are
-        // ignored (§4.7.1).
-        if first_disallowed(
-            nst.exts.unknown.iter().copied(),
-            Tls13Message::NewSessionTicket,
-        )
-        .is_some()
-        {
-            return Err(cx.common.send_fatal_alert(
-                AlertDescription::IllegalParameter,
-                PeerMisbehaved::DisallowedNewSessionTicketExtension,
-            ));
-        }
-
-        // RFC 9001 §4.6.1: on QUIC, early_data in a ticket carries the
-        // sentinel 0xffffffff; any other value is a QUIC PROTOCOL_VIOLATION,
-        // which is not a TLS alert.
-        if cx.common.is_quic()
-            && nst
-                .exts
-                .max_early_data_size
-                .is_some_and(|size| size != u32::MAX)
-        {
-            return Err(PeerMisbehaved::InvalidMaxEarlyDataSize.into());
-        }
+        crate::tls13::extensions::validate_ticket(nst, cx.common.is_quic())?;
 
         // RFC 9846 §4.7.1: a lifetime of zero means the ticket must be
         // discarded immediately.
         if nst.lifetime == 0 {
             debug!("Discarding NewSessionTicket with zero lifetime");
+            return Ok(());
+        }
+        // Validate even a ticket we will discard. In particular a server
+        // unaware of the offer might still send one on fallback.
+        #[cfg(feature = "quic-extended-key-update")]
+        if cx.common.is_quic() && self.config.extended_key_update {
             return Ok(());
         }
         // RFC 8844 §5: nothing of a bound connection is used in another.

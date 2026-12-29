@@ -357,3 +357,44 @@ fn quic_client_facing_backend_byte_by_byte_and_trailing_client_bytes() {
     .unwrap();
     assert!(backend.read_hs(&forwarded).is_err());
 }
+
+#[cfg(feature = "quic-extended-key-update")]
+#[test]
+fn eku_uses_only_the_inner_hello_with_retry_and_split_ech() {
+    for split in [false, true] {
+        let certs = EchCerts::new();
+        let ech = ech_server_config(13);
+        let client_groups = [prov::kx_group::X25519, prov::kx_group::SECP256R1];
+        let groups = [prov::kx_group::SECP256R1];
+        let mut cfg = certs.client(ech_enable(ech.ech_config_list()), Some(&client_groups));
+        cfg.extended_key_update = true;
+        let cfg = Arc::new(cfg);
+        let (client, server) = if split {
+            let mut relay = QuicSplit::new(&certs, None, &ech, Some(&groups));
+            relay.client = ech_quic_client(&cfg);
+            Arc::make_mut(&mut relay.backend_config).extended_key_update = true;
+            relay.run().unwrap();
+            let Terminator::Backend(server) = relay.server else {
+                panic!("expected backend")
+            };
+            (relay.client, server)
+        } else {
+            let mut client = ech_quic_client(&cfg);
+            let mut server = certs.server(Some(&ech), Some(&groups));
+            server.extended_key_update = true;
+            let mut server = ech_quic_server(&Arc::new(server));
+            let mut hello = Vec::new();
+            assert!(client.write_hs(&mut hello).is_none());
+            assert!(!quic_hello_extension_types(&hello).contains(&62));
+            server.read_hs(&hello).unwrap();
+            ech_drive(&mut client, &mut server, &mut vec![], &mut vec![]).unwrap();
+            (client, server)
+        };
+        assert_eq!(client.ech_status(), EchStatus::Accepted);
+        let (mut c, mut s): (bq::Connection, bq::Connection) = (client.into(), server.into());
+        c.confirm_handshake().unwrap();
+        s.confirm_handshake().unwrap();
+        s.read_hs(&eku_start(&mut c)).unwrap();
+        eku_finish(&mut c, &mut s, 1);
+    }
+}

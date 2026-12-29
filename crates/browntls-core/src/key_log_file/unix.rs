@@ -271,12 +271,34 @@ fn secret_length_valid(label: &str, length: Option<usize>) -> bool {
         | "CLIENT_TRAFFIC_SECRET_0"
         | "SERVER_TRAFFIC_SECRET_0"
         | "EXPORTER_SECRET" => length.is_none_or(|len| matches!(len, 32 | 48 | 64)),
+        #[cfg(feature = "quic-extended-key-update")]
+        _ if is_eku_label(label) => length.is_none_or(|len| matches!(len, 32 | 48 | 64)),
         // The KEM shared secret of an ECH offer: `Nsecret` of a KEM of
         // RFC 9180 §7.1, the output length of its HKDF.
         "ECH_SECRET" => length.is_none_or(|len| matches!(len, 32 | 48 | 64)),
         ECH_CONFIG => length.is_none_or(|len| (4..=MAX_ECH_CONFIG_LEN).contains(&len)),
         _ => false,
     }
+}
+
+/// Only canonical, positive decimal generations of the three labels in
+/// draft-ietf-tls-extended-key-update-14 §10. Even the longest label with
+/// 20 digits and a 64-byte secret fits in `SecretLine`.
+#[cfg(feature = "quic-extended-key-update")]
+fn is_eku_label(label: &str) -> bool {
+    [
+        "CLIENT_TRAFFIC_SECRET_",
+        "SERVER_TRAFFIC_SECRET_",
+        "EXPORTER_SECRET_",
+    ]
+    .iter()
+    .any(|prefix| {
+        label.strip_prefix(prefix).is_some_and(|n| {
+            n.len() <= 20
+                && matches!(n.as_bytes().first(), Some(b'1'..=b'9'))
+                && n.parse::<u64>().is_ok()
+        })
+    })
 }
 
 /// Whether `config` has the framing of one `ECHConfig`: a version, then a

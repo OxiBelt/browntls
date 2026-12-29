@@ -414,6 +414,7 @@ this one that have it. The default set is `browntls-core`'s plus `coop`.
 | `tls12` | yes | TLS 1.2 |
 | `openpgp` | no | OpenPGP certificates for TLS 1.2 (RFC 6091, `browntls::openpgp`), a legacy extension; enables `tls12` in `browntls-core` |
 | `logging` | yes | Debug logging through the `log` crate |
+| `quic-extended-key-update` | no | Experimental [QUIC Extended Key Update](../../docs/Architecture.md#experimental-extended-key-update-for-quic), also requires runtime opt-in and transport support |
 | `key-log` | no | Opt-in RFC 9850 traffic-secret and ECH callbacks and supported file sink |
 | `prefer-post-quantum` | yes | No effect: X25519MLKEM768 is the only default group; kept so that existing feature lists build |
 | `zlib`, `brotli`, `zstd` | no | Built-in certificate compression (RFC 8879); `brotli` enables `std` |

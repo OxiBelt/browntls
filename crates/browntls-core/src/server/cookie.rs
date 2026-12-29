@@ -33,6 +33,11 @@ use crate::msgs::handshake::SessionId;
 /// Separates cookie plaintexts from those of any other sealed token.
 const COOKIE_LABEL: &[u8; 16] = b"browntls hrr ck2";
 
+/// A QUIC ClientHello that offered flags binds them into the cookie.
+/// Keep the previous label and exact encoding for all other handshakes.
+#[cfg(feature = "quic-extended-key-update")]
+const FLAGS_COOKIE_LABEL: &[u8; 16] = b"browntls hrr fl1";
+
 /// The label of a DTLS 1.3 cookie.
 const DTLS_COOKIE_LABEL: &[u8; 16] = b"browntls dtls c3";
 
@@ -55,6 +60,8 @@ pub(super) struct RetryCookie {
     pub(super) server_name: Vec<u8>,
     /// Whether the first ClientHello offered RFC 9973.
     pub(super) cert_with_extern_psk: bool,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(super) tls_flags: Option<crate::tls13::flags::Flags>,
     /// DTLS 1.3 only: what else the cookie is bound to.
     pub(super) dtls: Option<DtlsRetry>,
 }
@@ -81,6 +88,8 @@ impl RetryCookie {
         let mut out = Vec::with_capacity(128);
         out.extend_from_slice(match self.dtls {
             Some(_) => DTLS_COOKIE_LABEL,
+            #[cfg(feature = "quic-extended-key-update")]
+            None if self.tls_flags.is_some() => FLAGS_COOKIE_LABEL,
             None => COOKIE_LABEL,
         });
         self.issued_at.encode(&mut out);
@@ -92,6 +101,10 @@ impl RetryCookie {
         out.push(u8::try_from(self.server_name.len()).ok()?);
         out.extend_from_slice(&self.server_name);
         out.push(u8::from(self.cert_with_extern_psk));
+        #[cfg(feature = "quic-extended-key-update")]
+        if let Some(flags) = &self.tls_flags {
+            flags.encode(&mut out);
+        }
         if let Some(dtls) = &self.dtls {
             u16::try_from(dtls.peer_address.len()).ok()?;
             PayloadU16::encode_slice(&dtls.peer_address, &mut out);
@@ -112,6 +125,8 @@ impl RetryCookie {
         let mut r = Reader::init(plain);
         let label = match dtls {
             true => DTLS_COOKIE_LABEL,
+            #[cfg(feature = "quic-extended-key-update")]
+            false if plain.starts_with(FLAGS_COOKIE_LABEL) => FLAGS_COOKIE_LABEL,
             false => COOKIE_LABEL,
         };
         if r.take(label.len())? != label {
@@ -129,6 +144,16 @@ impl RetryCookie {
             0 => false,
             1 => true,
             _ => return None,
+        };
+        #[cfg(feature = "quic-extended-key-update")]
+        let tls_flags = if label == FLAGS_COOKIE_LABEL {
+            let flags = crate::tls13::flags::Flags::read(r.rest());
+            if flags.is_invalid() {
+                return None;
+            }
+            Some(flags)
+        } else {
+            None
         };
         let dtls = match dtls {
             true => Some(DtlsRetry {
@@ -157,6 +182,8 @@ impl RetryCookie {
             session_id,
             server_name,
             cert_with_extern_psk,
+            #[cfg(feature = "quic-extended-key-update")]
+            tls_flags,
             dtls,
         })
     }
@@ -260,6 +287,8 @@ mod tests {
             session_id: SessionId::read_bytes(&[3, 1, 2, 3]).unwrap(),
             server_name: b"example.com".to_vec(),
             cert_with_extern_psk: true,
+            #[cfg(feature = "quic-extended-key-update")]
+            tls_flags: None,
             dtls: None,
         }
     }
@@ -296,6 +325,32 @@ mod tests {
         assert_eq!(open(939), None);
         // Another key does not open it.
         assert_eq!(RetryCookie::open(&Toy(0x33), &sealed, 1_000, None), None);
+    }
+
+    #[cfg(feature = "quic-extended-key-update")]
+    #[test]
+    fn flags_cookie_binds_the_complete_offer_and_preserves_legacy_encoding() {
+        use crate::tls13::flags::Flags;
+
+        let legacy = sample().encode().unwrap();
+        assert!(legacy.starts_with(COOKIE_LABEL));
+        let offer = Flags::read(&[2, 0, 1]);
+        let cookie = RetryCookie {
+            tls_flags: Some(offer),
+            ..sample()
+        };
+        let plain = cookie.encode().unwrap();
+        assert!(plain.starts_with(FLAGS_COOKIE_LABEL));
+        assert_eq!(&plain[16..legacy.len()], &legacy[16..]);
+        assert_eq!(&plain[legacy.len()..], &[2, 0, 1]);
+        assert_eq!(RetryCookie::decode(&plain, false), Some(cookie));
+        assert_eq!(RetryCookie::decode(&plain, true), None);
+        for cut in legacy.len()..plain.len() {
+            assert_eq!(RetryCookie::decode(&plain[..cut], false), None);
+        }
+        let mut longer = plain;
+        longer.push(0);
+        assert_eq!(RetryCookie::decode(&longer, false), None);
     }
 
     #[test]

@@ -272,6 +272,11 @@ impl<'a> Codec<'a> for CertificateEntry<'a> {
                 ExtensionType::DelegatedCredential => {
                     delegated_credential = Some(DelegatedCredential::read(body)?);
                 }
+                // No supported flag can be acknowledged in a certificate.
+                #[cfg(feature = "quic-extended-key-update")]
+                ExtensionType::TLS_FLAGS => {
+                    return Err(InvalidMessage::UnsolicitedCertificateFlags);
+                }
                 // RFC 9846 §4.3: a recognised extension that may not
                 // appear in a CertificateEntry is illegal_parameter; any
                 // other one cannot answer anything we sent.
@@ -468,6 +473,8 @@ pub(crate) struct CertificateRequestExtensions {
     pub(crate) authorities: Option<Vec<DistinguishedName>>,
     pub(crate) certificate_compression: Option<Vec<CertificateCompressionAlgorithm>>,
     pub(crate) unknown: Vec<ExtensionType>,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) invalid_tls_flags: bool,
     /// RFC 9345 §4.1.2: the schemes the server accepts for a client's
     /// delegated credential.
     pub(crate) delegated_credential: Option<Vec<SignatureScheme>>,
@@ -559,6 +566,10 @@ impl Codec<'_> for CertificateRequestExtensions {
                 // body left unread.
                 ExtensionType::StatusRequest => out.status_request = Some(()),
                 ExtensionType::SCT => out.sct_request = Some(()),
+                #[cfg(feature = "quic-extended-key-update")]
+                ExtensionType::TLS_FLAGS => {
+                    out.invalid_tls_flags = crate::tls13::flags::invalid_proposal(body.rest());
+                }
                 other => {
                     out.unknown.push(other);
                     body.rest();

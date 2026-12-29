@@ -28,7 +28,11 @@ struct SecretPair {
 
 /// The QUIC side of a connection's [`CommonState`].
 pub(crate) struct Quic {
-    version: Version,
+    pub(super) version: Version,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) eku_negotiated: bool,
+    #[cfg(feature = "quic-extended-key-update")]
+    pub(crate) eku: Option<alloc::boxed::Box<super::eku::Exchange>>,
     /// Our transport parameters, sent in ClientHello or EncryptedExtensions.
     pub(crate) local_params: Vec<u8>,
     /// The peer's transport parameters (on a client offering 0-RTT, those
@@ -53,6 +57,10 @@ impl Quic {
     pub(crate) fn new(version: Version, local_params: Vec<u8>) -> Self {
         Self {
             version,
+            #[cfg(feature = "quic-extended-key-update")]
+            eku_negotiated: false,
+            #[cfg(feature = "quic-extended-key-update")]
+            eku: None,
             local_params,
             peer_params: None,
             alert: None,
@@ -145,6 +153,13 @@ impl Quic {
             if let Some((_, bytes)) = self.queue.pop_front() {
                 buf.extend_from_slice(&bytes);
             }
+        }
+
+        #[cfg(feature = "quic-extended-key-update")]
+        if self.emitted_level == Level::OneRtt
+            && let Some(eku) = &mut self.eku
+        {
+            eku.write(buf);
         }
 
         match self.emitted_level {

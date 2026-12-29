@@ -162,6 +162,14 @@ pub struct ServerConfig {
     /// issued.
     pub send_tls13_tickets: usize,
 
+    /// Accept experimental Extended Key Update over QUIC. Off by default.
+    /// Uses a provisional flag and handshake message number. The handshake
+    /// can succeed without negotiation. Enabling this disables ticket
+    /// resumption, ticket issuance and 0-RTT over QUIC even on fallback.
+    /// External PSKs remain available.
+    #[cfg(feature = "quic-extended-key-update")]
+    pub extended_key_update: bool,
+
     /// Whether TLS 1.3 and DTLS 1.3 client authentication is left out of
     /// the handshake when the client offered `post_handshake_auth`, for the
     /// application to request later with

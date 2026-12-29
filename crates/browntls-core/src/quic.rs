@@ -17,6 +17,12 @@
 //!   [`PacketKey`] (AEAD, §5.3) and a [`HeaderProtectionKey`] (§5.4).
 //! * Key update. [`Secrets::next_packet_keys`] derives the next 1-RTT packet
 //!   keys with the "quic ku" label (§6); TLS KeyUpdate messages are refused.
+//! * Experimental Extended Key Update. With the non-default
+//!   `quic-extended-key-update` feature, both configurations can set
+//!   `extended_key_update`. This disables ticket resumption and 0-RTT
+//!   even on fallback. If negotiated, discard the ordinary `next`
+//!   secrets and use `take_extended_key_update` instead. Flag 63 and
+//!   message 253 are experimental. Use only with controlled peers.
 //! * Errors. A TLS alert is reported by [`ConnectionCommon::alert`] and maps
 //!   to a QUIC CRYPTO_ERROR code with [`crypto_error_code`] (§4.8).
 //! * The `quic_transport_parameters` extension (§8.2) carries opaque bytes
@@ -50,6 +56,10 @@ use crate::tls13::key_schedule::{hkdf_expand_label, hkdf_expand_label_block};
 
 mod accept;
 mod connection;
+#[cfg(feature = "quic-extended-key-update")]
+pub(crate) mod eku;
+#[cfg(feature = "quic-extended-key-update")]
+pub use eku::{ExtendedKeyUpdate, ExtendedKeyUpdateError};
 mod state;
 pub(crate) mod tls;
 mod zero_rtt;
@@ -519,7 +529,9 @@ pub enum KeyChange {
     OneRtt {
         /// Keys for both directions, key phase 0.
         keys: Keys,
-        /// The secrets of key phase 1 onwards.
+        /// The secrets of ordinary key phase 1 onwards. When Extended
+        /// Key Update is negotiated, drop this value immediately. Derive
+        /// no packet keys from it, even speculatively.
         next: Secrets,
     },
 }

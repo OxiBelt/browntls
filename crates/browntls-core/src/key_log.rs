@@ -7,6 +7,13 @@ use core::fmt::Debug;
 /// Connections invoke the sink only with the non-default `key-log` feature.
 /// Use it with test traffic only. The application is responsible for access
 /// control, retention, and disposal of any secrets its sink receives.
+///
+/// With QUIC Extended Key Update, numbered secrets from generation one
+/// onwards are submitted only if this sink received a handshake traffic,
+/// initial application traffic or ordinary exporter secret for the same
+/// connection. Each numbered label still passes through `will_log`.
+/// Delivery is best effort. The sink cannot report whether the record was
+/// stored, for example if a file lock was busy.
 pub trait KeyLog: Debug + Send + Sync {
     /// Logs `secret` for the connection identified by `client_random` under
     /// `label`.
@@ -19,10 +26,17 @@ pub trait KeyLog: Debug + Send + Sync {
 }
 
 #[cfg(feature = "key-log")]
-pub(crate) fn emit(sink: &dyn KeyLog, label: &str, client_random: &[u8; 32], secret: &[u8]) {
-    if sink.will_log(label) {
-        sink.log(label, client_random, secret);
+pub(crate) fn emit(
+    sink: &dyn KeyLog,
+    label: &str,
+    client_random: &[u8; 32],
+    secret: &[u8],
+) -> bool {
+    if !sink.will_log(label) {
+        return false;
     }
+    sink.log(label, client_random, secret);
+    true
 }
 
 /// A [`KeyLog`] that discards everything.

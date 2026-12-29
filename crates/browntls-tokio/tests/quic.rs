@@ -14,7 +14,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use browntls_core::ServerConfig;
-use browntls_core::quic::{Connection, Install, Level, Version};
+use browntls_core::quic::{Connection, Install, Level, PathMode, Version};
 use browntls_core::version::TLS13;
 use browntls_tokio::quic::{Acceptor, Connector, CryptoIo, Error, PendingAcceptance, Session};
 use common::{Pki, localhost};
@@ -32,6 +32,7 @@ struct Carrier {
     incoming: Pipe,
     outgoing: Pipe,
     installed: Vec<Level>,
+    application: Option<Install>,
     validations: Vec<Vec<u8>>,
     version: Version,
     blocked: bool,
@@ -52,6 +53,7 @@ impl Carrier {
             incoming,
             outgoing,
             installed: Vec::new(),
+            application: None,
             validations: Vec::new(),
             version,
             blocked: false,
@@ -158,7 +160,7 @@ impl CryptoIo for Carrier {
     }
 
     fn install_keys(&mut self, keys: Install) {
-        self.installed.push(match keys {
+        self.installed.push(match &keys {
             Install::Handshake(_) => Level::Handshake,
             Install::OneRtt { next, .. } => {
                 assert_eq!(next.is_none(), self.eku);
@@ -172,6 +174,37 @@ impl CryptoIo for Carrier {
             }
             _ => panic!("unexpected key installation"),
         });
+        if keys.one_rtt_packet_keys(PathMode::SinglePath).is_some() {
+            self.application = Some(keys);
+        }
+    }
+}
+
+fn exchange(sender: &Session<Carrier>, receiver: &Session<Carrier>) {
+    fn installed(session: &Session<Carrier>) -> &Install {
+        session.io().application.as_ref().unwrap()
+    }
+    let send = installed(sender)
+        .one_rtt_packet_keys(PathMode::Multipath)
+        .unwrap();
+    let recv = installed(receiver)
+        .one_rtt_packet_keys(PathMode::Multipath)
+        .unwrap();
+    for path in [0, 1] {
+        let mut data = b"packet".to_vec();
+        let tag = send
+            .encrypt_in_place_for_path(path, 0, b"h", &mut data)
+            .unwrap();
+        data.extend_from_slice(tag.as_ref());
+        assert!(
+            recv.decrypt_in_place_for_path(path ^ 1, 0, b"h", &mut data.clone())
+                .is_err()
+        );
+        assert_eq!(
+            recv.decrypt_in_place_for_path(path, 0, b"h", &mut data)
+                .unwrap(),
+            b"packet"
+        );
     }
 }
 
@@ -192,6 +225,11 @@ async fn resume(session: &mut Session<Carrier>) -> Result<(), Error> {
 
 fn check(session: &Session<Carrier>, expected: u8) {
     assert!(session.is_complete());
+    assert_eq!(session.selected_suite_supports_multipath(), Some(true));
+    assert_eq!(
+        session.connection().fresh_quic_transport_parameters(),
+        Some([expected].as_slice())
+    );
     assert_eq!(session.connection().original_version(), Version::V1);
     assert_eq!(session.connection().version(), Version::V2);
     assert_eq!(session.io().installed, [Level::Handshake, Level::OneRtt]);
@@ -204,6 +242,8 @@ fn check(session: &Session<Carrier>, expected: u8) {
 #[tokio::test]
 async fn repeated_cancellation_preserves_offsets_and_key_order() {
     let (connector, config) = configs();
+    assert!(connector.supports_quic_multipath());
+    assert!(Acceptor::new(config.clone()).supports_quic_multipath());
     for lazy in [false, true] {
         let (c, s) = pair();
         let mut client = connector
@@ -219,6 +259,7 @@ async fn repeated_cancellation_preserves_offsets_and_key_order() {
                 let hello = pending.accepted_mut().unwrap();
                 assert_eq!(hello.quic_transport_parameters(), [1]);
                 hello.reject_early_data();
+                assert!(config.supports_quic_multipath());
                 pending.into_session(config.clone(), vec![2]).unwrap()
             } else {
                 Acceptor::new(config.clone())
@@ -238,6 +279,8 @@ async fn repeated_cancellation_preserves_offsets_and_key_order() {
         client.handshake().await.unwrap();
         check(&client, 2);
         check(&server, 1);
+        exchange(&client, &server);
+        exchange(&server, &client);
 
         // A post-handshake step can keep driving tickets.
         timeout(Duration::from_secs(10), async {
@@ -358,9 +401,6 @@ async fn extended_update_after_cancelling_an_idle_read() {
                 .await
                 .unwrap();
         }
-        session.confirm_extended_key_update(1).unwrap();
-        assert!(session.discard_exporter(0));
-        assert!(!session.discard_exporter(0));
     }
 
     timeout(Duration::from_secs(10), async {
@@ -376,6 +416,14 @@ async fn extended_update_after_cancelling_an_idle_read() {
         .await;
         client.start_extended_key_update().unwrap();
         tokio::join!(drive(&mut client), drive(&mut server));
+        exchange(&client, &server);
+        server.confirm_extended_key_update(1).unwrap();
+        exchange(&server, &client);
+        client.confirm_extended_key_update(1).unwrap();
+        for session in [&mut client, &mut server] {
+            assert!(session.discard_exporter(0));
+            assert!(!session.discard_exporter(0));
+        }
     })
     .await
     .unwrap();

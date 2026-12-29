@@ -3,17 +3,20 @@ use std::sync::Arc;
 
 use browntls::crypto::native;
 use browntls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-use browntls::quic::{Connection, Level, Side, Version};
+use browntls::quic::{Connection, Install, Level, PathMode, Side, Version};
 use browntls::{ClientConfig, RootCertStore, ServerConfig, version};
 
 pub(super) type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// The only transport parameter in this fixture is version_information.
+// This fixture offers version_information and initial_max_path_id = 1
+// (RFC 10069 §2.1). It models two authorized paths with nonempty CIDs.
 // RFC 9368 §3 encodes the Chosen Version, then the Available Versions.
 // Parameter ID and length fit in one QUIC variable-length integer each.
-pub(super) const CLIENT_PARAMS: &[u8] = &[0x11, 12, 0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0, 1];
+pub(super) const CLIENT_PARAMS: &[u8] = &[
+    0x11, 12, 0, 0, 0, 1, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0, 1, 0x3e, 1, 1,
+];
 pub(super) const SERVER_PARAMS: &[u8] = &[
-    0x11, 12, 0x6b, 0x33, 0x43, 0xcf, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0, 1,
+    0x11, 12, 0x6b, 0x33, 0x43, 0xcf, 0x6b, 0x33, 0x43, 0xcf, 0, 0, 0, 1, 0x3e, 1, 1,
 ];
 
 pub(super) fn configs() -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
@@ -40,6 +43,7 @@ pub(super) fn configs() -> Result<(Arc<ClientConfig>, Arc<ServerConfig>)> {
 pub(super) struct CarrierState {
     side: Side,
     pub(super) version: Version,
+    pub(super) application: Option<Install>,
 }
 
 impl CarrierState {
@@ -47,6 +51,7 @@ impl CarrierState {
         Self {
             side,
             version: Version::V1,
+            application: None,
         }
     }
 
@@ -108,8 +113,18 @@ pub(super) fn ticket_received(connection: &Connection) -> bool {
     )
 }
 
-pub(super) fn report(client: &Connection, server: &Connection) -> Result<()> {
+pub(super) fn report(
+    client: &Connection,
+    server: &Connection,
+    a: &CarrierState,
+    b: &CarrierState,
+) -> Result<()> {
     for connection in [client, server] {
+        if connection.is_handshaking()
+            || connection.selected_suite_supports_multipath() != Some(true)
+        {
+            return Err(invalid("multipath keys unavailable").into());
+        }
         if connection.original_version() != Version::V1 || connection.version() != Version::V2 {
             return Err(invalid("expected a v1 to v2 transition").into());
         }
@@ -117,6 +132,30 @@ pub(super) fn report(client: &Connection, server: &Connection) -> Result<()> {
     if !ticket_received(client) {
         return Err(invalid("client received no post-handshake ticket").into());
     }
+    // Both peers validated the exact parameter blocks and completed TLS.
+    // Each authorized path starts its own packet number space. A transport
+    // must advance each number and aggregate AEAD usage across both paths.
+    let send = view(a)?;
+    let recv = view(b)?;
+    for path in [0, 1] {
+        let mut payload = b"example".to_vec();
+        let header = [0x40, path as u8 + 1, 0]; // 1-byte CID and packet number
+        let tag = send.encrypt_in_place_for_path(path, 0, &header, &mut payload)?;
+        payload.extend_from_slice(tag.as_ref());
+        let plain = recv.decrypt_in_place_for_path(path, 0, &header, &mut payload)?;
+        if plain != b"example" {
+            return Err(invalid("unexpected 1-RTT data").into());
+        }
+    }
+    println!("Opened 1-RTT packets on paths 0 and 1");
     println!("Both peers switched from QUIC v1 to v2 and the client received a ticket");
     Ok(())
+}
+
+fn view(state: &CarrierState) -> io::Result<browntls::quic::OneRttPacketKeys<'_>> {
+    state
+        .application
+        .as_ref()
+        .and_then(|keys| keys.one_rtt_packet_keys(PathMode::Multipath))
+        .ok_or_else(|| invalid("missing 1-RTT keys"))
 }

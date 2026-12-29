@@ -87,6 +87,8 @@ pub trait CryptoIo {
     /// Take the reserved keys exactly once, respecting the directions,
     /// key phase and retirement rules of [`Install`]. In particular, do
     /// not infer peer authentication or 0-RTT acceptance from this event.
+    /// Retain the handoff to borrow [`Install::one_rtt_packet_keys`] with the
+    /// mode chosen by the transport after validating effective parameters.
     fn install_keys(&mut self, keys: Install);
 }
 
@@ -274,6 +276,13 @@ impl<I: CryptoIo> Session<I> {
     /// Wait for [`Step::HandshakeComplete`] before relying on authentication.
     pub fn connection(&self) -> &Connection {
         self.driver.connection()
+    }
+
+    /// The selected suite's multipath capability, or `None` before selection.
+    /// The transport must separately validate fresh peer parameters and wait
+    /// for handshake completion before using additional paths.
+    pub fn selected_suite_supports_multipath(&self) -> Option<bool> {
+        self.driver.selected_suite_supports_multipath()
     }
 
     /// Whether the session has signalled completion and is still usable.

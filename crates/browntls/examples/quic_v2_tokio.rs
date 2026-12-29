@@ -1,8 +1,8 @@
 //! Drive two Tokio QUIC-TLS sessions over bounded in-memory CRYPTO
 //! queues. Initial client bytes model v1 packets and the server's reply
 //! models v2 packets, after the server validates the client parameters.
-//! The carrier omits packet protection and handles only the fixed
-//! version-negotiation case shown here.
+//! The carrier protects two 1-RTT payloads on distinct paths after
+//! validating the fixed parameters. Network framing is omitted.
 
 mod quic_v2_common;
 
@@ -122,9 +122,10 @@ impl CryptoIo for Carrier {
         Poll::Ready(Ok(()))
     }
 
-    fn install_keys(&mut self, _keys: Install) {
-        // A real carrier installs these keys at their indicated levels.
-        // This demo exchanges plaintext CRYPTO through private queues.
+    fn install_keys(&mut self, keys: Install) {
+        if matches!(keys, Install::OneRtt { .. }) {
+            self.state.application = Some(keys);
+        }
     }
 }
 
@@ -138,14 +139,18 @@ async fn drive_server(server: &mut Session<Carrier>) -> Result<()> {
 async fn main() -> Result<()> {
     let (client_config, server_config) = configs()?;
     let (client_io, server_io) = Carrier::pair();
-    let mut client = Connector::new(client_config).connect(
+    let connector = Connector::new(client_config);
+    let acceptor = Acceptor::new(server_config);
+    if !connector.supports_quic_multipath() || !acceptor.supports_quic_multipath() {
+        return Err(invalid("multipath support required for this example").into());
+    }
+    let mut client = connector.connect(
         ServerName::try_from("localhost")?,
         Version::V1,
         CLIENT_PARAMS.to_vec(),
         client_io,
     )?;
-    let mut server =
-        Acceptor::new(server_config).accept(Version::V1, SERVER_PARAMS.to_vec(), server_io)?;
+    let mut server = acceptor.accept(Version::V1, SERVER_PARAMS.to_vec(), server_io)?;
 
     // Use one deadline across the handshake and ticket delivery.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -162,5 +167,10 @@ async fn main() -> Result<()> {
     })
     .await??;
 
-    report(client.connection(), server.connection())
+    report(
+        client.connection(),
+        server.connection(),
+        &client.io().state,
+        &server.io().state,
+    )
 }

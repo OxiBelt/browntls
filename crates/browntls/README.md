@@ -411,7 +411,19 @@ reassembly, Retry, token policy, key retirement and loss recovery.
 
 Run the in-memory examples from the repository root. Both switch from
 v1 to v2, validate fixed transport parameters and drive a ticket after
-the handshake. They omit packet framing and network I/O.
+the handshake. They also offer multipath, retain 1-RTT keys and protect
+a payload on each of two logical paths. They omit packet framing and
+network I/O.
+
+Before advertising multipath, check `supports_quic_multipath()` on both
+local configurations used in the example. A real transport checks its
+own configuration, validates fresh peer parameters and authorizes paths.
+Use `one_rtt_packet_keys(PathMode::Multipath)` after successful negotiation.
+Path zero shares the legacy packet number space. Aggregate usage across
+paths and never reuse a packet number on the same path with the same key.
+See [Multipath QUIC packet protection][paths].
+
+[paths]: ../../docs/Architecture.md#multipath-quic-packet-protection
 
 ```sh
 cargo run -p browntls --example quic_v2

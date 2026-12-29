@@ -1,0 +1,221 @@
+//! Starting client and server sessions over a caller's carrier.
+
+use std::fmt;
+use std::future::poll_fn;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+
+use browntls_core::pki_types::ServerName;
+use browntls_core::quic::{
+    Accepted, Acceptor as CoreAcceptor, ClientConnection, Driver, Level, ServerConnection, Version,
+};
+use browntls_core::{ClientConfig, ServerConfig};
+
+use super::{CryptoIo, Error, Input, MAX_STEPS, Session};
+use crate::common::{RevocationSource, coop};
+#[cfg(feature = "ocsp")]
+use crate::revocation::RevocationFetcher;
+
+/// Shared client configuration for QUIC-TLS.
+#[derive(Clone, Debug)]
+pub struct Connector {
+    config: Arc<ClientConfig>,
+    source: RevocationSource,
+}
+
+impl Connector {
+    /// Use this TLS configuration for each connection.
+    pub fn new(config: Arc<ClientConfig>) -> Self {
+        Self {
+            config,
+            source: RevocationSource::default(),
+        }
+    }
+
+    /// Fetch certificate status when requested by the verifier.
+    #[cfg(feature = "ocsp")]
+    #[must_use]
+    pub fn revocation_fetcher(mut self, fetcher: Arc<RevocationFetcher>) -> Self {
+        self.source.set_fetcher(fetcher);
+        self
+    }
+
+    /// Start a session with the original version and encoded local
+    /// parameters. Drive [`Session::handshake`] to completion.
+    pub fn connect<I: CryptoIo>(
+        &self,
+        name: ServerName<'static>,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        let conn = ClientConnection::new(self.config.clone(), original, name, params)
+            .map_err(Error::Core)?;
+        let driver = Driver::client(conn).map_err(Error::Core)?;
+        let mut session = Session::new(driver, io);
+        session.revocation = self.source.for_stream();
+        Ok(session)
+    }
+}
+
+/// Shared server configuration for QUIC-TLS.
+#[derive(Clone, Debug)]
+pub struct Acceptor {
+    config: Arc<ServerConfig>,
+    source: RevocationSource,
+}
+
+impl Acceptor {
+    /// Use this TLS configuration for each connection.
+    pub fn new(config: Arc<ServerConfig>) -> Self {
+        Self {
+            config,
+            source: RevocationSource::default(),
+        }
+    }
+
+    /// Fetch certificate status when requested by the verifier.
+    #[cfg(feature = "ocsp")]
+    #[must_use]
+    pub fn revocation_fetcher(mut self, fetcher: Arc<RevocationFetcher>) -> Self {
+        self.source.set_fetcher(fetcher);
+        self
+    }
+
+    /// Start a fixed-configuration session with 0-RTT rejected by default.
+    /// Supply local parameters for the selected version, even if the
+    /// client's `original` version differs. Drive [`Session::handshake`].
+    pub fn accept<I: CryptoIo>(
+        &self,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        let conn =
+            ServerConnection::new(self.config.clone(), original, params).map_err(Error::Core)?;
+        let driver = Driver::server(conn).map_err(Error::Core)?;
+        let mut session = Session::new(driver, io);
+        session.revocation = self.source.for_stream();
+        Ok(session)
+    }
+}
+
+/// A server waiting for a ClientHello or for a configuration decision.
+/// The carrier and progress survive cancellation of [`Self::accept`].
+#[must_use = "drive acceptance before choosing a configuration"]
+pub struct PendingAcceptance<I> {
+    io: I,
+    original: Version,
+    acceptor: CoreAcceptor,
+    input: Input,
+    accepted: Option<Accepted>,
+    failed: bool,
+    source: RevocationSource,
+}
+
+impl<I> fmt::Debug for PendingAcceptance<I> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PendingAcceptance")
+            .field("accepted", &self.accepted.is_some())
+            .field("failed", &self.failed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<I: CryptoIo> PendingAcceptance<I> {
+    /// Begin reading Initial CRYPTO under the client's original version.
+    pub fn new(original: Version, io: I) -> Self {
+        Self {
+            io,
+            original,
+            acceptor: CoreAcceptor::new(original),
+            input: Input::default(),
+            accepted: None,
+            failed: false,
+            source: RevocationSource::default(),
+        }
+    }
+
+    /// Supply a fetcher for the session created by [`Self::into_session`].
+    #[cfg(feature = "ocsp")]
+    #[must_use = "attach the returned acceptance to use the fetcher"]
+    pub fn revocation_fetcher(mut self, fetcher: Arc<RevocationFetcher>) -> Self {
+        self.source.set_fetcher(fetcher);
+        self
+    }
+
+    /// Inspect the carrier.
+    pub fn io(&self) -> &I {
+        &self.io
+    }
+
+    /// Drive the transport, preserving its queues and pending registrations.
+    pub fn io_mut(&mut self) -> &mut I {
+        &mut self.io
+    }
+
+    /// The unauthenticated hello, if complete. With ECH this is the outer
+    /// hello. Install a 0-RTT check here before [`Self::into_session`].
+    pub fn accepted_mut(&mut self) -> Option<&mut Accepted> {
+        self.accepted.as_mut()
+    }
+
+    /// Poll until the first ClientHello is available. Repeated calls
+    /// after success consume nothing. Errors are terminal.
+    pub fn poll_accept(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if self.failed {
+            return Poll::Ready(Err(Error::Misuse("acceptance already failed")));
+        }
+        if self.accepted.is_some() {
+            return Poll::Ready(Ok(()));
+        }
+        for _ in 0..MAX_STEPS {
+            let result = ready!(coop::budgeted(cx, |cx| self.poll_read(cx)));
+            match result {
+                Ok(Some(hello)) => {
+                    self.accepted = Some(hello);
+                    return Poll::Ready(Ok(()));
+                }
+                Ok(None) => (),
+                Err(err) => {
+                    self.failed = true;
+                    return Poll::Ready(Err(err));
+                }
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<Option<Accepted>, Error>> {
+        ready!(self.input.poll_fill(cx, &mut self.io, Level::Initial))?;
+        let bytes = self.input.remaining();
+        let hello = self.acceptor.read_hs(bytes).map_err(Error::from_core)?;
+        self.input.consume(bytes.len())?;
+        Poll::Ready(Ok(hello))
+    }
+
+    /// Wait for the first ClientHello. Safe to cancel and resume.
+    pub async fn accept(&mut self) -> Result<(), Error> {
+        poll_fn(|cx| self.poll_accept(cx)).await
+    }
+
+    /// Finish configuration with local parameters for the carrier's
+    /// selected version. Consumes the pending acceptance, including its
+    /// carrier on failure. Validate effective parameters through the
+    /// carrier when driving the returned session.
+    pub fn into_session(
+        self,
+        config: Arc<ServerConfig>,
+        params: Vec<u8>,
+    ) -> Result<Session<I>, Error> {
+        let hello = self
+            .accepted
+            .ok_or(Error::Misuse("no accepted ClientHello"))?;
+        let driver =
+            Driver::accepted(hello, config, self.original, params).map_err(Error::from_core)?;
+        let mut session = Session::new(driver, self.io);
+        session.revocation = self.source.for_stream();
+        Ok(session)
+    }
+}

@@ -63,6 +63,7 @@ mod driver;
 mod ech;
 mod eku;
 mod keys;
+mod runtime;
 mod seeds;
 
 use self::accept::{Accept, ServerOptions, accept};
@@ -84,7 +85,8 @@ const ALPNS: &[&[&[u8]]] = &[&[], &[b"h3"], &[b"hq-interop", b"h3"], &[b"doq"]];
 
 /// The `tls_quic` fuzz target.
 ///
-/// Operations (first byte modulo 6):
+/// Operations (first byte modulo 8). Operations 0 through 2 start with a
+/// version selector before the provider byte.
 ///
 /// 0. initial keys: provider, suite, side, an 8-bit-prefixed connection ID,
 ///    then a packet (see [`initial`]);
@@ -96,7 +98,8 @@ const ALPNS: &[&[&[u8]]] = &[&[], &[b"h3"], &[b"hq-interop", b"h3"], &[b"doq"]];
 /// 4. handshake: configuration, delivery and damage (see [`handshake`]);
 /// 5. ECH handshake: client mode, server keys, server group, transport
 ///    parameters, delivery and damage (see [`ech`]);
-/// 6. ordered driver actions and version selection.
+/// 6. ordered driver actions and version selection;
+/// 7. Tokio CRYPTO carrier progress, cancellation and key handoffs.
 pub fn run(data: &[u8]) {
     crate::init();
     let mut input = Input::new(data);
@@ -105,7 +108,7 @@ pub fn run(data: &[u8]) {
         if input.is_empty() {
             break;
         }
-        match input.choose(7) {
+        match input.choose(8) {
             0 => initial(&mut input),
             1 => secrets(&mut input),
             2 => retry(&mut input),
@@ -113,7 +116,9 @@ pub fn run(data: &[u8]) {
             op => {
                 if handshakes < MAX_HANDSHAKES {
                     handshakes += 1;
-                    if op == 6 {
+                    if op == 7 {
+                        runtime::run(&mut input);
+                    } else if op == 6 {
                         driver::run(&mut input);
                     } else if op == 4 {
                         handshake(&mut input);

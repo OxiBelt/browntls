@@ -12,6 +12,10 @@ pub fn seeds() -> Vec<Vec<u8>> {
     crate::init();
     let mut seeds = vec![vec![6, 0], vec![6, 1], vec![6, 2], vec![6, 3]];
 
+    for (flags, chunk) in [(0, 64), (1, 17), (2, 97), (7, 63), (9, 31)] {
+        seeds.push(vec![7, flags, chunk]);
+    }
+
     // 0: Initial keys for the RFC 9001 Appendix A connection ID, both
     // providers, both sides, a long and a short header.
     for (rustcrypto, side, first) in [(0u8, 0u8, 0xc3u8), (1, 1, 0x41), (0, 1, 0x40)] {

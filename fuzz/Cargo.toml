@@ -21,7 +21,7 @@ browntls-core = { path = "../crates/browntls-core", features = ["quic-extended-k
 # it against the oracle. It does not turn on key logging in `browntls-core`.
 browntls-crypto = { path = "../crates/browntls-crypto", features = ["key-log"] }
 browntls-pki = { path = "../crates/browntls-pki" }
-browntls-tokio = { path = "../crates/browntls-tokio", default-features = false, features = ["native", "rustcrypto", "tls12", "ocsp", "dtls"] }
+browntls-tokio = { path = "../crates/browntls-tokio", default-features = false, features = ["native", "rustcrypto", "tls12", "ocsp", "dtls", "quic-extended-key-update"] }
 # Revocation uses in-memory I/O and a paused timer; DTLS networking and
 # timers are enabled through browntls-tokio/dtls above.
 # The same lower bound as the workspace's (`[workspace.dependencies]`).

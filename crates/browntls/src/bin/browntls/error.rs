@@ -3,6 +3,8 @@
 
 use std::fmt;
 
+use crate::text::EscapedText;
+
 /// A failed command.
 #[derive(Debug)]
 pub(crate) struct Error {
@@ -50,7 +52,9 @@ impl Error {
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        // Context and underlying errors may both contain external text.
+        // Escape once at the display boundary, after all context is added.
+        write!(f, "{}", EscapedText(&self.message))
     }
 }
 
@@ -78,5 +82,29 @@ pub(crate) trait Context<T> {
 impl<T, E: Into<Error>> Context<T> for std::result::Result<T, E> {
     fn context(self, context: impl fmt::Display) -> Result<T> {
         self.map_err(|e| e.into().context(context))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escapes_nested_context_and_underlying_error() {
+        let error = Error::from(std::io::Error::other("reason\x1b\n"))
+            .context("name\u{202e}")
+            .context("parent\t");
+        assert_eq!(
+            error.to_string(),
+            r"parent\u{9}: name\u{202e}: reason\u{1b}\u{a}"
+        );
+        assert_eq!(error.status(), 2);
+    }
+
+    #[test]
+    fn retains_negative_status_and_existing_escapes() {
+        let error = Error::negative("é \\u{1b}\n");
+        assert_eq!(error.to_string(), "é \\u{1b}\\u{a}");
+        assert_eq!(error.status(), 1);
     }
 }

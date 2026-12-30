@@ -147,7 +147,8 @@ fn update(cx: &mut Context<'_>, client: &mut Session<End>, server: &mut Session<
     panic!("QUIC update stalled")
 }
 
-/// Flags (lazy, EKU, V1, refuse, custom client driver) then fragment size minus 16.
+/// Flags (lazy, EKU, V1, refuse, custom client driver) then fragment size
+/// minus 16.
 pub(super) fn run(input: &mut Input<'_>) {
     let flags = input.byte();
     let lazy = flags & 1 != 0;

@@ -1,5 +1,6 @@
 //! The DTLS client connection.
 
+use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
@@ -46,7 +47,30 @@ impl ClientConnection {
         name: ServerName<'static>,
         settings: Settings,
     ) -> Result<Self, Error> {
-        Self::start(config, name, None, settings)
+        let alpn = config.alpn_protocols.clone();
+        Self::new_with_alpn_and_settings(config, name, alpn, settings)
+    }
+
+    /// Like [`Self::new`] with ALPN protocols overriding the configuration's,
+    /// so that connections for different protocols can share one
+    /// configuration. An empty list offers no ALPN.
+    pub fn new_with_alpn(
+        config: Arc<crate::ClientConfig>,
+        name: ServerName<'static>,
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        Self::new_with_alpn_and_settings(config, name, alpn_protocols, Settings::default())
+    }
+
+    /// Starts a DTLS handshake with an ALPN override
+    /// ([`Self::new_with_alpn`]) and explicit settings.
+    pub fn new_with_alpn_and_settings(
+        config: Arc<crate::ClientConfig>,
+        name: ServerName<'static>,
+        alpn_protocols: Vec<Vec<u8>>,
+        settings: Settings,
+    ) -> Result<Self, Error> {
+        Self::start(config, name, None, alpn_protocols, settings)
     }
 
     /// Starts a DTLS handshake with an explicit service identity.
@@ -63,19 +87,47 @@ impl ClientConnection {
         identity: crate::ClientServerIdentity,
         settings: Settings,
     ) -> Result<Self, Error> {
+        let alpn = config.alpn_protocols.clone();
+        Self::new_with_identity_alpn_and_settings(config, identity, alpn, settings)
+    }
+
+    /// Starts a DTLS handshake with an explicit identity and ALPN override
+    /// ([`Self::new_with_alpn`]).
+    pub fn new_with_identity_and_alpn(
+        config: Arc<crate::ClientConfig>,
+        identity: crate::ClientServerIdentity,
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        Self::new_with_identity_alpn_and_settings(
+            config,
+            identity,
+            alpn_protocols,
+            Settings::default(),
+        )
+    }
+
+    /// Starts a DTLS handshake with an explicit identity, ALPN override
+    /// ([`Self::new_with_alpn`]) and settings.
+    pub fn new_with_identity_alpn_and_settings(
+        config: Arc<crate::ClientConfig>,
+        identity: crate::ClientServerIdentity,
+        alpn_protocols: Vec<Vec<u8>>,
+        settings: Settings,
+    ) -> Result<Self, Error> {
         let (name, identity) = identity.into_parts();
-        Self::start(config, name, Some(identity), settings)
+        Self::start(config, name, Some(identity), alpn_protocols, settings)
     }
 
     fn start(
         config: Arc<crate::ClientConfig>,
         name: ServerName<'static>,
         identity: Option<crate::ServiceIdentity>,
+        alpn_protocols: Vec<Vec<u8>>,
         settings: Settings,
     ) -> Result<Self, Error> {
         let mut dtls = Dtls::new(Side::Client, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
-        let core = ConnectionCore::for_dtls_client(config, name, identity, dtls)?;
+        let core = ConnectionCore::for_dtls_client(config, name, identity, alpn_protocols, dtls)?;
         let mut connection = Self {
             inner: ConnectionCommon::new(core),
         };

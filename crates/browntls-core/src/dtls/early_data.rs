@@ -416,6 +416,13 @@ impl ClientConnection {
         }
     }
 
+    /// The ALPN protocol from the ticket-issuing handshake or provisioned
+    /// external PSK, if known: the protocol 0-RTT data is for, whatever
+    /// this connection offers. Available even after early data is declined.
+    pub fn early_data_alpn(&self) -> Option<&[u8]> {
+        self.inner.core.data.early_data_alpn()
+    }
+
     /// Whether the server accepted our early data. Meaningful once the
     /// server's EncryptedExtensions arrived, at the latest when the
     /// handshake completes; accepted data may still have been lost.

@@ -722,8 +722,9 @@ work is in the handshake and in the WebPKI server verifier (§6.5, §8.1).
   return `TransparencyOfferRequired` when the verifier has a CT policy.
 - What a connection reports: `peer_transparency_info` (the extension body,
   unverified, also without a policy) and `peer_transparency_status`
-  (`TransparencyStatus` counts) on `ClientConnection` and
-  `UnbufferedClientConnection`. A custom verifier receives the body in
+  (`TransparencyStatus` counts) on `ClientConnection`,
+  `UnbufferedClientConnection`, `dtls::ClientConnection` and
+  `quic::ClientConnection`. A custom verifier receives the body in
   `CertificateEvidence::transparency_info` and reports a status through
   `ServerCertVerifier::verify_server_cert_with_context`.
 - Peer errors: a list that does not parse is `decode_error` in the codec (an
@@ -4923,9 +4924,10 @@ be built with a struct literal; `CertifiedKey::new` remains.
   signature by the certificate key) and CertificateVerify is verified with
   its key through
   `ServerCertVerifier::verify_tls13_signature_with_delegated_key` (the
-  default implementation refuses). `ClientConnection::delegated_credential`
-  returns the credential used by a full handshake; it remains `None` on a
-  resumed connection.
+  default implementation refuses). `delegated_credential` on
+  `ClientConnection`, `UnbufferedClientConnection`, `dtls::ClientConnection`
+  and `quic::ClientConnection` returns the credential used by a full
+  handshake; it remains `None` on a resumed connection.
 - Client credentials (§4.1.2) mirror this with the roles exchanged. A
   server asks for them only while `ServerConfig::enable_delegated_credentials`
   is set: its CertificateRequests, in the handshake and after it
@@ -4945,7 +4947,8 @@ be built with a struct literal; `CertifiedKey::new` remains.
   default implementation refuses; `WebPkiClientVerifier` implements it). It
   checks the credential's expiry again when the client's Finished arrives.
   `client_delegated_credential` on `ServerConnection`,
-  `UnbufferedServerConnection` and the server's `KernelConnection` returns
+  `UnbufferedServerConnection`, `dtls::ServerConnection`,
+  `quic::ServerConnection` and the server's `KernelConnection` returns
   the credential of the client's current identity: that of the full
   handshake, replaced (or cleared) by each successful post-handshake
   authentication (a declined one leaves it, like `peer_certificates`);

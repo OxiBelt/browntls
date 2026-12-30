@@ -317,6 +317,33 @@ fn server_rejecting_zero_rtt_gives_no_keys() {
     assert_full_handshake(&mut client, &mut server);
 }
 
+/// The protocol 0-RTT data is for is the ticket's, whatever the new
+/// connection offers first.
+#[test]
+fn early_data_alpn_is_the_protocol_of_the_ticket() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let (client_config, server_config) = zero_rtt_configs(&chain);
+    let offering = |alpn: Vec<Vec<u8>>| {
+        bq::ClientConnection::new_with_alpn(
+            client_config.clone(),
+            bq::Version::V1,
+            server_name(),
+            CLIENT_PARAMS.to_vec(),
+            alpn,
+        )
+        .unwrap()
+    };
+    assert_eq!(offering(vec![ALPN.to_vec()]).early_data_alpn(), None);
+    let mut client = b_client(&client_config);
+    let mut server = b_server(&server_config);
+    handshake(&mut client, &mut server).unwrap();
+
+    let client = offering(vec![b"hq-interop".to_vec(), ALPN.to_vec()]);
+    assert!(client.zero_rtt_keys().is_some());
+    assert_eq!(client.alpn_protocol(), None);
+    assert_eq!(client.early_data_alpn(), Some(ALPN));
+}
+
 #[test]
 fn server_without_early_data_offers_no_zero_rtt() {
     let chain = server_chain(KeyType::EcdsaP256);

@@ -1570,6 +1570,28 @@ return, backslash and non-UTF-8 names against GNU `sha256sum`. Strict checksum
 verification must accept one record per input. The CLI Docker CI job runs this
 check on amd64.
 
+## CLI file error diagnostics
+
+After building the CLI above, run the focused diagnostic check:
+
+```sh
+python3 -B tests/e2e/cli_diagnostics.py \
+  --cli target/x86_64-unknown-linux-musl/release/browntls
+python3 -B -m unittest discover -s tests/e2e -p 'test_cli_diagnostics.py'
+```
+
+The check copies the binary into a run-specific image using the pinned Ubuntu
+base, so a remote Docker daemon needs no host-path bind mount. A non-root,
+network-isolated container processes control-bearing names through actual
+arguments and a shell glob over a dangling symlink, a directory read failure,
+and an existing output file. Every failure must retain status 2, empty stdout,
+one trailing newline, escaped controls and readable ordinary Unicode and
+literal backslashes. Diagnostic bytes are reported only as hexadecimal.
+The container has a read-only root, dropped capabilities, resource limits and
+no-new-privileges; the run removes only its own container and temporary image.
+The CLI Docker CI job runs this check on amd64. Successful digest records keep
+the separate GNU compatibility check above.
+
 ## CRL certificate authentication
 
 Build the statically linked CLI and run the focused amd64 Docker check against

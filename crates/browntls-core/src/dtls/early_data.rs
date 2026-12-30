@@ -368,11 +368,11 @@ impl ClientConnection {
     /// Early data is possible when the configuration sets
     /// `enable_early_data` and the client resumes with a ticket that allows
     /// it (`max_early_data_size`), from the first ClientHello until the
-    /// client's second flight: not after a HelloRetryRequest, a ServerHello
-    /// that did not take the ticket, or EncryptedExtensions without
-    /// `early_data`. Each call must fit [`Self::max_early_data`] and
-    /// [`Self::early_data_bytes_left`]; otherwise it fails and nothing is
-    /// sent.
+    /// client's second flight: not after a HelloRetryRequest, a DTLS 1.2
+    /// HelloVerifyRequest, a ServerHello that did not take the ticket, or
+    /// EncryptedExtensions without `early_data`. Each call must fit
+    /// [`Self::max_early_data`] and [`Self::early_data_bytes_left`];
+    /// otherwise it fails and nothing is sent.
     ///
     /// Early data can be replayed by an attacker and carry only idempotent
     /// requests. It can also be lost like any datagram, or arrive before

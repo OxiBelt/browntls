@@ -2829,10 +2829,10 @@ as the other (see [DTLS 1.3](#dtls-13-rfc-9147)).
 export_early_keying_material` is the separate early exporter that §7.5
 recommends, from `early_exporter_master_secret` (logged as
 `EARLY_EXPORTER_SECRET`; checked against RFC 8448 §4). A client has it from
-the moment it offers 0-RTT and loses it if the server rejects 0-RTT; a
-server has it once it accepts 0-RTT. After a fatal error neither side
-exports anything. Like 0-RTT data it is not forward
-secret and replays with the ClientHello.
+the moment it offers 0-RTT and loses it if the server rejects 0-RTT, also by
+selecting another PSK than the first; a server has it once it accepts 0-RTT.
+After a fatal error neither side exports anything. Like 0-RTT data it is not
+forward secret and replays with the ClientHello.
 
 `tls_exporter_channel_binding` is the RFC 9266 `tls-exporter` channel
 binding: 32 bytes under the label `EXPORTER-Channel-Binding` with an empty
@@ -6289,7 +6289,9 @@ record and handshake details describe DTLS 1.3.
   address gets nothing. The blocking and Tokio UDP servers send what the
   acceptor returns. A DTLS 1.2 client answers up to four
   HelloVerifyRequests with the same ClientHello and the new cookie, none
-  of them in the transcript, and fails on a fifth; the acceptor checks
+  of them in the transcript, and fails on a fifth. The TLS 1.3 PSK offer and
+  0-RTT are not repeated, but a client that offered 0-RTT still refuses DTLS
+  1.2 (RFC 9846 §4.3.10), as TLS does; the acceptor checks
   HelloVerifyRequest cookies up to the same `message_seq` and continues
   the handshake under it.
 - Connection IDs: opt-in through `dtls::Settings::with_connection_ids` and

@@ -317,6 +317,38 @@ fn server_rejecting_zero_rtt_gives_no_keys() {
     assert_full_handshake(&mut client, &mut server);
 }
 
+/// 0-RTT goes under the ticket, the first PSK offered; a server taking the
+/// external PSK behind it refuses 0-RTT, and the client drops the keys.
+#[test]
+fn selecting_the_second_psk_drops_the_zero_rtt_keys() {
+    use browntls_core::crypto::hash::HashAlgorithm;
+    use browntls_core::psk::ExternalPsk;
+
+    let chain = server_chain(KeyType::EcdsaP256);
+    let psk = Arc::new(
+        ExternalPsk::new(b"second".to_vec(), vec![0x42; 32], HashAlgorithm::SHA256).unwrap(),
+    );
+    let (mut client_config, mut server_config) = zero_rtt_configs(&chain);
+    Arc::get_mut(&mut client_config).unwrap().external_psks = vec![psk.clone()];
+    let server = Arc::get_mut(&mut server_config).unwrap();
+    server.external_psks = Some(Arc::new(vec![psk]));
+    let mut other_cache = server.clone();
+    other_cache.session_storage = browntls_core::server::ServerSessionMemoryCache::new(8);
+
+    let mut client = b_client(&client_config);
+    let mut server = b_server(&server_config);
+    handshake(&mut client, &mut server).unwrap();
+
+    let mut client = b_client(&client_config);
+    assert!(client.conn.zero_rtt().is_some());
+    let mut server = b_server(&Arc::new(other_cache));
+    handshake(&mut client, &mut server).unwrap();
+    assert!(!client.conn.resumed() && !server.conn.resumed());
+    assert!(!client.conn.early_accepted() && !server.conn.early_accepted());
+    assert!(client.conn.zero_rtt().is_none() && server.conn.zero_rtt().is_none());
+    assert_full_handshake(&mut client, &mut server);
+}
+
 /// The protocol 0-RTT data is for is the ticket's, whatever the new
 /// connection offers first.
 #[test]

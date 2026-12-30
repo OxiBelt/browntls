@@ -196,7 +196,10 @@ impl<C, S> std::error::Error for HandoffError<C, S> {
 ///
 /// Errors from the connection are reported as [`io::ErrorKind::InvalidData`]
 /// with the [`browntls_core::Error`] inside; the connection has then sent its
-/// alert and failed for good.
+/// alert and failed for good. The exceptions are
+/// [`refresh_traffic_keys`](Self::refresh_traffic_keys) and
+/// `request_client_auth`, which refuse what the connection does not allow
+/// with the same kind and leave it as it was.
 ///
 /// The socket may be non-blocking: `WouldBlock` then means "call again when
 /// the socket is readable or writable", since a read may first have to send
@@ -269,9 +272,9 @@ where
     ///
     /// 0-RTT data a server accepted and had not read comes first in what
     /// the stream returns; [`Self::early_data_len`] tells how much. A
-    /// client that sent 0-RTT data completes its handshake and checks
-    /// `is_early_data_accepted` before the handover: the kernel stream
-    /// does not tell whether the server rejected that data.
+    /// client that sent 0-RTT data checks
+    /// `kernel_connection().is_early_data_accepted()` afterwards, and sends
+    /// the data again when the server rejected it.
     pub fn new<C>(mut conn: C, mut socket: S) -> Result<Self, HandoffError<C, S>>
     where
         C: Offload<Data = Data>,
@@ -358,11 +361,9 @@ where
     /// socket that wait lasts until the client answers: give the socket a
     /// read timeout, or hand over before asking.
     ///
-    /// A client handed over before its handshake completed does not learn
-    /// here whether the server accepted its 0-RTT data, and the kernel
-    /// stream cannot tell: a client that sent some completes its handshake
-    /// first and checks `is_early_data_accepted`, to send the data again
-    /// when it was rejected.
+    /// A client that sent 0-RTT data checks
+    /// `kernel_connection().is_early_data_accepted()` afterwards, and sends
+    /// the data again when the server rejected it.
     ///
     /// The socket must not be read from or written to by anything else
     /// meanwhile: it carries the connection's records until the kernel
@@ -424,7 +425,9 @@ impl<S: AsFd, Data: SideData> KtlsStream<S, Data> {
         self.engine.waiting_len()
     }
 
-    /// The connection's state after the handover.
+    /// The connection's state after the handover. It knows nothing of a
+    /// failure of the socket (a stream that ended without `close_notify`,
+    /// for one), which the calls of this stream report.
     pub fn kernel_connection(&self) -> &KernelConnection<Data> {
         self.engine.conn()
     }
@@ -666,6 +669,8 @@ impl<S: AsFd, Data: SideData> KtlsStream<S, Data> {
         self.engine.flush_outputs(self.socket.as_fd())
     }
 }
+
+crate::post_handshake::post_handshake_methods!(KtlsStream, S: AsFd);
 
 impl<S: AsFd, Data: SideData> Read for KtlsStream<S, Data> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {

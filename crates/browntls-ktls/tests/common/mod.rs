@@ -23,11 +23,11 @@ use browntls_core::crypto::cipher::{
 use browntls_core::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
 #[cfg(feature = "native")]
 use browntls_core::revocation::{RevocationDigests, RevocationPolicy};
-#[cfg(feature = "native")]
 use browntls_core::server::WebPkiClientVerifier;
+use browntls_core::sign::CertifiedKey;
 use browntls_core::{
-    ClientConfig, ConnectionTrafficSecrets, ContentType, Error, RootCertStore, ServerConfig,
-    SupportedCipherSuite, Tls13CipherSuite,
+    ClientConfig, ConnectionTrafficSecrets, ContentType, Error, ProtocolVersion, RootCertStore,
+    ServerConfig, SupportedCipherSuite, Tls13CipherSuite,
 };
 use rcgen::{
     BasicConstraints, CertificateParams, DnType, ExtendedKeyUsagePurpose, IsCa, Issuer, KeyPair,
@@ -388,6 +388,46 @@ impl Pki {
         config
     }
 
+    /// Like [`Self::server_config`], with a verifier for client
+    /// certificates that asks for no revocation evidence. The server asks
+    /// for a certificate only after a TLS 1.3 handshake
+    /// (`request_client_auth`).
+    pub fn deferred_client_auth_server_config(&self, suite: SupportedCipherSuite) -> ServerConfig {
+        let verifier = WebPkiClientVerifier::builder_with_provider(
+            Arc::new(self.roots()),
+            // Every scheme, whatever the suite.
+            Arc::new(provider()),
+        )
+        .allow_unauthenticated()
+        .build()
+        .unwrap();
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(self.server_key.clone()));
+        let mut config = ServerConfig::builder_with_provider(Self::single(suite))
+            .with_protocol_versions(&[suite.version()])
+            .unwrap()
+            .with_client_cert_verifier(verifier)
+            .with_single_cert(self.server_chain.clone(), key)
+            .unwrap();
+        config.request_client_auth_after_handshake = true;
+        config.enable_secret_extraction = true;
+        config
+    }
+
+    /// The server's certificate and key, for exported authenticators.
+    pub fn server_certified_key(&self) -> CertifiedKey {
+        Self::certified_key(&self.server_chain, &self.server_key)
+    }
+
+    /// The client's certificate and key, for exported authenticators.
+    pub fn client_certified_key(&self) -> CertifiedKey {
+        Self::certified_key(&self.client_chain, &self.client_key)
+    }
+
+    fn certified_key(chain: &[CertificateDer<'static>], key: &[u8]) -> CertifiedKey {
+        let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key.to_vec()));
+        CertifiedKey::from_der(chain.to_vec(), key, &provider()).unwrap()
+    }
+
     /// A client configuration for `suite` only, secret extraction on, with
     /// a certificate it sends when asked after the handshake.
     pub fn post_handshake_auth_client_config(&self, suite: SupportedCipherSuite) -> ClientConfig {
@@ -404,16 +444,21 @@ impl Pki {
     }
 
     fn single(suite: SupportedCipherSuite) -> Arc<CryptoProvider> {
-        let mut provider = provider();
-        provider.cipher_suites = vec![suite];
-        Arc::new(provider)
+        Self::single_with_provider(suite, provider())
     }
 
     fn single_with_provider(
         suite: SupportedCipherSuite,
         mut provider: CryptoProvider,
     ) -> Arc<CryptoProvider> {
-        provider.cipher_suites = vec![suite];
+        // Beside a TLS 1.2 suite the TLS 1.3 ones stay: the configurations
+        // here never offer them, but exported authenticators take a TLS 1.2
+        // connection's HMAC from them.
+        let tls12 = suite.version().version == ProtocolVersion::TLSv1_2;
+        provider
+            .cipher_suites
+            .retain(|other| tls12 && other.version().version == ProtocolVersion::TLSv1_3);
+        provider.cipher_suites.insert(0, suite);
         Arc::new(provider)
     }
 

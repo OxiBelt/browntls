@@ -5,6 +5,9 @@
 //! The peer is raw kernel TLS driven from here (with the crate's socket
 //! calls), since a browntls connection would not ask again before its
 //! earlier request was answered.
+//!
+//! Also a CertificateRequest made while the socket is full, which waits
+//! with the stream and is sent once the client reads.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
@@ -17,6 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use browntls_core::kernel::KernelOutput;
+use browntls_core::server::PostHandshakeAuthStatus;
 use browntls_core::{
     ClientConnection, ProtocolVersion, ServerConfig, ServerConnection, SupportedCipherSuite,
 };
@@ -351,5 +355,123 @@ fn async_ktls_stream_stops_reading_while_answers_wait() {
         drop(peer.drain);
         drop(tls);
         peer.handle.join().unwrap();
+    });
+}
+
+/// Reads `n` bytes on a thread of its own, then writes `reply`.
+fn read_then_reply(
+    mut client: KtlsStream<TcpStream, browntls_core::client::ClientConnectionData>,
+    n: usize,
+    reply: &'static [u8],
+) -> thread::JoinHandle<()> {
+    client.get_ref().set_read_timeout(Some(LIMIT)).unwrap();
+    thread::spawn(move || {
+        crate::common::read_n(&mut client, n).unwrap();
+        client.write_all(reply).unwrap();
+    })
+}
+
+/// A client that hands its connection over and gives it back.
+fn offloaded_client(
+    pki: &Pki,
+    suite: SupportedCipherSuite,
+    tcp: TcpStream,
+) -> thread::JoinHandle<KtlsStream<TcpStream, browntls_core::client::ClientConnectionData>> {
+    let config = Arc::new(pki.post_handshake_auth_client_config(suite));
+    thread::spawn(move || {
+        let conn = ClientConnection::new(config, localhost()).unwrap();
+        KtlsStream::new(conn, tcp).unwrap()
+    })
+}
+
+#[test]
+fn a_certificate_request_waits_for_room() {
+    if !kernel_tls() {
+        return;
+    }
+    let Some(suite) = tls13_suite() else {
+        return;
+    };
+    let pki = Pki::new();
+    let (client_tcp, server_tcp) = tcp_pair();
+    let client = offloaded_client(&pki, suite, client_tcp);
+    let config = Arc::new(pki.deferred_client_auth_server_config(suite));
+    let mut tls = KtlsStream::new(ServerConnection::new(config).unwrap(), server_tcp).unwrap();
+    let client = client.join().unwrap();
+
+    tls.get_ref().set_nonblocking(true).unwrap();
+    let filled = fill(|data| tls.write(data));
+    tls.request_client_auth().unwrap();
+    assert_ne!(tls.waiting_len(), 0, "the request found room");
+    let status = |tls: &KtlsStream<_, _>| tls.kernel_connection().post_handshake_auth_status();
+    assert_eq!(status(&tls), Some(PostHandshakeAuthStatus::Requested));
+
+    // Nothing overtakes the request: the client meets it before the byte.
+    let client = read_then_reply(client, filled + 1, b"me");
+    let deadline = Instant::now() + LIMIT;
+    while let Err(err) = tls.write(b"?") {
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(Instant::now() < deadline, "the request did not go out");
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(tls.waiting_len(), 0);
+    tls.get_ref().set_nonblocking(false).unwrap();
+    tls.get_ref().set_read_timeout(Some(LIMIT)).unwrap();
+    assert_eq!(crate::common::read_n(&mut tls, 2).unwrap(), b"me");
+    assert_eq!(status(&tls), Some(PostHandshakeAuthStatus::Authenticated));
+    client.join().unwrap();
+}
+
+#[cfg(feature = "tokio")]
+#[test]
+fn a_certificate_request_on_a_tokio_socket_waits_for_room() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::time::timeout;
+
+    if !kernel_tls() {
+        return;
+    }
+    let Some(suite) = tls13_suite() else {
+        return;
+    };
+    let pki = Pki::new();
+    let (client_tcp, server_tcp) = tcp_pair();
+    let client = offloaded_client(&pki, suite, client_tcp);
+    let config = Arc::new(pki.deferred_client_auth_server_config(suite));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async move {
+        server_tcp.set_nonblocking(true).unwrap();
+        let tcp = tokio::net::TcpStream::from_std(server_tcp).unwrap();
+        let accept = browntls_tokio::TlsAcceptor::from(config).accept(tcp);
+        let stream = timeout(LIMIT, accept).await.unwrap().unwrap();
+        let handover = crate::AsyncKtlsStream::from_server(stream);
+        let mut tls = timeout(LIMIT, handover).await.unwrap().unwrap();
+        let client = client.join().unwrap();
+
+        // Sends of the socket's own, as in the test above.
+        let filled = fill(|data| {
+            let sent = sys::send(tls.get_ref().as_fd(), data)?;
+            tls.records_sent(u64::try_from(sent.div_ceil(1 << 14)).unwrap())?;
+            Ok(sent)
+        });
+        tls.request_client_auth().unwrap();
+        assert_ne!(tls.waiting_len(), 0, "the request found room");
+
+        let client = read_then_reply(client, filled + 1, b"me");
+        timeout(LIMIT, tls.flush()).await.unwrap().unwrap();
+        assert_eq!(tls.waiting_len(), 0);
+        timeout(LIMIT, tls.write_all(b"?")).await.unwrap().unwrap();
+        let mut buf = [0; 2];
+        let read = timeout(LIMIT, tls.read_exact(&mut buf)).await;
+        assert_eq!(read.unwrap().unwrap(), 2);
+        assert_eq!(&buf, b"me");
+        assert_eq!(
+            tls.kernel_connection().post_handshake_auth_status(),
+            Some(PostHandshakeAuthStatus::Authenticated)
+        );
+        client.join().unwrap();
     });
 }

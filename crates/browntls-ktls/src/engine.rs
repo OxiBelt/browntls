@@ -149,6 +149,12 @@ impl<Data: SideData> Engine<Data> {
         &self.conn
     }
 
+    /// For calls that queue outputs the engine carries out afterwards, or
+    /// none: outputs must be taken by the engine alone.
+    pub(crate) fn conn_mut(&mut self) -> &mut KernelConnection<Data> {
+        &mut self.conn
+    }
+
     /// Whether outputs (control records, keys) wait to be carried out.
     pub(crate) fn has_outputs(&self) -> bool {
         !self.waiting.is_empty() || self.conn.has_output()
@@ -328,11 +334,15 @@ impl<Data: SideData> Engine<Data> {
 
     /// Carries out the outputs, tolerating a full socket: what waits is
     /// sent by a later call (and stops reading past its budget).
-    fn flush_outputs_if_room(&mut self, fd: BorrowedFd<'_>) -> io::Result<()> {
+    pub(crate) fn flush_outputs_if_room(&mut self, fd: BorrowedFd<'_>) -> io::Result<()> {
         match self.flush_outputs(fd) {
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => Ok(()),
             other => other,
         }
+    }
+
+    pub(crate) fn failure(&self) -> Option<&Error> {
+        self.failed.as_ref().map(|(_, err)| err)
     }
 
     /// The failure every call reports once the connection has failed.

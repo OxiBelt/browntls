@@ -146,7 +146,9 @@ impl<S> std::error::Error for StreamHandoffError<S> {
 /// before it reads on. A TCP connection that ends
 /// without `close_notify` fails the read with `UnexpectedEof`. Errors from
 /// the connection are [`io::ErrorKind::InvalidData`] with the
-/// [`browntls_core::Error`] inside; the stream has then failed for good.
+/// [`browntls_core::Error`] inside; the stream has then failed for good,
+/// except after a call that `refresh_traffic_keys` or `request_client_auth`
+/// refused.
 /// `shutdown` sends its alert; `flush` reports the failure, after sending
 /// the alert if the socket has room for it.
 ///
@@ -310,7 +312,8 @@ impl<Data: SideData> AsyncKtlsStream<Data> {
         self.early_data_len
     }
 
-    /// The connection's state after the handover.
+    /// The connection's state after the handover. It knows nothing of a
+    /// failure of the socket, which the calls of this stream report.
     pub fn kernel_connection(&self) -> &KernelConnection<Data> {
         self.engine.conn()
     }
@@ -654,6 +657,8 @@ from_stream!(
     ServerConnectionData,
     "server stream over an unbuffered connection (`browntls_tokio::unbuffered`)"
 );
+
+crate::post_handshake::post_handshake_methods!(AsyncKtlsStream);
 
 impl<Data: SideData> AsyncRead for AsyncKtlsStream<Data> {
     fn poll_read(

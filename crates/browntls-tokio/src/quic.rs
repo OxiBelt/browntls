@@ -14,10 +14,12 @@
 //! transport parameters, loss recovery, pacing, key retention and limits,
 //! application data and connection closure. Bound its queues and apply an
 //! absolute deadline to the whole handshake, including any asynchronous
-//! configuration selection. Keep the session to resume a cancelled wait.
-//! Discard it on terminal error. Handshake completion alone does not imply
-//! QUIC handshake confirmation. Keep driving [`Session::step`] to process
-//! tickets and other post-handshake messages.
+//! configuration selection. Keep the session to resume a cancelled wait. Do
+//! not drive it after a terminal error. Handshake completion alone does not
+//! imply QUIC handshake confirmation. Keep driving [`Session::step`] to
+//! process tickets and other post-handshake messages.
+//! [`Session::into_parts`] gives the driver and the carrier back at any
+//! point.
 //!
 //! The `coop` feature charges completed steps to Tokio's task budget.
 //! Regardless of the runtime, a poll of a handshake or pending acceptance
@@ -37,7 +39,9 @@ use crate::common::{PeerRevocation, RevocationSource, coop};
 #[cfg(feature = "ocsp")]
 use crate::revocation::RevocationFetcher;
 
+mod parts;
 mod setup;
+pub use parts::SessionParts;
 pub use setup::{Acceptor, Connector, ConnectorWithAlpn, PendingAcceptance};
 
 /// An ordered CRYPTO stream per encryption level and the QUIC operations

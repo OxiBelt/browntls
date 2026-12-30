@@ -917,6 +917,15 @@ must also opt in at runtime. Enable this feature on the Tokio crate
 when using it directly. If only core enables EKU through another dependency,
 the session refuses a negotiated EKU handoff.
 
+`Session::into_parts` takes a session apart at any point: the core driver,
+the carrier, the action the session had not finished (the unsent rest of a
+write, keys not installed yet, a decision not made) and the CRYPTO bytes the
+driver has not consumed. Finish that action before asking the driver for
+another, and give it the bytes before reading the carrier again. The caller
+must also pass the carrier's selected version to the driver before those
+reads, as the `SessionParts` documentation describes. The parts of a failed
+session serve only to close the connection.
+
 ## Features
 
 `native` (default), `rustcrypto`, `tls12` (default), `openpgp` (RFC 6091

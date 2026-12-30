@@ -9,6 +9,8 @@ mod clients;
 mod common;
 #[path = "quic/custom.rs"]
 mod custom;
+#[path = "quic/parts.rs"]
+mod parts;
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
@@ -17,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use browntls_core::quic::{Connection, Install, Level, PathMode, Version};
+use browntls_core::quic::{Connection, Install, Level, OneRttPacketKeys, PathMode, Version};
 use browntls_core::revocation::RevocationStatus;
 use browntls_core::version::TLS13;
 use browntls_core::{ClientConfig, ServerConfig};
@@ -38,6 +40,7 @@ struct Carrier {
     outgoing: Pipe,
     installed: Vec<Level>,
     application: Option<Install>,
+    early: usize,
     validations: Vec<Vec<u8>>,
     version: Version,
     blocked: bool,
@@ -59,6 +62,7 @@ impl Carrier {
             outgoing,
             installed: Vec::new(),
             application: None,
+            early: 0,
             validations: Vec::new(),
             version,
             blocked: false,
@@ -165,6 +169,11 @@ impl CryptoIo for Carrier {
     }
 
     fn install_keys(&mut self, keys: Install) {
+        if matches!(keys, Install::ZeroRtt(_)) {
+            assert_eq!(self.installed, []);
+            self.early += 1;
+            return;
+        }
         self.installed.push(match &keys {
             Install::Handshake(_) => Level::Handshake,
             Install::OneRtt { next, .. } => {
@@ -185,16 +194,12 @@ impl CryptoIo for Carrier {
     }
 }
 
-fn exchange(sender: &Session<Carrier>, receiver: &Session<Carrier>) {
-    fn installed(session: &Session<Carrier>) -> &Install {
-        session.io().application.as_ref().unwrap()
+fn exchange(sender: &Carrier, receiver: &Carrier) {
+    fn keys(io: &Carrier) -> OneRttPacketKeys<'_> {
+        let installed = io.application.as_ref().unwrap();
+        installed.one_rtt_packet_keys(PathMode::Multipath).unwrap()
     }
-    let send = installed(sender)
-        .one_rtt_packet_keys(PathMode::Multipath)
-        .unwrap();
-    let recv = installed(receiver)
-        .one_rtt_packet_keys(PathMode::Multipath)
-        .unwrap();
+    let (send, recv) = (keys(sender), keys(receiver));
     for path in [0, 1] {
         let mut data = b"packet".to_vec();
         let tag = send
@@ -320,8 +325,8 @@ async fn repeated_cancellation_preserves_offsets_and_key_order() {
         client.handshake().await.unwrap();
         check(&client, 2);
         check(&server, 1);
-        exchange(&client, &server);
-        exchange(&server, &client);
+        exchange(client.io(), server.io());
+        exchange(server.io(), client.io());
 
         // A post-handshake step can keep driving tickets.
         timeout(Duration::from_secs(10), async {
@@ -457,9 +462,9 @@ async fn extended_update_after_cancelling_an_idle_read() {
         .await;
         client.start_extended_key_update().unwrap();
         tokio::join!(drive(&mut client), drive(&mut server));
-        exchange(&client, &server);
+        exchange(client.io(), server.io());
         server.confirm_extended_key_update(1).unwrap();
-        exchange(&server, &client);
+        exchange(server.io(), client.io());
         client.confirm_extended_key_update(1).unwrap();
         for session in [&mut client, &mut server] {
             assert!(session.discard_exporter(0));

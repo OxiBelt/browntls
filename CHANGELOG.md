@@ -27,6 +27,8 @@ A Tokio session over a custom driver takes a certificate status fetcher
 with `quic::Session::revocation_fetcher` (`ocsp` feature). The Tokio
 `quic::Connector` starts clients with a service identity, an ALPN
 override or a prepared DNS service binding attempt.
+`quic::Session::into_parts` gives back the driver, the carrier and the
+work the session had not finished.
 
 ## 0.2.1
 

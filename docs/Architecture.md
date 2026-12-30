@@ -2862,6 +2862,10 @@ withdraws it on either side. With the `key-log` feature the tests compare the
 early exporter on both transports with a separate derivation from the logged
 `EARLY_EXPORTER_SECRET`.
 
+`KernelConnection` has the same three methods. The exporter secrets stay in
+userspace at the handover and no key update changes them, so both sides
+still export the same values.
+
 ### TLS 1.3 external PSKs
 
 External pre-shared keys (RFC 9846 §4.3.11) live in `browntls_core::psk`. An
@@ -4481,6 +4485,20 @@ refusal, where `kernel_handoff_blocker` reports another reason first; it also
 refuses a partly received handshake message, which the kernel handover instead
 carries over and completes from the kernel's records.
 
+What needs the handshake but not the record keys stays available on the
+`KernelConnection`: the [exporters](#exporters), the RFC 9266 channel
+binding, [exported authenticators](#exported-authenticators-rfc-9261) with
+the contexts used before the handover still refused, and what the handshake
+negotiated (0-RTT acceptance, ECH status, server name, resumption data,
+delegated credentials, transparency information, TLS-PWD user name,
+`trusted_ca_keys` acknowledgement, user mapping hint and authorization
+data).
+A server calls `request_client_auth` there. When the client verifier
+answers that request's certificate with a pending revocation check, the
+connection fails at once with `internal_error`: no method resolves the check
+after the handover. A server that has to wait for revocation evidence
+authenticates the client before it.
+
 The library's limits stay in force. The driver reports the application data
 records the kernel sent (`records_sent`); at the suite's confidentiality limit
 (RFC 9846 §5.5) a TLS 1.3 connection queues a key refresh and a TLS 1.2
@@ -4497,7 +4515,9 @@ that protects records with the extracted secrets as Linux does
 (`crates/browntls-core/tests/cases/kernel.rs`): data in both directions,
 KeyUpdate from either side, tickets after the handover, post-handshake
 authentication, closure, the blockers, the limits and malformed records, for
-every suite with a kernel form on both providers.
+every suite with a kernel form on both providers. They also compare the
+exporters with the peer's across the handover and exchange exported
+authenticators in both directions.
 
 ### Key logging
 
@@ -5018,7 +5038,8 @@ be built with a struct literal; `CertifiedKey::new` remains.
 `browntls_core::exported_authenticator` adds `request_authenticator`,
 `authenticator` and `validate_authenticator` to `ClientConnection` and
 `ServerConnection` (with `std`) and to `UnbufferedClientConnection` and
-`UnbufferedServerConnection` (also without `std`) and to the DTLS
+`UnbufferedServerConnection` (also without `std`), to the
+`KernelConnection` either becomes (also without `std`) and to the DTLS
 `dtls::ClientConnection` and `dtls::ServerConnection` (RFC 9261 §1 covers
 DTLS 1.2 and later; the DTLS 1.3 exporter differs from TLS 1.3's only in
 its HKDF label prefix, and DTLS 1.2 handshakes always negotiate the

@@ -6,6 +6,7 @@ mod buffered;
 mod client_hello;
 mod construct;
 mod early_data;
+mod kernel;
 mod resolve_config;
 mod unbuffered;
 mod unbuffered_acceptor;
@@ -794,29 +795,6 @@ impl SideData for ServerConnectionData {
 
     fn has_unread_early_data(&self) -> bool {
         self.early_data.has_buffered_plaintext()
-    }
-}
-
-impl crate::kernel::KernelConnection<ServerConnectionData> {
-    /// Asks the client for a certificate after the handshake (RFC 9846
-    /// §4.7.2), as `ServerConnection::request_client_auth` does: the
-    /// CertificateRequest is queued for the kernel, and the client's answer
-    /// arrives through [`Self::handle_record`].
-    pub fn request_client_auth(&mut self) -> Result<(), Error> {
-        self.core.request_client_auth()
-    }
-
-    /// The state of the most recent post-handshake authentication, before
-    /// or after the handover, or `None` if none was requested.
-    pub fn post_handshake_auth_status(&self) -> Option<PostHandshakeAuthStatus> {
-        self.core.data.post_handshake_auth
-    }
-
-    /// The delegated credential (RFC 9345 §4.1.2) the client authenticated
-    /// with, before or after the handover; see
-    /// [`ServerConnection::client_delegated_credential`].
-    pub fn client_delegated_credential(&self) -> Option<&DelegatedCredential> {
-        self.core.data.client_delegated_credential.as_ref()
     }
 }
 

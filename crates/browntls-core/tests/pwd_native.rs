@@ -282,6 +282,22 @@ fn every_suite_on_every_curve() {
     }
 }
 
+/// The user name is still reported once the connection is in the kernel.
+#[test]
+fn a_kernel_connection_keeps_the_username() {
+    let suite = pwd_suites()
+        .into_iter()
+        .find(|s| s.suite() == browntls_core::CipherSuite::TLS_ECCPWD_WITH_AES_128_GCM_SHA256)
+        .unwrap();
+    let creds = credentials(USER, PASSWORD);
+    let mut config = server(&[suite], Some(pwd_config()), None);
+    config.enable_secret_extraction = true;
+    let (mut c, mut s) = connect(client(&[suite], &[Curve::P256], Some(creds)), config);
+    do_handshake(&mut c, &mut s).unwrap();
+    let (_, kernel) = s.dangerous_into_kernel_connection().unwrap();
+    assert_eq!(kernel.pwd_username(), Some(USER));
+}
+
 #[test]
 fn username_protection_on_p384_and_p521() {
     for curve in [Curve::P384, Curve::P521] {

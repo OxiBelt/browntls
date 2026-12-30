@@ -16,6 +16,10 @@
 //! `TLS_SET_RECORD_TYPE` control message) and new keys to install, in the
 //! order they apply.
 //!
+//! What does not touch the records works as before the handover: the
+//! exporters, exported authenticators (RFC 9261,
+//! [`crate::exported_authenticator`]) and what the handshake negotiated.
+//!
 //! Before the handover nothing of the connection may be left in flight: no
 //! received application data waiting to be read, no buffered part of a
 //! record, no records waiting to be written. A connection reports what
@@ -489,6 +493,19 @@ impl<Data: SideData> KernelConnection<Data> {
                     Ok(next) => next,
                     Err(err) => return Err(self.core.fail(err)),
                 };
+                if self.core.common_state.pending_revocation.is_some() {
+                    // Nothing resolves the query here, and the client's next
+                    // record, which would end the connection, may never come.
+                    let err = self.core.common_state.send_fatal_alert(
+                        AlertDescription::InternalError,
+                        Error::General(
+                            "a revocation query cannot be answered after the handover to \
+                             the kernel"
+                                .into(),
+                        ),
+                    );
+                    return Err(self.core.fail(err));
+                }
                 if key_update {
                     // RFC 8446 §5.1: a KeyUpdate ends its record; nothing
                     // may follow it under the old key.
@@ -674,6 +691,44 @@ impl<Data: SideData> KernelConnection<Data> {
         if let Some(kernel) = &mut self.core.common_state.kernel {
             kernel.push(output);
         }
+    }
+
+    /// Derives keying material bound to this connection (RFC 9846 §7.5, in
+    /// TLS 1.2 RFC 5705), the same as before the handover: the exporter does
+    /// not depend on the traffic keys the kernel holds. Fails once the
+    /// connection has failed.
+    pub fn export_keying_material<T: AsMut<[u8]>>(
+        &self,
+        mut output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        self.core
+            .export_keying_material(output.as_mut(), label, context)?;
+        Ok(output)
+    }
+
+    /// Derives keying material from the early exporter (RFC 9846 §7.5), when
+    /// the connection carried accepted 0-RTT data; see
+    /// `ConnectionCommon::export_early_keying_material` for what its values
+    /// may be used for.
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        mut output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        self.core
+            .export_early_keying_material(output.as_mut(), label, context)?;
+        Ok(output)
+    }
+
+    /// The `tls-exporter` channel binding of RFC 9266: 32 bytes exported
+    /// with the label `EXPORTER-Channel-Binding` and an empty context. In
+    /// TLS 1.2 it needs the extended master secret (RFC 7627), as the
+    /// exporter does.
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        self.export_keying_material([0u8; 32], b"EXPORTER-Channel-Binding", Some(&[]))
     }
 
     /// The connection's common state (read only).

@@ -884,3 +884,5 @@ fn a_fragment_size_below_the_kernel_floor_blocks_the_handover() {
     // Extracting the secrets alone is still allowed.
     client.dangerous_extract_secrets().unwrap();
 }
+
+include!("kernel/handshake_state.rs");

@@ -94,7 +94,7 @@ fn client_validate(
 }
 
 /// Defines the client methods on `$conn`, a client connection type whose
-/// `core` (reached through `Deref`) is a `ConnectionCore`.
+/// `core` (its own or reached through `Deref`) is a `ConnectionCore`.
 macro_rules! client_methods {
     ($conn:ty) => {
         impl $conn {
@@ -147,7 +147,7 @@ macro_rules! client_methods {
             /// [`Self::request_authenticator`] and not yet answered.
             ///
             /// The chain is verified for this connection's server name (the
-            /// name given to [`Self::new`] and sent as SNI), and the
+            /// name it was created with, sent as SNI), and the
             /// signature checked, by the configured server certificate
             /// verifier, at the time of the configured time provider.
             /// Secondary host names are not supported: requests carry no
@@ -184,6 +184,7 @@ macro_rules! client_methods {
 client_methods!(crate::client::ClientConnection);
 client_methods!(crate::client::UnbufferedClientConnection);
 client_methods!(crate::dtls::ClientConnection);
+client_methods!(crate::kernel::KernelConnection<ClientConnectionData>);
 
 // ------------------------------------------------------------------ server
 
@@ -250,7 +251,7 @@ fn server_validate(
 }
 
 /// Defines the server methods on `$conn`, a server connection type whose
-/// `core` (reached through `Deref`) is a `ConnectionCore`.
+/// `core` (its own or reached through `Deref`) is a `ConnectionCore`.
 macro_rules! server_methods {
     ($conn:ty) => {
         impl $conn {
@@ -336,3 +337,4 @@ macro_rules! server_methods {
 server_methods!(crate::server::ServerConnection);
 server_methods!(crate::server::UnbufferedServerConnection);
 server_methods!(crate::dtls::ServerConnection);
+server_methods!(crate::kernel::KernelConnection<ServerConnectionData>);

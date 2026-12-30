@@ -12,6 +12,8 @@
 mod prov;
 
 mod common;
+#[path = "revocation_server/kernel.rs"]
+mod kernel;
 
 use std::io::{Read, Write};
 use std::sync::{Arc, Mutex};

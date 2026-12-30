@@ -5,6 +5,8 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "quic/custom.rs"]
+mod custom;
 
 use std::collections::VecDeque;
 use std::future::poll_fn;
@@ -221,6 +223,18 @@ fn configs() -> (Connector, Arc<ServerConfig>) {
 // during parameter validation, and with key ownership outstanding.
 async fn resume(session: &mut Session<Carrier>) -> Result<(), Error> {
     poll_fn(|cx| std::pin::pin!(session.handshake()).poll(cx)).await
+}
+
+/// Drives both sides to completion, or to the first error of either.
+async fn handshakes(
+    client: &mut Session<Carrier>,
+    server: &mut Session<Carrier>,
+) -> Result<(), Error> {
+    timeout(Duration::from_secs(10), async {
+        tokio::try_join!(resume(client), resume(server)).map(|_| ())
+    })
+    .await
+    .unwrap()
 }
 
 fn check(session: &Session<Carrier>, expected: u8) {
@@ -481,11 +495,7 @@ async fn unavailable_status_keeps_the_verifier_policy() {
         let mut server = Acceptor::new(Arc::new(pki.server_config(&TLS13)))
             .accept(Version::V1, vec![2], s)
             .unwrap();
-        let result = timeout(Duration::from_secs(10), async {
-            tokio::try_join!(resume(&mut client), resume(&mut server))
-        })
-        .await
-        .unwrap();
+        let result = handshakes(&mut client, &mut server).await;
         if strict {
             assert!(matches!(result, Err(Error::Tls { .. })));
             assert!(client.connection().alert().is_some());

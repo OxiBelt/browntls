@@ -5,6 +5,8 @@ use std::fmt::Write as _;
 
 use clap::ValueEnum;
 
+use crate::text::{EscapedText, needs_escape};
+
 /// How a report is printed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Format {
@@ -95,9 +97,7 @@ impl Report {
 fn text_value(value: &Value, out: &mut String, indent: usize) {
     match value {
         Value::Str(s) => {
-            out.push(' ');
-            printable(s, out);
-            out.push('\n');
+            let _ = writeln!(out, " {}", EscapedText(s));
         }
         Value::Num(n) => {
             let _ = writeln!(out, " {n}");
@@ -122,27 +122,6 @@ fn text_value(value: &Value, out: &mut String, indent: usize) {
         Value::Obj(report) => {
             out.push('\n');
             report.text(out, indent + 2);
-        }
-    }
-}
-
-/// Whether `c` is escaped in reports: control characters (C0, DEL, C1),
-/// which can move the cursor or recolour a terminal, and the bidirectional
-/// formatting characters, which can reorder what is displayed.
-fn needs_escape(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-}
-
-/// Appends `s` with the characters of [`needs_escape`] escaped, so that
-/// text taken from a certificate or a peer cannot change how the terminal
-/// shows the rest.
-fn printable(s: &str, out: &mut String) {
-    for c in s.chars() {
-        if needs_escape(c) {
-            let _ = write!(out, "\\u{{{:x}}}", u32::from(c));
-        } else {
-            out.push(c);
         }
     }
 }
@@ -241,11 +220,14 @@ mod tests {
 
     #[test]
     fn terminal_controls_are_escaped() {
-        let report = Report::new().str("Name", "a\u{9b}31m\u{202e}b");
-        assert_eq!(report.render(Format::Text), "Name: a\\u{9b}31m\\u{202e}b\n");
+        let report = Report::new().str("Name", "a\u{9b}31m\u{202e}b\u{2028}\u{2029}");
+        assert_eq!(
+            report.render(Format::Text),
+            "Name: a\\u{9b}31m\\u{202e}b\\u{2028}\\u{2029}\n"
+        );
         assert_eq!(
             report.render(Format::Json),
-            "{\"name\":\"a\\u009b31m\\u202eb\"}\n"
+            "{\"name\":\"a\\u009b31m\\u202eb\\u2028\\u2029\"}\n"
         );
     }
 

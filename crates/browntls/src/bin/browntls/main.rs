@@ -16,6 +16,7 @@ mod hash;
 mod io;
 mod key;
 mod output;
+mod text;
 mod x509;
 
 use std::process::ExitCode;

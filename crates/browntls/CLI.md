@@ -548,6 +548,14 @@ Reports print `name: value` lines, or one JSON object with
 words). Text taken from input files has control characters and the
 bidirectional formatting characters escaped, in both formats.
 
+Processing errors from commands print one line to standard error, with
+control characters, Unicode line/paragraph separators and bidirectional
+formatting characters written as `\u{hex}`. Text report values use the same
+escaping; JSON reports use JSON escapes. Ordinary Unicode and existing
+backslash escapes remain readable in diagnostics. The argument parser keeps
+its own help and usage layout. Check the exit status when automating the CLI.
+Checksum manifests and binary outputs retain their command-specific formats.
+
 | Status | Meaning |
 |---|---|
 | 0 | Success |
@@ -555,6 +563,13 @@ bidirectional formatting characters escaped, in both formats.
 | 2 | The command failed (invalid command line, unreadable input, unsupported key, I/O error) |
 
 ## Testing
+
+`cargo test -p browntls --features cli --test cli_diagnostics` checks file
+open, read and output errors through the built CLI, including single-line
+diagnostics, failure status and empty standard output. Unix tests include
+dangling symlinks and existing output files; Linux also covers non-UTF-8
+filenames. The shared formatter has unit tests for message/context escaping
+and formatter errors.
 
 `cargo test -p browntls --features cli` runs unit tests of the encoders and
 report writer, and `tests/cli/key.rs`, which runs the built binary: every

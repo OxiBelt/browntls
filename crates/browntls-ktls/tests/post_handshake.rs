@@ -239,6 +239,7 @@ fn a_failed_stream_takes_no_authenticators() {
     );
     let request = client.request_authenticator(b"one", &extensions).unwrap();
     let answer = server.authenticator(Some(&request), Some(&key)).unwrap();
+    let asked = server.request_authenticator(b"two", &extensions).unwrap();
     server.get_ref().shutdown(Shutdown::Both).unwrap();
     let err = client.read(&mut [0; 8]).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::UnexpectedEof);
@@ -246,9 +247,9 @@ fn a_failed_stream_takes_no_authenticators() {
         .validate_authenticator(Some(&request), &answer)
         .unwrap_err();
     client
-        .request_authenticator(b"two", &extensions)
+        .request_authenticator(b"three", &extensions)
         .unwrap_err();
-    client.authenticator(&request, None).unwrap_err();
+    client.authenticator(&asked, None).unwrap_err();
 }
 
 /// The client sends a heartbeat request as its last record from userspace;

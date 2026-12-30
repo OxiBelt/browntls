@@ -129,7 +129,9 @@ macro_rules! post_handshake_methods {
             /// `kernel_connection().post_handshake_auth_status()` after a
             /// read, and at `kernel_connection().common_state()` for the
             /// certificates. Data read before the status is
-            /// `Authenticated` is not from an authenticated client. A
+            /// `Authenticated` is not from an authenticated client. After
+            /// a request made before the handover, plaintext taken over
+            /// from userspace may be older than the status too. A
             /// certificate the verifier refuses ends the connection, and
             /// the read reports it.
             ///

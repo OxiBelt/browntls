@@ -303,6 +303,7 @@ fn early_data_ends_at_a_hello_verify_request() {
     let now = Duration::from_secs(1000);
     let mut hello = client_datagrams(&mut conn, now).remove(0);
     conn.send_early_data(b"early", &mut Vec::new()).unwrap();
+    assert!(early_export(&conn).is_ok());
 
     let acceptor = dtls::Acceptor::new_with_versions(server, dtls::Versions::V1_2).unwrap();
     let mut answer = Vec::new();
@@ -310,6 +311,7 @@ fn early_data_ends_at_a_hello_verify_request() {
     assert!(matches!(accepted, dtls::Accepted::Retry));
     assert_eq!(answer[13], 3, "a HelloVerifyRequest");
     conn.read_datagram(&mut answer, now).unwrap();
+    assert!(early_export(&conn).is_err());
     assert_eq!(conn.max_early_data(), None);
     assert_eq!(conn.early_data_bytes_left(), 0);
     assert!(conn.send_early_data(b"late", &mut Vec::new()).is_err());
@@ -703,6 +705,7 @@ fn early_data_is_rejected_when_the_server_selects_a_connection_id() {
     // handshake resumes (the cookie exchange is skipped all the same).
     assert!(conn.outbound_connection_id().is_some());
     assert!(!conn.is_early_data_accepted() && !srv.conn.is_early_data_accepted());
+    assert!(early_export(&conn).is_err() && early_export(&srv.conn).is_err());
     assert!(srv.early.is_empty() && sim.server_received.is_empty());
     assert!(srv.conn.skipped_cookie_exchange() && srv.conn.is_address_validated());
     assert_eq!(srv.conn.handshake_kind(), Some(HandshakeKind::Resumed));
@@ -734,6 +737,8 @@ fn the_acceptor_keeps_early_data_from_the_client_hello_datagram() {
     assert!(out.is_empty() && accepted.is_early_data_accepted());
     assert_eq!(accepted.take_acceptor_early_data(), [b"shared".to_vec()]);
     assert!(accepted.take_acceptor_early_data().is_empty());
+    assert_eq!(early_export(&accepted).ok(), early_export(&conn).ok());
+    assert!(early_export(&accepted).is_ok());
 
     let mut srv = EarlyServer::new(*accepted);
     srv.received = first.len();

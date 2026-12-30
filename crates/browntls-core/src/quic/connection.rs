@@ -179,6 +179,49 @@ impl<Data: SideData> ConnectionCommon<Data> {
             .export_keying_material(output.as_mut(), label, context)?;
         Ok(output)
     }
+
+    /// The 0-RTT data of this connection is refused, so what is exported
+    /// for it is of no more use.
+    pub(super) fn withdraw_early_exporter(&mut self) {
+        self.core.common_state.early_exporter = None;
+    }
+
+    /// Derives keying material from the early exporter (RFC 9846 §7.5,
+    /// `early_exporter_master_secret`), the exporter for use with 0-RTT data.
+    ///
+    /// Available on a client from the moment it offers 0-RTT and on a
+    /// server once it has accepted 0-RTT, like [`Self::zero_rtt_keys`] not
+    /// while a [`super::Driver`] waits for the decision on the client's
+    /// transport parameters. The client loses it again if the
+    /// server rejects 0-RTT, as a HelloRetryRequest always does, since the
+    /// two sides would no longer agree on the value; neither side has it
+    /// once the connection has failed. Like 0-RTT data the output is bound
+    /// to the ClientHello and the PSK only: it is not forward secret, and an
+    /// attacker who replays the ClientHello replays it too. Use
+    /// [`Self::export_keying_material`] for anything else; the two never
+    /// return the same value.
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        mut output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        if self.quic().validate_params && self.core.common_state.side == super::Side::Server {
+            return Err(Error::general(
+                "early exporter unavailable: transport parameters not validated",
+            ));
+        }
+        self.core
+            .export_early_keying_material(output.as_mut(), label, context)?;
+        Ok(output)
+    }
+
+    /// The `tls-exporter` channel binding of RFC 9266: 32 bytes exported
+    /// with the label `EXPORTER-Channel-Binding` and an empty context.
+    /// Fails until the handshake is complete.
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        self.export_keying_material([0u8; 32], b"EXPORTER-Channel-Binding", Some(&[]))
+    }
 }
 
 impl<Data> Deref for ConnectionCommon<Data> {
@@ -591,6 +634,27 @@ impl Connection {
         match self {
             Self::Client(conn) => conn.export_keying_material(output, label, context),
             Self::Server(conn) => conn.export_keying_material(output, label, context),
+        }
+    }
+
+    /// See [`ConnectionCommon::export_early_keying_material`].
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        match self {
+            Self::Client(conn) => conn.export_early_keying_material(output, label, context),
+            Self::Server(conn) => conn.export_early_keying_material(output, label, context),
+        }
+    }
+
+    /// See [`ConnectionCommon::tls_exporter_channel_binding`].
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        match self {
+            Self::Client(conn) => conn.tls_exporter_channel_binding(),
+            Self::Server(conn) => conn.tls_exporter_channel_binding(),
         }
     }
 }

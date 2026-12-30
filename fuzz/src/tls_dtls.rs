@@ -515,6 +515,12 @@ fn check_established(pair: &Pair, mode: Mode, offered_ticket: bool, resumption_d
     let a = client.export_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", Some(b"ctx"));
     let b = server.export_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", Some(b"ctx"));
     assert_eq!(a.expect("client exporter"), b.expect("server exporter"));
+    let a = client.tls_exporter_channel_binding();
+    let b = server.tls_exporter_channel_binding();
+    assert_eq!(a.expect("client binding"), b.expect("server binding"));
+    // Nothing here allows 0-RTT.
+    let early = client.export_early_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", None);
+    assert!(early.is_err());
 
     let resumed = server.handshake_kind() == Some(HandshakeKind::Resumed);
     assert_eq!(

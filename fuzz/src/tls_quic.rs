@@ -828,6 +828,13 @@ fn check_handshake(
     } else {
         assert!(s.zero_rtt_keys().is_none());
     }
+    // The early exporter goes with accepted 0-RTT on both sides.
+    let early = [&client.conn, &server.conn].map(|conn| {
+        conn.export_early_keying_material([0u8; 32], b"EXPORTER-quic", None)
+            .ok()
+    });
+    assert_eq!(early[0], early[1]);
+    assert_eq!(early[0].is_some(), s.is_early_data_accepted());
 }
 
 /// What every completed handshake agrees on: each side has the other's
@@ -861,6 +868,8 @@ fn check_agreement(
         .export_keying_material([0u8; 32], label, context)
         .unwrap();
     assert_eq!(a, b, "exporters differ");
+    let binding = client.conn.tls_exporter_channel_binding().unwrap();
+    assert_eq!(server.conn.tls_exporter_channel_binding(), Ok(binding));
     let packet = packet(input);
     for level in [HANDSHAKE, ONE_RTT] {
         let c = client.keys[level].as_ref().expect("client keys");

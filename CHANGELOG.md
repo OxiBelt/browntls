@@ -18,6 +18,10 @@ did. `dtls::ClientConnection` and `quic::ClientConnection` gain
 QUIC clients do: `new_with_alpn`, `new_with_identity_and_alpn` and both
 with explicit `Settings`.
 
+DTLS and QUIC connections, on both sides, have the early exporter for 0-RTT
+data (`export_early_keying_material`, RFC 9846 section 7.5) and the
+`tls-exporter` channel binding (`tls_exporter_channel_binding`, RFC 9266).
+
 A client that offered 0-RTT with a ticket and also external PSKs now
 drops what belonged to its 0-RTT data when the server selects one of the
 latter: the early exporter, and the 0-RTT keys that

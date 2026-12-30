@@ -4,7 +4,6 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use browntls_core::quic::{ClientConnection, Driver, ServerConnection};
-use browntls_core::revocation::RevocationStatus;
 use browntls_core::server::WebPkiClientVerifier;
 use browntls_core::{CertificateError, Error as CoreError};
 use browntls_tokio::revocation::RevocationFetcher;

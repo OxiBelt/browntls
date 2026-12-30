@@ -24,7 +24,9 @@ changes and transport-parameter decisions. The caller supplies the QUIC
 transport and validates RFC 9368 version information. See the
 [QUIC examples](crates/browntls/README.md#quic-v1-and-v2).
 A Tokio session over a custom driver takes a certificate status fetcher
-with `quic::Session::revocation_fetcher` (`ocsp` feature).
+with `quic::Session::revocation_fetcher` (`ocsp` feature). The Tokio
+`quic::Connector` starts clients with a service identity, an ALPN
+override or a prepared DNS service binding attempt.
 
 ## 0.2.1
 

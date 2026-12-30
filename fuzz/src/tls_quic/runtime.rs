@@ -8,8 +8,12 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use browntls_core::pki_types::ServerName;
+use browntls_core::pki_types::{DnsName, ServerName};
 use browntls_core::quic::{ClientConnection, Driver, Install, Level, Version};
+use browntls_core::svcb::{
+    DnsWireName, Lookup, Policy, PreparedAttempt, Progress, Query, RecordType, Resolution,
+};
+use browntls_core::{ClientConfig, ClientServerIdentity, ReferenceIdentifier, ServiceIdentity};
 use browntls_tokio::quic::{Acceptor, Connector, CryptoIo, Error, PendingAcceptance, Session};
 use browntls_tokio::revocation::RevocationFetcher;
 
@@ -147,7 +151,68 @@ fn update(cx: &mut Context<'_>, client: &mut Session<End>, server: &mut Session<
     panic!("QUIC update stalled")
 }
 
-/// Flags (lazy, EKU, V1, refuse, custom client driver) then fragment size minus 16.
+fn identity(name: ServerName<'static>) -> ClientServerIdentity {
+    let reference = ReferenceIdentifier::Dns(DnsName::try_from("localhost").unwrap());
+    ClientServerIdentity::new(name, ServiceIdentity::new(vec![reference]).unwrap())
+}
+
+/// An h3 attempt for `localhost` from one HTTPS record.
+fn attempt(config: Arc<ClientConfig>) -> PreparedAttempt {
+    let origin = DnsName::try_from("localhost").unwrap();
+    let mut resolution =
+        Resolution::https(config, origin, 443, None, Policy::new(&|_, _, _| true)).unwrap();
+    let name = DnsWireName::from_wire(b"\x09localhost\0").unwrap();
+    let query = Query {
+        name,
+        record_type: RecordType::Https,
+    };
+    let answer = Lookup::Answer {
+        owner: name,
+        records: &[b"\0\x01\0\0\x01\0\x03\x02h3\0\x02\0\0"],
+    };
+    let Progress::Complete(mut plan) = resolution.advance(query, answer).unwrap() else {
+        panic!("expected a QUIC attempt");
+    };
+    plan.alternatives.remove(0)
+}
+
+/// Starts the client by its own driver or in one of a connector's ways:
+/// plainly, for a service identity, with an ALPN override, with both, or
+/// from a prepared attempt. The last three offer h3.
+fn start(
+    start: u8,
+    config: Arc<ClientConfig>,
+    fetcher: Arc<RevocationFetcher>,
+    io: End,
+) -> Session<End> {
+    let name = ServerName::try_from("localhost").unwrap();
+    let (v, params) = (Version::V1, vec![1]);
+    if start == 5 {
+        let conn = ClientConnection::new(config, v, name, params).unwrap();
+        return Session::new(Driver::client(conn).unwrap(), io).revocation_fetcher(fetcher);
+    }
+    let connector = Connector::new(config.clone());
+    assert!(connector.supports_quic_multipath());
+    let connector = connector.revocation_fetcher(fetcher);
+    let h3 = vec![b"h3".to_vec()];
+    match start {
+        0 => connector.connect(name, v, params, io),
+        1 => connector.connect_with_identity(identity(name), v, params, io),
+        2 => connector.with_alpn(h3).connect(name, v, params, io),
+        3 => connector
+            .with_alpn(h3)
+            .connect_with_identity(identity(name), v, params, io),
+        _ => {
+            let mut config = config;
+            Arc::make_mut(&mut config).alpn_protocols = h3;
+            connector.connect_prepared(&attempt(config), v, params, io)
+        }
+    }
+    .unwrap()
+}
+
+/// Flags (lazy, EKU, V1, refuse), with the way to start the client in the
+/// high bits, then fragment size minus 16.
 pub(super) fn run(input: &mut Input<'_>) {
     let flags = input.byte();
     let lazy = flags & 1 != 0;
@@ -158,10 +223,15 @@ pub(super) fn run(input: &mut Input<'_>) {
         Version::V2
     };
     let reject = flags & 8 != 0;
+    let way = (flags >> 4) % 6;
+    let h3 = (2..5).contains(&way);
     let chunk = 16 + usize::from(input.byte());
     let (mut client_config, mut server_config) = super::driver::configs();
     Arc::make_mut(&mut client_config).extended_key_update = eku;
     Arc::make_mut(&mut server_config).extended_key_update = eku;
+    if h3 {
+        Arc::make_mut(&mut server_config).alpn_protocols = vec![b"h3".to_vec()];
+    }
     let end = |rx, tx| End {
         rx,
         tx,
@@ -178,19 +248,12 @@ pub(super) fn run(input: &mut Input<'_>) {
     let fetcher = Arc::new(RevocationFetcher::new(|_, _| async {
         Err(io::ErrorKind::Unsupported.into())
     }));
-    let name = ServerName::try_from("localhost").unwrap();
-    let io = end(a.clone(), b.clone());
-    let mut client = if flags & 16 != 0 {
-        let conn = ClientConnection::new(client_config, Version::V1, name, vec![1]).unwrap();
-        Session::new(Driver::client(conn).unwrap(), io).revocation_fetcher(fetcher.clone())
-    } else {
-        let connector = Connector::new(client_config);
-        assert!(connector.supports_quic_multipath());
-        connector
-            .revocation_fetcher(fetcher.clone())
-            .connect(name, Version::V1, vec![1], io)
-            .unwrap()
-    };
+    let mut client = start(
+        way,
+        client_config,
+        fetcher.clone(),
+        end(a.clone(), b.clone()),
+    );
     let mut cx = Context::from_waker(Waker::noop());
     let io = end(b, a);
     let mut server = if lazy {
@@ -244,6 +307,7 @@ pub(super) fn run(input: &mut Input<'_>) {
                 assert_eq!(side.connection().version(), selected);
                 assert_eq!(side.io().level, Level::OneRtt);
                 assert_eq!(side.io().decisions, 1);
+                assert_eq!(side.connection().alpn_protocol().is_some(), h3);
             }
             if eku {
                 update(&mut cx, &mut client, &mut server);

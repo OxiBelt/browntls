@@ -414,11 +414,11 @@ let stream = connector.connect_with_identity(identity, socket).await?;
 let matched = stream.get_ref().1.matched_service_identity();
 ```
 
-The unbuffered Tokio connector and the core TLS, DTLS and QUIC APIs offer
-the same policy. Linux kTLS uses the authenticated userspace result. The
-low-level `EndEntityCert::verify_service_identity` checks the leaf SAN
-and returns the matching reference. Callers using it directly must also
-verify the certificate path and the peer's proof of possession.
+The unbuffered and QUIC Tokio connectors and the core TLS, DTLS and QUIC
+APIs offer the same policy. Linux kTLS uses the authenticated userspace
+result. The low-level `EndEntityCert::verify_service_identity` checks the
+leaf SAN and returns the matching reference. Callers using it directly must
+also verify the certificate path and the peer's proof of possession.
 
 Existing configurations with underscores in DNS labels need valid DNS names
 and corresponding certificates. An underscore is required at the start of
@@ -5229,8 +5229,9 @@ separate from the alternative endpoint, and check destination policy again
 against each resolved address before dialing.
 
 Use `PreparedAttempt` with buffered or unbuffered TLS, QUIC-TLS, low-level
-DTLS, the Tokio TLS and DTLS adapters, or the blocking UDP client. On Linux,
-the prepared userspace TLS connection can use the existing kTLS handoff.
+DTLS, the Tokio TLS, DTLS and QUIC-TLS adapters, or the blocking UDP client.
+On Linux, the prepared userspace TLS connection can use the existing kTLS
+handoff.
 Each attempt carries its own `ClientConfig`: a copy of the configuration
 given to `Resolution`, of which only the ECH mode, session resumption, 0-RTT
 and the ALPN list differ. The adapters' `connect_prepared` and

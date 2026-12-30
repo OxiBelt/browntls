@@ -9,7 +9,8 @@ use browntls_core::pki_types::ServerName;
 use browntls_core::quic::{
     Accepted, Acceptor as CoreAcceptor, ClientConnection, Driver, Level, ServerConnection, Version,
 };
-use browntls_core::{ClientConfig, ServerConfig};
+use browntls_core::svcb::PreparedAttempt;
+use browntls_core::{ClientConfig, ClientServerIdentity, Error as CoreError, ServerConfig};
 
 use super::{CryptoIo, Error, Input, MAX_STEPS, Session};
 use crate::common::{RevocationSource, coop};
@@ -55,12 +56,108 @@ impl Connector {
         params: Vec<u8>,
         io: I,
     ) -> Result<Session<I>, Error> {
-        let conn = ClientConnection::new(self.config.clone(), original, name, params)
-            .map_err(Error::Core)?;
-        let driver = Driver::client(conn).map_err(Error::Core)?;
+        self.start(
+            ClientConnection::new(self.config.clone(), original, name, params),
+            io,
+        )
+    }
+
+    /// Like [`Self::connect`], using RFC 9525 service identity matching.
+    /// `identity` supplies the routing name sent as SNI and the reference
+    /// identifiers checked against the server certificate.
+    pub fn connect_with_identity<I: CryptoIo>(
+        &self,
+        identity: ClientServerIdentity,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        self.start(
+            ClientConnection::new_with_identity(self.config.clone(), original, identity, params),
+            io,
+        )
+    }
+
+    /// Like [`Self::connect`], using a DNS service binding attempt that
+    /// the caller prepared and validated. Refused unless the attempt's
+    /// transport is QUIC.
+    ///
+    /// The TLS configuration and the identity are the attempt's own, from
+    /// its `Resolution`. This connector's `ClientConfig` is not consulted.
+    /// Its revocation fetcher applies.
+    pub fn connect_prepared<I: CryptoIo>(
+        &self,
+        attempt: &PreparedAttempt,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        self.start(attempt.quic_connection(original, params), io)
+    }
+
+    /// Override the configuration's ALPN protocols for one connection.
+    pub fn with_alpn(&self, alpn_protocols: Vec<Vec<u8>>) -> ConnectorWithAlpn<'_> {
+        ConnectorWithAlpn {
+            inner: self,
+            alpn_protocols,
+        }
+    }
+
+    fn start<I: CryptoIo>(
+        &self,
+        conn: Result<ClientConnection, CoreError>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        let driver = conn.and_then(Driver::client).map_err(Error::Core)?;
         let mut session = Session::new(driver, io);
         session.revocation = self.source.for_stream();
         Ok(session)
+    }
+}
+
+/// A [`Connector`] with per-connection ALPN protocols. See
+/// [`Connector::with_alpn`].
+#[derive(Debug)]
+pub struct ConnectorWithAlpn<'c> {
+    inner: &'c Connector,
+    alpn_protocols: Vec<Vec<u8>>,
+}
+
+impl ConnectorWithAlpn<'_> {
+    /// [`Connector::connect`] with these ALPN protocols.
+    pub fn connect<I: CryptoIo>(
+        self,
+        name: ServerName<'static>,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        let conn = ClientConnection::new_with_alpn(
+            self.inner.config.clone(),
+            original,
+            name,
+            params,
+            self.alpn_protocols,
+        );
+        self.inner.start(conn, io)
+    }
+
+    /// [`Connector::connect_with_identity`] with these ALPN protocols.
+    pub fn connect_with_identity<I: CryptoIo>(
+        self,
+        identity: ClientServerIdentity,
+        original: Version,
+        params: Vec<u8>,
+        io: I,
+    ) -> Result<Session<I>, Error> {
+        let conn = ClientConnection::new_with_identity_and_alpn(
+            self.inner.config.clone(),
+            original,
+            identity,
+            params,
+            self.alpn_protocols,
+        );
+        self.inner.start(conn, io)
     }
 }
 

@@ -4,6 +4,8 @@
 #![deny(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+#[path = "quic/clients.rs"]
+mod clients;
 mod common;
 #[path = "quic/custom.rs"]
 mod custom;
@@ -15,9 +17,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use browntls_core::ServerConfig;
 use browntls_core::quic::{Connection, Install, Level, PathMode, Version};
+use browntls_core::revocation::RevocationStatus;
 use browntls_core::version::TLS13;
+use browntls_core::{ClientConfig, ServerConfig};
 use browntls_tokio::quic::{Acceptor, Connector, CryptoIo, Error, PendingAcceptance, Session};
 use common::{Pki, localhost};
 use tokio::time::timeout;
@@ -223,6 +226,30 @@ fn configs() -> (Connector, Arc<ServerConfig>) {
 // during parameter validation, and with key ownership outstanding.
 async fn resume(session: &mut Session<Carrier>) -> Result<(), Error> {
     poll_fn(|cx| std::pin::pin!(session.handshake()).poll(cx)).await
+}
+
+/// A client whose verifier asks for live certificate status, and refuses
+/// a certificate without it when `strict`.
+fn live_status_config(pki: &Pki, strict: bool) -> ClientConfig {
+    use browntls_core::client::WebPkiServerVerifier;
+    use browntls_core::revocation::{RevocationDigests, RevocationPolicy};
+    use browntls_core::time_provider::DefaultTimeProvider;
+
+    #[cfg(feature = "native")]
+    let digests = RevocationDigests::native();
+    #[cfg(not(feature = "native"))]
+    let digests = RevocationDigests::rustcrypto();
+    let policy = RevocationPolicy::new(digests).with_live_ocsp(Arc::new(DefaultTimeProvider));
+    let verifier =
+        WebPkiServerVerifier::builder_with_provider(Arc::new(pki.roots()), common::provider())
+            .with_revocation_policy(if strict { policy } else { policy.best_effort() })
+            .build()
+            .unwrap();
+    ClientConfig::builder_with_provider(common::provider())
+        .with_protocol_versions(&[&TLS13])
+        .unwrap()
+        .with_webpki_verifier(verifier)
+        .with_no_client_auth()
 }
 
 /// Drives both sides to completion, or to the first error of either.
@@ -448,28 +475,9 @@ async fn unavailable_status_keeps_the_verifier_policy() {
     #[cfg(feature = "ocsp")]
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use browntls_core::ClientConfig;
-    use browntls_core::client::WebPkiServerVerifier;
-    use browntls_core::revocation::{RevocationDigests, RevocationPolicy, RevocationStatus};
-    use browntls_core::time_provider::DefaultTimeProvider;
-
     let pki = Pki::new();
     for strict in [false, true] {
-        #[cfg(feature = "native")]
-        let digests = RevocationDigests::native();
-        #[cfg(not(feature = "native"))]
-        let digests = RevocationDigests::rustcrypto();
-        let policy = RevocationPolicy::new(digests).with_live_ocsp(Arc::new(DefaultTimeProvider));
-        let verifier =
-            WebPkiServerVerifier::builder_with_provider(Arc::new(pki.roots()), common::provider())
-                .with_revocation_policy(if strict { policy } else { policy.best_effort() })
-                .build()
-                .unwrap();
-        let config = ClientConfig::builder_with_provider(common::provider())
-            .with_protocol_versions(&[&TLS13])
-            .unwrap()
-            .with_webpki_verifier(verifier)
-            .with_no_client_auth();
+        let config = live_status_config(&pki, strict);
         let connector = Connector::new(Arc::new(config));
         #[cfg(feature = "ocsp")]
         let fetches = Arc::new(AtomicUsize::new(0));

@@ -12,8 +12,12 @@ pub fn seeds() -> Vec<Vec<u8>> {
     crate::init();
     let mut seeds = vec![vec![6, 0], vec![6, 1], vec![6, 2], vec![6, 3]];
 
-    for (flags, chunk) in [(0, 64), (1, 17), (2, 97), (7, 63), (9, 31), (16, 45)] {
+    for (flags, chunk) in [(0, 64), (1, 17), (2, 97), (7, 63), (9, 31)] {
         seeds.push(vec![7, flags, chunk]);
+    }
+    // The other ways to start the client.
+    for way in 1..6u8 {
+        seeds.push(vec![7, (way << 4) | (way % 3), 40 + way]);
     }
 
     // 0: Initial keys for the RFC 9001 Appendix A connection ID, both

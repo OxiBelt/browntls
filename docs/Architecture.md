@@ -5809,6 +5809,9 @@ A version mismatch cannot resume a session or authorize early data.
   use `step()` for tickets and updates. Keep the session across cancelled
   waits. The carrier supplies the selected version before the client
   processes server CRYPTO and when the server accepts peer parameters.
+  With the `ocsp` feature a session answers its verifier's certificate
+  status queries through a `RevocationFetcher`, whether a connector, an
+  acceptor or `Session::new` made it. The verifier still decides.
   See the [Tokio integration](../crates/browntls-tokio/README.md#quic-tls).
 - Input backpressure. `read_hs_partial` reports the prefix accepted up to
   a pause, including any incomplete message it buffered. Retain the suffix

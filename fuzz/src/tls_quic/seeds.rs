@@ -12,7 +12,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     crate::init();
     let mut seeds = vec![vec![6, 0], vec![6, 1], vec![6, 2], vec![6, 3]];
 
-    for (flags, chunk) in [(0, 64), (1, 17), (2, 97), (7, 63), (9, 31)] {
+    for (flags, chunk) in [(0, 64), (1, 17), (2, 97), (7, 63), (9, 31), (16, 45)] {
         seeds.push(vec![7, flags, chunk]);
     }
 

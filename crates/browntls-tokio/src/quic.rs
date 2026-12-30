@@ -4,6 +4,7 @@
 //! the first ClientHello before choosing a server configuration, use
 //! [`PendingAcceptance`]. For custom client identities, ALPN overrides or
 //! server 0-RTT checks, wrap a fresh core [`Driver`] in [`Session::new`].
+//! With the `ocsp` feature, each of them takes a `revocation_fetcher`.
 //! Servers reject early data by default. Install a replay and compatibility
 //! check before constructing the driver or converting an accepted hello.
 //!
@@ -23,12 +24,16 @@
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
+#[cfg(feature = "ocsp")]
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use browntls_core::quic::{Connection, Driver, Event, Install, Level, Version};
 use browntls_core::{AlertDescription, Error as CoreError, PeerMisbehaved};
 
 use crate::common::{PeerRevocation, RevocationSource, coop};
+#[cfg(feature = "ocsp")]
+use crate::revocation::RevocationFetcher;
 
 mod setup;
 pub use setup::{Acceptor, Connector, PendingAcceptance};
@@ -246,8 +251,9 @@ impl<I> fmt::Debug for Session<I> {
 }
 
 impl<I: CryptoIo> Session<I> {
-    /// Pair an unpolled driver with its carrier. Without a fetcher,
-    /// revocation queries get `Unavailable` under the verifier's policy.
+    /// Pair an unpolled driver with its carrier. Without a fetcher (the
+    /// `revocation_fetcher` method of the `ocsp` feature), revocation
+    /// queries get `Unavailable` under the verifier's policy.
     pub fn new(driver: Driver, io: I) -> Self {
         Self {
             driver,
@@ -259,6 +265,20 @@ impl<I: CryptoIo> Session<I> {
             complete: false,
             failed: false,
         }
+    }
+
+    /// Fetch certificate status when requested by the verifier. Attach
+    /// the fetcher before driving the session: a query answered earlier
+    /// keeps its answer. A lookup still running is asked again of
+    /// `fetcher`, which also replaces the one a [`Connector`],
+    /// [`Acceptor`] or [`PendingAcceptance`] gave this session.
+    #[cfg(feature = "ocsp")]
+    #[must_use = "drive the returned session to use the fetcher"]
+    pub fn revocation_fetcher(mut self, fetcher: Arc<RevocationFetcher>) -> Self {
+        let mut source = RevocationSource::default();
+        source.set_fetcher(fetcher);
+        self.revocation = source.for_stream();
+        self
     }
 
     /// The carrier, for example to inspect packet state.

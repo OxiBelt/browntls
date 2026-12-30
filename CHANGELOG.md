@@ -58,6 +58,10 @@ Without one, servers keep the configuration they were created with. The
 blocking `UdpServer` and the Tokio `UdpServer` and `UdpListener` take it
 through `new_with_settings`.
 
+Tokio's DTLS `UdpListener` can set the event server's handshake and ECH
+retry limits, their timeouts and the connection ID routing key, before and
+while its driver runs.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

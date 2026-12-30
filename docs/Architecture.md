@@ -5567,22 +5567,22 @@ separate relay carries authenticated traffic to the back-end server (below).
   and reads each ID under the key its key ID names (`with_connection_id_routing`
   once per key, `without_connection_id_routing` to drop one); the back-end
   servers switch the key that new connections issue under while serving
-  (`dtls::Acceptor::set_connection_id_routing` and the blocking and Tokio
-  `UdpServer::set_connection_id_routing`), and a connection keeps issuing under
-  the key it began with. The client-facing adapters take a new acceptor while
-  serving (`UdpServer::set_ech_split` again,
+  (`dtls::Acceptor::set_connection_id_routing`, the blocking and Tokio
+  `UdpServer::set_connection_id_routing` and Tokio's
+  `UdpListener::set_connection_id_routing`), and a connection keeps issuing
+  under the key it began with. The client-facing adapters take a new acceptor
+  while serving (`UdpServer::set_ech_split` again,
   `ClientFacingListener::set_acceptor` in Tokio); learned routes stay. A forward
   learns its route under the keys of the acceptor that made it, so the new key
   must reach the client-facing server at least `handshake_timeout` before the
   back-end servers issue under it. During a rotation an observer can tell the
   connections of the old key from those of the new one. The route is learnt from
-  the first complete back-end message numbered 1 that parses as a
-  ServerHello with a routed ID after tunnel authentication; anything else
-  under that number is dropped and the next one awaited. Routed IDs are
-  browntls's own format, so the back-end servers must be browntls (or
-  follow it); the client needs nothing beyond RFC 9146 and
-  RFC 9853. DTLS 1.2 records (whose connection ID length the client-facing
-  server cannot know without state) are not routed.
+  the first complete back-end message numbered 1 that parses as a ServerHello
+  with a routed ID after tunnel authentication; anything else under that number
+  is dropped and the next one awaited. Routed IDs are browntls's own format, so
+  the back-end servers must be browntls (or follow it); the client needs nothing
+  beyond RFC 9146 and RFC 9853. DTLS 1.2 records (whose connection ID length the
+  client-facing server cannot know without state) are not routed.
 - Blocking adapter: `dtls::UdpServer::set_ech_split` (with
   `set_split_limits`, `forwards` and the events `Forwarded`,
   `ForwardValidated` and `ForwardEnded`) turns the server into a
@@ -6765,6 +6765,16 @@ The opt-in Pion suite checks RFC 9853 rebind after mutual authentication and
 an application exchange on one association. The simulated network checks
 ACK loss and ordering, timeout, epoch rollover and replay independently
 of peer support for those scenarios.
+
+A Tokio `UdpListener` changes the bounds of the event server its driver owns
+through shared memory with one slot per setting, before and while the driver
+runs: `set_max_handshakes`, `set_handshake_timeout`, `set_max_ech_retries`,
+`set_ech_retry_timeout` and `set_connection_id_routing`, which mean what they
+mean on `UdpServer`. The calls return at once and the driver applies the
+latest values before its next step. They never interrupt a session's send or
+close under way, unlike a dropped handle. A routing key is checked against
+the listener's settings by the call itself (`InvalidInput`). Tests:
+`crates/browntls-tokio/tests/dtls_listener_settings.rs`.
 
 DTLS has the same four API levels as TLS: the sans-I/O connections
 (`browntls_core::dtls`), the blocking `UdpClient` and `UdpServer`, the

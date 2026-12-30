@@ -153,6 +153,7 @@ pub(super) async fn exercise(
         reached("listener versions");
         pair
     };
+    listener_settings(&listener, flags);
     assert!(format!("{listener:?}").contains("UdpListener"));
     assert!(format!("{driver:?}").contains("SessionDriver"));
     // Cancellation must not consume a future authenticated handle.
@@ -187,6 +188,24 @@ pub(super) async fn exercise(
             .expect("driver shutdown after last drop");
         reached("driver shutdown");
     }
+}
+
+/// Changes the event server's bounds before the driver runs: none of them
+/// may keep the program's two clients out.
+fn listener_settings(listener: &UdpListener, flags: u8) {
+    use browntls_core::dtls::ConnectionIdRoutingKey;
+    listener.set_max_handshakes(usize::from(flags & 0x10 != 0));
+    listener.set_max_ech_retries(0);
+    listener.set_handshake_timeout(INPUT_LIMIT);
+    listener.set_ech_retry_timeout(LIMIT);
+    let provider = browntls_core::crypto::native::default_provider();
+    let key = ConnectionIdRoutingKey::new(&[flags; 16], &provider).unwrap();
+    // These sessions have no connection IDs to issue under it.
+    assert_eq!(
+        listener.set_connection_id_routing(key).unwrap_err().kind(),
+        ErrorKind::InvalidInput
+    );
+    reached("listener settings");
 }
 
 async fn rejected(config: &Arc<ServerConfig>, valid: SessionLimits) {

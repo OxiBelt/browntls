@@ -433,3 +433,30 @@ async fn early_data_holds_at_most_half_the_slots_and_receive_queue_datagrams() {
     assert_eq!(session.recv_early_data(), Some(vec![11]));
     assert_eq!(session.recv_early_data(), None);
 }
+
+#[tokio::test]
+async fn settings_do_not_interrupt_a_blocked_operation() {
+    let (listener, driver) = fixture(SessionLimits::default()).await;
+    let mut operation = pin!(interruptible(
+        poll_fn(|_| Poll::<io::Result<()>>::Pending),
+        &driver.wake,
+    ));
+    pending(operation.as_mut());
+    listener.set_max_handshakes(1);
+    listener.set_handshake_timeout(std::time::Duration::from_secs(1));
+    pending(operation.as_mut());
+    // The driver still learns of them, unlike a dropped listener, which
+    // does interrupt.
+    driver.control.changed().await;
+    drop(listener);
+    assert_eq!(
+        operation.await.unwrap_err().kind(),
+        io::ErrorKind::Interrupted
+    );
+}
+
+#[test]
+fn a_listener_is_unwind_safe() {
+    fn check<T: std::panic::UnwindSafe + std::panic::RefUnwindSafe + Send + Sync>() {}
+    check::<UdpListener>();
+}

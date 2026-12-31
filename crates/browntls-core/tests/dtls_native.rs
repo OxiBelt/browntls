@@ -21,12 +21,14 @@ include!("cases/dtls_post_handshake_auth.rs");
 include!("cases/dtls_ech.rs");
 include!("cases/dtls_pha_combos.rs");
 include!("cases/dtls_ech_combos.rs");
+include!("cases/dtls_config_resolver_ech.rs");
 include!("cases/dtls_ech_key_log.rs");
 include!("cases/dtls_ech_split.rs");
 include!("cases/dtls_ech_srtp.rs");
 
 include!("cases/dtls_attacks.rs");
 include!("cases/dtls_cookie.rs");
+include!("cases/dtls_config_resolver.rs");
 
 include!("cases/dtls12.rs");
 include!("cases/dtls12_psk.rs");

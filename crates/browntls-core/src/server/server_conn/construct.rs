@@ -1,7 +1,10 @@
 //! Common TLS, DTLS and QUIC server construction, and the post-handshake
 //! client authentication request shared by the connection APIs.
 
+use alloc::boxed::Box;
+
 use super::super::hs;
+use super::resolve_config::ResolveConfig;
 use super::{ServerConfig, ServerConnectionData};
 use crate::common_state::{CommonState, Side};
 use crate::conn::ConnectionCore;
@@ -95,11 +98,35 @@ impl ConnectionCore<ServerConnectionData> {
     /// both the configuration and the endpoint policy `dtls` allow, a
     /// cipher suite usable with it, and a cookie sealer when `dtls`
     /// requires cookies. Encrypted Client Hello is supported in shared mode
-    /// and as the back-end server of split mode.
+    /// and as the back-end server of split mode. With a configuration
+    /// resolver in `dtls`, `config` is only the default one: the first
+    /// ClientHello decides which one the handshake uses.
     pub(crate) fn for_dtls_server(
         config: Arc<ServerConfig>,
         dtls: crate::dtls::Dtls,
     ) -> Result<Self, Error> {
+        Self::check_dtls_server_config(&config, &dtls)?;
+        let resolving = dtls.config_resolver().map(|resolver| {
+            let cookies = dtls
+                .require_cookie()
+                .then(|| config.hello_retry_cookies.clone())
+                .flatten();
+            ResolveConfig::new(resolver, cookies)
+        });
+        let mut core = Self::for_server_with(config, None, Some(dtls))?;
+        if let Some(state) = resolving {
+            core.state = Ok(Box::new(state));
+        }
+        Ok(core)
+    }
+
+    /// What a DTLS server needs of its configuration under the settings in
+    /// `dtls`. Checked when a `dtls::ServerConnection` is created and when
+    /// its resolver returns a configuration.
+    pub(super) fn check_dtls_server_config(
+        config: &ServerConfig,
+        dtls: &crate::dtls::Dtls,
+    ) -> Result<(), Error> {
         if ![ProtocolVersion::TLSv1_3, ProtocolVersion::TLSv1_2]
             .iter()
             .any(|v| dtls.allows(*v) && config.supports_version(*v))
@@ -123,7 +150,7 @@ impl ConnectionCore<ServerConnectionData> {
                 "DTLS servers that require cookies need hello_retry_cookies".into(),
             ));
         }
-        Self::for_server_with(config, None, Some(dtls))
+        Ok(())
     }
 
     fn for_server_with(
@@ -132,11 +159,11 @@ impl ConnectionCore<ServerConnectionData> {
         dtls: Option<crate::dtls::Dtls>,
     ) -> Result<Self, Error> {
         let mut common = CommonState::new(Side::Server);
-        common.quic = quic.map(alloc::boxed::Box::new);
-        common.dtls = dtls.map(alloc::boxed::Box::new);
+        common.quic = quic.map(Box::new);
+        common.dtls = dtls.map(Box::new);
         config.apply_to(&mut common)?;
         Ok(Self::new(
-            alloc::boxed::Box::new(hs::ExpectClientHello::new(config)),
+            Box::new(hs::ExpectClientHello::new(config)),
             ServerConnectionData::default(),
             common,
         ))

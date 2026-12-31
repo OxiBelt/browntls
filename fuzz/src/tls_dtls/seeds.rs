@@ -18,6 +18,7 @@ const STOLEN: u8 = 3 << 1;
 const DEFER: u8 = 8;
 const SET_MTU: u8 = 16;
 const ALPN: u8 = 64;
+const RESOLVER: u8 = 128;
 
 /// A handshake's configuration.
 #[derive(Clone, Copy)]
@@ -280,6 +281,22 @@ pub fn seeds() -> Vec<Vec<u8>> {
         handshake(&mut seed, hs, &[], &[]);
         traffic(&mut seed);
         seeds.push(seed);
+    }
+
+    // The configuration chosen from the ClientHello, or none, however the
+    // server meets the client.
+    for (group, choosing) in [(0, RESOLVER), (0, RESOLVER | ALPN), (1, RESOLVER)] {
+        for mode in [0, NO_COOKIE, ACCEPTOR, STOLEN] {
+            let hs = Hs {
+                group,
+                flags: choosing | mode,
+                ..BASE
+            };
+            let mut seed = Vec::new();
+            handshake(&mut seed, hs, &[], &[]);
+            traffic(&mut seed);
+            seeds.push(seed);
+        }
     }
 
     fresh(&mut seeds);

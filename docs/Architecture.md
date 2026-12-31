@@ -6313,6 +6313,53 @@ record and handshake details describe DTLS 1.3.
   1.2 (RFC 9846 §4.3.10), as TLS does; the acceptor checks
   HelloVerifyRequest cookies up to the same `message_seq` and continues
   the handshake under it.
+- Choosing the configuration from the ClientHello:
+  `dtls::Settings::with_config_resolver` takes a
+  `dtls::ResolvesServerConfig`, whose `resolve` gets the `ClientHello`
+  (server name, ALPN offer, signature schemes, groups, ...) and returns the
+  `ServerConfig` to answer it with. It is a callback, unlike the stream and
+  QUIC acceptors, because the server sees several ClientHellos per
+  handshake and keeps nothing of the first: `resolve` runs for the hello
+  that is answered with a HelloRetryRequest or HelloVerifyRequest, again
+  for the one that returns the cookie, and for retransmissions of the
+  former. Only a DTLS 1.3 connection kept across its HelloRetryRequest
+  (`ServerConnection` without an acceptor, or `Accepted::EchRetry`) asks
+  once: the second ClientHello must repeat the server name and is bound to
+  the first by the transcript. Nothing binds the ClientHello after a
+  HelloVerifyRequest to the one before, so a kept DTLS 1.2 connection asks
+  again; otherwise a client could name one server to get its configuration
+  and another for the handshake. For the same reason the acceptor takes a
+  cookie only from the field of its own version. It sends the
+  HelloVerifyRequests for an invalid cookie, and on a DTLS 1.2-only endpoint
+  for a fragmented first ClientHello, without asking. The two answers
+  must agree on the cipher suite and group that the HelloRetryRequest
+  chose, or the handshake fails with `illegal_parameter`; a choice by
+  server name does.
+  The configuration given to the constructor is then the default one: it is
+  checked at construction, makes the connection IDs and checks the
+  acceptor's cookies. Each resolved one gets the same checks and, where
+  cookies are required, must hold the same `hello_retry_cookies` object;
+  otherwise the connection fails with `internal_error`, a warning is logged
+  and `Acceptor::accept` returns the error for a first ClientHello.
+  Not checked: the configurations' clocks must agree, as one checks the
+  cookies another made, and configurations that share a `ticketer` or
+  `session_storage` resume each other's DTLS 1.3 sessions for the same
+  server name, so those that differ in client authentication need their
+  own.
+  `None` refuses the client with `unrecognized_name`, or `access_denied`
+  when it named no server; an acceptor sends that only to an address its
+  cookie verified and otherwise ignores the hello.
+  The checks that need no configuration run first, those of the stream
+  acceptors (`server_conn/accept.rs`), on the ClientHello as sent. With ECH
+  that is the outer one: the resolver sees the public name, the inner hello
+  is decrypted with the keys of the configuration it returns, and a defect
+  only in the outer hello is refused although a connection with a fixed
+  configuration that decrypts the inner one would go on.
+  Nothing the resolver sees is authenticated, and before the cookie the
+  address is not verified either, so it should do little work and keep
+  nothing per call. Tests:
+  `crates/browntls-core/tests/cases/dtls_config_resolver.rs` and
+  `dtls_config_resolver_ech.rs`, and the `tls_dtls` fuzz target.
 - Connection IDs: opt-in through `dtls::Settings::with_connection_ids` and
   the low-level client/server `new_with_settings` constructors.
   Servers on already verified paths can instead use

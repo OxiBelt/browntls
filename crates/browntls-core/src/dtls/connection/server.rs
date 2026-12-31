@@ -121,6 +121,12 @@ impl ServerConnection {
         })
     }
 
+    /// Whether the connection failed because the configuration its resolver
+    /// returned cannot serve it.
+    pub(crate) fn resolved_config_refused(&self) -> bool {
+        self.inner.core.data.resolved_config_refused
+    }
+
     /// Whether that HelloRetryRequest needs this connection for the second
     /// ClientHello: it confirmed an Encrypted Client Hello offer, whose
     /// HPKE context a cookie cannot carry (RFC 9849 §7.1).

@@ -9,14 +9,17 @@ use alloc::vec;
 use std::thread;
 
 use super::*;
+use crate::client::ResolvesClientCert;
 use crate::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use crate::crypto::native::ticketer::AeadTicketProducer;
 use crate::dtls::{ClientConnection, Settings, UdpClient};
 use crate::enums::{AlertDescription, HandshakeType, SignatureScheme};
 use crate::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
+use crate::server::danger::{ClientCertVerified, ClientCertVerifier};
+use crate::sign::CertifiedKey;
 use crate::ticketer::TicketRotator;
 use crate::verify::DigitallySignedStruct;
-use crate::{ClientConfig, NamedGroup, ServerConfig};
+use crate::{ClientConfig, DistinguishedName, NamedGroup, ServerConfig};
 
 /// Accepts any server: this test is about the amplification limit.
 #[derive(Debug)]
@@ -54,6 +57,58 @@ impl ServerCertVerifier for AcceptAnything {
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
         vec![SignatureScheme::ED25519]
+    }
+}
+
+/// Offers post-handshake authentication without a certificate.
+#[derive(Debug)]
+struct NoCertificate;
+
+impl ResolvesClientCert for NoCertificate {
+    fn resolve(&self, _: &[&[u8]], _: &[SignatureScheme]) -> Option<Arc<CertifiedKey>> {
+        None
+    }
+
+    fn has_certs(&self) -> bool {
+        true
+    }
+}
+
+/// Asks for a certificate that no client here sends.
+impl ClientCertVerifier for AcceptAnything {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        &[]
+    }
+
+    fn verify_client_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        Err(Error::General("unexpected certificate".into()))
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        ServerCertVerifier::verify_tls12_signature(self, message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        ServerCertVerifier::verify_tls13_signature(self, message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        ServerCertVerifier::supported_verify_schemes(self)
     }
 }
 
@@ -260,5 +315,67 @@ fn an_output_limit_met_while_writing_sends_the_alert() {
             .and_then(|source| source.downcast_ref::<Error>()),
         Some(&Error::AlertReceived(AlertDescription::InternalError)),
         "{err}"
+    );
+}
+
+/// A post-handshake CertificateRequest that the retained output has no
+/// room for ends the association, and is reported once.
+#[test]
+fn a_retained_output_failure_of_a_request_is_reported_once() {
+    let (client_config, server_config) = configs();
+    let mut client_config = Arc::unwrap_or_clone(client_config);
+    client_config.client_auth_cert_resolver = Arc::new(NoCertificate);
+    client_config.enable_post_handshake_auth = true;
+    let mut server_config = Arc::unwrap_or_clone(server_config);
+    server_config.verifier = Arc::new(AcceptAnything);
+    server_config.request_client_auth_after_handshake = true;
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let mut server = UdpServer::new(Arc::new(server_config), socket).unwrap();
+    server.set_read_timeout(Some(Duration::from_secs(10)));
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    socket
+        .connect(server.socket().local_addr().unwrap())
+        .unwrap();
+    let client = thread::spawn(move || {
+        let mut client = UdpClient::connect(Arc::new(client_config), localhost(), socket).unwrap();
+        client.set_read_timeout(Some(Duration::from_secs(10)));
+        client.recv(&mut [0; 16]).unwrap_err()
+    });
+    let peer = match server.next_event().unwrap() {
+        ServerEvent::Connected(peer) => peer,
+        other => panic!("unexpected {other:?}"),
+    };
+    // Retain as many messages as fit: tickets leave room for eight more.
+    let dtls = server.peers.get_mut(&peer).unwrap().conn.inner.dtls_mut();
+    let finished = [u8::from(HandshakeType::Finished), 0, 0, 0];
+    while dtls.has_room_for_ticket(&finished, 0) {
+        dtls.queue_handshake(&finished);
+    }
+    for _ in 0..8 {
+        dtls.queue_handshake(&finished);
+    }
+    assert!(!dtls.output_limit_exceeded);
+    let limit = |err: &io::Error| {
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        err.get_ref()
+            .and_then(|source| source.downcast_ref::<Error>())
+            .cloned()
+    };
+    let err = server.request_client_auth(peer).unwrap_err();
+    assert_eq!(limit(&err), Some(Error::DtlsHandshakeOutputLimitExceeded));
+    match server.next_event().unwrap() {
+        ServerEvent::Failed(address, error) => {
+            assert_eq!(address, peer);
+            assert_eq!(error, Error::DtlsHandshakeOutputLimitExceeded);
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+    assert!(server.connection(peer).is_none());
+    server.set_read_timeout(Some(Duration::ZERO));
+    let err = server.next_event().unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(
+        limit(&client.join().unwrap()),
+        Some(Error::AlertReceived(AlertDescription::InternalError))
     );
 }

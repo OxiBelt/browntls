@@ -368,6 +368,14 @@ impl Acceptor {
         self.accept_with(false, datagram, peer_address, out, now)
     }
 
+    /// Whether a first ClientHello split over datagrams goes unanswered:
+    /// only a DTLS 1.2 HelloVerifyRequest needs no more than its start.
+    fn needs_whole_hello(&self) -> bool {
+        self.settings
+            .versions
+            .allows(crate::ProtocolVersion::TLSv1_3)
+    }
+
     fn accept_with(
         &self,
         restart: bool,
@@ -380,19 +388,12 @@ impl Acceptor {
             return Ok(Accepted::Ignored);
         };
         #[cfg(feature = "tls12")]
-        if header.message_seq == 0
+        if !self.needs_whole_hello()
+            && header.message_seq == 0
             && header.fragment_offset == 0
             && header.fragment_length < header.length
             && header.length <= crate::msgs::handshake::MAX_HANDSHAKE_SIZE
             && fragment.len() >= 34
-            && self
-                .settings
-                .versions
-                .allows(crate::ProtocolVersion::TLSv1_2)
-            && !self
-                .settings
-                .versions
-                .allows(crate::ProtocolVersion::TLSv1_3)
         {
             // The address-only cookie needs no transcript. Challenge a
             // fragmented first hello without keeping pre-cookie state.
@@ -435,6 +436,7 @@ impl Acceptor {
             peer_address,
             settings.clone(),
         )?;
+        conn.inner.dtls_mut().needs_whole_hello = self.needs_whole_hello();
         if restart {
             // An off-path attacker who knows the address could end the
             // restart with one forged plaintext alert. The existing

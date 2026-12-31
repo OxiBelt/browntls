@@ -291,6 +291,7 @@ pub struct UdpSession {
     current_address: watch::Receiver<SocketAddr>,
     client_auth: watch::Receiver<Option<PostHandshakeAuthStatus>>,
     ech_status: EchStatus,
+    resumption_data: Option<Vec<u8>>,
     // Early datagrams at the front of `received`, not yet taken.
     early_left: usize,
     early_accepted: bool,
@@ -315,6 +316,14 @@ impl UdpSession {
     /// the server used the encrypted, inner ClientHello.
     pub fn ech_status(&self) -> EchStatus {
         self.ech_status
+    }
+
+    /// The application data of the TLS session that the handshake admitting
+    /// this session resumed: what
+    /// [`Settings::with_resumption_data`](browntls_core::dtls::Settings::with_resumption_data)
+    /// chose for it earlier. `None` after a full handshake.
+    pub fn received_resumption_data(&self) -> Option<&[u8]> {
+        self.resumption_data.as_deref()
     }
 
     /// Whether the handshake that admitted this session accepted the
@@ -747,6 +756,9 @@ impl SessionDriver {
         let conn = self.server.connection(address);
         let ech_status = conn.map_or(EchStatus::NotOffered, |conn| conn.ech_status());
         let early_accepted = conn.is_some_and(|conn| conn.is_early_data_accepted());
+        let resumption_data = conn
+            .and_then(|conn| conn.received_resumption_data())
+            .map(<[u8]>::to_vec);
         let session = UdpSession {
             peer: address,
             identity: identity.clone(),
@@ -755,6 +767,7 @@ impl SessionDriver {
             current_address,
             client_auth,
             ech_status,
+            resumption_data,
             early_left,
             early_accepted,
             commands: self.commands_tx.clone(),

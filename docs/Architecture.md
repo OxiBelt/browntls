@@ -6776,6 +6776,31 @@ close under way, unlike a dropped handle. A routing key is checked against
 the listener's settings by the call itself (`InvalidInput`). Tests:
 `crates/browntls-tokio/tests/dtls_listener_settings.rs`.
 
+A DTLS server stores application data with the sessions its clients may resume.
+The UDP servers, the listener and the `Acceptor` make their connections
+themselves, so `ServerConnection::set_resumption_data` comes too late there: a
+DTLS 1.2 server renews a ticket in the same call that processes the
+ClientHello. `Settings::with_resumption_data` therefore takes a function that
+the state machine calls exactly where it makes a session value, with the server
+name, ALPN protocol, client certificates and the data of the session just
+resumed (`ResumableSession`). Nonempty data set on the connection itself takes
+precedence, and data over 65,535 bytes fails the handshake with
+`internal_error`. `UdpSession::received_resumption_data` returns what a resumed
+session carried. A ticket too long for the ClientHello that returns it would
+lock its client out, so it is not issued (`server/ticket_len.rs`): over 56 KiB
+in TLS, QUIC and DTLS, or 28 KiB with ECH or GREASE ECH, whose client sends its
+length twice (RFC 9849 §6.1.2, §6.2), and over 768 bytes, or 256 with ECH, on a
+connection from a `dtls::Acceptor` that allows DTLS 1.3 and so answers a first
+ClientHello only whole in one datagram. The next handshake is then a full one.
+The two short bounds assume datagrams of 1200 bytes, since the server does not
+know the client's MTU: a client with a smaller one, with a server name of over
+200 bytes, or whose ECH configuration pads names to 255 bytes, can still hold a
+ticket it cannot return. Longer sessions belong in the server's session cache.
+Tests:
+`crates/browntls-core/tests/cases/dtls_resumption_data.rs`,
+`dtls_udp_resumption_data.rs` beside it and
+`crates/browntls-tokio/tests/dtls_resumption_data.rs`.
+
 DTLS has the same four API levels as TLS: the sans-I/O connections
 (`browntls_core::dtls`), the blocking `UdpClient` and `UdpServer`, the
 Tokio `dtls::UdpClient`, `UdpServer` and `UdpListener` with `UdpSession`

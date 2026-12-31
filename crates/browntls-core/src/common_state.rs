@@ -226,6 +226,9 @@ pub struct CommonState {
     /// and application data go to the DTLS record layer and its flights
     /// instead of the TLS record layer.
     pub(crate) dtls: Option<alloc::boxed::Box<crate::dtls::Dtls>>,
+    /// A server only: the ClientHello held an ECH extension, GREASE or not,
+    /// whether or not we have ECH keys.
+    pub(crate) ech_offered: bool,
     /// Driven by the unbuffered API: received application data stays in the
     /// caller's buffer instead of being copied into `received_plaintext`.
     pub(crate) unbuffered: bool,
@@ -307,6 +310,7 @@ impl CommonState {
             fips: false,
             quic: None,
             dtls: None,
+            ech_offered: false,
             unbuffered: false,
             app_data_in_place: false,
             external_psk: None,

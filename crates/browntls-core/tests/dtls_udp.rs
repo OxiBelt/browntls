@@ -22,6 +22,7 @@ include!("cases/dtls_udp_pha.rs");
 include!("cases/dtls_udp_early.rs");
 include!("cases/dtls_udp_key_update.rs");
 include!("cases/dtls_udp_idle.rs");
+include!("cases/dtls_udp_resumption_data.rs");
 include!("cases/dtls_udp_restart.rs");
 include!("cases/dtls_udp_config_resolver.rs");
 include!("cases/dtls_udp_exported_authenticators.rs");

@@ -32,6 +32,7 @@ include!("cases/dtls_config_resolver.rs");
 
 include!("cases/dtls12.rs");
 include!("cases/dtls12_psk.rs");
+include!("cases/dtls_resumption_data.rs");
 include!("cases/dtls_exported_authenticators.rs");
 include!("cases/dtls_cid.rs");
 

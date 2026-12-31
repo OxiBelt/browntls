@@ -43,6 +43,10 @@ const STOPPED: Duration = Duration::from_millis(500);
 /// full.
 const FULL_AFTER: usize = 50;
 
+/// How long a full socket is left alone before it is tried again: well
+/// past the first runs of TCP's window probe timer.
+const SETTLED: Duration = Duration::from_secs(1);
+
 const LIMIT: Duration = Duration::from_secs(60);
 
 /// The most outputs that may wait once reading stops: KeyUpdate answers
@@ -215,6 +219,23 @@ fn fill(mut write: impl FnMut(&[u8]) -> io::Result<usize>) -> usize {
         }
     }
     filled
+}
+
+/// [`fill`] until the socket has no room for good. Without anyone reading,
+/// room (32 KiB was measured on Linux 7.3) can still appear once after
+/// `fill` has given up, about when TCP's window probe timer first runs out
+/// (200 ms). So the socket is filled again after a longer pause, until
+/// that finds no room.
+fn fill_for_good(mut write: impl FnMut(&[u8]) -> io::Result<usize>) -> usize {
+    let mut filled = 0;
+    loop {
+        let more = fill(&mut write);
+        if more == 0 {
+            return filled;
+        }
+        filled += more;
+        thread::sleep(SETTLED);
+    }
 }
 
 #[test]
@@ -400,7 +421,7 @@ fn a_certificate_request_waits_for_room() {
     let client = client.join().unwrap();
 
     tls.get_ref().set_nonblocking(true).unwrap();
-    let filled = fill(|data| tls.write(data));
+    let filled = fill_for_good(|data| tls.write(data));
     tls.request_client_auth().unwrap();
     assert_ne!(tls.waiting_len(), 0, "the request found room");
     let status = |tls: &KtlsStream<_, _>| tls.kernel_connection().post_handshake_auth_status();
@@ -452,7 +473,7 @@ fn a_certificate_request_on_a_tokio_socket_waits_for_room() {
         let client = client.join().unwrap();
 
         // Sends of the socket's own, as in the test above.
-        let filled = fill(|data| {
+        let filled = fill_for_good(|data| {
             let sent = sys::send(tls.get_ref().as_fd(), data)?;
             tls.records_sent(u64::try_from(sent.div_ceil(1 << 14)).unwrap())?;
             Ok(sent)

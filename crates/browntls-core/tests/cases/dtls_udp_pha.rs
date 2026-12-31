@@ -8,12 +8,15 @@
 use browntls_core::client::ResolvesClientCert;
 use browntls_core::client::danger::HandshakeSignatureValid;
 use browntls_core::pki_types::{CertificateDer, UnixTime};
-use browntls_core::revocation::{PeerEvidence, RevocationCheck};
+use browntls_core::revocation::{
+    PeerEvidence, RevocationCheck, RevocationResponse, RevocationStatus,
+};
 use browntls_core::server::PostHandshakeAuthStatus;
 use browntls_core::server::danger::{ClientCertVerified, ClientCertVerifier};
 use browntls_core::sign::CertifiedKey;
 use browntls_core::{
-    ClientConfig, DigitallySignedStruct, DistinguishedName, Error, SignatureScheme,
+    CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName, Error,
+    SignatureScheme,
 };
 
 /// A client that offers post-handshake authentication with `client`'s
@@ -351,7 +354,7 @@ fn client_chain_for_another_client() -> Chain {
 }
 
 /// Accepts the pinned client certificate, then asks for a live OCSP
-/// lookup, which `UdpServer` does not support.
+/// lookup, whose response [`lookup_verdict`] judges.
 #[derive(Debug)]
 struct DeferringClientVerifier(Arc<PinnedClientVerifier>);
 
@@ -377,12 +380,7 @@ impl ClientCertVerifier for DeferringClientVerifier {
         now: UnixTime,
     ) -> Result<RevocationCheck, Error> {
         self.verify_client_cert(end_entity, intermediates, now)?;
-        Ok(RevocationCheck::pending(
-            [0; 32],
-            vec![],
-            vec![0x30, 0],
-            |_| Ok(RevocationCheck::Complete(None)),
-        ))
+        Ok(lookup())
     }
 
     fn revocation_enabled(&self) -> bool {
@@ -412,8 +410,32 @@ impl ClientCertVerifier for DeferringClientVerifier {
     }
 }
 
+/// A query, answered as [`lookup_verdict`] tells.
+fn lookup() -> RevocationCheck {
+    RevocationCheck::pending(
+        [7; 32],
+        vec!["http://ocsp.invalid/".into()],
+        vec![0x30, 0],
+        lookup_verdict,
+    )
+}
+
+/// `1` is a good response, `2` one that needs another query, and anything
+/// else a revoked certificate.
+fn lookup_verdict(response: RevocationResponse) -> Result<RevocationCheck, Error> {
+    let err = match response {
+        RevocationResponse::Der(der) if der == [1] => {
+            return Ok(RevocationCheck::Complete(Some(RevocationStatus::Good)));
+        }
+        RevocationResponse::Der(der) if der == [2] => return Ok(lookup()),
+        RevocationResponse::Unavailable => CertificateError::UnknownRevocationStatus,
+        _ => CertificateError::Revoked,
+    };
+    Err(Error::InvalidCertificate(err))
+}
+
 #[test]
-fn a_live_ocsp_lookup_fails_the_peer_instead_of_waiting() {
+fn a_live_ocsp_lookup_fails_the_peer_unless_the_server_reports_it() {
     let server_chain = server_chain(KeyType::EcdsaP256);
     let client_chain = client_chain(KeyType::EcdsaP256);
     let verifier = DeferringClientVerifier(PinnedClientVerifier::new(&client_chain, true));

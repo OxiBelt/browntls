@@ -64,7 +64,7 @@ pub(super) fn run(data: &[u8]) {
     let rustcrypto = input.bool();
     let mode = input.choose(3);
     let offer = input.bool();
-    let (client_config, server_config) = setup::pha_configs(rustcrypto, offer);
+    let (client_config, server_config) = setup::pha_configs(rustcrypto, offer, false);
     let mut client = dtls::ClientConnection::new(client_config, setup::localhost()).unwrap();
     let mut server = match mode {
         0 => dtls::ServerConnection::new(server_config, PEER).unwrap(),

@@ -591,7 +591,9 @@ Live OCSP is independently opt-in. Buffered, unbuffered, and QUIC
 connections expose `pending_revocation` and `resolve_peer_revocation`.
 They verify the path and the peer's proof of possession before requesting
 network evidence. The driver supplies DER or reports unavailability and
-the verifier makes the authentication decision. Drivers must authorize
+the verifier makes the authentication decision. The blocking DTLS
+adapters pass queries to the application the same way
+([DTLS](#dtls-13-rfc-9147)). Drivers must authorize
 responder destinations for the verified issuer and refresh their status
 cache within signed validity. `browntls-tokio` can drive this step with an
 application-provided transport. `ServerStapleResolver` validates and
@@ -6715,11 +6717,25 @@ it had (`dtls/udp/recv_wait.rs`).
   timeout takes a datagram that is waiting, and a stream of junk cannot
   hold the timeout off. A handshake that timed out continues with the next
   call.
-- Live OCSP checks (`browntls_core::revocation`) are not supported: a
-  client's handshake that would wait for one fails with
-  `io::ErrorKind::Unsupported`, and a server's is dropped. A connected client
-  whose post-handshake authentication would wait for one fails with `Failed`
-  and is forgotten without an alert.
+- Live OCSP checks (`browntls_core::revocation`) are the application's to
+  transport, as everywhere. `UdpClient::set_revocation_handler` takes a
+  function that answers each query while the handshake call waits for it.
+  `UdpServer::set_revocation_events` turns on `RevocationPending(peer,
+  query)`, reported once per query, which `resolve_peer_revocation(peer, id,
+  response)` answers: other clients are served meanwhile. An identifier that
+  no connection waits for is refused (`NotFound`), so an answer that comes
+  after a timeout, a close or a replacement changes nothing. The handshake
+  timeout keeps running; an established client waits, usable, until the
+  application answers or drops it. Its later handshake messages wait too:
+  data that a client sends under new keys after a KeyUpdate is dropped until
+  the answer, so every lookup needs a deadline. The handshake of a restarted
+  client is checked the same way beside the association it would replace. The
+  server drops the application data that a DTLS 1.3 client sends while its
+  handshake waits, as if lost. By default nothing would answer: a client's
+  handshake then fails with `io::ErrorKind::Unsupported`, a server's is
+  dropped, and a connected client whose post-handshake authentication would
+  wait fails with `Failed` and is forgotten without an alert. Tests:
+  `crates/browntls-core/tests/cases/dtls_udp_revocation.rs`.
 
 Evidence: in-memory handshakes between browntls endpoints over a simulated
 network with loss, duplication, reordering, corruption and small datagrams
@@ -6752,7 +6768,7 @@ Post-handshake authentication through both blocking adapters is tested on
 both providers (`crates/browntls-core/tests/cases/dtls_udp_pha.rs`): repeated
 requests, one made through `connection_mut`, a declined request, requests
 refused for an unknown address, a handshake under way and a client that did
-not offer, a refused certificate and a live OCSP lookup failing the peer.
+not offer, a refused certificate and a live OCSP lookup that nobody answers.
 Loopback neither loses nor reorders datagrams;
 broader loss recovery is exercised by the simulated network of the
 sans-I/O tests. The

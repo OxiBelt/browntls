@@ -8,7 +8,7 @@ use core::time::Duration;
 use std::net::SocketAddr;
 
 use super::super::{address_bytes, flush, is_datagram_too_big};
-use super::{Peer, ServerEvent, UdpServer};
+use super::{Peer, ServerEvent, UdpServer, revocation};
 use crate::dtls::{Accepted, Acceptor, ServerConnection};
 use crate::error::Error;
 use crate::log::debug;
@@ -24,7 +24,9 @@ pub(super) struct Replacement {
     /// counts in `ech_retries` until then.
     pub(super) ech_retry: bool,
     /// The `random` of its ClientHellos: another one is another client's.
-    random: [u8; 32],
+    pub(super) random: [u8; 32],
+    /// The last OCSP query reported for it.
+    revocation: Option<u64>,
 }
 
 impl Replacement {
@@ -187,6 +189,7 @@ impl UdpServer {
             expires: now.saturating_add(timeout),
             ech_retry,
             random,
+            revocation: None,
         });
         self.after_replacement_input(source, random, Vec::new());
         true
@@ -263,7 +266,7 @@ impl UdpServer {
     /// abandons the association it replaces (RFC 9147 §5.11) and reports
     /// it: [`ServerEvent::Failed`] (unless its `Closed` is queued), then
     /// [`ServerEvent::Connected`] and the data that came with the Finished.
-    fn after_replacement_input(
+    pub(super) fn after_replacement_input(
         &mut self,
         peer: SocketAddr,
         random: [u8; 32],
@@ -297,10 +300,17 @@ impl UdpServer {
         let Some(replacement) = self.replacement_mut(peer, random) else {
             return;
         };
-        if replacement.conn.pending_revocation().is_some() {
-            let err = Error::General("live OCSP checks are not supported by UdpServer".into());
-            return self.drop_replacement(peer, random, &err);
+        let query = revocation::unreported(&replacement.conn, &mut replacement.revocation);
+        if replacement.conn.pending_revocation().is_some() && !self.revocation_events {
+            return self.drop_replacement(peer, random, &revocation::unsupported());
         }
+        if let Some(query) = query {
+            self.events
+                .push_back(ServerEvent::RevocationPending(peer, query));
+        }
+        let Some(replacement) = self.replacement_mut(peer, random) else {
+            return;
+        };
         if replacement.conn.peer_has_closed() {
             return self.drop_replacement(peer, random, &replaced());
         }
@@ -327,6 +337,7 @@ impl UdpServer {
             ech_retry: false,
             scheduled: None,
             client_auth: false,
+            revocation: None,
             early: false,
             active: peer,
             paths: None,
@@ -452,7 +463,7 @@ impl UdpServer {
     /// Forgets `peer`'s replacement handshake with `random` after sending
     /// what it still queued (its alert). The association it would have
     /// replaced stays.
-    fn drop_replacement(
+    pub(super) fn drop_replacement(
         &mut self,
         peer: SocketAddr,
         random: [u8; 32],
@@ -534,6 +545,7 @@ impl UdpServer {
                 ech_retry: replacement.ech_retry,
                 scheduled: Some(due),
                 client_auth: false,
+                revocation: replacement.revocation,
                 early: false,
                 active: peer,
                 paths: None,

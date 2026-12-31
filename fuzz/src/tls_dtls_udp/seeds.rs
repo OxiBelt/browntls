@@ -141,7 +141,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // Post-handshake client authentication: one request on the native
     // provider, two on RustCrypto, three with the first through
     // `connection_mut`, and a client that does not offer.
-    for pha in [0, 1 | 8, 16 | 12, 2] {
+    for pha in [0, 1 | 8, 16 | 12, 2, 32 | 8, 32 | 1, 32 | 2] {
         seeds.push(vec![0xc0 | pha]);
     }
     // Encrypted Client Hello (see `ech.rs`): ECH retry limit, handshake
@@ -362,13 +362,14 @@ pub fn seeds() -> Vec<Vec<u8>> {
         .close(false, 0, false);
     seeds.push(p.0);
 
-    // Live OCSP, which neither side supports; a server configuration
+    // Live OCSP, refused by a client without a handler and answered (good,
+    // twice, refused) by one with it; a server configuration
     // without a cookie sealer; small and large datagrams.
     let mut p = Program::new(NO_SEALER, 0);
     p.connect(true)
-        .start(1, 0, 1, 8)
-        .start(2, 0, 1, 8)
-        .start(2, 744, 1, 8)
+        .start(5, 0, 1, 8)
+        .start(5 | 1 << 3, 0, 1, 8)
+        .start(5 | 2 << 3, 744, 1, 8)
         .accessors()
         .traffic(3)
         .wait(1);

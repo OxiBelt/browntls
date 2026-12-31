@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use browntls_core::dtls::{self, ServerEvent, UdpClient, UdpServer};
+use browntls_core::revocation::RevocationResponse;
 
 use super::client::{Client, Outcome, count, outcome, received};
 use super::{
@@ -97,7 +98,16 @@ impl State {
         }
         let (socket, port) = self.client_socket();
         let mut client = Client::new(port, timeout, defer);
-        client.attach(UdpClient::from_connection(conn, socket));
+        let mut udp = UdpClient::from_connection(conn, socket);
+        if flags & 4 != 0 {
+            let answer = flags >> 3 & 3;
+            udp.set_revocation_handler(move |query| {
+                assert_eq!(query.request_der(), [0x30, 0]);
+                reached("live OCSP answered");
+                RevocationResponse::Der(vec![answer])
+            });
+        }
+        client.attach(udp);
         self.clients.push(client);
         self.rounds(self.clients.len() - 1, rounds);
     }

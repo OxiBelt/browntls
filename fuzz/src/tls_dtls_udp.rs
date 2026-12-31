@@ -18,16 +18,16 @@
 //! records (the shapes of `tls_dtls`) to the server, from other sockets
 //! and from clients' sockets, and to clients from the server's socket.
 //! Some clients' certificate verifiers ask for a live OCSP check, which
-//! `UdpClient` refuses, and a server configuration without a cookie
-//! sealer is refused by `UdpServer::new`. Header bit 7 selects a bounded
-//! migration program (`migration.rs`); bits 7 and 6 together a
-//! post-handshake client authentication program (`pha.rs`); bits 7 and 5
+//! `UdpClient` refuses unless it has a handler, and a server configuration
+//! without a cookie sealer is refused by `UdpServer::new`. Header bit 7
+//! selects a bounded migration program (`migration.rs`); bits 7 and 6 together
+//! a post-handshake client authentication program (`pha.rs`); bits 7 and 5
 //! (without 6) an Encrypted Client Hello program (`ech.rs`) with unverified
-//! ECH retries next to ordinary handshakes, or with bit 1 too its split
-//! mode (`ech_split.rs`: `set_ech_split`, forwards to a back-end server and
-//! their events and limits; bit 2: connection ID routing, copies of a
-//! client's ID and its move); bits 7 and 4 (without 6 and 5)
-//! a 0-RTT program (`early.rs`) with early data through both adapters.
+//! ECH retries next to ordinary handshakes, or with bit 1 too its split mode
+//! (`ech_split.rs`: `set_ech_split`, forwards to a back-end server and their
+//! events and limits; bit 2: connection ID routing, copies of a client's ID
+//! and its move); bits 7 and 4 (without 6 and 5) a 0-RTT program (`early.rs`)
+//! with early data through both adapters.
 //!
 //! Checked properties: nothing panics; the server reports events only for
 //! clients that completed a handshake (`Connected` once, for one of the
@@ -185,8 +185,9 @@ fn reached(what: &'static str) {
 /// does not know):
 ///
 /// 0. connect: flags (bit 0: live OCSP); `UdpClient::connect`;
-/// 1. start: flags (bit 0: live OCSP, bit 1: set the MTU), 16-bit MTU,
-///    read timeout, rounds (8: until done, at most 16); `from_connection`;
+/// 1. start: flags (bit 0: live OCSP, bit 1: set the MTU, bit 2: a handler
+///    that answers queries with bits 3-4), 16-bit MTU, read timeout,
+///    rounds (8: until done, at most 16); `from_connection`;
 /// 2. continue: slot, rounds;
 /// 3. client send: slot, 16-bit-prefixed data;
 /// 4. server send: slot, 16-bit-prefixed data, whether the client reads it;

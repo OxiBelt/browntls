@@ -33,7 +33,7 @@ pub(super) async fn exercise(constructor: usize, flags: u8) {
     let rustcrypto = flags & 1 != 0;
     let tamper = flags & 8 != 0;
     let rounds = 1 + constructor % MAX_ROUNDS;
-    let (config, server_config) = setup::pha_configs(flags & 1 != 0, offer);
+    let (config, server_config) = setup::pha_configs(flags & 1 != 0, offer, false);
     // Keep idle checks about application records rather than tickets.
     let mut server_config = (*server_config).clone();
     server_config.send_tls13_tickets = 0;

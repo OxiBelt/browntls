@@ -615,7 +615,9 @@ such queries for the streams of this crate:
   0-RTT data included), reads that meet a certificate after the handshake,
   and `into_kernel_handoff` then answer the queries they meet. On an
   unbuffered stream a write or shutdown that finds the connection waiting
-  fetches the answer too.
+  fetches the answer too. The QUIC-TLS `Connector`, `Acceptor`,
+  `PendingAcceptance` and `Session` have the same method (see
+  [QUIC-TLS](#quic-tls)).
 - Every answer goes to the connection, whose verifier authenticates it.
   Nothing in this crate parses a response or decides whether a certificate
   is good. A cached response that a connection refuses is forgotten.
@@ -887,7 +889,9 @@ await `Session::handshake`. For dynamic routing, await
 `PendingAcceptance::accept`, inspect the outer hello, choose configuration
 and use `into_session`. Validate the effective parameters even after
 inspecting an ECH outer hello. Server 0-RTT requires an explicit check.
-Use `Session::new` with a fresh core driver for custom setup.
+Use `Session::new` with a fresh core driver for custom setup. With the
+`ocsp` feature, `Session::revocation_fetcher` gives such a session live
+certificate status lookups. Attach the fetcher before driving it.
 
 For RFC 10069, check `supports_quic_multipath()` before encoding local
 parameters. Keep the installed 1-RTT handoff and check

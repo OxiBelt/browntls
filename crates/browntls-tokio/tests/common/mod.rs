@@ -26,6 +26,7 @@ use tokio::io::{AsyncRead, AsyncWrite, DuplexStream, ReadBuf};
 pub mod coop;
 pub mod gated;
 pub mod server_early;
+pub mod status;
 
 /// The provider under test: the native one when built, else RustCrypto,
 /// with every certificate suite and `COMPAT_KX_GROUPS` (the opt-in lists of

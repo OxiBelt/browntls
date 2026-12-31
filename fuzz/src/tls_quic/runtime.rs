@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use browntls_core::pki_types::ServerName;
-use browntls_core::quic::{Install, Level, Version};
+use browntls_core::quic::{ClientConnection, Driver, Install, Level, Version};
 use browntls_tokio::quic::{Acceptor, Connector, CryptoIo, Error, PendingAcceptance, Session};
 use browntls_tokio::revocation::RevocationFetcher;
 
@@ -147,7 +147,8 @@ fn update(cx: &mut Context<'_>, client: &mut Session<End>, server: &mut Session<
     panic!("QUIC update stalled")
 }
 
-/// Flags (lazy, EKU, V1, refuse) then fragment size minus 16.
+/// Flags (lazy, EKU, V1, refuse, custom client driver) then fragment size
+/// minus 16.
 pub(super) fn run(input: &mut Input<'_>) {
     let flags = input.byte();
     let lazy = flags & 1 != 0;
@@ -178,17 +179,19 @@ pub(super) fn run(input: &mut Input<'_>) {
     let fetcher = Arc::new(RevocationFetcher::new(|_, _| async {
         Err(io::ErrorKind::Unsupported.into())
     }));
-    let connector = Connector::new(client_config);
-    assert!(connector.supports_quic_multipath());
-    let mut client = connector
-        .revocation_fetcher(fetcher.clone())
-        .connect(
-            ServerName::try_from("localhost").unwrap(),
-            Version::V1,
-            vec![1],
-            end(a.clone(), b.clone()),
-        )
-        .unwrap();
+    let name = ServerName::try_from("localhost").unwrap();
+    let io = end(a.clone(), b.clone());
+    let mut client = if flags & 16 != 0 {
+        let conn = ClientConnection::new(client_config, Version::V1, name, vec![1]).unwrap();
+        Session::new(Driver::client(conn).unwrap(), io).revocation_fetcher(fetcher.clone())
+    } else {
+        let connector = Connector::new(client_config);
+        assert!(connector.supports_quic_multipath());
+        connector
+            .revocation_fetcher(fetcher.clone())
+            .connect(name, Version::V1, vec![1], io)
+            .unwrap()
+    };
     let mut cx = Context::from_waker(Waker::noop());
     let io = end(b, a);
     let mut server = if lazy {

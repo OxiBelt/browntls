@@ -74,6 +74,7 @@ fn session_seeds_reach_public_api_contracts() {
         "listener new",
         "listener versions",
         "session limits rejected",
+        "listener settings",
         "accept cancellation",
         "session accepted",
         "session accessors",

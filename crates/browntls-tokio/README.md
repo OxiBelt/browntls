@@ -233,6 +233,10 @@ For individually owned peers, `dtls::UdpListener::new` returns a listener
 and a `SessionDriver`. Run the driver in a task owned by the application.
 Each accepted `UdpSession` receives whole datagrams and can send and close
 independently. `SessionLimits` bounds retained sessions and all queues.
+Before and while the driver runs, the listener can change the event server's
+bounds and timeouts (`set_max_handshakes`, `set_handshake_timeout`,
+`set_max_ech_retries`, `set_ech_retry_timeout`) and the key that new sessions
+issue connection IDs under (`set_connection_id_routing`).
 Sends wait for command capacity. A full receive queue drops newly arriving
 application datagrams while retaining close and error state.
 

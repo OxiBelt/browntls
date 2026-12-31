@@ -22,9 +22,11 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch}
 
 use super::MAX_DATAGRAM;
 use super::server::{ServerEvent, UdpServer};
+use settings::Control;
 
 mod connection;
 mod exported;
+mod settings;
 
 pub use connection::SessionParameters;
 
@@ -169,10 +171,18 @@ struct Command {
 /// like lost datagrams, although the client sees its early data accepted.
 /// Early data can be replayed: act on it only for requests that are safe
 /// to repeat.
+///
+/// The event server's bounds on handshakes and on unverified Encrypted
+/// Client Hello retries, their timeouts and the connection ID routing key
+/// can be changed at any time, before and while the driver runs
+/// ([`Self::set_max_handshakes`], [`Self::set_handshake_timeout`],
+/// [`Self::set_max_ech_retries`], [`Self::set_ech_retry_timeout`],
+/// [`Self::set_connection_id_routing`]).
 pub struct UdpListener {
     accepted: mpsc::Receiver<UdpSession>,
     terminal: watch::Receiver<Option<Terminal>>,
     wake: Arc<Notify>,
+    control: Arc<Control>,
 }
 
 impl UdpListener {
@@ -216,6 +226,7 @@ impl UdpListener {
         limits: SessionLimits,
     ) -> io::Result<(Self, SessionDriver)> {
         let limits = limits.validate()?;
+        let control = Arc::new(Control::new(config.clone(), settings.clone()));
         let mut server = UdpServer::new_with_settings(config, socket, settings)?;
         server.set_path_selection(selection);
         server.set_max_peers(limits.max_sessions);
@@ -227,6 +238,7 @@ impl UdpListener {
             accepted,
             terminal,
             wake: wake.clone(),
+            control: control.clone(),
         };
         let driver = SessionDriver {
             server,
@@ -235,6 +247,7 @@ impl UdpListener {
             commands,
             commands_tx,
             wake,
+            control,
             slots: Arc::new(Semaphore::new(limits.max_sessions)),
             peers: BTreeMap::new(),
             early: BTreeMap::new(),
@@ -511,7 +524,8 @@ impl Drop for UdpSession {
 /// blocked send/close temporarily pauses network input; a lifecycle wake
 /// interrupts it to allow pruning and shutdown. Events and queued commands
 /// alternate priority so ready traffic cannot starve commands or vice versa.
-/// The event server retains its own cookie/handshake limits and timers.
+/// The event server retains its own cookie/handshake limits and timers,
+/// which the [`UdpListener`] can set.
 pub struct SessionDriver {
     server: UdpServer,
     accepted: mpsc::Sender<UdpSession>,
@@ -519,6 +533,7 @@ pub struct SessionDriver {
     commands: mpsc::Receiver<Command>,
     commands_tx: mpsc::Sender<Command>,
     wake: Arc<Notify>,
+    control: Arc<Control>,
     slots: Arc<Semaphore>,
     peers: BTreeMap<SocketAddr, Peer>,
     // 0-RTT data of handshakes in progress, each under a session slot.
@@ -560,6 +575,7 @@ impl SessionDriver {
 
     async fn run_inner(&mut self) -> io::Result<()> {
         loop {
+            self.control.apply(&mut self.server);
             self.prune();
             if self.accepted.is_closed() {
                 // No session will hand this early data over.
@@ -580,13 +596,14 @@ impl SessionDriver {
 
     async fn next_work(&mut self) -> Work {
         let mut changed = pin!(self.wake.notified());
+        let mut settings = pin!(self.control.changed());
         // Deliver already-observed events before commands can retire a
         // session. Alternate only when selecting new work from the socket.
         let event_first = self.event_first || self.server.has_queued_events();
         let mut event = pin!(self.server.next_event());
         self.event_first = !self.event_first;
         poll_fn(|cx| {
-            if changed.as_mut().poll(cx).is_ready() {
+            if changed.as_mut().poll(cx).is_ready() || settings.as_mut().poll(cx).is_ready() {
                 return Poll::Ready(Work::Changed);
             }
             if event_first && let Poll::Ready(event) = event.as_mut().poll(cx) {

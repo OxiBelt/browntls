@@ -305,6 +305,8 @@ Both handle and accept limits are two. `SessionLimits::default` and Debug
 implementations are exercised without allocating the default queues. Bit 4
 tests zero/oversized counts, overflowing and excessive byte budgets,
 connected sockets and configurations without cookies before a valid listener.
+Every session program sets the listener's bounds and timeouts before its
+driver runs, and is refused a connection ID routing key without IDs.
 
 The session action byte uses its low nibble as the operation and its high
 nibble modulo the current peer count as the peer selector. Up to 24 actions

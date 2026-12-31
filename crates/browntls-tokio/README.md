@@ -23,7 +23,7 @@ the module `browntls::tokio`:
 
 ```toml
 [dependencies]
-browntls = { version = "0.2", features = ["tokio"] }
+browntls = { version = "0.3", features = ["tokio"] }
 ```
 
 The items are the same ones (`browntls::tokio::TlsConnector` is

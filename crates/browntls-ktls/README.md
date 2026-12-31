@@ -16,7 +16,7 @@ module includes `AsyncKtlsStream` ([below](#tokio)):
 
 ```toml
 [dependencies]
-browntls = { version = "0.2", features = ["ktls"] }
+browntls = { version = "0.3", features = ["ktls"] }
 ```
 
 The items are the same ones: `browntls::ktls::KtlsStream` is

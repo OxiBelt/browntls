@@ -258,16 +258,25 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Ok(())
     }
 
-    /// The transport refused a datagram of `len` bytes, larger than
-    /// [`Self::mtu`]. Once heartbeats are negotiated such a datagram is
-    /// taken to be a heartbeat one, the only records not sized to it: our
-    /// probe, or our answer to the peer's probe. The datagram is lost, the
-    /// size is left alone, and `true` is returned; our request, when the
-    /// latest heartbeat datagram was it, is abandoned. `false` when
-    /// heartbeats were not negotiated.
-    pub(super) fn heartbeat_datagram_too_big(&mut self, len: usize) -> bool {
+    /// Whether the latest heartbeat datagram written was `len` bytes long:
+    /// a refused datagram of that length is taken to be it.
+    pub(super) fn wrote_heartbeat_of(&self, len: usize) -> bool {
+        let heartbeat = self.core.common_state.heartbeat.as_deref();
+        heartbeat.is_some_and(|heartbeat| {
+            heartbeat
+                .dtls
+                .last_written
+                .is_some_and(|(_, written)| written == len)
+        })
+    }
+
+    /// The transport refused the latest heartbeat datagram, `len` bytes
+    /// long and larger than [`Self::mtu`]: our probe, or our answer to the
+    /// peer's probe. The datagram is lost and the size is left alone; our
+    /// request, if it was that, is abandoned.
+    pub(super) fn abandon_refused_heartbeat(&mut self, len: usize) {
         let Some(heartbeat) = self.core.common_state.heartbeat.as_deref_mut() else {
-            return false;
+            return;
         };
         if heartbeat.dtls.last_written == Some((Written::Request, len))
             && heartbeat.in_flight.is_some()
@@ -276,7 +285,6 @@ impl<Data: SideData> ConnectionCommon<Data> {
             heartbeat.dtls.stop();
             heartbeat.in_flight = None;
         }
-        true
     }
 }
 

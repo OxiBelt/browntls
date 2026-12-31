@@ -3513,12 +3513,12 @@ handshake flight) the connection fails with `HeartbeatError::Unanswered`.
 A request whose datagram exceeds the connection's `mtu()` is a path MTU
 probe (RFC 4821): sent at most three times (`MAX_PROBES`) and then
 abandoned without failing the connection, and abandoned at once when the
-transport refuses it as too big (`datagram_too_big`). Once the extension
-is negotiated, any datagram above `mtu()` that the transport refuses is
-taken as a heartbeat one: our probe, abandoned if it was the latest
-heartbeat datagram written, or our answer to the peer's probe (which copies
-its payload), simply lost. Either way the datagram size of other output is
-left alone. The application reads a probe's outcome from
+transport refuses it as too big (`datagram_too_big`). A refused datagram
+as long as the latest heartbeat datagram written is taken to be that one: above
+`mtu()` it is our probe, abandoned, or our answer to the peer's probe (which
+copies its payload), simply lost, and the datagram size of other output is
+left alone; within `mtu()` other output backs off as for any refusal.
+The application reads a probe's outcome from
 `heartbeat_request_in_flight` and `take_heartbeat_response` and raises
 `set_mtu` itself. Probing measures the path only over a transport that
 sets Don't Fragment (`IP_MTU_DISCOVER` with `IP_PMTUDISC_DO`,
@@ -6221,14 +6221,17 @@ record and handshake details describe DTLS 1.3.
   `datagram_too_big(len)` takes the transport's "too big" indication for a
   datagram it produced and backs off below it at once, writing everything
   unacknowledged again, fragmented to the new size, under new record numbers and
-  the same message sequence numbers; it returns `false` at 256 bytes. A back-off
-  applies to everything `write_datagram` produces for the rest of the
-  connection, until `set_mtu` sets a size again; `mtu`, `max_application_data`
-  and `send` keep the configured size, since a back-off on timeouts only guesses
-  at the path. A peer CID that no longer fits the smaller size moves the
-  back-off up to the next size that has room, or ends it. After
-  `datagram_too_big`, the first ACK of a renumbered record can schedule the
-  refused records once more, which costs one duplicate transmission. Each
+  the same message sequence numbers; it returns `false` at 256 bytes. A datagram
+  written before `set_mtu` or a back-off made the output smaller says nothing
+  about the current size, which then stays while everything unacknowledged is
+  written again. A back-off applies to everything `write_datagram` produces for
+  the rest of the connection, until `set_mtu` sets a size again; `mtu`,
+  `max_application_data` and `send` keep the configured size, since a back-off
+  on timeouts only guesses at the path. A peer CID that no longer fits the
+  smaller size moves the back-off up to the next size that has room, or ends
+  it. After `datagram_too_big`, the first ACK of a renumbered record can
+  schedule the refused records once more, which costs one duplicate
+  transmission. Each
   connection retains at most 64 outgoing handshake messages and 1 MiB of their
   bodies by default. `dtls::Settings::with_max_retained_handshake_bytes` accepts
   128 KiB through 4 MiB. This limit includes DTLS 1.2 CCS and is independent of

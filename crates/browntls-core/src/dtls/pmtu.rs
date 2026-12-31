@@ -66,24 +66,36 @@ impl<Data: SideData> ConnectionCommon<Data> {
     /// connection; [`Self::mtu`] and [`Self::max_application_data`] keep the
     /// configured size.
     ///
-    /// Once heartbeats are negotiated, a datagram larger than
-    /// [`Self::mtu`] is taken to be a heartbeat one (RFC 6520 §5.1): our
-    /// path MTU probe, which is then abandoned, or our answer to the peer's
+    /// A datagram larger than what the connection writes by now, written
+    /// before [`Self::set_mtu`] or a back-off made it smaller, says nothing
+    /// about the current size: that stays, and everything unacknowledged
+    /// is written again with it.
+    ///
+    /// Once heartbeats are negotiated, the refused datagram may be a
+    /// heartbeat one larger than [`Self::mtu`] (RFC 6520 §5.1): our path
+    /// MTU probe, which is then abandoned, or our answer to the peer's
     /// probe, which is lost. The size is left alone and this returns `true`
-    /// (see [`crate::heartbeat`]). Call this for the datagram that
+    /// (see [`crate::heartbeat`]).
+    ///
+    /// Call this once for each refused datagram, the one that
     /// [`Self::write_datagram`] produced most recently, before the next
     /// one: which heartbeat datagram is meant is told from that state, not
-    /// from `len` alone.
+    /// from `len` alone, and each call may send a flight again.
     ///
     /// Returns `false` when nothing smaller is possible: the size is
-    /// already 256 bytes, or a selected peer CID needs more. The datagram
-    /// is then lost, as is any ACK or alert it carried.
+    /// already 256 bytes, or a selected peer CID needs more. The refused
+    /// datagram itself is always lost, as is any ACK or alert it carried.
     pub fn datagram_too_big(&mut self, len: usize) -> bool {
-        if len > self.mtu() && self.heartbeat_datagram_too_big(len) {
+        let heartbeat = self.wrote_heartbeat_of(len);
+        if heartbeat && len > self.mtu() {
+            self.abandon_refused_heartbeat(len);
             return true;
         }
         let dtls = self.dtls_mut();
-        if !dtls.back_off_mtu(len) {
+        // A heartbeat datagram is not sized to the output, so that its
+        // length does not tell when it was written.
+        let current = heartbeat || len <= dtls.output_mtu();
+        if current && !dtls.back_off_mtu(len) {
             return false;
         }
         dtls.out.retransmit_all();

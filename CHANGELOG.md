@@ -90,6 +90,11 @@ With the `ocsp` feature, Tokio's DTLS `UdpClient`, `UdpServer`,
 `set_revocation_fetcher` and answer live OCSP queries with it. Without one
 such a handshake still fails.
 
+A DTLS connection whose MTU is lowered with `set_mtu` while a datagram of
+its own waits for the socket no longer fails when the socket then refuses
+that datagram as too big: it writes its handshake messages again at the
+new size.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

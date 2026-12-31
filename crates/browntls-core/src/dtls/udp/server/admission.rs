@@ -48,6 +48,7 @@ impl UdpServer {
                 ech_retry,
                 scheduled: None,
                 client_auth: false,
+                revocation: None,
                 early: false,
                 active: peer,
                 paths: None,

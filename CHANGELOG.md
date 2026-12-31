@@ -79,6 +79,12 @@ longer resumes with a longer ticket either, for example one that holds a
 certificate chain; the server's session cache, whose tickets are 32 bytes
 long, still allows that.
 
+The blocking DTLS adapters can run live OCSP lookups:
+`UdpClient::set_revocation_handler` answers a client's queries, and
+`UdpServer::set_revocation_events` reports a server's as
+`ServerEvent::RevocationPending`, for `UdpServer::resolve_peer_revocation`.
+Without them such a handshake still fails.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

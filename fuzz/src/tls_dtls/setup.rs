@@ -18,10 +18,12 @@ use browntls_core::pki_types::{
 use browntls_core::revocation::{
     PeerEvidence, RevocationCheck, RevocationResponse, RevocationStatus,
 };
+use browntls_core::server::danger::{ClientCertVerified, ClientCertVerifier};
 use browntls_core::server::{ProducesTickets, WebPkiClientVerifier};
 use browntls_core::{
-    CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, Error, RootCertStore,
-    ServerConfig, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion, version,
+    CertificateError, CipherSuite, ClientConfig, DigitallySignedStruct, DistinguishedName, Error,
+    RootCertStore, ServerConfig, SignatureScheme, SupportedCipherSuite, SupportedProtocolVersion,
+    version,
 };
 
 use crate::input::Input;
@@ -310,8 +312,12 @@ fn configs_with(choice: &Choice, tls12_cbc: bool) -> Configs {
 /// Configurations for post-handshake client authentication on one
 /// provider: a client with the `tls_conn` client certificate that offers it
 /// when `offer` is set, and a cookie-sealing server that verifies it after
-/// the handshake.
-pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
+/// the handshake, with a lookup when `defer` is set.
+pub(crate) fn pha_configs(
+    rustcrypto: bool,
+    offer: bool,
+    defer: bool,
+) -> (Arc<ClientConfig>, Arc<ServerConfig>) {
     let pki = crate::tls_conn::setup::Pki::get();
     let provider = Arc::new(provider(rustcrypto).clone());
     let mut client = ClientConfig::builder_with_provider(provider.clone())
@@ -324,6 +330,10 @@ pub(crate) fn pha_configs(rustcrypto: bool, offer: bool) -> (Arc<ClientConfig>, 
     let verifier = WebPkiClientVerifier::builder_with_provider(pki.roots.clone(), provider.clone())
         .build()
         .expect("client verifier");
+    let verifier: Arc<dyn ClientCertVerifier> = match defer {
+        true => Arc::new(DeferClient(verifier)),
+        false => verifier,
+    };
     let mut server = ServerConfig::builder_with_provider(provider)
         .with_protocol_versions(browntls_core::ALL_VERSIONS)
         .expect("versions")
@@ -431,9 +441,88 @@ pub(crate) fn localhost() -> ServerName<'static> {
     ServerName::try_from("localhost").expect("name")
 }
 
-/// A verifier that verifies, then asks for an OCSP response the harness
-/// supplies: `[1]` is good, `[2]` asks once more (and anything then
-/// passes as indeterminate), everything else fails.
+/// A query for an OCSP response the harness supplies: `[1]` is good, `[2]`
+/// asks once more (and anything then passes as indeterminate), everything
+/// else fails.
+fn deferred() -> RevocationCheck {
+    let again = |_| {
+        Ok(RevocationCheck::Complete(Some(
+            RevocationStatus::Indeterminate,
+        )))
+    };
+    RevocationCheck::pending(
+        [0; 32],
+        vec![],
+        vec![0x30, 0],
+        move |response| match response {
+            RevocationResponse::Der(bytes) if bytes == [1] => {
+                Ok(RevocationCheck::Complete(Some(RevocationStatus::Good)))
+            }
+            RevocationResponse::Der(bytes) if bytes == [2] => Ok(RevocationCheck::pending(
+                [1; 32],
+                vec![],
+                vec![0x30, 0],
+                again,
+            )),
+            _ => Err(CertificateError::UnknownRevocationStatus.into()),
+        },
+    )
+}
+
+/// A client certificate verifier that verifies, then asks as [`deferred`]
+/// tells.
+#[derive(Debug)]
+struct DeferClient(Arc<dyn ClientCertVerifier>);
+
+impl ClientCertVerifier for DeferClient {
+    fn root_hint_subjects(&self) -> &[DistinguishedName] {
+        self.0.root_hint_subjects()
+    }
+
+    fn verify_client_cert(
+        &self,
+        end: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        now: UnixTime,
+    ) -> Result<ClientCertVerified, Error> {
+        self.0.verify_client_cert(end, chain, now)
+    }
+
+    fn verify_client_cert_with_evidence(
+        &self,
+        end: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        _evidence: PeerEvidence<'_>,
+        now: UnixTime,
+    ) -> Result<RevocationCheck, Error> {
+        self.verify_client_cert(end, chain, now)?;
+        Ok(deferred())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.0.verify_tls12_signature(msg, cert, sig)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        msg: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, Error> {
+        self.0.verify_tls13_signature(msg, cert, sig)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+}
+
+/// A verifier that verifies, then asks as [`deferred`] tells.
 #[derive(Debug)]
 struct Defer(Arc<WebPkiServerVerifier>);
 
@@ -458,27 +547,7 @@ impl ServerCertVerifier for Defer {
         now: UnixTime,
     ) -> Result<RevocationCheck, Error> {
         self.verify_server_cert(end, chain, name, &[], now)?;
-        Ok(RevocationCheck::pending(
-            [0; 32],
-            vec![],
-            vec![0x30, 0],
-            |response| match response {
-                RevocationResponse::Der(bytes) if bytes == [1] => {
-                    Ok(RevocationCheck::Complete(Some(RevocationStatus::Good)))
-                }
-                RevocationResponse::Der(bytes) if bytes == [2] => Ok(RevocationCheck::pending(
-                    [1; 32],
-                    vec![],
-                    vec![0x30, 0],
-                    |_| {
-                        Ok(RevocationCheck::Complete(Some(
-                            RevocationStatus::Indeterminate,
-                        )))
-                    },
-                )),
-                _ => Err(CertificateError::UnknownRevocationStatus.into()),
-            },
-        ))
+        Ok(deferred())
     }
 
     fn verify_tls12_signature(

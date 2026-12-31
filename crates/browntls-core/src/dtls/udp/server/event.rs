@@ -4,7 +4,6 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use std::net::SocketAddr;
 
-#[cfg(doc)]
 use super::UdpServer;
 use crate::error::Error;
 use crate::server::PostHandshakeAuthStatus;
@@ -67,6 +66,30 @@ pub enum ServerEvent {
     ///
     /// [`Settings::with_early_data_without_cookie`]: crate::dtls::Settings::with_early_data_without_cookie
     EarlyData(SocketAddr, Vec<u8>),
+    /// The verifier needs an OCSP response about the certificate of a client
+    /// at this address before the handshake, or the post-handshake
+    /// authentication, can go on. Only reported with
+    /// [`UdpServer::set_revocation_events`], once per query.
+    ///
+    /// Look the certificate up without blocking the thread that calls
+    /// [`UdpServer::next_event`] for long, since it serves the other
+    /// clients, and pass the outcome with [`RevocationQuery::id`] to
+    /// [`UdpServer::resolve_peer_revocation`]. Authorize the destination
+    /// before contacting a responder that the certificate names. The
+    /// handshake timeout keeps running for a handshake. A connected client
+    /// has no such limit: its connection works on until the query is
+    /// answered or the application drops it. What a DTLS 1.3 client sends
+    /// while its handshake waits is dropped, as if lost: let the server
+    /// speak first, or have the client send again. The same holds for a
+    /// connected client from its next KeyUpdate on (its own, or its answer
+    /// to one of the server's), which also waits for the lookup: give every
+    /// lookup a deadline.
+    ///
+    /// This client need not be the connected one, if there is one: a client
+    /// restarted on the address is verified too (see [`UdpServer`]).
+    ///
+    /// [`RevocationQuery::id`]: crate::revocation::RevocationQuery::id
+    RevocationPending(SocketAddr, crate::revocation::RevocationQuery),
     /// In ECH split mode ([`UdpServer::set_ech_split`]), a first
     /// ClientHello from this address whose ECH offer decrypted is
     /// forwarded to the back-end server that the route chose for its inner
@@ -85,4 +108,29 @@ pub enum ServerEvent {
     /// exchange, a timeout before it relayed, a newer unvalidated forward
     /// replacing it, or a socket error).
     ForwardEnded(SocketAddr, Option<Error>),
+}
+
+impl UdpServer {
+    /// Keeps negotiated state available through Connected and Received,
+    /// then removes the peer when its Closed event is returned.
+    pub(super) fn pop_event(&mut self) -> Option<ServerEvent> {
+        let event = loop {
+            match self.events.pop_front()? {
+                ServerEvent::RevocationPending(peer, query)
+                    if !self.awaits_revocation(peer, query.id()) => {}
+                event => break event,
+            }
+        };
+        if let ServerEvent::Closed(peer) = &event
+            && let Some(entry) = self.peers.get_mut(peer)
+        {
+            if entry.stale_close {
+                // That of the association a restarted client replaced.
+                entry.stale_close = false;
+            } else if entry.conn.peer_has_closed() {
+                self.remove(*peer);
+            }
+        }
+        Some(event)
+    }
 }

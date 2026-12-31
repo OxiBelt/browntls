@@ -379,3 +379,26 @@ fn a_retained_output_failure_of_a_request_is_reported_once() {
         Some(Error::AlertReceived(AlertDescription::InternalError))
     );
 }
+
+/// A query whose connection went before its event was read is not
+/// reported, unlike the events behind it.
+#[test]
+fn a_query_nobody_waits_for_is_not_reported() {
+    use crate::revocation::RevocationCheck;
+
+    let (_, config) = configs();
+    let mut server = UdpServer::new(config, UdpSocket::bind("127.0.0.1:0").unwrap()).unwrap();
+    let check = RevocationCheck::pending([0; 32], vec![], vec![0x30, 0], |_| {
+        Ok(RevocationCheck::Complete(None))
+    });
+    let RevocationCheck::Pending(pending) = check else {
+        panic!("a pending check");
+    };
+    let peer = SocketAddr::from(([127, 0, 0, 1], 1));
+    let query = pending.query().clone();
+    server
+        .events
+        .push_back(ServerEvent::RevocationPending(peer, query));
+    server.events.push_back(ServerEvent::Closed(peer));
+    assert!(matches!(server.pop_event(), Some(ServerEvent::Closed(_))));
+}

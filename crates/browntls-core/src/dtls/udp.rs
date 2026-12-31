@@ -25,6 +25,7 @@ mod output;
 #[cfg(all(test, feature = "native"))]
 mod read_ahead_tests;
 pub(crate) mod recv_wait;
+mod revocation;
 mod server;
 
 pub use demux::CidDemux;
@@ -88,6 +89,9 @@ const READS_AHEAD: usize = 16;
 /// is not sent again by itself: send it with [`Self::send`] if it still
 /// matters.
 ///
+/// A verifier that needs a live OCSP lookup asks the function given to
+/// [`Self::set_revocation_handler`]; without one, the handshake fails.
+///
 /// ```no_run
 /// # fn run(
 /// #     config: std::sync::Arc<browntls_core::ClientConfig>,
@@ -123,6 +127,7 @@ pub struct UdpClient {
     old: Option<(UdpSocket, Duration, Vec<u8>)>,
     /// Bytes sent as 0-RTT data.
     early_sent: usize,
+    revocation: Option<revocation::Handler>,
 }
 
 impl UdpClient {
@@ -255,6 +260,7 @@ impl UdpClient {
             paths: None,
             old: None,
             early_sent: 0,
+            revocation: None,
         }
     }
 
@@ -282,12 +288,7 @@ impl UdpClient {
                     "the server closed the connection during the handshake",
                 ));
             }
-            if self.conn.pending_revocation().is_some() {
-                return Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "live OCSP checks are not supported by UdpClient",
-                ));
-            }
+            self.answer_revocation()?;
             // Sending what is queued may complete the final flight (all of
             // a small one): then there is nothing to wait for.
             self.flush()?;

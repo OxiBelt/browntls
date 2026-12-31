@@ -114,9 +114,9 @@ const ECH_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
 /// certificate after the handshake (RFC 9147 §5.8.4), and
 /// [`ServerEvent::ClientAuthCompleted`] reports the outcome.
 ///
-/// Live OCSP checks ([`crate::revocation`]) are not supported: a
-/// handshake, or a post-handshake client authentication, that would wait
-/// for one fails.
+/// Live OCSP checks ([`crate::revocation`]) need
+/// [`Self::set_revocation_events`]: a handshake, or a post-handshake client
+/// authentication, that would wait for one otherwise fails.
 ///
 /// A ClientHello from the address of a connected client, such as a client
 /// restarted on the same port, starts a new handshake (RFC 9147 §5.11, RFC
@@ -181,6 +181,8 @@ pub struct UdpServer {
     cids: CidDemux<SocketAddr>,
     timers: BinaryHeap<Reverse<(Duration, SocketAddr)>>,
     events: VecDeque<ServerEvent>,
+    /// Whether live OCSP queries are reported, rather than refused.
+    revocation_events: bool,
     /// Peers changed through [`Self::connection_mut`], to flush.
     touched: Vec<SocketAddr>,
     /// Ordinary handshakes (not connected, not ECH retries).
@@ -217,6 +219,8 @@ struct Peer {
     /// Whether a post-handshake client authentication is under way whose
     /// outcome [`ServerEvent::ClientAuthCompleted`] has yet to report.
     client_auth: bool,
+    /// The last OCSP query reported for it.
+    revocation: Option<u64>,
     /// Whether [`ServerEvent::EarlyData`] was reported for it: its end is
     /// reported even before it connected.
     early: bool,
@@ -248,6 +252,18 @@ impl Peer {
             return timer;
         }
         Some(timer.map_or(self.expires, |timer| timer.min(self.expires)))
+    }
+
+    /// Starts path validation once the connection negotiated it.
+    fn start_paths(&mut self, selection: crate::dtls::rrc::Selection) -> Result<(), Error> {
+        if self.paths.is_none()
+            && self.conn.return_routability_checks_negotiated()
+            && !self.conn.peer_has_closed()
+            && !self.conn.has_sent_close_notify()
+        {
+            self.paths = Some(Paths::new(&self.conn, self.active, selection)?);
+        }
+        Ok(())
     }
 }
 
@@ -304,6 +320,7 @@ impl UdpServer {
             cids: CidDemux::default(),
             timers: BinaryHeap::new(),
             events: VecDeque::new(),
+            revocation_events: false,
             touched: Vec::new(),
             handshakes: 0,
             max_handshakes: DEFAULT_MAX_HANDSHAKES,
@@ -498,7 +515,9 @@ impl UdpServer {
             | ServerEvent::Failed(addr, _)
             | ServerEvent::ClientAuthCompleted(addr, _)
             | ServerEvent::EarlyData(addr, _) => *addr != peer,
-            ServerEvent::Forwarded(..)
+            // `pop_event` drops one that nothing waits for any more.
+            ServerEvent::RevocationPending(..)
+            | ServerEvent::Forwarded(..)
             | ServerEvent::ForwardValidated(_)
             | ServerEvent::ForwardEnded(..) => true,
         });
@@ -576,23 +595,6 @@ impl UdpServer {
         self.start.elapsed()
     }
 
-    /// Keeps negotiated state available through Connected and Received,
-    /// then removes the peer when its Closed event is returned.
-    fn pop_event(&mut self) -> Option<ServerEvent> {
-        let event = self.events.pop_front()?;
-        if let ServerEvent::Closed(peer) = &event
-            && let Some(entry) = self.peers.get_mut(peer)
-        {
-            if entry.stale_close {
-                // That of the association a restarted client replaced.
-                entry.stale_close = false;
-            } else if entry.conn.peer_has_closed() {
-                self.remove(*peer);
-            }
-        }
-        Some(event)
-    }
-
     fn handle_datagram(&mut self, source: SocketAddr, len: usize) {
         let now = self.now();
         let datagram = &mut self.buf[..len];
@@ -650,14 +652,7 @@ impl UdpServer {
                 .read_datagram(datagram, now)
                 .and_then(|received| {
                     unclaimed = received.authenticated_records().is_empty();
-                    if entry.paths.is_none()
-                        && entry.conn.return_routability_checks_negotiated()
-                        && !entry.conn.peer_has_closed()
-                        && !entry.conn.has_sent_close_notify()
-                    {
-                        entry.paths =
-                            Some(Paths::new(&entry.conn, entry.active, self.path_selection)?);
-                    }
+                    entry.start_paths(self.path_selection)?;
                     // 0-RTT data comes from the admission address only:
                     // a handshake does not migrate.
                     let early = received.early_data().to_vec();
@@ -746,13 +741,10 @@ impl UdpServer {
                 return;
             }
         };
-        if entry.conn.pending_revocation().is_some() {
-            // Nothing here would answer the query, whether a handshake or
-            // a post-handshake client authentication waits for it.
-            self.fail(
-                peer,
-                Error::General("live OCSP checks are not supported by UdpServer".into()),
-            );
+        if entry.conn.pending_revocation().is_some() && !self.revocation_events {
+            // Nothing would answer the query, whether a handshake or a
+            // post-handshake client authentication waits for it.
+            self.fail(peer, revocation::unsupported());
             return;
         }
         if entry.ech_retry && !entry.conn.answered_with_retry() {
@@ -800,6 +792,10 @@ impl UdpServer {
             entry.client_auth = false;
             self.events
                 .push_back(ServerEvent::ClientAuthCompleted(peer, status));
+        }
+        if let Some(query) = revocation::unreported(&entry.conn, &mut entry.revocation) {
+            self.events
+                .push_back(ServerEvent::RevocationPending(peer, query));
         }
         if entry.conn.peer_has_closed() {
             if entry.connected {
@@ -975,6 +971,7 @@ mod event;
 mod heartbeat;
 mod key_update;
 mod restart;
+mod revocation;
 mod split;
 
 pub use event::ServerEvent;

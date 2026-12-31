@@ -25,5 +25,6 @@ include!("cases/dtls_udp_idle.rs");
 include!("cases/dtls_udp_resumption_data.rs");
 include!("cases/dtls_udp_restart.rs");
 include!("cases/dtls_udp_config_resolver.rs");
+include!("cases/dtls_udp_revocation.rs");
 include!("cases/dtls_udp_exported_authenticators.rs");
 include!("cases/dtls_udp_srtp.rs");

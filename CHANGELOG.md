@@ -8,6 +8,10 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+`Stream::flush` and `StreamOwned::flush` retry flushing the underlying
+transport after a write drained the TLS output queue but the transport's
+flush would block. Flush errors remain visible until a retry succeeds.
+
 DTLS and QUIC connections report results that only stream TLS connections
 did. `dtls::ClientConnection` and `quic::ClientConnection` gain
 `delegated_credential`, `peer_transparency_info`,

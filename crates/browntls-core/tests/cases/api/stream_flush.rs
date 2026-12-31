@@ -87,4 +87,92 @@ mod stream_flush {
         assert!(transport.pending.is_empty());
         assert!(transport.delivered.is_empty());
     }
+
+    #[test]
+    fn flush_retries_transport_after_write_or_vectored_write() {
+        for vectored in [false, true] {
+            let (mut client, mut server) = connected_pair();
+            let payload = b"retry buffered application data";
+            let mut transport = BufferedTransport {
+                flush_failures_remaining: 1,
+                ..BufferedTransport::default()
+            };
+            {
+                let mut stream = Stream::new(&mut client, &mut transport);
+                let written = if vectored {
+                    stream.write_vectored(&[
+                        IoSlice::new(&payload[..12]),
+                        IoSlice::new(&payload[12..]),
+                    ])
+                } else {
+                    stream.write(payload)
+                }
+                .unwrap();
+                assert_eq!(written, payload.len());
+                assert!(!stream.conn.wants_write());
+                assert!(!stream.sock.pending.is_empty());
+                assert!(stream.sock.delivered.is_empty());
+
+                stream.flush().unwrap();
+            }
+            assert!(transport.pending.is_empty());
+            assert_eq!(transport.read_calls, 0);
+            assert_eq!(
+                received_plaintext(&mut server, &transport.delivered),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn owned_flush_retries_transport_after_write() {
+        let (client, mut server) = connected_pair();
+        let payload = b"owned buffered output";
+        let transport = BufferedTransport {
+            flush_failures_remaining: 1,
+            ..BufferedTransport::default()
+        };
+        let mut stream = StreamOwned::new(client, transport);
+        stream.write_all(payload).unwrap();
+        assert!(!stream.conn.wants_write());
+        assert!(!stream.sock.pending.is_empty());
+        assert!(stream.sock.delivered.is_empty());
+
+        stream.flush().unwrap();
+
+        let (_, transport) = stream.into_parts();
+        assert!(transport.pending.is_empty());
+        assert_eq!(transport.read_calls, 0);
+        assert_eq!(
+            received_plaintext(&mut server, &transport.delivered),
+            payload
+        );
+    }
+
+    #[test]
+    fn flush_reports_transport_errors_until_retry_succeeds() {
+        let (mut client, mut server) = connected_pair();
+        let payload = b"still waiting to flush";
+        let mut transport = BufferedTransport {
+            flush_failures_remaining: 2,
+            ..BufferedTransport::default()
+        };
+        {
+            let mut stream = Stream::new(&mut client, &mut transport);
+            stream.write_all(payload).unwrap();
+            assert!(!stream.conn.wants_write());
+
+            let error = stream.flush().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::WouldBlock);
+            assert!(!stream.sock.pending.is_empty());
+            assert!(stream.sock.delivered.is_empty());
+            stream.flush().unwrap();
+        }
+        assert!(transport.pending.is_empty());
+        assert_eq!(transport.read_calls, 0);
+        assert_eq!(
+            received_plaintext(&mut server, &transport.delivered),
+            payload
+        );
+    }
 }

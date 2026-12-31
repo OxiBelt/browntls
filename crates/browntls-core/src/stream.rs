@@ -9,6 +9,10 @@ use crate::conn::{ConnectionCommon, SideData};
 ///
 /// Reads and writes block on the socket as needed to complete the handshake
 /// and move records.
+///
+/// Flushing also flushes the underlying transport, even when no TLS records
+/// remain queued. If the transport would block, retry flushing when it can
+/// make progress.
 #[derive(Debug)]
 pub struct Stream<'a, C: 'a + ?Sized, T: 'a + Read + Write + ?Sized> {
     /// The connection.
@@ -99,7 +103,7 @@ where
         if self.conn.wants_write() {
             self.conn.complete_io(self.sock)?;
         }
-        Ok(())
+        self.sock.flush()
     }
 }
 

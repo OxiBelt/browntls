@@ -30,9 +30,11 @@ fn too_big_error() -> Option<io::Error> {
 }
 
 /// A link that refuses datagrams longer than `limit` with `EMSGSIZE`,
-/// counting them in `refused`, and passes the others on.
+/// counting them in `refused`, holds back those longer than `held_over`,
+/// and passes the others on.
 struct Refusing {
     inner: Link,
+    held_over: Arc<AtomicUsize>,
     limit: Arc<AtomicUsize>,
     refused: Arc<AtomicUsize>,
 }
@@ -41,6 +43,7 @@ impl Refusing {
     fn new(inner: Link, limit: usize) -> Self {
         Self {
             inner,
+            held_over: Arc::new(AtomicUsize::new(usize::MAX)),
             limit: Arc::new(AtomicUsize::new(limit)),
             refused: Arc::default(),
         }
@@ -53,6 +56,10 @@ impl DatagramTransport for Refusing {
     }
 
     fn poll_send(&mut self, cx: &mut Context<'_>, datagram: &[u8]) -> Poll<io::Result<usize>> {
+        if datagram.len() > self.held_over.load(Ordering::SeqCst) {
+            // The tests poll again: no wakeup.
+            return Poll::Pending;
+        }
         if datagram.len() > self.limit.load(Ordering::SeqCst) {
             self.refused.fetch_add(1, Ordering::SeqCst);
             return Poll::Ready(Err(too_big_error().expect("EMSGSIZE")));
@@ -140,6 +147,42 @@ async fn application_data_too_big_fails_its_operation_and_the_driver_goes_on() {
         server.set_timeout(Some(Duration::from_millis(50)));
         let err = server.recv().await.unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::TimedOut);
+    })
+    .await
+    .unwrap();
+}
+
+/// The connection's own output that waits for the transport while the MTU
+/// shrinks, to the minimum here, and is then refused fails no operation: it
+/// is written again at the new size.
+#[tokio::test(start_paused = true)]
+async fn output_from_before_a_smaller_mtu_is_written_again() {
+    if too_big_error().is_none() {
+        return;
+    }
+    timeout(LIMIT, async {
+        let pki = Pki::new();
+        let (client_link, server_link) = net::pair();
+        let server_link = Refusing::new(server_link, usize::MAX);
+        let (limit, refused) = (server_link.limit.clone(), server_link.refused.clone());
+        let held_over = server_link.held_over.clone();
+        let conn = ClientConnection::new(client_config(&pki), localhost()).unwrap();
+        let mut client = DtlsDriver::new(conn, client_link);
+        let conn = ServerConnection::new(server_config(&pki), b"in-memory peer").unwrap();
+        let mut server = DtlsDriver::new(conn, server_link);
+        // The cookie exchange passes; the start of the flight that answers
+        // the second ClientHello is held back.
+        cancel_pending(client.complete_handshake()).await;
+        cancel_pending(server.complete_handshake()).await;
+        cancel_pending(client.complete_handshake()).await;
+        held_over.store(1000, Ordering::SeqCst);
+        cancel_pending(server.complete_handshake()).await;
+
+        server.get_mut().1.set_mtu(256).unwrap();
+        limit.store(256, Ordering::SeqCst);
+        held_over.store(usize::MAX, Ordering::SeqCst);
+        handshake(&mut client, &mut server).await;
+        assert_eq!(refused.load(Ordering::SeqCst), 1);
     })
     .await
     .unwrap();

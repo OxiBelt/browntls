@@ -281,7 +281,66 @@ fn a_datagram_too_big_is_fragmented_again_at_once() {
     // Nothing is smaller than 256 bytes.
     let mut pair = pair_with(&chain, dtls::Settings::default().with_mtu(256).unwrap());
     assert!(!pair.client.datagram_too_big(256));
-    assert!(!pair.server.datagram_too_big(1200));
+    assert!(!pair.server.datagram_too_big(256));
+}
+
+/// A datagram refused after [`dtls::ConnectionCommon::set_mtu`] made the
+/// output smaller is written again at that size, the smallest one included,
+/// also where heartbeats were negotiated: it is not taken for one.
+#[test]
+fn a_datagram_from_before_a_smaller_mtu_is_written_again() {
+    let chain = large_chain();
+    let allowed = Some(browntls_core::heartbeat::HeartbeatMode::PeerAllowedToSend);
+    for (mtu, heartbeat) in [(400, None), (256, None), (400, allowed), (256, allowed)] {
+        let mut client = client_config(&chain);
+        client.heartbeat = heartbeat;
+        let mut server = dtls_server_config(&chain);
+        server.heartbeat = heartbeat;
+        let mut pair = Pair {
+            client: dtls::ClientConnection::new(Arc::new(client), server_name()).unwrap(),
+            server: dtls::ServerConnection::new(Arc::new(server), PEER).unwrap(),
+        };
+        let now = Duration::from_secs(1000);
+        // Until the server starts the flight that holds its certificate:
+        // a ServerHello with a hybrid key share fills a datagram.
+        let mut datagram = Vec::new();
+        'flight: loop {
+            datagram.clear();
+            while pair.client.write_datagram(&mut datagram, now).unwrap() {
+                pair.server.read_datagram(&mut datagram, now).unwrap();
+                datagram.clear();
+            }
+            while pair.server.write_datagram(&mut datagram, now).unwrap() {
+                if datagram.len() > 1000 {
+                    break 'flight;
+                }
+                pair.client.read_datagram(&mut datagram, now).unwrap();
+                datagram.clear();
+            }
+        }
+
+        pair.server.set_mtu(mtu).unwrap();
+        assert!(pair.server.datagram_too_big(datagram.len()));
+        let mut largest = 0;
+        loop {
+            datagram.clear();
+            if !pair.server.write_datagram(&mut datagram, now).unwrap() {
+                break;
+            }
+            largest = largest.max(datagram.len());
+            pair.client.read_datagram(&mut datagram, now).unwrap();
+        }
+        // The new size, not one step below it.
+        assert!((mtu - 50..=mtu).contains(&largest), "{mtu}: {largest}");
+
+        let mut sim = Sim::new(at_most(1200), at_most(mtu));
+        let start = sim.now;
+        pair.handshake(&mut sim).unwrap();
+        // The lost datagram did not wait for a retransmission timeout.
+        assert!(sim.now - start < Duration::from_secs(1), "{mtu}");
+        // At the current size a refusal still steps down, to the minimum.
+        assert_eq!(pair.server.datagram_too_big(mtu), mtu > 256);
+    }
 }
 
 #[test]

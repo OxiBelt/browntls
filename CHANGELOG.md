@@ -112,6 +112,11 @@ of with the client's next record.
 streams), the three exported authenticator methods and
 `take_heartbeat_response`.
 
+A DTLS connection whose MTU is lowered with `set_mtu` while a datagram of
+its own waits for the socket no longer fails when the socket then refuses
+that datagram as too big: it writes its handshake messages again at the
+new size.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

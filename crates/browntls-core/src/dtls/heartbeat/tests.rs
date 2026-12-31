@@ -372,6 +372,24 @@ fn a_refused_probe_is_abandoned() {
     }
 }
 
+/// A request within the datagram size, refused after a back-off went below
+/// its length, still steps the size down, and is reported at the bottom.
+#[test]
+fn a_refused_request_within_the_mtu_steps_the_size_down() {
+    for versions in all_versions() {
+        let (mut client, _server) = connected(versions, ALLOWED, ALLOWED);
+        client.send_heartbeat_request(b"ours", 900).unwrap();
+        let len = datagrams(&mut client)[0].len();
+        assert!(len > 900 && len < 1200);
+        assert!(client.datagram_too_big(len));
+        assert_eq!(client.dtls().output_mtu(), 548, "{versions:?}");
+        assert!(client.datagram_too_big(len));
+        assert_eq!(client.dtls().output_mtu(), 256, "{versions:?}");
+        assert!(!client.datagram_too_big(len), "{versions:?}");
+        assert!(client.heartbeat_request_in_flight());
+    }
+}
+
 /// A connection that closed keeps no request in flight: the timer of
 /// its last transmission cannot fail it with `Unanswered` afterwards.
 #[test]

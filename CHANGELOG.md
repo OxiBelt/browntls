@@ -14,6 +14,10 @@ did. `dtls::ClientConnection` and `quic::ClientConnection` gain
 `peer_transparency_status` and `early_data_alpn`, and
 `quic::ServerConnection` gains `client_delegated_credential`.
 
+`dtls::ClientConnection` takes ALPN protocols per connection, as TLS and
+QUIC clients do: `new_with_alpn`, `new_with_identity_and_alpn` and both
+with explicit `Settings`.
+
 QUIC 1-RTT packet keys support RFC 10069 path IDs. Both providers,
 the Sans-I/O driver and Tokio expose multipath capability checks.
 New accessors distinguish fresh transport parameters from ticket data.

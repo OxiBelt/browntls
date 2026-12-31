@@ -17,6 +17,7 @@ const ACCEPTOR: u8 = 2 << 1;
 const STOLEN: u8 = 3 << 1;
 const DEFER: u8 = 8;
 const SET_MTU: u8 = 16;
+const ALPN: u8 = 64;
 
 /// A handshake's configuration.
 #[derive(Clone, Copy)]
@@ -137,7 +138,9 @@ fn program(seed: &mut Vec<u8>) {
 fn fresh(seeds: &mut Vec<Vec<u8>>) {
     for target in 0..4u8 {
         for flags in (0..32u8).step_by(if target == 3 { 1 } else { 4 }) {
-            let mut seed = vec![7, target, 5];
+            // Bit 1 of the clock: a client with an ALPN offer of its own.
+            let clock = if flags & 8 == 0 { 5 } else { 7 };
+            let mut seed = vec![7, target, clock];
             put_short_field(&mut seed, b"203.0.113.5:1");
             seed.push(1); // two datagrams
             seed.extend_from_slice(&shape::seed(flags));
@@ -169,6 +172,14 @@ pub fn seeds() -> Vec<Vec<u8>> {
             program(&mut seed);
             seeds.push(seed);
         }
+    }
+
+    // A per-connection ALPN offer, on full and resumed connections.
+    for flags in [ALPN, ALPN | ACCEPTOR] {
+        let mut seed = Vec::new();
+        handshake(&mut seed, Hs { flags, ..BASE }, &[], &[]);
+        program(&mut seed);
+        seeds.push(seed);
     }
 
     // Handshakes over a damaged network: losses, duplicates, reordering,

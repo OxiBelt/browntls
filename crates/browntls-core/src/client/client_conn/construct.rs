@@ -58,6 +58,7 @@ impl ConnectionCore<ClientConnectionData> {
         config: Arc<ClientConfig>,
         name: ServerName<'static>,
         identity: Option<ServiceIdentity>,
+        alpn_protocols: Vec<Vec<u8>>,
         dtls: crate::dtls::Dtls,
     ) -> Result<Self, Error> {
         if ![ProtocolVersion::TLSv1_3, ProtocolVersion::TLSv1_2]
@@ -78,7 +79,6 @@ impl ConnectionCore<ClientConnectionData> {
                     .into(),
             ));
         }
-        let alpn_protocols = config.alpn_protocols.clone();
         Self::for_client_with(config, name, identity, alpn_protocols, None, Some(dtls))
     }
 

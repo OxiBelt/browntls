@@ -6116,6 +6116,11 @@ record and handshake details describe DTLS 1.3.
   suite but TLS_AES_128_CCM_8_SHA256 (§4.5.3), which is never offered.
   Tickets are kept apart from TLS ones, so a DTLS connection never resumes
   a TLS session or the reverse; resumption with a ticket works as in TLS.
+- ALPN: a client offers its configuration's `alpn_protocols`, or the list
+  given to `dtls::ClientConnection::new_with_alpn` (and its variants with a
+  service identity and `Settings`) for that connection alone, as on TLS and
+  QUIC clients. The list replaces the configured one; an empty one offers no
+  ALPN.
 - Records: unified headers with encrypted record numbers (§4.2.3), a
   replay window of 128 records per epoch, and at most four keyed receiving
   epochs kept for reordered records. Records that do not authenticate, are

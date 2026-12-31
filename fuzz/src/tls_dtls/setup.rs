@@ -196,6 +196,9 @@ pub(crate) struct Configs {
     pub(crate) compatible: bool,
 }
 
+/// The one ALPN protocol of the server configurations of [`configs`].
+pub(crate) const ALPN: &[u8] = b"dtls-fuzz";
+
 /// The configuration choices of a session.
 pub(crate) struct Choice {
     pub(crate) client: Side,
@@ -290,6 +293,8 @@ fn configs_with(choice: &Choice, tls12_cbc: bool) -> Configs {
                     .expect("DTLS 1.2 resumption context");
             }
             config.ticketer = ticketer.clone();
+            // Negotiated only with a client that offers ALPN.
+            config.alpn_protocols = vec![ALPN.to_vec()];
             Arc::new(config)
         });
     Configs {

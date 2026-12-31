@@ -8,10 +8,11 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
-Buffered Tokio streams preserve accepted plaintext counts when a later
-transport write fails, avoiding duplicate data on retry. The error is kept
-for the next nonempty write, flush, shutdown or kernel handoff. Empty writes
-leave it pending, and queued records remain available to a later flush.
+Buffered and unbuffered Tokio streams preserve accepted plaintext counts
+when a later transport write fails, avoiding duplicate data on retry. The
+error is kept for the next nonempty write, flush, shutdown or kernel
+handoff. Empty writes leave it pending, and queued records remain available
+to a later flush.
 
 `Stream::flush` and `StreamOwned::flush` retry flushing the underlying
 transport after a write drained the TLS output queue but the transport's

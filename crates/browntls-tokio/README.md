@@ -846,7 +846,7 @@ their records.
 
 - **Flushing.** Records the transport does not take at once stay queued: call
   `flush` when a batch of writes is done.
-- **Write errors.** Buffered streams report the plaintext already accepted
+- **Write errors.** Buffered and unbuffered streams report plaintext accepted
   when a later transport write fails. The error is kept for the next
   nonempty write, flush, shutdown or kernel handoff, before that operation
   moves more data. Empty writes leave it pending. Retry only bytes the

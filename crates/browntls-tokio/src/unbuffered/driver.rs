@@ -694,7 +694,9 @@ where
     /// buffer to drain when the poll moved bytes or failed, and records the
     /// writer's waker when the poll is `Pending`.
     fn settle<T>(&mut self, cx: &Context<'_>, poll: Poll<io::Result<T>>) -> Poll<io::Result<T>> {
-        if (std::mem::take(&mut self.moved) || matches!(poll, Poll::Ready(Err(_))))
+        if (std::mem::take(&mut self.moved)
+            || self.deferred_write_error.is_some()
+            || matches!(poll, Poll::Ready(Err(_))))
             && let Some(waker) = self.read_waker.take()
         {
             waker.wake();
@@ -723,6 +725,7 @@ where
             });
         }
         self.write_side(cx, |this, cx| {
+            this.check_write_error()?;
             ready!(this.poll_write_server_early(cx))?;
             let early = ready!(this.poll_write_client_early(cx, &[IoSlice::new(buf)]))?;
             if early > 0 {
@@ -744,10 +747,12 @@ where
         while !self.encrypt(&buf[..taken])? {
             ready!(self.poll_revocation_for_write(cx))?;
         }
-        match self.poll_write_out(cx) {
-            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            _ => Poll::Ready(Ok(taken)),
+        if let Poll::Ready(Err(err)) = self.poll_write_out(cx) {
+            // The plaintext is already accepted. Keep the error for the
+            // next write-side operation instead of inviting a retry of it.
+            self.deferred_write_error = Some(err);
         }
+        Poll::Ready(Ok(taken))
     }
 
     /// `AsyncWrite::poll_write_vectored`: like a write of the first
@@ -766,6 +771,7 @@ where
             });
         }
         self.write_side(cx, |this, cx| {
+            this.check_write_error()?;
             ready!(this.poll_write_server_early(cx))?;
             let early = ready!(this.poll_write_client_early(cx, bufs))?;
             if early > 0 {
@@ -814,10 +820,10 @@ where
             // Gathered again once the connection has its answer.
             ready!(self.poll_revocation_for_write(cx))?;
         };
-        match self.poll_write_out(cx) {
-            Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
-            _ => Poll::Ready(Ok(taken)),
+        if let Poll::Ready(Err(err)) = self.poll_write_out(cx) {
+            self.deferred_write_error = Some(err);
         }
+        Poll::Ready(Ok(taken))
     }
 
     /// `AsyncWrite::poll_flush`: encodes what the connection has queued,
@@ -827,6 +833,7 @@ where
     }
 
     fn flush_all(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check_write_error()?;
         ready!(self.poll_finish_server_early(cx))?;
         ready!(self.poll_finish_client_early(cx))?;
         self.client_early_result.check_write()?;
@@ -847,6 +854,7 @@ where
     }
 
     fn shutdown_all(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.check_write_error()?;
         ready!(self.poll_finish_server_early(cx))?;
         ready!(self.poll_finish_client_early(cx))?;
         self.client_early_result.check_write()?;

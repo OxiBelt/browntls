@@ -11,6 +11,11 @@
 //! answered [`RevocationResponse::Unavailable`] at once, and the verifier's
 //! policy decides what that means.
 //!
+//! The DTLS adapters (feature `dtls`) take a fetcher through
+//! `set_revocation_fetcher`: `dtls::UdpClient`, `dtls::UdpServer`,
+//! `dtls::UdpListener` and `dtls::low_level::DtlsDriver`. Without one they
+//! fail a connection that needs a lookup.
+//!
 //! # What the application provides
 //!
 //! This crate has no HTTP client. The application implements
@@ -90,7 +95,8 @@
 //!
 //! While a connection waits for a response it reads nothing from its
 //! transport, so it does not notice a peer that goes away meanwhile; the
-//! deadline bounds that wait.
+//! deadline bounds that wait. A DTLS adapter goes on reading and running
+//! its timers: datagrams are not held back for it.
 //!
 //! [`staple`] has the server's side: keeping its own stapled response
 //! fresh.

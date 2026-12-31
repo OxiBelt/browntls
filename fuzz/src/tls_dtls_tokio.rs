@@ -41,6 +41,7 @@ mod early;
 mod ech;
 mod ech_split;
 mod exported;
+mod lookup;
 mod ops;
 mod pha;
 mod seeds;

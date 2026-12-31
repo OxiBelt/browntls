@@ -24,6 +24,7 @@ fn seeds_reach_the_driver_api() {
         "with_clock_origin",
         "connect",
         "handshake cancelled",
+        "lookup",
         "acceptor",
         "stateless retry",
         "handshake",

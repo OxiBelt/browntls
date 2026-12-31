@@ -117,6 +117,9 @@ fn pha_seeds_reach_client_authentication() {
         "event server auth refused",
         "session auth",
         "session auth refused",
+        "client auth lookup",
+        "client lookup",
+        "client lookup refused",
         "event server authenticators",
         "session authenticators",
     ] {

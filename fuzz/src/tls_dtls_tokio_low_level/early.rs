@@ -35,6 +35,7 @@ pub(super) async fn exercise(flags: u8, faults: Faults, constructor: usize, mut 
         default_settings: true,
         acceptor: Some(acceptor),
         origin: Instant::now(),
+        lookup: None,
     };
 
     // A first, undisturbed handshake through the cookie exchange.

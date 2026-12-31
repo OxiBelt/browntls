@@ -11,6 +11,7 @@ use browntls_core::Error;
 use browntls_core::dtls::{Accepted, Acceptor, ServerConnection};
 
 use super::super::poll_send_output;
+use super::super::revocation::{Lookup, poll_answer};
 use super::{Peer, ServerEvent, UdpServer, address_bytes};
 
 /// The handshake of a client restarted on an established peer's address,
@@ -33,6 +34,7 @@ pub(super) struct Replacement {
     // One sealed datagram, owned until sent: its HelloRetryRequest first,
     // for an ECH retry, so that a failed send ends only this handshake.
     out: Vec<u8>,
+    lookup: Lookup,
 }
 
 impl Replacement {
@@ -190,6 +192,7 @@ impl UdpServer {
                 closing: false,
                 serviced_timeout: None,
                 out: if ech_retry { out } else { Vec::new() },
+                lookup: None,
             });
         }
         true
@@ -248,6 +251,34 @@ impl UdpServer {
         }
     }
 
+    /// Drives the lookups that `peer`'s replacement handshakes wait on, as
+    /// `poll_peer_revocation` does for its association.
+    pub(super) fn poll_replacement_revocations(&mut self, cx: &mut Context<'_>, peer: SocketAddr) {
+        for random in self.replacement_randoms(peer) {
+            while let Some(replacement) = self.peers.get_mut(&peer).and_then(|entry| {
+                entry.replacements.iter_mut().find(|r| {
+                    r.random == random && !r.closing && r.conn.pending_revocation().is_some()
+                })
+            }) {
+                let start = self.start;
+                let Poll::Ready(answered) = poll_answer(
+                    &self.revocation,
+                    &mut replacement.lookup,
+                    &mut replacement.conn,
+                    cx,
+                    || start.elapsed(),
+                ) else {
+                    break;
+                };
+                let now = self.now();
+                match answered {
+                    Ok(()) => self.after_replacement_input(peer, random, Vec::new(), now),
+                    Err(_) => self.fail_replacement(peer, random, now),
+                }
+            }
+        }
+    }
+
     /// Once the replacement's handshake completed, abandons the association
     /// it replaces (RFC 9147 §5.11) and reports it: [`ServerEvent::Failed`],
     /// then [`ServerEvent::Connected`] and the data that came with the
@@ -266,7 +297,8 @@ impl UdpServer {
             return;
         };
         let conn = &entry.replacements[index].conn;
-        if conn.pending_revocation().is_some() || conn.peer_has_closed() {
+        let unanswered = conn.pending_revocation().is_some() && !self.revocation.is_attached();
+        if unanswered || conn.peer_has_closed() {
             entry.replacements.remove(index);
             return;
         }
@@ -294,6 +326,7 @@ impl UdpServer {
                 paths: None,
                 probe: None,
                 replacements: Vec::new(),
+                lookup: replacement.lookup,
             },
         );
         self.touched.remove(&peer);
@@ -518,6 +551,7 @@ impl UdpServer {
                 paths: None,
                 probe: None,
                 replacements: Vec::new(),
+                lookup: replacement.lookup,
             },
         );
         self.physical.insert(peer, peer);

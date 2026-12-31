@@ -100,7 +100,8 @@ pub(super) fn session_seeds() -> Vec<Vec<u8>> {
 
 /// Post-handshake client authentication: one to three requests on either
 /// provider, and a client that does not offer; each with exported
-/// authenticators, tampered with in two of them.
+/// authenticators, tampered with in two of them. In the last, live OCSP
+/// lookups on either provider.
 pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
     [
         (0, 0x80),
@@ -109,6 +110,8 @@ pub(super) fn pha_seeds() -> Vec<Vec<u8>> {
         (0, 0x91),
         (1, 0x88),
         (0, 0x99),
+        (1, 0x82),
+        (2, 0x83),
     ]
     .into_iter()
     .map(|(constructor, flags)| vec![constructor, flags, 0])

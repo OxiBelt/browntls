@@ -13,6 +13,7 @@ use browntls_core::dtls::ConnectionCommon;
 use browntls_core::{Error, SideData};
 use tokio::io::ReadBuf;
 
+use super::super::revocation::poll_answer;
 use super::super::wait::{Wait, transient};
 use super::super::{IO_BURST, READS_AHEAD, budget_spent, io_error, poll_send_output};
 use super::{DatagramTransport, DtlsDriver, MAX_EARLY_DATAGRAMS};
@@ -247,11 +248,12 @@ where
                     "peer closed during the DTLS handshake",
                 )));
             }
-            if self.conn.pending_revocation().is_some() {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "live OCSP checks are not supported by the DTLS driver",
-                )));
+            // While a lookup is under way, reads and timers go on.
+            if self.conn.pending_revocation().is_some()
+                && let Poll::Ready(answered) = self.poll_revocation(cx)
+            {
+                answered?;
+                continue;
             }
             if !self.received.is_empty() {
                 // The connection reports application data only once the
@@ -277,6 +279,30 @@ where
                 Poll::Ready(result) => result?,
             }
         }
+    }
+
+    /// Answers the query that the connection waits on. `Ready(Ok)` also
+    /// stands for a connection that failed over the answer: the caller
+    /// reports `failure`, after its alert.
+    fn poll_revocation(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if !self.revocation.is_attached() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "live OCSP checks need a revocation fetcher on the DTLS driver",
+            )));
+        }
+        let origin = self.origin;
+        let answered = ready!(poll_answer(
+            &self.revocation,
+            &mut self.lookup,
+            &mut *self.conn,
+            cx,
+            || origin.elapsed(),
+        ));
+        if let Err(error) = answered {
+            self.failure = Some(error);
+        }
+        Poll::Ready(Ok(()))
     }
 
     /// Reads one datagram from the transport and processes it. `Ready(Ok)`

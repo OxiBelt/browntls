@@ -66,6 +66,7 @@ pub(super) fn insert(server: &mut UdpServer, owner: SocketAddr, conn: ServerConn
             paths: None,
             probe: None,
             replacements: Vec::new(),
+            lookup: None,
         },
     );
 }

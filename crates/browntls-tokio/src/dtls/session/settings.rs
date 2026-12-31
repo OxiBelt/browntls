@@ -23,6 +23,8 @@ struct Changes {
     ech_retry_timeout: Option<Duration>,
     handshake_timeout: Option<Duration>,
     connection_id_routing: Option<ConnectionIdRoutingKey>,
+    #[cfg(feature = "ocsp")]
+    revocation_fetcher: Option<Arc<crate::revocation::RevocationFetcher>>,
 }
 
 /// Shared by a listener and its driver.
@@ -87,6 +89,10 @@ impl Control {
             let refused = server.set_connection_id_routing(key).is_err();
             debug_assert!(!refused, "a checked routing key was refused");
         }
+        #[cfg(feature = "ocsp")]
+        if let Some(fetcher) = changes.revocation_fetcher {
+            server.set_revocation_fetcher(fetcher);
+        }
     }
 }
 
@@ -146,5 +152,16 @@ impl UdpListener {
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
         self.control.change(|c| c.connection_id_routing = Some(key));
         Ok(())
+    }
+
+    /// Answers the live OCSP queries of the client certificate verifier
+    /// with `fetcher`, from the next query on, as
+    /// [`UdpServer::set_revocation_fetcher`]. Without one, a handshake that
+    /// needs a lookup fails, and a post-handshake client authentication that
+    /// needs one ends its session.
+    #[cfg(feature = "ocsp")]
+    pub fn set_revocation_fetcher(&self, fetcher: Arc<crate::revocation::RevocationFetcher>) {
+        self.control
+            .change(|c| c.revocation_fetcher = Some(fetcher));
     }
 }

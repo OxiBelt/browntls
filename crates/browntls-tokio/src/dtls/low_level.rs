@@ -146,7 +146,9 @@ use browntls_core::pki_types::ServerName;
 use browntls_core::{ClientConfig, Error, SideData};
 use tokio::time::Instant;
 
+use super::revocation::Lookup;
 use super::{MAX_DATAGRAM, Recv, check_key_update, io_error};
+use crate::common::RevocationSource;
 
 mod heartbeat;
 mod poll;
@@ -195,6 +197,8 @@ pub struct DtlsDriver<T, C> {
     failure: Option<Error>,
     // Datagrams read while a timer had expired, before acting on it.
     reads_ahead: usize,
+    revocation: RevocationSource,
+    lookup: Lookup,
 }
 
 impl<T, C, D> DtlsDriver<T, C>
@@ -245,6 +249,8 @@ where
             closing,
             failure: None,
             reads_ahead: 0,
+            revocation: RevocationSource::default(),
+            lookup: None,
         }
     }
 }
@@ -269,6 +275,26 @@ impl<T, C> DtlsDriver<T, C> {
     /// The operation timeout, if one is set.
     pub fn timeout(&self) -> Option<Duration> {
         self.timeout
+    }
+
+    /// Answers the live OCSP queries of the certificate verifier
+    /// (`RevocationPolicy::with_live_ocsp`) with `fetcher`, from the next
+    /// query on: during the handshake and, on a server, for a post-handshake
+    /// client authentication. Without one, such a query fails the operation
+    /// that meets it with `Unsupported`.
+    ///
+    /// The operation that runs the handshake, or a receive after it, drives
+    /// the fetch, and goes on reading and retransmitting meanwhile.
+    /// Cancelling that operation, or its timeout, keeps the fetch for the
+    /// next one; [`Self::into_parts`] drops it. Keep the fetcher's deadline
+    /// (`RevocationFetcherBuilder::deadline`) well below what the peer gives
+    /// a handshake. What a DTLS 1.3 client sends before a server's lookup
+    /// completes its handshake is dropped, like a lost datagram, and so is
+    /// what a connected client sends after its next KeyUpdate until its
+    /// lookup ended. See [`crate::revocation`].
+    #[cfg(feature = "ocsp")]
+    pub fn set_revocation_fetcher(&mut self, fetcher: Arc<crate::revocation::RevocationFetcher>) {
+        self.revocation.set_fetcher(fetcher);
     }
 
     /// The transport and the connection: the negotiated parameters,
@@ -336,9 +362,10 @@ where
     /// Calling again after cancellation or a timeout continues it. Closing
     /// before the handshake completes makes it fail with
     /// `ConnectionAborted`, and so does the peer's `close_notify`. A
-    /// connection that would wait for a live OCSP lookup fails with
-    /// `Unsupported`, and so does one that negotiated return routability
-    /// checks, once its last flight is sent.
+    /// connection that needs a live OCSP lookup fails with `Unsupported`
+    /// unless the driver has a fetcher (`set_revocation_fetcher`, feature
+    /// `ocsp`), and so does one that negotiated return routability checks,
+    /// once its last flight is sent.
     pub async fn complete_handshake(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
         self.handshake_until(&mut wait).await

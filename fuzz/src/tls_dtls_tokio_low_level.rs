@@ -6,8 +6,9 @@
 //! DTLS 1.2, bit 6: the 0-RTT program in `early.rs`, bit 7: the loopback
 //! UDP program in `udp.rs`), the faults of both directions of the link
 //! (`net::Faults::from_byte`) and the client's constructor modulo four
-//! (`new`, `with_clock_origin`, `connect`, a handshake cancelled first). Up
-//! to 32 actions follow; see `ops.rs`.
+//! (`new`, `with_clock_origin`, `connect`, a handshake cancelled first),
+//! whose bit 7 makes the client look the server's certificate up (live OCSP,
+//! see [`lookup`]). Up to 32 actions follow; see `ops.rs`.
 //!
 //! Each application datagram carries a two-byte sequence number before its
 //! fuzzed body, and a model of each direction checks every record received
@@ -27,8 +28,10 @@ use std::time::Duration;
 use browntls_core::dtls::{
     Accepted, Acceptor, ClientConnection, ServerConnection, Settings, Versions,
 };
+use browntls_core::revocation::RevocationQuery;
 use browntls_core::{ClientConfig, ServerConfig};
 use browntls_tokio::dtls::low_level::{ClientDriver, DtlsDriver, ServerDriver};
+use browntls_tokio::revocation::{FetchLimits, RevocationFetcher};
 use tokio::time::{Instant, timeout};
 
 use crate::input::Input;
@@ -124,16 +127,20 @@ struct Setup {
     default_settings: bool,
     acceptor: Option<Acceptor>,
     origin: Instant,
+    /// The client looks the server's certificate up, with this answer.
+    lookup: Option<u8>,
 }
 
 async fn exercise(flags: u8, mut input: Input<'_>) {
     let faults = Faults::from_byte(input.byte());
-    let constructor = input.choose(4);
+    let selector = input.byte();
+    let constructor = usize::from(selector % 4);
     if flags & 0x40 != 0 {
         early::exercise(flags, faults, constructor, input).await;
         return;
     }
     let v12 = flags & 0x20 != 0;
+    let lookup = (selector & 0x80 != 0).then_some(selector >> 2 & 3);
     let side = |bit| Side {
         rustcrypto: flags & bit != 0,
         suites: 0xff,
@@ -145,7 +152,7 @@ async fn exercise(flags: u8, mut input: Input<'_>) {
         key_type: usize::from((flags >> 2) & 3) % setup::KEY_TYPES,
         server_group: None,
         cookies: true,
-        defer: false,
+        defer: lookup.is_some(),
     });
     // `compatible` speaks of DTLS 1.3; both versions use every suite here.
     assert!(configs.compatible || v12);
@@ -163,14 +170,20 @@ async fn exercise(flags: u8, mut input: Input<'_>) {
         default_settings: !v12,
         acceptor,
         origin: Instant::now(),
+        lookup,
     };
     let (client_link, server_link) = net::pair(faults);
     let Some((client, server)) =
         handshake(&setup, constructor, client_link, server_link, false).await
     else {
-        assert!(faults.any(), "an undisturbed handshake failed");
+        let refused = !matches!(lookup, None | Some(1 | 2));
+        assert!(faults.any() || refused, "an undisturbed handshake failed");
         return;
     };
+    assert!(
+        matches!(lookup, None | Some(1 | 2)),
+        "a refused certificate"
+    );
     reached("handshake");
     let mut session = ops::Session::new(client, server, !faults.any(), v12);
     session.run(input).await;
@@ -229,7 +242,7 @@ async fn handshake(
             _ => Some(server),
         }
     };
-    let (client, server) = if constructor == 2 && setup.default_settings {
+    let (client, server) = if constructor == 2 && setup.default_settings && setup.lookup.is_none() {
         let connect = ClientDriver::connect(setup.client.clone(), setup::localhost(), client_link);
         let (client, server) = together(timeout(STEP * 4, connect), server_side).await;
         reached("connect");
@@ -241,7 +254,7 @@ async fn handshake(
             setup.settings.clone(),
         )
         .expect("client connection");
-        let mut client = make_client(constructor, conn, client_link, setup.origin).await;
+        let mut client = make_client(constructor, conn, client_link, setup).await;
         let (result, server) = together(client.complete_handshake(), server_side).await;
         match result {
             Err(error) if error.kind() != std::io::ErrorKind::TimedOut => return None,
@@ -256,16 +269,19 @@ async fn make_client(
     constructor: usize,
     conn: ClientConnection,
     link: Link,
-    origin: Instant,
+    setup: &Setup,
 ) -> ClientDriver<Link> {
     let mut client = if constructor == 1 {
         reached("with_clock_origin");
-        DtlsDriver::with_clock_origin(conn, link, origin)
+        DtlsDriver::with_clock_origin(conn, link, setup.origin)
     } else {
         reached("new");
         DtlsDriver::new(conn, link)
     };
     client.set_timeout(Some(STEP));
+    if let Some(answer) = setup.lookup {
+        client.set_revocation_fetcher(lookup(answer));
+    }
     if constructor == 3 {
         // Nothing can have answered yet: the first poll is pending.
         assert!(poll_once(client.complete_handshake()).await.is_none());
@@ -273,6 +289,20 @@ async fn make_client(
         reached("handshake cancelled");
     }
     client
+}
+
+/// Answers every query with `answer` after a second, as `setup::Choice`'s
+/// `defer` understands it: 1 is good, 2 asks again, anything else refuses.
+fn lookup(answer: u8) -> Arc<RevocationFetcher> {
+    let fetch = move |query: RevocationQuery, _: FetchLimits| {
+        assert_eq!(query.request_der(), [0x30, 0]);
+        async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            reached("lookup");
+            Ok(vec![answer])
+        }
+    };
+    Arc::new(RevocationFetcher::new(fetch))
 }
 
 /// Drives whichever handshake is still running, with the other side

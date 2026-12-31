@@ -4,6 +4,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::future::poll_fn;
 use std::io;
+use std::net::SocketAddr;
 use std::ops::Range;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -19,16 +20,19 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::Instant;
 
+use super::revocation::Lookup;
 use super::wait::{Wait, transient};
 use super::{
     IO_BURST, MAX_DATAGRAM, READS_AHEAD, Recv, budget_spent, check_key_update, io_error,
     poll_send_datagram, poll_send_output,
 };
+use crate::common::RevocationSource;
 
 mod cid;
 mod exported;
 mod heartbeat;
 mod old_path;
+mod revocation;
 
 /// A DTLS 1.3 client over a UDP socket the caller bound and connected.
 ///
@@ -95,6 +99,8 @@ pub struct UdpClient {
     early_sealed: usize,
     // Datagrams read while a timer had expired, before acting on it.
     reads_ahead: usize,
+    revocation: RevocationSource,
+    lookup: Lookup,
 }
 
 impl UdpClient {
@@ -274,6 +280,8 @@ impl UdpClient {
             failure: None,
             early_sealed: 0,
             reads_ahead: 0,
+            revocation: RevocationSource::default(),
+            lookup: None,
         })
     }
 
@@ -296,7 +304,8 @@ impl UdpClient {
     /// Calling again after cancellation or an operation timeout continues
     /// the handshake.
     /// Closing before the handshake finishes causes `ConnectionAborted`.
-    /// Live OCSP queries return `Unsupported`.
+    /// A live OCSP query fails it with `Unsupported`, unless the client has
+    /// a fetcher (`set_revocation_fetcher`, feature `ocsp`).
     pub async fn complete_handshake(&mut self) -> io::Result<()> {
         let mut wait = self.wait();
         self.handshake_until(&mut wait).await
@@ -718,11 +727,12 @@ impl UdpClient {
                     "peer closed during the DTLS handshake",
                 )));
             }
-            if self.conn.pending_revocation().is_some() {
-                return Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "live OCSP checks are not supported by DTLS UdpClient",
-                )));
+            // While a lookup is under way, reads and timers go on.
+            if self.conn.pending_revocation().is_some()
+                && let Poll::Ready(answered) = self.poll_revocation(cx)
+            {
+                answered?;
+                continue;
             }
             if budget == 0 {
                 cx.waker().wake_by_ref();
@@ -778,6 +788,22 @@ impl UdpClient {
         }
     }
 
+    /// Starts path validation once the connection negotiated it.
+    fn start_paths(
+        paths: &mut Option<UdpPathValidation>,
+        conn: &ClientConnection,
+        source: SocketAddr,
+    ) -> Result<(), Error> {
+        if paths.is_none()
+            && conn.return_routability_checks_negotiated()
+            && !conn.peer_has_closed()
+            && !conn.local_close_notify_queued()
+        {
+            *paths = Some(UdpPathValidation::new(conn, source, Selection::Basic)?);
+        }
+        Ok(())
+    }
+
     /// Processes the datagram in `self.input[..len]`, which arrived on the
     /// current socket when `preferred`, otherwise on the replaced one.
     fn process(&mut self, len: usize, preferred: bool) -> io::Result<()> {
@@ -785,17 +811,7 @@ impl UdpClient {
         let source = self.socket.peer_addr()?;
         let datagram = &mut self.input[..len];
         let result = self.conn.read_datagram(datagram, now).and_then(|received| {
-            if self.paths.is_none()
-                && self.conn.return_routability_checks_negotiated()
-                && !self.conn.peer_has_closed()
-                && !self.conn.local_close_notify_queued()
-            {
-                self.paths = Some(UdpPathValidation::new(
-                    &self.conn,
-                    source,
-                    Selection::Basic,
-                )?);
-            }
+            Self::start_paths(&mut self.paths, &self.conn, source)?;
             let Some(paths) = &mut self.paths else {
                 return Ok(received.app_data().to_vec());
             };

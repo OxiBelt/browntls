@@ -282,6 +282,53 @@ fn early_data_without_the_setting_gets_the_cookie_exchange() {
     assert_early_data_rejected(&client, dtls::ServerConnection::new(server, PEER).unwrap());
 }
 
+/// A DTLS 1.2 HelloVerifyRequest ends early data: the TLS 1.3 PSKs are not
+/// offered again. DTLS 1.2 is still no answer to a 0-RTT offer (RFC 9846
+/// §4.3.10).
+#[cfg(feature = "tls12")]
+#[test]
+fn early_data_ends_at_a_hello_verify_request() {
+    let (client, server) = early_configs();
+    let server = Arc::new(server);
+    obtain_tickets(
+        &client,
+        dtls::ServerConnection::new_without_cookie_exchange(server.clone(), PEER).unwrap(),
+    );
+    let mut conn = dtls::ClientConnection::new_with_versions(
+        client,
+        server_name(),
+        dtls::Versions::V1_2And1_3,
+    )
+    .unwrap();
+    let now = Duration::from_secs(1000);
+    let mut hello = client_datagrams(&mut conn, now).remove(0);
+    conn.send_early_data(b"early", &mut Vec::new()).unwrap();
+
+    let acceptor = dtls::Acceptor::new_with_versions(server, dtls::Versions::V1_2).unwrap();
+    let mut answer = Vec::new();
+    let accepted = acceptor.accept(&mut hello, PEER, &mut answer, now).unwrap();
+    assert!(matches!(accepted, dtls::Accepted::Retry));
+    assert_eq!(answer[13], 3, "a HelloVerifyRequest");
+    conn.read_datagram(&mut answer, now).unwrap();
+    assert_eq!(conn.max_early_data(), None);
+    assert_eq!(conn.early_data_bytes_left(), 0);
+    assert!(conn.send_early_data(b"late", &mut Vec::new()).is_err());
+
+    let mut hello = client_datagrams(&mut conn, now).remove(0);
+    let dtls::Accepted::Connection(mut server) = acceptor
+        .accept(&mut hello, PEER, &mut Vec::new(), now)
+        .unwrap()
+    else {
+        panic!("the cookie is refused");
+    };
+    let mut flight = Vec::new();
+    assert!(server.write_datagram(&mut flight, now).unwrap());
+    assert_eq!(
+        conn.read_datagram(&mut flight, now).unwrap_err(),
+        browntls_core::PeerMisbehaved::OfferedEarlyDataWithOldProtocolVersion.into()
+    );
+}
+
 #[test]
 fn stateless_tickets_allow_no_early_data() {
     let (client, mut server) = early_configs();

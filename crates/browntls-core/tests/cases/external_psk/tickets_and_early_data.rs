@@ -209,6 +209,40 @@ fn early_data_with_an_external_psk_is_off_by_default() {
     exchange_data(&mut client, &mut server);
 }
 
+/// The early data went out under the ticket, the first PSK offered. A
+/// server that takes the second one refuses it, and the client's early
+/// exporter goes with it.
+#[test]
+fn selecting_the_second_psk_withdraws_early_data() {
+    let chain = server_chain(KeyType::EcdsaP256);
+    let external = || psk(b"client-1", HashAlgorithm::SHA256);
+    let mut client_config = client_with(&chain, vec![external()]);
+    client_config.enable_early_data = true;
+    let client_config = Arc::new(client_config);
+    let mut server_config = psk_only_server(vec![external()]);
+    server_config.max_early_data_size = 1024;
+    let mut client = ClientConnection::new(client_config.clone(), server_name()).unwrap();
+    let mut server = ServerConnection::new(Arc::new(server_config)).unwrap();
+    do_handshake(&mut client, &mut server).unwrap();
+    take_tickets(&mut client, &mut server);
+
+    let export = |client: &ClientConnection| {
+        client.export_early_keying_material([0u8; 32], b"EXPORTER-early-test", None)
+    };
+    let mut client = ClientConnection::new(client_config, server_name()).unwrap();
+    client.early_data().unwrap().write_all(b"early").unwrap();
+    assert!(export(&client).is_ok());
+    // Same PSK, but not the first server's session cache.
+    let mut server = ServerConnection::new(Arc::new(psk_only_server(vec![external()]))).unwrap();
+    do_handshake(&mut client, &mut server).unwrap();
+    assert_eq!(client.handshake_kind(), Some(HandshakeKind::Full));
+    assert_eq!(client.external_psk_identity(), Some(&b"client-1"[..]));
+    assert!(!client.is_early_data_accepted());
+    assert!(server.early_data().is_none());
+    assert!(export(&client).is_err());
+    exchange_data(&mut client, &mut server);
+}
+
 #[test]
 fn external_psk_early_data_requires_a_live_cutoff_and_committed_mark() {
     use browntls_core::pki_types::UnixTime;

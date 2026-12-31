@@ -138,8 +138,11 @@ impl Split {
                 let forwarded = front.take_for_backend();
                 // The inner ClientHello carries the client's transport
                 // parameters, which the input chooses and may spell the
-                // public name; only then can it appear in forwarded bytes.
-                if !forwarded.is_empty() && !contains(&self.client_params, PUBLIC.as_bytes()) {
+                // public name, also with the length in front of them (0x70
+                // is `p`); only then can it appear in forwarded bytes.
+                let mut params = (self.client_params.len() as u16).to_be_bytes().to_vec();
+                params.extend_from_slice(&self.client_params);
+                if !forwarded.is_empty() && !contains(&params, PUBLIC.as_bytes()) {
                     assert!(
                         !contains(&forwarded, PUBLIC.as_bytes()),
                         "an outer ClientHello reached the back-end server"

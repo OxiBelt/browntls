@@ -360,6 +360,12 @@ pub(super) fn seeds() -> Vec<Vec<u8>> {
         (0, 2, 0, 0, false),
         b"\x01\x04\x80\x00\xea\x60\x21\x0epublic.example",
     ));
+    // The same with 0x70 = 112 bytes of parameters, whose length spells the
+    // first letter: `ublic.example` starts a parameter longer than the rest,
+    // which the server refuses.
+    let mut params = [0; 0x70];
+    params[..13].copy_from_slice(b"ublic.example");
+    seeds.push(seed((0, 2, 0, 0, false), &params));
     seeds
 }
 

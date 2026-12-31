@@ -234,6 +234,23 @@ mod authz {
         assert_eq!(c.peer_authorization_data(), [server_saml_url()]);
     }
 
+    /// Whoever offloads the record layer still decides on the data, which
+    /// arrives in the handshake (also with a handover that completes it).
+    #[test]
+    fn data_stays_available_on_a_kernel_connection() {
+        let p = pki();
+        let mut client = p.client(&TLS12, client_authz());
+        let mut server = p.server(&TLS12, server_authz());
+        client.enable_secret_extraction = true;
+        server.enable_secret_extraction = true;
+        let (mut c, mut s) = connect(client, server);
+        handshake(&mut c, &mut s);
+        let (_, c) = c.dangerous_into_kernel_connection().unwrap();
+        let (_, s) = s.dangerous_into_kernel_connection().unwrap();
+        assert_eq!(c.peer_authorization_data(), [server_ac()]);
+        assert_eq!(s.peer_authorization_data(), [client_saml()]);
+    }
+
     #[test]
     fn a_client_offering_tls13_too_exchanges_data_over_tls12() {
         let p = pki();

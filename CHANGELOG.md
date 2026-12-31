@@ -90,6 +90,15 @@ With the `ocsp` feature, Tokio's DTLS `UdpClient`, `UdpServer`,
 `set_revocation_fetcher` and answer live OCSP queries with it. Without one
 such a handshake still fails.
 
+A `KernelConnection` (kernel TLS) now has the exporters, the RFC 9266
+channel binding, exported authenticators (RFC 9261) and the handshake
+accessors of the userspace connections: 0-RTT acceptance, ECH status,
+server name, resumption data, delegated credentials, transparency
+information, TLS-PWD user name, `trusted_ca_keys` acknowledgement, user
+mapping hint and authorization data. A pending revocation check during
+post-handshake authentication now ends such a connection at once instead
+of with the client's next record.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

@@ -160,6 +160,25 @@ fn assert_accepted(client: &mut ClientConnection, server: &mut ServerConnection)
     assert_eq!(send_and_receive(server, client, b"reply"), b"reply");
 }
 
+/// Both sides still report ECH, and the server the hidden name, once the
+/// connection is in the kernel.
+#[test]
+fn kernel_connections_keep_the_ech_status() {
+    let certs = Certs::new();
+    let ech = Arc::new(EchServerConfig::new(vec![server_key(1)]).unwrap());
+    let mut client = client_config(&certs, enable(ech.ech_config_list()));
+    let mut server = server_config(&certs, Some(&ech), None);
+    client.enable_secret_extraction = true;
+    server.enable_secret_extraction = true;
+    let (mut client, mut server) = connect(client, server);
+    assert_accepted(&mut client, &mut server);
+    let (_, client) = client.dangerous_into_kernel_connection().unwrap();
+    let (_, server) = server.dangerous_into_kernel_connection().unwrap();
+    assert_eq!(client.ech_status(), EchStatus::Accepted);
+    assert_eq!(server.ech_status(), EchStatus::Accepted);
+    assert_eq!(server.server_name(), Some(SECRET));
+}
+
 #[test]
 fn rfc9973_offer_and_identity_are_inner_only() {
     use browntls_core::crypto::hash::HashAlgorithm;

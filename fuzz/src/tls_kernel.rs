@@ -16,7 +16,7 @@
 //! records through the simulated kernel in fuzzed amounts, and every
 //! `KernelConnection` call (`records_sent` up to the confidentiality limit
 //! and beyond, `handle_record` with fuzzed types and payloads, key
-//! refreshes, closure, accessors).
+//! refreshes, closure, exporters, exported authenticators, accessors).
 //!
 //! Checked properties:
 //! * `kernel_handoff_blocker` reports something exactly when the handover
@@ -37,12 +37,16 @@
 //!   nothing follows the fatal alert; after our close_notify only alerts
 //!   and receive keys; application data is refused without failing the
 //!   connection; records respect the maximum payload length;
+//! * the offloaded side exports what its peer exports; an exported
+//!   authenticator (RFC 9261) either side makes validates on the other,
+//!   once, and not when damaged; neither makes a record;
 //! * `Debug` of the connection and of every output shows no key handed out;
 //! * nothing panics.
 
 mod post;
 mod seeds;
 mod sim;
+mod state;
 
 pub use seeds::seeds;
 

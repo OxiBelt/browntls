@@ -301,13 +301,14 @@ mod tls12 {
         let chain = server_chain(KeyType::EcdsaP256);
         for acknowledge in [false, true] {
             let resolver = Recording::new(&chain, acknowledge);
-            let (mut client, mut server) = connect(
-                client_trusting(&[&chain], TLS12, Some(ids_for(&chain))),
-                server_with(resolver.clone(), TLS12),
-            );
+            let mut config = client_trusting(&[&chain], TLS12, Some(ids_for(&chain)));
+            config.enable_secret_extraction = true;
+            let (mut client, mut server) = connect(config, server_with(resolver.clone(), TLS12));
             let flight = handshake(&mut client, &mut server);
             assert_eq!(resolver.seen(), [Some(ids_for(&chain))]);
             assert_eq!(trusted_ca_keys_ext(&flight, false).is_some(), acknowledge);
+            assert_eq!(client.trusted_ca_keys_acknowledged(), acknowledge);
+            let (_, client) = client.dangerous_into_kernel_connection().unwrap();
             assert_eq!(client.trusted_ca_keys_acknowledged(), acknowledge);
         }
         // Acknowledging a client that sent nothing sends nothing.

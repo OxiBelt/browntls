@@ -220,7 +220,13 @@ impl Knobs {
         let mut provider = Self::provider(self.flags & 4 != 0);
         if self.suite != 0 {
             let suites = &provider.cipher_suites;
-            provider.cipher_suites = vec![suites[usize::from(self.suite - 1) % suites.len()]];
+            let mut only = vec![suites[usize::from(self.suite - 1) % suites.len()]];
+            if self.versions() == [&version::TLS12] {
+                // Never offered, but exported authenticators take a TLS 1.2
+                // connection's HMAC from them.
+                only.extend(suites.iter().filter(|suite| suite.tls13().is_some()));
+            }
+            provider.cipher_suites = only;
         }
         fast_groups(&mut provider, self.groups & 15);
         let provider = Arc::new(provider);

@@ -633,4 +633,21 @@ mod user_mapping {
             assert_eq!(s.user_mapping_hint(), accept.then(hint).as_ref());
         }
     }
+
+    #[test]
+    fn the_hint_stays_available_on_a_kernel_connection() {
+        let p = pki();
+        for accept in [true, false] {
+            let mut client = p.client(&TLS12, Some(hint()));
+            let mut server = p.server(&TLS12, accept, ClientAuth::Mandatory);
+            client.enable_secret_extraction = true;
+            server.enable_secret_extraction = true;
+            let (mut c, mut s) = connect(&Arc::new(client), &Arc::new(server));
+            handshake(&mut c, &mut s);
+            let (_, c) = c.dangerous_into_kernel_connection().unwrap();
+            let (_, s) = s.dangerous_into_kernel_connection().unwrap();
+            assert_eq!(c.user_mapping_hint_sent(), accept);
+            assert_eq!(s.user_mapping_hint(), accept.then(hint).as_ref());
+        }
+    }
 }

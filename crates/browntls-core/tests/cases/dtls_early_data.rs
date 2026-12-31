@@ -184,6 +184,35 @@ fn early_data_is_accepted_without_cookie_exchange() {
     assert_eq!(&out[received.app_data()[0].clone()], b"one rtt");
 }
 
+/// The protocol early data is for is the ticket's, also when the server
+/// then declines the early data by selecting another protocol.
+#[test]
+fn early_data_alpn_is_the_protocol_of_the_ticket() {
+    let (mut client, mut server) = early_configs();
+    Arc::get_mut(&mut client).unwrap().alpn_protocols = vec![b"new".to_vec(), b"ticket".to_vec()];
+    server.alpn_protocols = vec![b"ticket".to_vec()];
+    let mut other = server.clone();
+    other.alpn_protocols = vec![b"new".to_vec()];
+
+    let first = dtls::ClientConnection::new(client.clone(), server_name()).unwrap();
+    assert_eq!(first.early_data_alpn(), None, "no ticket yet");
+    obtain_tickets(
+        &client,
+        dtls::ServerConnection::new_without_cookie_exchange(Arc::new(server), PEER).unwrap(),
+    );
+
+    let (mut conn, datagrams) = client_with_early_data(&client, &[b"zero rtt"]);
+    assert_eq!(conn.early_data_alpn(), Some(&b"ticket"[..]));
+    let mut srv = EarlyServer::new(
+        dtls::ServerConnection::new_without_cookie_exchange(Arc::new(other), PEER).unwrap(),
+    );
+    run_early(&mut Sim::perfect(), &mut conn, &mut srv, datagrams);
+    assert!(!conn.is_early_data_accepted());
+    assert!(srv.early.is_empty());
+    assert_eq!(conn.alpn_protocol(), Some(&b"new"[..]));
+    assert_eq!(conn.early_data_alpn(), Some(&b"ticket"[..]));
+}
+
 #[test]
 fn early_data_skips_the_cookie_for_the_address_of_the_ticket() {
     let (client, server) = early_configs();

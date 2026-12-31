@@ -807,6 +807,13 @@ fn check_handshake(
         unreachable!()
     };
     assert_eq!(s.server_name(), Some("localhost"));
+    // Neither side has a delegated credential, nor the server CT 2.0 items.
+    assert!(c.delegated_credential().is_none() && s.client_delegated_credential().is_none());
+    assert!(c.peer_transparency_info().is_none() && c.peer_transparency_status().is_none());
+    // The ticket is from the same configurations, so its protocol is this
+    // connection's.
+    let early_alpn = zero_rtt.as_ref().and_then(|_| c.alpn_protocol());
+    assert_eq!(c.early_data_alpn(), early_alpn);
     assert_eq!(c.is_early_data_accepted(), s.is_early_data_accepted());
     assert_eq!(
         server.conn.zero_rtt_keys().is_some(),

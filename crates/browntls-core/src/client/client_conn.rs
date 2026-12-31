@@ -710,12 +710,12 @@ pub struct ClientConnectionData {
     pub(crate) server_name: ServerName<'static>,
     pub(crate) service_identity: Option<Arc<ServiceIdentity>>,
     /// The delegated credential the server authenticated with (RFC 9345).
-    pub(super) delegated_credential: Option<DelegatedCredential>,
+    pub(crate) delegated_credential: Option<DelegatedCredential>,
     /// The absolute expiry of the delegated credential that authenticated
     /// this connection, including when it was restored from a TLS 1.3 ticket.
     pub(super) delegated_credential_expiry: Option<UnixTime>,
     /// The server's Certificate Transparency 2.0 items (RFC 9162).
-    pub(super) transparency: super::transparency::PeerTransparency,
+    pub(crate) transparency: super::transparency::PeerTransparency,
     /// The configuration, for exported authenticators (RFC 9261).
     pub(crate) config: Arc<ClientConfig>,
     pub(crate) authenticators: crate::exported_authenticator::AuthenticatorState,
@@ -761,6 +761,11 @@ impl ClientConnectionData {
     /// How many more bytes of 0-RTT data the ticket allows.
     pub(crate) fn early_data_left(&self) -> usize {
         self.early_data.left
+    }
+
+    /// The ALPN protocol 0-RTT data is for, once early data was offered.
+    pub(crate) fn early_data_alpn(&self) -> Option<&[u8]> {
+        self.early_data.alpn.as_deref()
     }
 
     /// Charges `len` bytes (at most [`Self::early_data_left`]) of sent 0-RTT

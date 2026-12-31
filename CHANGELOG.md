@@ -8,6 +8,12 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+DTLS and QUIC connections report results that only stream TLS connections
+did. `dtls::ClientConnection` and `quic::ClientConnection` gain
+`delegated_credential`, `peer_transparency_info`,
+`peer_transparency_status` and `early_data_alpn`, and
+`quic::ServerConnection` gains `client_delegated_credential`.
+
 QUIC 1-RTT packet keys support RFC 10069 path IDs. Both providers,
 the Sans-I/O driver and Tokio expose multipath capability checks.
 New accessors distinguish fresh transport parameters from ticket data.

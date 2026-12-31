@@ -846,6 +846,12 @@ their records.
 
 - **Flushing.** Records the transport does not take at once stay queued: call
   `flush` when a batch of writes is done.
+- **Write errors.** Buffered streams report the plaintext already accepted
+  when a later transport write fails. The error is kept for the next
+  nonempty write, flush, shutdown or kernel handoff, before that operation
+  moves more data. Empty writes leave it pending. Retry only bytes the
+  stream has not reported as accepted; a successful write still needs a
+  flush to deliver queued records.
 - **Closing.** `shutdown` sends `close_notify`, then shuts the transport's
   write side; later writes fail with `BrokenPipe` (RFC 9846 §6.1). The peer's
   `close_notify` reads as end of file; a transport that ends without one fails

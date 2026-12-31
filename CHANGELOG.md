@@ -92,12 +92,15 @@ such a handshake still fails.
 
 A `KernelConnection` (kernel TLS) now has the exporters, the RFC 9266
 channel binding, exported authenticators (RFC 9261) and the handshake
-accessors of the userspace connections: 0-RTT acceptance, ECH status,
-server name, resumption data, delegated credentials, transparency
+accessors of the userspace connections: 0-RTT acceptance and ALPN, ECH
+status, server name, resumption data, delegated credentials, transparency
 information, TLS-PWD user name, `trusted_ca_keys` acknowledgement, user
 mapping hint and authorization data. A pending revocation check during
 post-handshake authentication now ends such a connection at once instead
 of with the client's next record.
+`KtlsStream` and `AsyncKtlsStream` gain `request_client_auth` (server
+streams), the three exported authenticator methods and
+`take_heartbeat_response`.
 
 ## 0.2.1
 

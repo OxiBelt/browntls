@@ -179,6 +179,49 @@ impl<Data: SideData> ConnectionCommon<Data> {
             .export_keying_material(output.as_mut(), label, context)?;
         Ok(output)
     }
+
+    /// The 0-RTT data of this connection is refused, so what is exported
+    /// for it is of no more use.
+    pub(super) fn withdraw_early_exporter(&mut self) {
+        self.core.common_state.early_exporter = None;
+    }
+
+    /// Derives keying material from the early exporter (RFC 9846 §7.5,
+    /// `early_exporter_master_secret`), the exporter for use with 0-RTT data.
+    ///
+    /// Available on a client from the moment it offers 0-RTT and on a
+    /// server once it has accepted 0-RTT, like [`Self::zero_rtt_keys`] not
+    /// while a [`super::Driver`] waits for the decision on the client's
+    /// transport parameters. The client loses it again if the
+    /// server rejects 0-RTT, as a HelloRetryRequest always does, since the
+    /// two sides would no longer agree on the value; neither side has it
+    /// once the connection has failed. Like 0-RTT data the output is bound
+    /// to the ClientHello and the PSK only: it is not forward secret, and an
+    /// attacker who replays the ClientHello replays it too. Use
+    /// [`Self::export_keying_material`] for anything else; the two never
+    /// return the same value.
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        mut output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        if self.quic().validate_params && self.core.common_state.side == super::Side::Server {
+            return Err(Error::general(
+                "early exporter unavailable: transport parameters not validated",
+            ));
+        }
+        self.core
+            .export_early_keying_material(output.as_mut(), label, context)?;
+        Ok(output)
+    }
+
+    /// The `tls-exporter` channel binding of RFC 9266: 32 bytes exported
+    /// with the label `EXPORTER-Channel-Binding` and an empty context.
+    /// Fails until the handshake is complete.
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        self.export_keying_material([0u8; 32], b"EXPORTER-Channel-Binding", Some(&[]))
+    }
 }
 
 impl<Data> Deref for ConnectionCommon<Data> {
@@ -293,6 +336,13 @@ impl ClientConnection {
         self.inner.core.data.early_data_accepted()
     }
 
+    /// The ALPN protocol from the ticket-issuing handshake or provisioned
+    /// external PSK, if known: the protocol 0-RTT data is for, whatever
+    /// this connection offers. Available even after early data is declined.
+    pub fn early_data_alpn(&self) -> Option<&[u8]> {
+        self.inner.core.data.early_data_alpn()
+    }
+
     /// How many TLS 1.3 tickets the server has sent so far.
     pub fn tls13_tickets_received(&self) -> u32 {
         self.inner.core.data.tls13_tickets_received
@@ -304,6 +354,32 @@ impl ClientConnection {
     /// `ech_required`, for the CRYPTO_ERROR that closes the connection.
     pub fn ech_status(&self) -> crate::ech::EchStatus {
         self.inner.core.data.ech_status
+    }
+
+    /// The `extension_data` of the server's `transparency_info` extension
+    /// (RFC 9162 §6.5) from a full handshake: a `TransItemList`, or empty
+    /// or an empty list, which §6.5 allows. It is well formed but **not
+    /// verified**; see [`Self::peer_transparency_status`].
+    pub fn peer_transparency_info(&self) -> Option<&[u8]> {
+        self.inner.core.data.transparency.info.as_deref()
+    }
+
+    /// What the certificate verifier established about the server
+    /// certificate's Certificate Transparency 2.0 evidence, once the
+    /// certificate is verified; `None` when the verifier reports nothing,
+    /// and after resumption. See [`crate::transparency`].
+    pub fn peer_transparency_status(&self) -> Option<crate::transparency::TransparencyStatus> {
+        self.inner.core.data.transparency.status
+    }
+
+    /// The delegated credential (RFC 9345) the server authenticated with,
+    /// once its CertificateVerify has been verified with the credential's
+    /// key; `None` when the server signed with its certificate key, and
+    /// after resumption.
+    pub fn delegated_credential(
+        &self,
+    ) -> Option<&crate::delegated_credential::DelegatedCredential> {
+        self.inner.core.data.delegated_credential.as_ref()
     }
 }
 
@@ -419,6 +495,16 @@ impl ServerConnection {
     /// then [`Self::server_name`] is the name it carried.
     pub fn ech_status(&self) -> crate::ech::EchStatus {
         self.inner.core.data.ech.status()
+    }
+
+    /// The delegated credential (RFC 9345 §4.1.2) the client authenticated
+    /// with, once its CertificateVerify has been verified with the
+    /// credential's key; `None` when the client signed with its certificate
+    /// key, sent no certificate, or the session was resumed.
+    pub fn client_delegated_credential(
+        &self,
+    ) -> Option<&crate::delegated_credential::DelegatedCredential> {
+        self.inner.core.data.client_delegated_credential.as_ref()
     }
 }
 
@@ -548,6 +634,27 @@ impl Connection {
         match self {
             Self::Client(conn) => conn.export_keying_material(output, label, context),
             Self::Server(conn) => conn.export_keying_material(output, label, context),
+        }
+    }
+
+    /// See [`ConnectionCommon::export_early_keying_material`].
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        match self {
+            Self::Client(conn) => conn.export_early_keying_material(output, label, context),
+            Self::Server(conn) => conn.export_early_keying_material(output, label, context),
+        }
+    }
+
+    /// See [`ConnectionCommon::tls_exporter_channel_binding`].
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        match self {
+            Self::Client(conn) => conn.tls_exporter_channel_binding(),
+            Self::Server(conn) => conn.tls_exporter_channel_binding(),
         }
     }
 }

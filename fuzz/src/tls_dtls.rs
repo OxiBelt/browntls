@@ -117,6 +117,8 @@ struct Session<'a> {
     /// Tickets the client holds.
     tickets: u32,
     migration: bool,
+    /// The client offers [`alpn_offer`] for this connection.
+    alpn: bool,
     net: Net<'a>,
     pair: Option<Pair>,
 }
@@ -207,8 +209,9 @@ pub fn run(data: &[u8]) {
 /// client side, server side (each a provider-and-versions byte and a
 /// suite mask), key type, server group (0..=127: all), flags (bit 0: no
 /// cookie sealer, bits 1-2: [`Mode`], bit 3: deferred revocation check,
-/// bit 4: set MTUs), two 16-bit MTUs, 8-bit-prefixed resumption data, then
-/// the connection (see [`connect`]).
+/// bit 4: set MTUs, bit 5: migration, bit 6: a per-connection ALPN offer,
+/// which the client configuration does not have), two 16-bit MTUs,
+/// 8-bit-prefixed resumption data, then the connection (see [`connect`]).
 fn handshake<'a>(input: &mut Input<'a>) -> Option<Session<'a>> {
     let client = setup::Side::read(input);
     let server = setup::Side::read(input);
@@ -238,6 +241,7 @@ fn handshake<'a>(input: &mut Input<'a>) -> Option<Session<'a>> {
         resumption_data,
         tickets: 0,
         migration: flags & 32 != 0,
+        alpn: flags & 64 != 0,
         net: Net::new(START),
         pair: None,
     };
@@ -273,11 +277,20 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
             settings
         }
     };
-    let client = dtls::ClientConnection::new_with_settings(
-        client_config.clone(),
-        localhost(),
-        settings(None),
-    );
+    let client = if session.alpn {
+        dtls::ClientConnection::new_with_alpn_and_settings(
+            client_config.clone(),
+            localhost(),
+            alpn_offer(),
+            settings(None),
+        )
+    } else {
+        dtls::ClientConnection::new_with_settings(
+            client_config.clone(),
+            localhost(),
+            settings(None),
+        )
+    };
     assert_eq!(
         client.is_ok(),
         configs.client_usable,
@@ -347,8 +360,13 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
 
     let result = net.run(&mut client, &mut server, settled);
     session.tickets += client.tls13_tickets_received();
-    // No configuration here lists trusted CA keys (RFC 6066 §6).
+    // No configuration here lists trusted CA keys (RFC 6066 §6), serves a
+    // delegated credential, asks for CT 2.0 items or allows 0-RTT.
     assert!(!client.trusted_ca_keys_acknowledged());
+    assert!(client.delegated_credential().is_none());
+    assert!(client.peer_transparency_info().is_none());
+    assert!(client.peer_transparency_status().is_none());
+    assert!(client.early_data_alpn().is_none());
     let expected = configs.compatible && server_ok && net.undamaged();
     let mut pair = Pair {
         client,
@@ -367,6 +385,9 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
                 offered_ticket,
                 &session.resumption_data,
             );
+            let alpn = session.alpn.then_some(setup::ALPN);
+            assert_eq!(pair.client.alpn_protocol(), alpn);
+            assert_eq!(pair.server.alpn_protocol(), alpn);
             #[cfg(test)]
             tests::established(session.mode, pair.server.handshake_kind());
             pair.established = true;
@@ -381,6 +402,11 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
         }
     }
     session.pair = Some(pair);
+}
+
+/// Two protocols, of which the server configurations know the second.
+fn alpn_offer() -> Vec<Vec<u8>> {
+    vec![b"unknown".to_vec(), setup::ALPN.to_vec()]
 }
 
 /// The stateless exchange: the client's first flight goes to `acceptor`,
@@ -489,6 +515,12 @@ fn check_established(pair: &Pair, mode: Mode, offered_ticket: bool, resumption_d
     let a = client.export_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", Some(b"ctx"));
     let b = server.export_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", Some(b"ctx"));
     assert_eq!(a.expect("client exporter"), b.expect("server exporter"));
+    let a = client.tls_exporter_channel_binding();
+    let b = server.tls_exporter_channel_binding();
+    assert_eq!(a.expect("client binding"), b.expect("server binding"));
+    // Nothing here allows 0-RTT.
+    let early = client.export_early_keying_material([0u8; 32], b"EXPORTER-dtls-fuzz", None);
+    assert!(early.is_err());
 
     let resumed = server.handshake_kind() == Some(HandshakeKind::Resumed);
     assert_eq!(
@@ -807,7 +839,8 @@ fn default_configs() -> &'static Configs {
 }
 
 /// Target (client, server, server without cookies, acceptor), a clock
-/// byte (odd: the acceptor's restart entry), an 8-bit-prefixed address,
+/// byte (odd: the acceptor's restart entry; bit 1: the client offers ALPN
+/// of its own), an 8-bit-prefixed address,
 /// then one to three shaped datagrams.
 fn fresh(input: &mut Input, session: Option<&mut Session>) {
     let (configs, tickets) = match session {
@@ -827,8 +860,12 @@ fn fresh(input: &mut Input, session: Option<&mut Session>) {
     let server_config: Arc<_> = configs.server.clone().expect("server config");
     match target {
         0 => {
-            let mut client =
-                dtls::ClientConnection::new(client_config, localhost()).expect("client");
+            let mut client = if clock & 2 == 0 {
+                dtls::ClientConnection::new(client_config, localhost())
+            } else {
+                dtls::ClientConnection::new_with_alpn(client_config, localhost(), alpn_offer())
+            }
+            .expect("client");
             // It took a ticket of the session's client, if it held one.
             if let Some(tickets) = tickets {
                 *tickets = tickets.saturating_sub(1);

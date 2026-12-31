@@ -595,6 +595,39 @@ impl<Data: SideData> ConnectionCommon<Data> {
         Ok(output)
     }
 
+    /// Derives keying material from the early exporter (RFC 9846 §7.5,
+    /// `early_exporter_master_secret`), the exporter for use with 0-RTT data
+    /// (DTLS 1.3 only, with its label prefix).
+    ///
+    /// Available on a client from the moment it offers 0-RTT and on a
+    /// server once it has accepted 0-RTT. The client loses it again if the
+    /// server rejects 0-RTT, as a HelloRetryRequest always does, since the
+    /// two sides would no longer agree on the value; neither side has it
+    /// once the connection has failed. Like 0-RTT data the output is bound
+    /// to the ClientHello and the PSK only: it is not forward secret, and an
+    /// attacker who replays the ClientHello replays it too. Use
+    /// [`Self::export_keying_material`] for anything else; the two never
+    /// return the same value.
+    pub fn export_early_keying_material<T: AsMut<[u8]>>(
+        &self,
+        mut output: T,
+        label: &[u8],
+        context: Option<&[u8]>,
+    ) -> Result<T, Error> {
+        self.core
+            .export_early_keying_material(output.as_mut(), label, context)?;
+        Ok(output)
+    }
+
+    /// The `tls-exporter` channel binding of RFC 9266: 32 bytes exported
+    /// with the label `EXPORTER-Channel-Binding` and an empty context. In DTLS
+    /// 1.2 it needs the extended master secret (RFC 7627), as the exporter
+    /// does.
+    /// Fails until the handshake is complete.
+    pub fn tls_exporter_channel_binding(&self) -> Result<[u8; 32], Error> {
+        self.export_keying_material([0u8; 32], b"EXPORTER-Channel-Binding", Some(&[]))
+    }
+
     /// Updates our sending keys and asks the peer to update theirs
     /// (RFC 9147 §8). While an earlier KeyUpdate of ours awaits its
     /// acknowledgement the update waits for it.

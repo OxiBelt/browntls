@@ -28,8 +28,9 @@ impl<Data: SideData> ConnectionCore<Data> {
         }
     }
 
-    /// The early exporter (RFC 9846 §7.5); the body of the buffered and
-    /// unbuffered `export_early_keying_material`.
+    /// The early exporter (RFC 9846 §7.5); the body of
+    /// `export_early_keying_material` on buffered, unbuffered, DTLS and QUIC
+    /// connections.
     pub(crate) fn export_early_keying_material(
         &self,
         output: &mut [u8],

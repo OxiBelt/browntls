@@ -345,12 +345,14 @@ pub(crate) fn retry_client_hello(
 }
 
 /// The ClientHello `hello` (its four-byte header and body) with `cookie`
-/// as its legacy cookie (RFC 6347 §4.2.1) and without the `pre_shared_key`
-/// and `psk_key_exchange_modes` extensions: a DTLS 1.2 retry must not carry
-/// TLS 1.3 PSK binders made over the first hello. Everything else is kept
-/// as it was, in order. `None` if `hello` is malformed.
+/// as its legacy cookie (RFC 6347 §4.2.1) and without the `pre_shared_key`,
+/// `psk_key_exchange_modes` and `early_data` extensions: a DTLS 1.2 retry
+/// must not carry TLS 1.3 PSK binders made over the first hello, and there
+/// is no early data without a PSK (RFC 9846 §4.3.10). Everything else is
+/// kept as it was, in order. `None` if `hello` is malformed.
 fn with_legacy_cookie(hello: &[u8], cookie: &[u8]) -> Option<Vec<u8>> {
     const PRE_SHARED_KEY: u16 = 0x0029;
+    const EARLY_DATA: u16 = 0x002a;
     const PSK_KEY_EXCHANGE_MODES: u16 = 0x002d;
     let u16_at = |at: usize| -> Option<usize> {
         Some(usize::from(u16::from_be_bytes([
@@ -375,7 +377,10 @@ fn with_legacy_cookie(hello: &[u8], cookie: &[u8]) -> Option<Vec<u8>> {
         if next > end {
             return None;
         }
-        if !matches!(u16_at(at)? as u16, PRE_SHARED_KEY | PSK_KEY_EXCHANGE_MODES) {
+        if !matches!(
+            u16_at(at)? as u16,
+            PRE_SHARED_KEY | EARLY_DATA | PSK_KEY_EXCHANGE_MODES
+        ) {
             kept.extend_from_slice(&hello[at..next]);
         }
         at = next;
@@ -402,13 +407,14 @@ mod tests {
     fn retried_hello_keeps_every_extension_but_the_tls13_psk_ones() {
         // Header, version, random, an empty session ID and cookie, one
         // suite, null compression, then a GREASE extension, psk modes,
-        // supported_versions and pre_shared_key.
+        // early_data, supported_versions and pre_shared_key.
         let mut body = vec![0xfe, 0xfd];
         body.extend_from_slice(&[7; 32]);
         body.extend_from_slice(&[0, 0, 0, 2, 0x13, 0x01, 1, 0]);
         let exts: &[u8] = &[
             0x1a, 0x1a, 0, 0, // GREASE
             0, 0x2d, 0, 2, 1, 1, // psk_key_exchange_modes
+            0, 0x2a, 0, 0, // early_data
             0, 0x2b, 0, 3, 2, 0xfe, 0xfc, // supported_versions
             0, 0x29, 0, 1, 9, // pre_shared_key (truncated stand-in)
         ];

@@ -118,7 +118,7 @@ impl UnbufferedClientConnection {
     /// The ALPN protocol from the ticket-issuing handshake or provisioned
     /// external PSK, if known. Available even after early data is declined.
     pub fn early_data_alpn(&self) -> Option<&[u8]> {
-        self.inner.core.data.early_data.alpn.as_deref()
+        self.inner.core.data.early_data_alpn()
     }
 
     /// How much 0-RTT plaintext the connection can still encrypt.

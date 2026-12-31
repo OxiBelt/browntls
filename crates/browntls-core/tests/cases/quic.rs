@@ -567,6 +567,7 @@ fn quic_client_and_server_emit_tls13_key_log_labels() {
 include!("quic/vectors.rs");
 include!("quic/handshakes.rs");
 include!("quic/service_identity.rs");
+include!("quic/early_exporter.rs");
 include!("quic/rules.rs");
 include!("quic/interop.rs");
 include!("quic/grease.rs");

@@ -109,6 +109,25 @@ pub(super) fn derive_early_traffic_secret(
     trace!("Starting early data traffic");
 }
 
+/// The server refused our early data: nothing more is sent as such, and the
+/// secrets derived for it (the 0-RTT keys QUIC and DTLS hand out or hold,
+/// and the early exporter) go. Every refusal after which the handshake goes
+/// on comes through here, except a DTLS 1.2 HelloVerifyRequest, which keeps
+/// the offer in mind to refuse DTLS 1.2.
+///
+/// Changes nothing for a connection that sent none.
+pub(super) fn withdraw_early_data(cx: &mut ClientContext<'_>) {
+    if cx.data.early_data.is_enabled() {
+        cx.data.early_data.rejected();
+    }
+    cx.common.early_traffic = false;
+    if let Some(quic) = cx.common.quic.as_mut() {
+        quic.clear_early_secret();
+    }
+    discard_dtls_early_keys(cx.common);
+    cx.common.early_exporter = None;
+}
+
 /// Over DTLS, no more early data is sent (RFC 9147 §6.1: epoch 1).
 pub(super) fn discard_dtls_early_keys(common: &mut CommonState) {
     if let Some(dtls) = common.dtls.as_deref_mut() {
@@ -260,9 +279,7 @@ pub(super) fn handle_server_hello(
                 if selected != 0 {
                     // Our early data went out under the first PSK, which
                     // the server did not take: it cannot have read it.
-                    cx.data.early_data.rejected();
-                    cx.common.early_traffic = false;
-                    discard_dtls_early_keys(cx.common);
+                    withdraw_early_data(cx);
                 } else if offered.suite.common.suite != suite.common.suite {
                     // Early data was encrypted with the PSK's suite; the
                     // server may not switch suites and still read it.
@@ -311,15 +328,7 @@ pub(super) fn handle_server_hello(
         None => {
             debug!("Not resuming");
             // Any early data went out under a PSK the server did not take.
-            if cx.data.early_data.is_enabled() {
-                cx.data.early_data.rejected();
-            }
-            cx.common.early_traffic = false;
-            if let Some(quic) = cx.common.quic.as_mut() {
-                quic.clear_early_secret();
-            }
-            discard_dtls_early_keys(cx.common);
-            cx.common.early_exporter = None;
+            withdraw_early_data(cx);
             resuming_session = None;
             KeySchedulePreHandshake::new(suite, Protocol::of(cx.common))
         }
@@ -582,15 +591,8 @@ impl State<ClientConnectionData> for ExpectEncryptedExtensions {
             match exts.early_data {
                 Some(()) => cx.data.early_data.accepted(),
                 None => {
-                    cx.data.early_data.rejected();
-                    cx.common.early_traffic = false;
-                    if let Some(quic) = cx.common.quic.as_mut() {
-                        quic.clear_early_secret();
-                    }
-                    cx.common.early_exporter = None;
-                    if cx.common.is_dtls() {
-                        discard_dtls_early_keys(cx.common);
-                    } else {
+                    withdraw_early_data(cx);
+                    if !cx.common.is_dtls() {
                         self.key_schedule.set_handshake_encrypter(cx.common);
                     }
                 }

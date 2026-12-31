@@ -29,6 +29,7 @@ use crate::log::trace;
 use crate::msgs::enums::AlertLevel;
 use crate::msgs::handshake::MAX_HANDSHAKE_SIZE;
 use crate::msgs::message::MAX_PLAINTEXT_LEN;
+use crate::sync::Arc;
 use crate::tls13::Tls13CipherSuite;
 
 mod input;
@@ -101,6 +102,7 @@ pub struct Settings {
     pub(super) return_routability_check: bool,
     pub(super) early_data_without_cookie: bool,
     pub(super) srtp: Option<super::srtp::SrtpSettings>,
+    pub(super) config_resolver: Option<Arc<dyn super::ResolvesServerConfig>>,
 }
 
 impl Default for Settings {
@@ -118,6 +120,7 @@ impl Default for Settings {
             return_routability_check: false,
             early_data_without_cookie: false,
             srtp: None,
+            config_resolver: None,
         }
     }
 }

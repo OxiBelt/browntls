@@ -51,6 +51,11 @@ override or a prepared DNS service binding attempt.
 `quic::Session::into_parts` gives back the driver, the carrier and the
 work the session had not finished.
 
+DTLS servers can choose their configuration from the ClientHello.
+`dtls::Settings::with_config_resolver` takes a `ResolvesServerConfig`,
+which picks a `ServerConfig` for each ClientHello or refuses the client.
+Without one, servers keep the configuration they were created with.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

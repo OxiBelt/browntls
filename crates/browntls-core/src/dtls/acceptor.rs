@@ -120,7 +120,9 @@ pub enum Accepted {
 impl Acceptor {
     /// An acceptor for servers with `config`, which must set
     /// `hello_retry_cookies`, allow TLS 1.3 and contain a cipher suite
-    /// usable with DTLS 1.3.
+    /// usable with DTLS 1.3. To choose the configuration from each
+    /// ClientHello, give [`Self::new_with_settings`] a resolver
+    /// ([`Settings::with_config_resolver`]).
     pub fn new(config: Arc<crate::ServerConfig>) -> Result<Self, Error> {
         Self::new_with_versions(config, super::Versions::default())
     }
@@ -175,7 +177,8 @@ impl Acceptor {
         Ok(())
     }
 
-    /// The configuration of the connections this acceptor makes.
+    /// The configuration of the connections this acceptor makes, or with a
+    /// resolver the default one.
     pub(crate) fn config(&self) -> &Arc<crate::ServerConfig> {
         &self.config
     }
@@ -252,18 +255,25 @@ impl Acceptor {
     /// ours for `peer_address`: a HelloRetryRequest cookie in the second
     /// ClientHello, or a HelloVerifyRequest cookie in the ClientHello that
     /// answers one of up to [`MAX_HELLO_VERIFY_REQUESTS`] HelloVerifyRequests
-    /// (RFC 6347 §4.2.1).
+    /// (RFC 6347 §4.2.1). Each counts only in its own field: the connection
+    /// would not take it from the other one, and a DTLS 1.2 connection would
+    /// then answer with a HelloVerifyRequest and be kept for a ClientHello
+    /// that need not resemble this one.
     fn valid_cookie(&self, cookie: Cookie<'_>, message_seq: u16, peer_address: &[u8]) -> bool {
-        let (Cookie::Legacy(bytes) | Cookie::Extension(bytes)) = cookie;
-        if message_seq == 1
-            && (crate::server::cookie::dtls_cookie_is_valid(&self.config, bytes, peer_address)
-                || self.valid_v12_cookie(bytes, peer_address))
-        {
-            return true;
+        match cookie {
+            Cookie::Extension(bytes) => {
+                message_seq == 1
+                    && crate::server::cookie::dtls_cookie_is_valid(
+                        &self.config,
+                        bytes,
+                        peer_address,
+                    )
+            }
+            Cookie::Legacy(bytes) => {
+                message_seq <= MAX_HELLO_VERIFY_REQUESTS
+                    && self.valid_v12_cookie(bytes, peer_address)
+            }
         }
-        matches!(cookie, Cookie::Legacy(_))
-            && message_seq <= MAX_HELLO_VERIFY_REQUESTS
-            && self.valid_v12_cookie(bytes, peer_address)
     }
 
     /// Answers a ClientHello whose cookie is not valid for this address
@@ -341,6 +351,13 @@ impl Acceptor {
     /// Handles `datagram` from `peer_address`, for which the server has no
     /// connection. A reply to send back (a HelloRetryRequest or
     /// HelloVerifyRequest, or an alert) is appended to `out`.
+    ///
+    /// # Errors
+    ///
+    /// Only a failure of the server's own, never of the client's, such as a
+    /// configuration from the resolver ([`Settings::with_config_resolver`])
+    /// that cannot answer a first ClientHello. Nothing is kept or to be sent
+    /// then.
     pub fn accept(
         &self,
         datagram: &mut [u8],
@@ -443,8 +460,12 @@ impl Acceptor {
                 out.truncate(start);
                 return Ok(Accepted::Ignored);
             }
-            // A broken first ClientHello fails the connection; its alert
-            // is not worth sending to an address nobody verified.
+            // Our own fault, not the client's: the resolver's configuration
+            // cannot serve anyone, which the caller should hear of.
+            Err(err) if conn.resolved_config_refused() => return Err(err),
+            // A broken first ClientHello, or one the configuration resolver
+            // refused, fails the connection; its alert is not worth sending
+            // to an address nobody verified.
             Err(_) => return Ok(Accepted::Ignored),
         };
         // 0-RTT data after the ClientHello in its datagram: kept for

@@ -187,19 +187,27 @@ fn first_quic_message(
 /// the order a connection runs them: `ech_outer_extensions` first (RFC 9849
 /// §5.1, which every ECH role checks before anything else), then
 /// [`hs::process_client_hello`].
+pub(super) fn check_client_hello<'a>(
+    message: &'a Message<'_>,
+    cx: &mut Context<'_, ServerConnectionData>,
+) -> Result<(&'a ClientHelloPayload, Vec<SignatureScheme>), Error> {
+    if let Some((payload, _)) = crate::ech::server::client_hello(message) {
+        crate::ech::server::check_outer_extensions(payload)
+            .map_err(|fatal| fatal.send(cx.common))?;
+    }
+    hs::process_client_hello(message, false, cx)
+}
+
+/// [`check_client_hello`] for an acceptor's `core`, keeping the message.
 fn checked(
     core: &mut ConnectionCore<ServerConnectionData>,
     message: Message<'static>,
 ) -> Result<AcceptedHello, Error> {
-    if let Some((payload, _)) = crate::ech::server::client_hello(&message) {
-        crate::ech::server::check_outer_extensions(payload)
-            .map_err(|fatal| fatal.send(&mut core.common_state))?;
-    }
     let mut cx = Context {
         common: &mut core.common_state,
         data: &mut core.data,
     };
-    let (_, sig_schemes) = hs::process_client_hello(&message, false, &mut cx)?;
+    let (_, sig_schemes) = check_client_hello(&message, &mut cx)?;
     // `process_client_hello` accepted it as a ClientHello, so the
     // `else` branch is unreachable; it is an error rather than a panic.
     let Message {

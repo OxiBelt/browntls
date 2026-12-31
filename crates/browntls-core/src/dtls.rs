@@ -44,6 +44,9 @@
 //! that address is validated (§5.1); with it, [`UdpServer`] reports the
 //! early data as [`ServerEvent::EarlyData`], and [`UdpClient::send_early_data`]
 //! sends it.
+//! [`Settings::with_config_resolver`] lets a server choose its configuration
+//! from the ClientHello ([`ResolvesServerConfig`]), through [`Acceptor`],
+//! [`ServerConnection`] and the UDP servers alike.
 //! Connection IDs are opt-in through [`Settings::with_connection_ids`].
 //! [`Settings::with_return_routability_checks`] also enables RFC 9853 RRC.
 //! The caller owns path validation, send allowances and routing; this engine
@@ -60,6 +63,7 @@
 
 mod acceptor;
 pub(crate) mod cid;
+mod config_resolver;
 mod connection;
 mod early_data;
 mod flight;
@@ -92,6 +96,7 @@ pub use cid::{
     AuthenticatedRecord, ConnectionIdPolicy, ConnectionIdRoute, ConnectionIdRoutingKey,
     ConnectionIdUsage, MAX_CONNECTION_IDS,
 };
+pub use config_resolver::ResolvesServerConfig;
 pub use connection::{ClientConnection, ConnectionCommon, Received, ServerConnection};
 pub(crate) use flight::MAX_TICKETS;
 pub(crate) use heartbeat::HeartbeatOutput;

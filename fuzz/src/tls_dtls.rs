@@ -57,6 +57,7 @@ mod ech;
 mod migration;
 mod net;
 mod pha;
+mod resolver;
 mod seeds;
 pub(crate) mod setup;
 pub(crate) mod shape;
@@ -65,6 +66,7 @@ mod srtp;
 mod tests;
 
 use self::net::{Failure, Net, settled};
+use self::resolver::Choosing;
 pub use self::seeds::seeds;
 use self::setup::{Choice, Configs, localhost};
 
@@ -112,6 +114,7 @@ struct Pair {
 struct Session<'a> {
     configs: Configs,
     mode: Mode,
+    choosing: Choosing,
     mtu: Option<(usize, usize)>,
     resumption_data: Vec<u8>,
     /// Tickets the client holds.
@@ -210,13 +213,15 @@ pub fn run(data: &[u8]) {
 /// suite mask), key type, server group (0..=127: all), flags (bit 0: no
 /// cookie sealer, bits 1-2: [`Mode`], bit 3: deferred revocation check,
 /// bit 4: set MTUs, bit 5: migration, bit 6: a per-connection ALPN offer,
-/// which the client configuration does not have), two 16-bit MTUs,
-/// 8-bit-prefixed resumption data, then the connection (see [`connect`]).
+/// which the client configuration does not have, bit 7: a configuration
+/// resolver, see [`Choosing`]), two 16-bit MTUs, 8-bit-prefixed resumption
+/// data, then the connection (see [`connect`]).
 fn handshake<'a>(input: &mut Input<'a>) -> Option<Session<'a>> {
     let client = setup::Side::read(input);
     let server = setup::Side::read(input);
     let key_type = input.choose(setup::KEY_TYPES);
-    let server_group = match input.byte() {
+    let group = input.byte();
+    let server_group = match group {
         0..=127 => None,
         n => Some(usize::from(n)),
     };
@@ -237,6 +242,7 @@ fn handshake<'a>(input: &mut Input<'a>) -> Option<Session<'a>> {
     let mut session = Session {
         configs: setup::configs(&choice),
         mode,
+        choosing: Choosing::read(flags, group),
         mtu: (flags & 16 != 0).then(|| (mtu(client_mtu), mtu(server_mtu))),
         resumption_data,
         tickets: 0,
@@ -309,6 +315,10 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
     }
 
     let server_mtu = session.mtu.map(|m| m.1);
+    let refused = session.choosing == Choosing::Refused;
+    let server_settings = session
+        .choosing
+        .settings(settings(server_mtu), server_config);
     let needs_cookies = session.mode != Mode::NoCookie;
     let server_ok = configs.server_usable && (configs.cookies || !needs_cookies);
     let net = &mut session.net;
@@ -319,13 +329,13 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
                 dtls::ServerConnection::new_with_settings(
                     server_config.clone(),
                     PEER,
-                    settings(server_mtu),
+                    server_settings.clone(),
                 )
             } else {
                 dtls::ServerConnection::new_without_cookie_exchange_with_settings(
                     server_config.clone(),
                     PEER,
-                    settings(server_mtu),
+                    server_settings.clone(),
                 )
             };
             assert_eq!(server.is_ok(), server_ok, "server: {:?}", server.err());
@@ -334,7 +344,7 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
         }
         Mode::Acceptor | Mode::Stolen => {
             let acceptor =
-                dtls::Acceptor::new_with_settings(server_config.clone(), settings(server_mtu));
+                dtls::Acceptor::new_with_settings(server_config.clone(), server_settings.clone());
             assert_eq!(
                 acceptor.is_ok(),
                 server_ok,
@@ -343,7 +353,7 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
             );
             let Ok(acceptor) = acceptor else { return };
             let stolen = session.mode == Mode::Stolen;
-            let compatible = configs.compatible;
+            let compatible = configs.compatible && !refused;
             let Some(server) = accept(&acceptor, &mut client, stolen, compatible, net.now) else {
                 return;
             };
@@ -367,7 +377,7 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
     assert!(client.peer_transparency_info().is_none());
     assert!(client.peer_transparency_status().is_none());
     assert!(client.early_data_alpn().is_none());
-    let expected = configs.compatible && server_ok && net.undamaged();
+    let expected = configs.compatible && !refused && server_ok && net.undamaged();
     let mut pair = Pair {
         client,
         server,
@@ -379,6 +389,7 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
     match result {
         Ok(()) => {
             assert_ne!(session.mode, Mode::Stolen, "a stolen cookie was accepted");
+            assert!(!refused, "a client refused by the resolver connected");
             check_established(
                 &pair,
                 session.mode,

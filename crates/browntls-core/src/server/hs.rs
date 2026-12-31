@@ -864,11 +864,7 @@ fn no_kx_groups_in_common(cx: &mut ServerContext<'_>) -> Error {
 /// gets unrecognized_name.
 pub(super) fn no_server_certificate(cx: &mut ServerContext<'_>) -> Error {
     cx.common.send_fatal_alert(
-        if cx.data.sni.is_some() {
-            AlertDescription::UnrecognisedName
-        } else {
-            AlertDescription::AccessDenied
-        },
+        cx.data.unserved_name_alert(),
         Error::general("no server certificate chain resolved"),
     )
 }

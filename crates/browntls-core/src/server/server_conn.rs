@@ -6,6 +6,7 @@ mod buffered;
 mod client_hello;
 mod construct;
 mod early_data;
+mod resolve_config;
 mod unbuffered;
 mod unbuffered_acceptor;
 
@@ -755,6 +756,9 @@ pub struct ServerConnectionData {
     /// The TLS-PWD user name (RFC 8492) of a known user, set when its
     /// handshake starts; reported once the handshake has completed.
     pub(crate) pwd_username: Option<alloc::string::String>,
+    /// DTLS: the configuration `dtls::ResolvesServerConfig` returned cannot
+    /// serve the connection, which failed for that.
+    pub(crate) resolved_config_refused: bool,
 }
 
 /// Where the most recent post-handshake client authentication (RFC 9846
@@ -817,6 +821,16 @@ impl crate::kernel::KernelConnection<ServerConnectionData> {
 }
 
 impl ServerConnectionData {
+    /// The alert for a client nothing here serves: `unrecognized_name` when
+    /// it named a server.
+    pub(super) fn unserved_name_alert(&self) -> crate::enums::AlertDescription {
+        if self.sni.is_some() {
+            crate::enums::AlertDescription::UnrecognisedName
+        } else {
+            crate::enums::AlertDescription::AccessDenied
+        }
+    }
+
     /// The SRP user name, once the handshake is complete.
     pub(crate) fn srp_username(&self, common: &CommonState) -> Option<&str> {
         self.srp_username

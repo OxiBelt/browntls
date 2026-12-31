@@ -291,6 +291,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> sealed::Prepare for client::TlsStream<I
         taken: &mut sealed::Taken,
     ) -> Poll<io::Result<()>> {
         self.st.begin_poll();
+        self.st.check_write_error()?;
         // The 0-RTT phase first: only the stream knows what to send again
         // when the server declined the early data.
         ready!(self.poll_finish_early_for_write(cx))?;
@@ -312,6 +313,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> sealed::Prepare for server::TlsStream<I
         taken: &mut sealed::Taken,
     ) -> Poll<io::Result<()>> {
         self.st.begin_poll();
+        self.st.check_write_error()?;
         // A stream returned before its handshake completed: the handshake
         // first, as a flush of the stream completes it, so that a failure
         // is kept for the operations that follow. The 0-RTT data stays
@@ -397,6 +399,7 @@ where
     if let Some(err) = st.deferred_error.take() {
         return Poll::Ready(Err(err));
     }
+    st.check_write_error()?;
     loop {
         // A certificate read on the way may have left the connection
         // waiting on a certificate status query: nothing else moves until

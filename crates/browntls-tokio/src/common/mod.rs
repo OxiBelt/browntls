@@ -84,6 +84,9 @@ pub(crate) struct StreamState {
     pub(crate) need_flush: bool,
     /// A read error met after a read already returned bytes.
     pub(crate) deferred_error: Option<io::Error>,
+    /// A write error met after plaintext was accepted, reported by the
+    /// next nonempty write, flush, shutdown or kernel handoff.
+    pub(crate) deferred_write_error: Option<io::Error>,
     /// The waker of the last write, flush or shutdown that returned
     /// `Pending`. A read that writes to the transport (to answer the peer)
     /// may take over the transport's write-readiness registration, so it
@@ -115,6 +118,7 @@ impl StreamState {
             state: TlsState::Stream,
             need_flush: false,
             deferred_error: None,
+            deferred_write_error: None,
             write_waker: None,
             read_waker: None,
             answering: false,
@@ -128,6 +132,13 @@ impl StreamState {
     /// first read is free of the cooperative budget again.
     pub(crate) fn begin_poll(&mut self) {
         self.read_before = false;
+    }
+
+    pub(crate) fn check_write_error(&mut self) -> io::Result<()> {
+        match self.deferred_write_error.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
     }
 
     /// Records the waker of a read about to wait for queued TLS bytes to be
@@ -147,7 +158,7 @@ impl StreamState {
         wrote: bool,
         poll: Poll<io::Result<T>>,
     ) -> Poll<io::Result<T>> {
-        if (wrote || matches!(poll, Poll::Ready(Err(_))))
+        if (wrote || self.deferred_write_error.is_some() || matches!(poll, Poll::Ready(Err(_))))
             && let Some(waker) = self.read_waker.take()
         {
             waker.wake();
@@ -221,6 +232,9 @@ pub(crate) struct Stream<'a, IO, C> {
     pub(crate) need_flush: bool,
     /// Some TLS bytes reached the transport during this poll.
     pub(crate) wrote: bool,
+    /// An error met after accepting plaintext during this poll. The public
+    /// write wrapper moves it to the persistent [`StreamState`].
+    pub(crate) deferred_write_error: Option<io::Error>,
     /// This poll already read from the transport: its later reads take
     /// from the task's cooperative budget. A poll that uses several
     /// `Stream`s carries it from one to the next in
@@ -241,6 +255,7 @@ where
             eof: false,
             need_flush: false,
             wrote: false,
+            deferred_write_error: None,
             read_before: false,
         }
     }
@@ -549,10 +564,13 @@ where
         }
         let mut pos = 0;
         loop {
-            let taken = this.session.writer().write(&buf[pos..])?;
+            let taken = match this.session.writer().write(&buf[pos..]) {
+                Ok(taken) => taken,
+                Err(err) => return this.write_error(pos, err),
+            };
             pos += taken;
             match this.drain(cx) {
-                Drain::Error(err) => return Poll::Ready(Err(err)),
+                Drain::Error(err) => return this.write_error(pos, err),
                 Drain::Blocked if pos == 0 => return Poll::Pending,
                 Drain::Blocked => return Poll::Ready(Ok(pos)),
                 Drain::Done { wrote } => {
@@ -581,7 +599,7 @@ where
         loop {
             let taken = this.session.writer().write_vectored(bufs)?;
             match this.drain(cx) {
-                Drain::Error(err) => return Poll::Ready(Err(err)),
+                Drain::Error(err) => return this.write_error(taken, err),
                 Drain::Blocked if taken == 0 => return Poll::Pending,
                 Drain::Blocked => return Poll::Ready(Ok(taken)),
                 Drain::Done { .. } if taken != 0 => return Poll::Ready(Ok(taken)),
@@ -638,6 +656,16 @@ where
     C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
     SD: SideData,
 {
+    /// Acceptance cannot be undone by a later transport error. Return the
+    /// count now and let the next write-side operation report the error.
+    fn write_error(&mut self, accepted: usize, err: io::Error) -> Poll<io::Result<usize>> {
+        if accepted == 0 {
+            return Poll::Ready(Err(err));
+        }
+        self.deferred_write_error = Some(err);
+        Poll::Ready(Ok(accepted))
+    }
+
     fn drain(&mut self, cx: &mut Context<'_>) -> Drain {
         let mut wrote = false;
         while self.session.wants_write() {

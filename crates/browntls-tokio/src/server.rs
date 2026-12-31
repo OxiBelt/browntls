@@ -451,7 +451,7 @@ impl<IO> TlsStream<IO> {
 
     /// The transport and the connection, ending the stream.
     ///
-    /// A read error the stream kept for the next read is dropped with it.
+    /// Read and write errors kept for later operations are dropped with it.
     /// The connection keeps its own queues (records not yet written,
     /// plaintext not yet read). To move the connection to kernel TLS, use
     /// [`into_kernel_handoff`](Self::into_kernel_handoff), which settles
@@ -714,6 +714,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             ready!(this.poll_write_early(cx))?;
             this.write_with_early_reader(cx, |this, cx| {
@@ -733,6 +734,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             ready!(this.poll_write_early(cx))?;
             this.write_with_early_reader(cx, |this, cx| {
@@ -749,6 +751,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             if this.early.is_some() {
                 // What was written as 0.5-RTT data reaches the peer before
                 // the wait for the client's Finished: the handshake writes
@@ -765,6 +768,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             ready!(this.poll_finish_early_for_write(cx))?;
             common::poll_shutdown(&mut this.io, &mut this.session, &mut this.st, cx)
         })

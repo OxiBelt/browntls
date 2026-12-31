@@ -106,12 +106,18 @@ where
     C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
     SD: SideData,
 {
+    if !buf.is_empty() {
+        st.check_write_error()?;
+    }
     if !st.state.writeable() {
         return Poll::Ready(Err(write_after_shutdown()));
     }
     let mut stream = Stream::new(io, session);
     let poll = stream.as_mut_pin().poll_write(cx, buf);
     let wrote = stream.wrote;
+    if let Some(err) = stream.deferred_write_error {
+        st.deferred_write_error = Some(err);
+    }
     st.settle(cx, wrote, poll)
 }
 
@@ -128,12 +134,18 @@ where
     C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
     SD: SideData,
 {
+    if bufs.iter().any(|buf| !buf.is_empty()) {
+        st.check_write_error()?;
+    }
     if !st.state.writeable() {
         return Poll::Ready(Err(write_after_shutdown()));
     }
     let mut stream = Stream::new(io, session);
     let poll = stream.as_mut_pin().poll_write_vectored(cx, bufs);
     let wrote = stream.wrote;
+    if let Some(err) = stream.deferred_write_error {
+        st.deferred_write_error = Some(err);
+    }
     st.settle(cx, wrote, poll)
 }
 
@@ -150,6 +162,7 @@ where
     C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
     SD: SideData,
 {
+    st.check_write_error()?;
     let mut stream = Stream::new(io, session);
     let poll = stream.as_mut_pin().poll_flush(cx);
     let wrote = stream.wrote;
@@ -169,6 +182,7 @@ where
     C: DerefMut + Deref<Target = ConnectionCommon<SD>>,
     SD: SideData,
 {
+    st.check_write_error()?;
     if st.state.writeable() {
         session.send_close_notify();
         st.state.shutdown_write();

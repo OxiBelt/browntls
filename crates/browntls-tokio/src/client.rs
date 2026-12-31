@@ -494,9 +494,9 @@ impl<IO> TlsStream<IO> {
     /// The transport and the connection, ending the stream.
     ///
     /// Whatever the stream still held is dropped with it: an unfinished
-    /// 0-RTT phase and the early data it would send again, a read error
-    /// kept for the next read. The connection keeps its own queues (records
-    /// not yet written, plaintext not yet read). To move the connection to
+    /// 0-RTT phase and the early data it would send again, and read or write
+    /// errors kept for a later operation. The connection keeps its queues
+    /// (records not yet written, plaintext not yet read). To move it to
     /// kernel TLS, use [`into_kernel_handoff`](Self::into_kernel_handoff),
     /// which settles all of that first.
     pub fn into_inner(self) -> (IO, ClientConnection) {
@@ -758,6 +758,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             match ready!(this.poll_write_early(cx, &[io::IoSlice::new(buf)]))? {
                 0 => common::poll_write(&mut this.io, &mut this.session, &mut this.st, cx, buf),
@@ -777,6 +778,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
             return Poll::Ready(this.empty_write());
         }
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             let _turn = ready!(this.st.query.poll(cx, Operation::Write))?;
             match ready!(this.poll_write_early(cx, bufs))? {
                 0 => common::poll_write_vectored(
@@ -799,6 +801,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             ready!(this.poll_finish_early_for_write(cx))?;
             common::poll_flush(&mut this.io, &mut this.session, &mut this.st, cx)
         })
@@ -808,6 +811,7 @@ impl<IO: AsyncRead + AsyncWrite + Unpin> AsyncWrite for TlsStream<IO> {
         let this = self.get_mut();
         this.st.begin_poll();
         coop::budgeted(cx, |cx| {
+            this.st.check_write_error()?;
             ready!(this.poll_finish_early_for_write(cx))?;
             common::poll_shutdown(&mut this.io, &mut this.session, &mut this.st, cx)
         })

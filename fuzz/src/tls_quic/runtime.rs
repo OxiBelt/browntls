@@ -312,6 +312,13 @@ pub(super) fn run(input: &mut Input<'_>) {
             if eku {
                 update(&mut cx, &mut client, &mut server);
             }
+            for side in [client, server] {
+                let mut parts = side.into_parts();
+                assert!(parts.complete && !parts.failed);
+                assert!(parts.event.is_none() && parts.input.is_none());
+                assert!(!parts.driver.connection().is_handshaking());
+                assert!(parts.driver.next_event().is_ok());
+            }
             return;
         }
     }

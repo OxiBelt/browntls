@@ -5828,6 +5828,9 @@ A version mismatch cannot resume a session or authorize early data.
   With the `ocsp` feature a session answers its verifier's certificate
   status queries through a `RevocationFetcher`, whether a connector, an
   acceptor or `Session::new` made it. The verifier still decides.
+  `Session::into_parts` returns the driver and the carrier with the
+  unfinished action and the unread CRYPTO bytes, because the driver hands
+  out each write and key change once.
   See the [Tokio integration](../crates/browntls-tokio/README.md#quic-tls).
 - Input backpressure. `read_hs_partial` reports the prefix accepted up to
   a pause, including any incomplete message it buffered. Retain the suffix

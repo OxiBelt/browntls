@@ -54,11 +54,19 @@ impl RevocationSource {
     /// The state of one stream that takes its answers from here.
     pub(crate) fn for_stream(&self) -> PeerRevocation {
         PeerRevocation {
+            status: self.status_answers(),
+            certificate_url: CertificateUrlAnswers::new(self.certificate_url.clone()),
+        }
+    }
+
+    /// The certificate status part of [`Self::for_stream`] alone, which is
+    /// `Sync`, for the DTLS adapters.
+    pub(crate) fn status_answers(&self) -> StatusAnswers {
+        StatusAnswers {
             #[cfg(feature = "ocsp")]
             fetcher: self.fetcher.clone(),
             #[cfg(feature = "ocsp")]
             flight: None,
-            certificate_url: CertificateUrlAnswers::new(self.certificate_url.clone()),
         }
     }
 }
@@ -72,16 +80,23 @@ impl fmt::Debug for RevocationSource {
     }
 }
 
-/// One stream's certificate status queries: the answer being fetched for
-/// the query its connection waits on.
+/// What one stream's connection waits on: certificate status queries, and
+/// client certificates named by URL.
+#[derive(Debug)]
 pub(crate) struct PeerRevocation {
+    status: StatusAnswers,
+    /// The fetch of the client certificate chain a CertificateURL message
+    /// named (servers only).
+    pub(crate) certificate_url: CertificateUrlAnswers,
+}
+
+/// One connection's certificate status queries: the answer being fetched
+/// for the query it waits on.
+pub(crate) struct StatusAnswers {
     #[cfg(feature = "ocsp")]
     fetcher: Option<std::sync::Arc<RevocationFetcher>>,
     #[cfg(feature = "ocsp")]
     flight: Option<Box<Flight>>,
-    /// The fetch of the client certificate chain a CertificateURL message
-    /// named (servers only).
-    pub(crate) certificate_url: CertificateUrlAnswers,
 }
 
 #[cfg(feature = "ocsp")]
@@ -94,6 +109,22 @@ struct Flight {
 }
 
 impl PeerRevocation {
+    /// See [`StatusAnswers::poll_response`].
+    pub(crate) fn poll_response(
+        &mut self,
+        cx: &mut Context<'_>,
+        query: &RevocationQuery,
+    ) -> Poll<RevocationResponse> {
+        self.status.poll_response(cx, query)
+    }
+
+    /// See [`StatusAnswers::settled`].
+    pub(crate) fn settled(&mut self, accepted: bool) {
+        self.status.settled(accepted);
+    }
+}
+
+impl StatusAnswers {
     /// The answer to `query`, the one the connection waits on. `Pending`
     /// while it is fetched; the fetch then wakes `cx`.
     pub(crate) fn poll_response(
@@ -133,9 +164,9 @@ impl PeerRevocation {
     }
 }
 
-impl fmt::Debug for PeerRevocation {
+impl fmt::Debug for StatusAnswers {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mut debug = f.debug_struct("PeerRevocation");
+        let mut debug = f.debug_struct("StatusAnswers");
         #[cfg(feature = "ocsp")]
         debug.field("attached", &self.fetcher.is_some()).field(
             "pending",
@@ -144,7 +175,6 @@ impl fmt::Debug for PeerRevocation {
                 .as_ref()
                 .and_then(|flight| flight.pending.as_ref().map(|(id, _)| id)),
         );
-        debug.field("certificate_url", &self.certificate_url);
         debug.finish_non_exhaustive()
     }
 }

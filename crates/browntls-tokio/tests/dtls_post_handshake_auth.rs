@@ -386,8 +386,8 @@ async fn a_refused_certificate_ends_the_session() {
     .await;
 }
 
-/// Verifies with `pki`'s CA, then asks for a live OCSP lookup, which the
-/// UDP adapters do not support.
+/// Verifies with `pki`'s CA, then asks for a live OCSP lookup, which a
+/// server without a fetcher does not make.
 #[derive(Debug)]
 struct DeferringVerifier(Arc<dyn ClientCertVerifier>);
 
@@ -449,7 +449,7 @@ impl ClientCertVerifier for DeferringVerifier {
 }
 
 #[tokio::test]
-async fn a_live_ocsp_lookup_fails_the_event_servers_peer() {
+async fn a_live_ocsp_lookup_without_a_fetcher_fails_the_event_servers_peer() {
     timeout(DEADLINE, async {
         let pki = Pki::new();
         let verifier =

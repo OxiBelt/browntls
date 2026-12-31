@@ -60,6 +60,7 @@ impl UdpServer {
                 paths: None,
                 probe: None,
                 replacements: Vec::new(),
+                lookup: None,
             },
         );
         self.physical.insert(peer, peer);

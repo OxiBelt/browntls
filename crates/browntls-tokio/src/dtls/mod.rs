@@ -25,6 +25,7 @@ use std::task::Poll;
 
 pub mod client;
 pub mod low_level;
+mod revocation;
 mod server;
 mod session;
 mod wait;

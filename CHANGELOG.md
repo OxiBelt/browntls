@@ -85,6 +85,11 @@ The blocking DTLS adapters can run live OCSP lookups:
 `ServerEvent::RevocationPending`, for `UdpServer::resolve_peer_revocation`.
 Without them such a handshake still fails.
 
+With the `ocsp` feature, Tokio's DTLS `UdpClient`, `UdpServer`,
+`UdpListener` and `DtlsDriver` take a `RevocationFetcher` through
+`set_revocation_fetcher` and answer live OCSP queries with it. Without one
+such a handshake still fails.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

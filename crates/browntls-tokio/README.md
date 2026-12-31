@@ -183,7 +183,9 @@ constructor that completes the handshake. Use the former constructors to
 retain the client when cancelling a handshake. A `from_connection` connection
 must be fresh, with no timers already driven under another clock origin.
 `connection()` exposes negotiated parameters directly without a wrapper
-cache. Live OCSP queries return `Unsupported` without bypassing verification.
+cache. A live OCSP query is answered by the client's fetcher
+(`set_revocation_fetcher`, see [Certificate status](#certificate-status-ocsp));
+without one it returns `Unsupported` without bypassing verification.
 
 Each send seals one whole application datagram. Oversized data returns
 `InvalidInput`; inspect `connection().max_application_data()` after the
@@ -361,7 +363,8 @@ its request through the command queue with `request_client_auth`, then
 `client_auth_completed` waits for the outcome and `client_auth_status`
 returns the latest one; a refused certificate ends the session with an error.
 The client answers by itself while a receive runs, so keep one running while
-the server may ask. A verifier that needs a live OCSP lookup fails the peer.
+the server may ask. A verifier that needs a live OCSP lookup waits for the
+server's fetcher (`set_revocation_fetcher`), and fails the peer without one.
 
 `refresh_traffic_keys` sends a DTLS 1.3 KeyUpdate (RFC 9147 §8) at once:
 on the client (after completing the handshake), on the event server for an
@@ -646,6 +649,17 @@ accepts or refuses the certificate. While a connection waits for an answer
 it reads nothing from its transport, so a peer that goes away is noticed
 only afterwards: the deadline bounds that wait. Deadlines use
 `tokio::time`, so the runtime needs its time driver.
+
+The DTLS adapters take the fetcher through `set_revocation_fetcher`, on
+`UdpClient`, `UdpServer`, `UdpListener` and the low-level `DtlsDriver`, for
+queries from then on. They differ from the streams in two ways. Without a
+fetcher they refuse a connection that needs a lookup, rather than let the
+policy decide without an answer. And while a lookup runs they go on reading,
+retransmitting and, on a server, serving the other peers; a DTLS 1.3 client's
+data that arrives before the lookup completed its handshake is dropped like a
+lost datagram, and so is what a connected client sends after its next
+KeyUpdate until its lookup ended. A waiting handshake keeps its slot and its
+timeout, so keep the fetcher's deadline below it.
 
 `revocation::staple::StapleRefresh` is the loop a server spawns to keep
 its own stapled responses fresh. It asks browntls's `ServerStapleResolver`

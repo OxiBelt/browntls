@@ -57,6 +57,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
         (0x00, 0x55, 0),
         (0x10, 0xe7, 2),
         (0x01, 0x3a, 3),
+        // Live OCSP lookups: good, asked again, refused, on a bad link.
+        (0x00, 0x00, 0x84),
+        (0x21, 0x00, 0x8b),
+        (0x10, 0x00, 0x81),
+        (0x02, 0x55, 0x88),
     ] {
         let mut seed = vec![flags, faults, constructor];
         seed.extend(actions(faults != 0));

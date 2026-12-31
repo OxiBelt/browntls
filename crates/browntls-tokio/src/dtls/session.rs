@@ -177,7 +177,9 @@ struct Command {
 /// can be changed at any time, before and while the driver runs
 /// ([`Self::set_max_handshakes`], [`Self::set_handshake_timeout`],
 /// [`Self::set_max_ech_retries`], [`Self::set_ech_retry_timeout`],
-/// [`Self::set_connection_id_routing`]).
+/// [`Self::set_connection_id_routing`]). So can the fetcher that answers
+/// the live OCSP queries of the client certificate verifier
+/// (`set_revocation_fetcher`, feature `ocsp`).
 pub struct UdpListener {
     accepted: mpsc::Receiver<UdpSession>,
     terminal: watch::Receiver<Option<Terminal>>,

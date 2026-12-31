@@ -10,48 +10,74 @@
 //! accepted request is reported once as `Authenticated` (by the event
 //! server with the client's certificate), and the client counts one answer
 //! per request; a session's outcome wait consumes nothing when cancelled
-//! and fails once the session is closed. The same associations exchange
+//! and fails once the session is closed; a server that looks certificates
+//! up reports each outcome after its lookup. The same associations exchange
 //! exported authenticators first (see [`exported`]).
 
 use std::io;
+use std::sync::atomic::Ordering;
 
 use browntls_core::ServerConfig;
 use browntls_core::server::PostHandshakeAuthStatus;
 use browntls_tokio::dtls::{Recv, SessionLimits, UdpListener};
 
 use super::*;
-use crate::tls_dtls_tokio::exported;
+use crate::tls_dtls_tokio::{exported, lookup};
 
 /// Requests per association.
 const MAX_ROUNDS: usize = 3;
 
 /// `flags` bit 0: RustCrypto; bit 4: the client does not offer; bit 3:
-/// the exported authenticators (see [`exported`]) are tampered with.
+/// the exported authenticators (see [`exported`]) are tampered with; bit
+/// 1: live OCSP lookups of the certificates (see [`lookup`]).
 /// `constructor` (modulo [`MAX_ROUNDS`]) adds requests to the first.
 pub(super) async fn exercise(constructor: usize, flags: u8) {
     let offer = flags & 0x10 == 0;
     let rustcrypto = flags & 1 != 0;
     let tamper = flags & 8 != 0;
+    let lookup = flags & 2 != 0;
     let rounds = 1 + constructor % MAX_ROUNDS;
-    let (config, server_config) = setup::pha_configs(flags & 1 != 0, offer, false);
+    let (config, server_config) = setup::pha_configs(rustcrypto, offer, lookup);
     // Keep idle checks about application records rather than tickets.
     let mut server_config = (*server_config).clone();
     server_config.send_tls13_tickets = 0;
     let server_config = Arc::new(server_config);
     let ea = (rustcrypto, tamper);
-    event_server(config.clone(), server_config.clone(), offer, rounds, ea).await;
-    session_handles(config, server_config, offer, rounds, ea).await;
+    let options = Options {
+        offer,
+        rounds,
+        lookup,
+    };
+    event_server(config.clone(), server_config.clone(), options, ea).await;
+    session_handles(config, server_config, options, ea).await;
+    if lookup {
+        lookup::client(rustcrypto).await;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Options {
+    offer: bool,
+    rounds: usize,
+    lookup: bool,
 }
 
 async fn event_server(
     config: Arc<ClientConfig>,
     server_config: Arc<ServerConfig>,
-    offer: bool,
-    rounds: usize,
+    Options {
+        offer,
+        rounds,
+        lookup,
+    }: Options,
     (rustcrypto, tamper): (bool, bool),
 ) {
     let mut server = UdpServer::new(server_config, socket().await).expect("event server");
     server.set_read_timeout(Some(LIMIT));
+    let (fetcher, fetches) = lookup::fetcher();
+    if lookup {
+        server.set_revocation_fetcher(fetcher);
+    }
     let transport = connected_socket(server.socket().local_addr().unwrap()).await;
     let peer = transport.local_addr().unwrap();
     let mut client = UdpClient::new(config, setup::localhost(), transport).expect("client");
@@ -116,7 +142,19 @@ async fn event_server(
         );
     }
     exchange(&mut client, &mut server, peer).await;
+    looked_up(lookup, rounds, &fetches);
     reached("event server auth");
+}
+
+/// Whether the server fetched for each of `rounds`, or never.
+fn looked_up(lookup: bool, rounds: usize, fetches: &lookup::Fetches) {
+    let fetches = usize::from(fetches.load(Ordering::SeqCst));
+    if lookup {
+        assert!(fetches >= rounds, "{fetches} fetches");
+        reached("client auth lookup");
+    } else {
+        assert_eq!(fetches, 0);
+    }
 }
 
 /// Application data still flows both ways.
@@ -136,8 +174,11 @@ async fn exchange(client: &mut UdpClient, server: &mut UdpServer, peer: SocketAd
 async fn session_handles(
     config: Arc<ClientConfig>,
     server_config: Arc<ServerConfig>,
-    offer: bool,
-    rounds: usize,
+    Options {
+        offer,
+        rounds,
+        lookup,
+    }: Options,
     (rustcrypto, tamper): (bool, bool),
 ) {
     let transport = socket().await;
@@ -150,6 +191,10 @@ async fn session_handles(
     };
     let (mut listener, driver) =
         UdpListener::new(server_config, transport, limits).expect("listener");
+    let (fetcher, fetches) = lookup::fetcher();
+    if lookup {
+        listener.set_revocation_fetcher(fetcher);
+    }
     let mut client = UdpClient::new(
         config,
         setup::localhost(),
@@ -203,6 +248,9 @@ async fn session_handles(
                 u32::try_from(round).unwrap()
             );
             reached("session auth");
+        }
+        if offer {
+            looked_up(lookup, rounds, &fetches);
         }
         bounded(session.close()).await.unwrap();
         let closed: io::Result<_> = bounded(session.client_auth_completed()).await;

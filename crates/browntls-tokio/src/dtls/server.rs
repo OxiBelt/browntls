@@ -20,7 +20,9 @@ use tokio::io::ReadBuf;
 use tokio::net::UdpSocket;
 use tokio::time::{Instant, Sleep};
 
+use super::revocation::Lookup;
 use super::{IO_BURST, MAX_DATAGRAM, io_error};
+use crate::common::RevocationSource;
 pub(crate) use admission::address_bytes;
 use event::Input;
 pub use event::ServerEvent;
@@ -56,8 +58,9 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 /// one UDP datagram;
 /// its events are consumed before another receive. Events from timers are
 /// bounded by the peer slots. Unauthenticated input cannot grow a queue
-/// across receives. Live OCSP queries are unsupported and fail that peer,
-/// during the handshake or a post-handshake client authentication.
+/// across receives. A live OCSP query, during the handshake or a
+/// post-handshake client authentication, fails that peer unless the server
+/// has a fetcher (`set_revocation_fetcher`, feature `ocsp`).
 ///
 /// A first ClientHello whose Encrypted Client Hello offer the configuration
 /// accepts is the exception to stateless admission
@@ -160,6 +163,7 @@ pub struct UdpServer {
     cids: CidDemux<SocketAddr>,
     touched: BTreeSet<SocketAddr>,
     path_selection: Selection,
+    revocation: RevocationSource,
     events: VecDeque<ServerEvent>,
     retry: Option<(SocketAddr, Vec<u8>)>,
     /// Datagrams to send: owner, destination, data. An owner whose send
@@ -214,9 +218,23 @@ struct Peer {
     // association still works (RFC 9147 §5.11): one whose address was
     // verified, or a few unverified ECH retries.
     replacements: Vec<restart::Replacement>,
+    lookup: Lookup,
 }
 
 impl Peer {
+    /// Starts path validation once the connection negotiated it.
+    fn start_paths(&mut self, selection: Selection) -> Result<(), Error> {
+        if self.paths.is_none()
+            && self.conn.return_routability_checks_negotiated()
+            && !self.conn.peer_has_closed()
+            && !self.conn.local_close_notify_queued()
+        {
+            let paths = UdpPathValidation::new(&self.conn, self.active, selection)?;
+            self.paths = Some(paths);
+        }
+        Ok(())
+    }
+
     fn next_due(&self) -> Option<Duration> {
         if self.retiring {
             return Some(self.expires);
@@ -287,6 +305,7 @@ impl UdpServer {
             cids: CidDemux::default(),
             touched: BTreeSet::new(),
             path_selection: Selection::Enhanced,
+            revocation: RevocationSource::default(),
             events: VecDeque::new(),
             retry: None,
             replies: VecDeque::new(),
@@ -559,6 +578,7 @@ impl UdpServer {
                 self.refresh_peer(peer);
             }
             self.run_timers();
+            self.poll_revocations(cx);
             // Reserve receive work even when many associations have
             // continuously ready output.
             let mut output_budget = budget.saturating_sub(1).min(IO_BURST / 2);
@@ -701,17 +721,7 @@ impl UdpServer {
                 .read_datagram(datagram, now)
                 .and_then(|received| {
                     unclaimed = received.authenticated_records().is_empty();
-                    if entry.paths.is_none()
-                        && entry.conn.return_routability_checks_negotiated()
-                        && !entry.conn.peer_has_closed()
-                        && !entry.conn.local_close_notify_queued()
-                    {
-                        entry.paths = Some(UdpPathValidation::new(
-                            &entry.conn,
-                            entry.active,
-                            self.path_selection,
-                        )?);
-                    }
+                    entry.start_paths(self.path_selection)?;
                     // 0-RTT data comes from the admission address only:
                     // a handshake does not migrate.
                     let early = received.early_data().to_vec();
@@ -787,11 +797,8 @@ impl UdpServer {
         let Some(entry) = self.peers.get_mut(&peer) else {
             return;
         };
-        if entry.conn.pending_revocation().is_some() {
-            return self.fail(
-                peer,
-                Error::General("live OCSP queries are unsupported by UdpServer".into()),
-            );
+        if entry.conn.pending_revocation().is_some() && !self.revocation.is_attached() {
+            return self.fail(peer, revocation::unsupported());
         }
         // Early data precedes the client's Finished, even within one
         // datagram: report it first. That which shared the ClientHello's
@@ -965,6 +972,7 @@ mod output;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod output_limit_tests;
 mod restart;
+mod revocation;
 mod send;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
 mod tests;

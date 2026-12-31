@@ -596,8 +596,9 @@ adapters pass queries to the application the same way
 ([DTLS](#dtls-13-rfc-9147)). Drivers must authorize
 responder destinations for the verified issuer and refresh their status
 cache within signed validity. `browntls-tokio` can drive this step with an
-application-provided transport. `ServerStapleResolver` validates and
-atomically installs server leaf staples and withholds expired responses.
+application-provided transport, for its streams and its DTLS adapters.
+`ServerStapleResolver` validates and atomically installs server leaf staples
+and withholds expired responses.
 
 Revocation-enabled certificate authentication uses a full handshake each
 time. Revocation-aware post-handshake authentication exposes the new
@@ -6791,6 +6792,18 @@ latest values before its next step. They never interrupt a session's send or
 close under way, unlike a dropped handle. A routing key is checked against
 the listener's settings by the call itself (`InvalidInput`). Tests:
 `crates/browntls-tokio/tests/dtls_listener_settings.rs`.
+
+The Tokio DTLS adapters answer live OCSP queries with the `RevocationFetcher`
+that `set_revocation_fetcher` gives them (feature `ocsp`). The fetch belongs to
+the connection that waits: `next_event`, or the client's or driver's operation,
+polls it beside the socket and the timers, a cancelled operation leaves it for
+the next one, and dropping, evicting or timing out the connection drops it. The
+event server asks only after the client proved possession of its key, once per
+query, and at most once per handshake slot or established peer at a time; the
+fetcher bounds how many fetches run at once. A restarted client's handshake
+waits beside the association it would replace. Without a fetcher a client fails
+with `Unsupported` and a server drops the peer, as `Failed` if it had connected.
+Tests: `crates/browntls-tokio/tests/dtls_revocation.rs`.
 
 A DTLS server stores application data with the sessions its clients may resume.
 The UDP servers, the listener and the `Acceptor` make their connections

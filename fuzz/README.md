@@ -151,12 +151,13 @@ does not offer, bits 2-3: one to three requests, bit 4: the first through
 `connection_mut`, bit 5: a live OCSP lookup of each certificate, answered
 through `resolve_peer_revocation`): `UdpServer::request_client_auth` on a thread
 while a blocking `UdpClient` reads. `tls_dtls_tokio` flag bit 7 selects the same
-for the Tokio event server and a `UdpSession` (flag bit 0: RustCrypto, bit 4: a
-client that does not offer, the constructor selector: one to three requests),
-with `client_auth_completed` also cancelled before any outcome. Both check that
-a request for an address that is not a connected client fails with
-`NotConnected`, that one succeeds exactly when the client offered and none is
-unanswered (a refused one leaving the association usable), and that each is
+for the Tokio event server and a `UdpSession` (flag bit 0: RustCrypto, bit 1:
+live OCSP lookups through `set_revocation_fetcher`, then the same for a client's
+handshake, bit 4: a client that does not offer, the constructor selector: one to
+three requests), with `client_auth_completed` also cancelled before any outcome.
+Both check that a request for an address that is not a connected client fails
+with `NotConnected`, that one succeeds exactly when the client offered and none
+is unanswered (a refused one leaving the association usable), and that each is
 reported once as `Authenticated`, with the client's certificate, and answered
 once. A session's outcome wait fails with `NotConnected` after its close.
 
@@ -277,8 +278,8 @@ stalls. No paused-time auto-advance races real socket readiness.
 
 Four fixed seeds cover every selector and the public functions in
 `crates/browntls-tokio/src/dtls/{client,server}.rs` by intended call paths,
-except `UdpServer::request_client_auth`, which four post-handshake
-authentication seeds reach.
+except `UdpServer::request_client_auth` and the `set_revocation_fetcher`
+methods, which the post-handshake authentication seeds reach.
 `tls_dtls_tokio::tests::seeds_reach_public_api_sequences` asserts the
 constructor, authenticated handshake, data, cancellation, deadline and close
 milestones without depending on mutations;
@@ -357,7 +358,9 @@ the key type (bits 2 and 3), a server admitted through `dtls::Acceptor`
 The second byte sets the link's drop, duplicate, reorder and corrupt
 periods in both directions; the third picks the client's constructor
 (`new`, `with_clock_origin`, `connect`, or a handshake polled once and
-dropped first). Up to 32 actions follow (`src/tls_dtls_tokio_low_level/ops.rs`):
+dropped first), and with bit 7 a client that looks the server's certificate
+up (live OCSP, bits 2 and 3: the answer).
+Up to 32 actions follow (`src/tls_dtls_tokio_low_level/ops.rs`):
 sends, lent and copied receives with fuzzed buffer lengths, KeyUpdates,
 operations polled once and dropped, deadlines, a gate that holds one
 side's sends back, junk datagrams, closes, `into_parts` with a rebuilt

@@ -34,6 +34,8 @@ pub(crate) use poll::{
     empty_write, poll_fill_buf, poll_flush, poll_read, poll_send_alert, poll_shutdown, poll_write,
     poll_write_vectored,
 };
+#[cfg(feature = "dtls")]
+pub(crate) use revocation::StatusAnswers;
 pub(crate) use revocation::{PeerRevocation, RevocationSource};
 
 /// Which directions of a stream are still open.

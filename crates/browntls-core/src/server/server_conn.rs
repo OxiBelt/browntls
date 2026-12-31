@@ -31,7 +31,7 @@ use crate::compress;
 use crate::conn::SideData;
 use crate::crypto::{CryptoProvider, SupportedKxGroup};
 use crate::delegated_credential::DelegatedCredential;
-use crate::enums::{CipherSuite, ProtocolVersion};
+use crate::enums::{AlertDescription, CipherSuite, ProtocolVersion};
 use crate::error::Error;
 use crate::key_log::KeyLog;
 use crate::sign::CertifiedKey;
@@ -823,11 +823,11 @@ impl crate::kernel::KernelConnection<ServerConnectionData> {
 impl ServerConnectionData {
     /// The alert for a client nothing here serves: `unrecognized_name` when
     /// it named a server.
-    pub(super) fn unserved_name_alert(&self) -> crate::enums::AlertDescription {
+    pub(super) fn unserved_name_alert(&self) -> AlertDescription {
         if self.sni.is_some() {
-            crate::enums::AlertDescription::UnrecognisedName
+            AlertDescription::UnrecognisedName
         } else {
-            crate::enums::AlertDescription::AccessDenied
+            AlertDescription::AccessDenied
         }
     }
 
@@ -855,6 +855,29 @@ impl ServerConnectionData {
 
     pub(crate) fn set_resumption_data(&mut self, data: &[u8]) {
         self.resumption_data = data.to_vec();
+    }
+
+    /// The application data to store with a session of this connection:
+    /// the connection's own, or else what the DTLS settings choose.
+    pub(super) fn session_resumption_data(
+        &self,
+        common: &mut CommonState,
+    ) -> Result<Vec<u8>, Error> {
+        let source = common
+            .dtls
+            .as_deref()
+            .and_then(crate::dtls::Dtls::resumption_data)
+            .filter(|_| self.resumption_data.is_empty());
+        let Some(source) = source else {
+            return Ok(self.resumption_data.clone());
+        };
+        let data = source.data_for(&crate::dtls::ResumableSession {
+            server_name: self.server_name(),
+            alpn_protocol: common.alpn_protocol.as_deref(),
+            peer_certificates: common.peer_certificates(),
+            received: self.received_resumption_data(),
+        });
+        data.map_err(|err| common.send_fatal_alert(AlertDescription::InternalError, err))
     }
 
     pub(crate) fn reject_early_data(&mut self) {

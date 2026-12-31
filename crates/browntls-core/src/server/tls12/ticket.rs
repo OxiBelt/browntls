@@ -5,6 +5,7 @@ use alloc::vec::Vec;
 
 use super::super::hs::ServerContext;
 use super::super::server_conn::ServerConfig;
+use super::super::ticket_len::max_ticket_len;
 use super::resumption;
 use crate::common_state::CommonState;
 use crate::enums::ProtocolVersion;
@@ -23,6 +24,7 @@ pub(super) fn make_session_value(
     using_ems: bool,
 ) -> Result<ServerSessionValue, Error> {
     let now = config.current_time()?;
+    let resumption_data = cx.data.session_resumption_data(cx.common)?;
     let mut value = ServerSessionValue::new(
         cx.data.sni.as_ref(),
         if cx.common.is_dtls() {
@@ -34,7 +36,7 @@ pub(super) fn make_session_value(
         secrets.master_secret(),
         cx.common.peer_certificates.clone(),
         cx.common.alpn_protocol.clone(),
-        cx.data.resumption_data.clone(),
+        resumption_data,
         now,
         0,
     );
@@ -60,6 +62,11 @@ pub(super) fn emit_ticket(
         // A failed encryption yields an empty ticket, which the client ignores.
         return emit_empty_ticket(transcript, cx.common);
     };
+    // The application chooses how much data a session holds: a ticket too
+    // long for the client to return is not issued either.
+    if ticket.len() > max_ticket_len(cx) {
+        return emit_empty_ticket(transcript, cx.common);
+    }
     let m = Message {
         version: ProtocolVersion::TLSv1_2,
         payload: MessagePayload::handshake(HandshakeMessagePayload(

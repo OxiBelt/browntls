@@ -117,6 +117,8 @@ struct Session<'a> {
     choosing: Choosing,
     mtu: Option<(usize, usize)>,
     resumption_data: Vec<u8>,
+    /// `resumption_data` goes into the settings, not the connection.
+    settings_data: bool,
     /// Tickets the client holds.
     tickets: u32,
     migration: bool,
@@ -210,7 +212,8 @@ pub fn run(data: &[u8]) {
 /// Decodes configurations and runs the first connection:
 ///
 /// client side, server side (each a provider-and-versions byte and a
-/// suite mask), key type, server group (0..=127: all), flags (bit 0: no
+/// suite mask), key type, server group (0..=127: all; then bit 1: the
+/// settings choose the resumption data), flags (bit 0: no
 /// cookie sealer, bits 1-2: [`Mode`], bit 3: deferred revocation check,
 /// bit 4: set MTUs, bit 5: migration, bit 6: a per-connection ALPN offer,
 /// which the client configuration does not have, bit 7: a configuration
@@ -245,6 +248,7 @@ fn handshake<'a>(input: &mut Input<'a>) -> Option<Session<'a>> {
         choosing: Choosing::read(flags, group),
         mtu: (flags & 16 != 0).then(|| (mtu(client_mtu), mtu(server_mtu))),
         resumption_data,
+        settings_data: group < 128 && group & 2 != 0,
         tickets: 0,
         migration: flags & 32 != 0,
         alpn: flags & 64 != 0,
@@ -276,6 +280,16 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
         let settings = match mtu {
             Some(mtu) => settings.with_mtu(mtu).expect("MTU in range"),
             None => settings,
+        };
+        let settings = if session.settings_data {
+            let data = session.resumption_data.clone();
+            settings.with_resumption_data(move |resumable| {
+                assert_eq!(resumable.server_name, Some("localhost"));
+                assert!(resumable.received.is_none_or(|received| received == data));
+                data.clone()
+            })
+        } else {
+            settings
         };
         if session.migration {
             settings.with_return_routability_checks(dtls::ConnectionIdPolicy::new(8, true).unwrap())
@@ -365,7 +379,9 @@ fn connect<'a>(session: &mut Session<'a>, input: &mut Input<'a>) {
         assert_eq!(server.mtu(), server_mtu);
         server.set_mtu(server_mtu).expect("MTU in range");
     }
-    server.set_resumption_data(&session.resumption_data);
+    if !session.settings_data {
+        server.set_resumption_data(&session.resumption_data);
+    }
     assert!(server.server_name().is_none() || session.mode != Mode::Cookie);
 
     let result = net.run(&mut client, &mut server, settled);

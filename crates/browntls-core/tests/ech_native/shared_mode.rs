@@ -90,6 +90,33 @@ fn resumption_inside_ech() {
     assert_eq!(client.handshake_kind(), Some(HandshakeKind::Resumed));
 }
 
+/// The outer ClientHello repeats the ticket's length as a GREASE PSK: up to
+/// the server's bound both fit, and past it there is no ticket.
+#[test]
+fn no_ticket_is_too_long_for_ech() {
+    init_logging();
+    let certs = Certs::new();
+    let ech = Arc::new(EchServerConfig::new(vec![server_key(9)]).unwrap());
+    for (len, resumes) in [(28_000, true), (28_700, false), (60_000, false)] {
+        let mut client_config = client_config(&certs, enable(ech.ech_config_list()));
+        client_config.resumption = Resumption::in_memory_sessions(8);
+        let client_config = Arc::new(client_config);
+        let mut server_config = server_config(&certs, Some(&ech), None);
+        server_config.ticketer = prov::Ticketer::new().unwrap();
+        let server_config = Arc::new(server_config);
+        for round in 0..2 {
+            let (mut client, mut server) =
+                connect_arc(client_config.clone(), server_config.clone());
+            server.set_resumption_data(&vec![7; len]);
+            assert_accepted(&mut client, &mut server);
+            transfer(&mut server, &mut client);
+            client.process_new_packets().unwrap();
+            let received = server.received_resumption_data().map(<[u8]>::len);
+            assert_eq!(received, (resumes && round > 0).then_some(len), "{len}");
+        }
+    }
+}
+
 #[test]
 fn rejected_with_retry_configs() {
     init_logging();

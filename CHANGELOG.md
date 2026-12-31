@@ -62,6 +62,23 @@ Tokio's DTLS `UdpListener` can set the event server's handshake and ECH
 retry limits, their timeouts and the connection ID routing key, before and
 while its driver runs.
 
+`dtls::Settings::with_resumption_data` chooses the application data a DTLS
+server stores with each session, for the blocking and Tokio servers that
+make their connections themselves. `UdpSession::received_resumption_data`
+returns it on a resumed Tokio session.
+
+Servers no longer issue a session ticket that is too long for the client's
+next ClientHello, which a client certificate chain or resumption data can
+cause: such a client could not connect again while it held the ticket, and
+now makes a full handshake. The bound is 56 KiB over TLS, QUIC and DTLS, or
+28 KiB when the client offers Encrypted Client Hello. Behind a
+`dtls::Acceptor` or a UDP server that allows DTLS 1.3, which answers a first
+ClientHello only whole in one datagram, it is 768 bytes, or 256 with
+Encrypted Client Hello. A DTLS 1.3 client with an MTU over 1200 bytes no
+longer resumes with a longer ticket either, for example one that holds a
+certificate chain; the server's session cache, whose tickets are 32 bytes
+long, still allows that.
+
 ## 0.2.1
 
 `browntls serve --reply http` now enforces the [16 KiB request-head

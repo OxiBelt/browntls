@@ -16,6 +16,7 @@ use crate::msgs::message::{Message, MessagePayload};
 use crate::msgs::persist::ServerSessionValue;
 use crate::server::hs::ServerContext;
 use crate::server::server_conn::ServerConfig;
+use crate::server::ticket_len::max_ticket_len;
 use crate::tls13::Tls13CipherSuite;
 use crate::tls13::key_schedule::KeyScheduleTraffic;
 
@@ -106,6 +107,7 @@ pub(super) fn emit_ticket(
     if lifetime == 0 {
         return Ok(true);
     }
+    let resumption_data = cx.data.session_resumption_data(cx.common)?;
     let mut value = ServerSessionValue::new(
         cx.data.sni.as_ref(),
         ticket_version(cx.common),
@@ -113,7 +115,7 @@ pub(super) fn emit_ticket(
         &secret,
         cx.common.peer_certificates.clone(),
         cx.common.alpn_protocol.clone(),
-        cx.data.resumption_data.clone(),
+        resumption_data,
         now,
         age_add,
     );
@@ -164,6 +166,11 @@ pub(super) fn emit_ticket(
     } else {
         return Ok(true);
     };
+    // The application chooses how much data a session holds: a ticket too
+    // long for the client to return is not issued.
+    if ticket.len() > max_ticket_len(cx) {
+        return Ok(true);
+    }
 
     let mut payload = NewSessionTicketPayloadTls13::new(lifetime, age_add, nonce, ticket);
     if config.max_early_data_size > 0 {

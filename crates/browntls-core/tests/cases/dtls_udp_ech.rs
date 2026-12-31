@@ -8,16 +8,16 @@
 // under its own small bound, apart from ordinary handshakes; a rejected or
 // GREASE offer stays stateless.
 
+use browntls_core::HandshakeKind;
 use browntls_core::RootCertStore;
+use browntls_core::client::{Resumption, WebPkiServerVerifier};
 use browntls_core::crypto::native::hpke::{
     ALL_SUPPORTED_SUITES, DH_KEM_X25519_HKDF_SHA256_AES_128,
 };
 use browntls_core::ech::{
     EchConfig, EchGreaseConfig, EchMode, EchServerConfig, EchServerKey, EchStatus,
 };
-use browntls_core::pki_types::ServerName;
 use browntls_core::server::ResolvesServerCertUsingSni;
-use browntls_core::{HandshakeKind, client::WebPkiServerVerifier};
 
 const ECH_INNER: &str = "secret.example";
 const ECH_OUTER: &str = "public.example";
@@ -70,7 +70,7 @@ impl EchSetup {
         )))
     }
 
-    fn server(&self) -> UdpServer {
+    fn config(&self) -> ServerConfig {
         let mut resolver = ResolvesServerCertUsingSni::new();
         for (name, chain) in [(ECH_INNER, &self.secret), (ECH_OUTER, &self.public)] {
             resolver
@@ -89,7 +89,11 @@ impl EchSetup {
         config.ech = Some(self.keys.clone());
         config.hello_retry_cookies = Some(prov::Ticketer::new().unwrap());
         config.ticketer = prov::Ticketer::new().unwrap();
-        let mut server = UdpServer::new(Arc::new(config), loopback()).unwrap();
+        config
+    }
+
+    fn server(&self) -> UdpServer {
+        let mut server = UdpServer::new(Arc::new(self.config()), loopback()).unwrap();
         server.set_read_timeout(Some(Duration::ZERO));
         server
     }
@@ -757,4 +761,30 @@ fn rejected_and_grease_ech_offers_stay_stateless() {
     assert_eq!(conn.server_name(), Some(ECH_OUTER));
     assert_eq!(client.ech_status(), EchStatus::Grease);
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 0));
+}
+
+/// The ClientHello of a client offering ECH holds the ticket's length
+/// twice, a GREASE offer included, also when the server has no ECH keys.
+#[test]
+fn no_ticket_locks_an_ech_client_out() {
+    let setup = EchSetup::new(31);
+    for (client, keys) in [
+        (setup.enabled(&setup.keys), true),
+        (setup.grease(), true),
+        (setup.grease(), false),
+    ] {
+        for (len, resumes) in [(64, true), (200, false), (600, false), (5000, false)] {
+            let mut client = Arc::unwrap_or_clone(client.clone());
+            // Tickets of its own, not those of the length before.
+            client.resumption = Resumption::in_memory_sessions(8);
+            let mut config = setup.config();
+            if !keys {
+                config.ech = None;
+            }
+            let name = ServerName::try_from(ECH_INNER).unwrap();
+            let versions = dtls::Versions::default();
+            let resumed = reconnects(config, client, name, (versions, len, 3));
+            assert_eq!(resumed, [false, resumes, resumes], "{len}, keys {keys}");
+        }
+    }
 }

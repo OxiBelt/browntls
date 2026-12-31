@@ -19,6 +19,8 @@ const DEFER: u8 = 8;
 const SET_MTU: u8 = 16;
 const ALPN: u8 = 64;
 const RESOLVER: u8 = 128;
+/// In the group byte: every group, and data chosen by the settings.
+const SETTINGS_DATA: u8 = 2;
 
 /// A handshake's configuration.
 #[derive(Clone, Copy)]
@@ -160,11 +162,17 @@ pub fn seeds() -> Vec<Vec<u8>> {
     // Full programs: both providers on each side, every key type, cookie
     // exchange on the connection, without it, and through the acceptor.
     for (i, (client, server)) in [(0u8, 0u8), (1, 1), (0, 1), (1, 0)].into_iter().enumerate() {
-        for mode in [0, NO_COOKIE, ACCEPTOR] {
+        for (mode, group) in [
+            (0, 0),
+            (NO_COOKIE, 0),
+            (ACCEPTOR, 0),
+            (ACCEPTOR, SETTINGS_DATA),
+        ] {
             let hs = Hs {
                 client: TLS13 | client,
                 server: TLS13 | server,
                 key_type: i as u8 % 3,
+                group,
                 flags: mode,
                 ..BASE
             };
@@ -285,7 +293,11 @@ pub fn seeds() -> Vec<Vec<u8>> {
 
     // The configuration chosen from the ClientHello, or none, however the
     // server meets the client.
-    for (group, choosing) in [(0, RESOLVER), (0, RESOLVER | ALPN), (1, RESOLVER)] {
+    for (group, choosing) in [
+        (0, RESOLVER),
+        (SETTINGS_DATA, RESOLVER | ALPN),
+        (1, RESOLVER),
+    ] {
         for mode in [0, NO_COOKIE, ACCEPTOR, STOLEN] {
             let hs = Hs {
                 group,

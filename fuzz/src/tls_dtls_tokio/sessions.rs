@@ -301,6 +301,12 @@ impl Association {
             self.client.connection().protocol_version(),
             Some(ProtocolVersion::DTLSv1_3)
         );
+        // The listener's settings store no data with the sessions.
+        assert!(
+            self.session
+                .received_resumption_data()
+                .is_none_or(<[u8]>::is_empty)
+        );
         assert!(format!("{:?}", self.session).contains("UdpSession"));
         reached("session accessors");
     }

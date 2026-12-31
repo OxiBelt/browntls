@@ -103,6 +103,7 @@ pub struct Settings {
     pub(super) early_data_without_cookie: bool,
     pub(super) srtp: Option<super::srtp::SrtpSettings>,
     pub(super) config_resolver: Option<Arc<dyn super::ResolvesServerConfig>>,
+    pub(super) resumption_data: Option<super::resumption::ResumptionData>,
 }
 
 impl Default for Settings {
@@ -121,6 +122,7 @@ impl Default for Settings {
             early_data_without_cookie: false,
             srtp: None,
             config_resolver: None,
+            resumption_data: None,
         }
     }
 }
@@ -186,6 +188,9 @@ pub(crate) struct Dtls {
     /// Ignore unprotected alerts: a restarted client's handshake beside a
     /// live association, which one forged alert could otherwise end.
     pub(super) ignore_unprotected_alerts: bool,
+    /// A server only: the [`super::Acceptor`] that this client comes back
+    /// to answers a first ClientHello only whole in one datagram.
+    pub(crate) needs_whole_hello: bool,
     /// The highest record sequence number of an unprotected ClientHello
     /// received: a server's unprotected records continue from it, so that
     /// a server answering after a stateless HelloRetryRequest does not
@@ -249,6 +254,7 @@ impl Dtls {
             early: EarlyData::default(),
             peer_authenticated: false,
             ignore_unprotected_alerts: false,
+            needs_whole_hello: false,
             client_hello_seq: None,
             peer_triggered_retransmission: None,
             reassembler: Reassembler::new(MAX_HANDSHAKE_SIZE as usize, MAX_REASSEMBLY_BUFFER),
@@ -286,6 +292,12 @@ impl Dtls {
     /// which is the default.
     pub(crate) fn require_cookie(&self) -> bool {
         self.settings.require_cookie
+    }
+
+    /// A server only: the function that chooses the application data of
+    /// its sessions.
+    pub(crate) fn resumption_data(&self) -> Option<&super::resumption::ResumptionData> {
+        self.settings.resumption_data.as_ref()
     }
 
     /// The largest handshake message (with its four-byte TLS header) that

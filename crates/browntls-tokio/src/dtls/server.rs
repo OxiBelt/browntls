@@ -962,6 +962,8 @@ mod event;
 mod heartbeat;
 mod key_update;
 mod output;
+#[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]
+mod output_limit_tests;
 mod restart;
 mod send;
 #[cfg(all(test, any(feature = "native", feature = "rustcrypto")))]

@@ -128,6 +128,7 @@ pub(crate) fn process_client_hello(
     let Some((ch, body)) = client_hello(m) else {
         return Ok(None);
     };
+    common.ech_offered |= ch.extensions.encrypted_client_hello.is_some();
     let result = match role {
         Role::Off => check_outer_extensions(ch).map(|()| None),
         Role::Backend => backend(state, ch, done_retry).map(|()| None),

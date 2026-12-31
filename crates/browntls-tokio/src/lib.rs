@@ -208,6 +208,12 @@
 //!
 //! # Errors
 //!
+//! Writes report plaintext already accepted even when a later transport
+//! write fails. Buffered and unbuffered streams keep that error for the next
+//! nonempty write, flush, shutdown or kernel handoff, before moving more
+//! data. Empty writes leave it pending. Retry only the unaccepted suffix;
+//! use a flush to deliver records still queued after a successful write.
+//!
 //! Errors are `io::Error`s. A TLS failure (a bad record, an alert from the
 //! peer, a certificate the verifier refused) has kind `InvalidData` and
 //! wraps the [`browntls_core::Error`]:

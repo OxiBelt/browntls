@@ -108,6 +108,7 @@ where
         // takes no unit of the task's budget for resolving, and the
         // handshake's reads after the first take one each.
         self.begin_poll();
+        self.check_write_error()?;
         if let Some(err) = self.deferred_error.take() {
             return Poll::Ready(Err(err));
         }

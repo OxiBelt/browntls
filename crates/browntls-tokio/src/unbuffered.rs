@@ -161,6 +161,9 @@ pub struct TlsStream<IO, C> {
     handshake_failure: Option<io::Error>,
     /// A read error met after a read already returned bytes.
     deferred_error: Option<io::Error>,
+    /// A write error met after plaintext was accepted, reported by the
+    /// next nonempty write, flush, shutdown or kernel handoff.
+    deferred_write_error: Option<io::Error>,
     /// The waker of the last write, flush or shutdown that returned
     /// `Pending`. A read that writes to the transport (to answer the peer)
     /// may take over the transport's write-readiness registration, so it
@@ -217,6 +220,7 @@ impl<IO, C> TlsStream<IO, C> {
             need_flush: false,
             handshake_failure: None,
             deferred_error: None,
+            deferred_write_error: None,
             write_waker: None,
             read_waker: None,
             answering: false,
@@ -234,6 +238,13 @@ impl<IO, C> TlsStream<IO, C> {
         Self {
             server: true,
             ..Self::new(io, conn, incoming, revocation)
+        }
+    }
+
+    fn check_write_error(&mut self) -> io::Result<()> {
+        match self.deferred_write_error.take() {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 
@@ -268,8 +279,8 @@ impl<IO, C> TlsStream<IO, C> {
     /// The transport and the connection, ending the stream.
     ///
     /// Drops what the stream buffered: plaintext not read yet, TLS bytes
-    /// received and not processed, and TLS bytes not written. Use
-    /// [`Self::into_parts`] to keep them.
+    /// received and not processed, TLS bytes not written, and errors kept
+    /// for a later operation. Use [`Self::into_parts`] to keep the bytes.
     pub fn into_inner(self) -> (IO, C) {
         (self.io, self.conn)
     }
@@ -279,8 +290,10 @@ impl<IO, C> TlsStream<IO, C> {
     /// Settle client early data and flush the stream first; the flush also
     /// completes the handshake of a server stream returned before it (see
     /// [`TlsAcceptor::early_data`]), whose early phase, with a failure it
-    /// recorded, is not kept. The adapter's pending resend state is
-    /// dropped, and TLS bytes already written to the transport are not
+    /// recorded, is not kept. The adapter's pending resend state and
+    /// deferred read or write errors are dropped. Flush successfully first
+    /// to surface a retained write error and deliver queued records.
+    /// TLS bytes already written to the transport are not
     /// flushed here. After the peer closes and reads return EOF, the
     /// connection reports `WriteTraffic` or `Closed`.
     pub fn into_parts(self) -> StreamParts<IO, C> {
@@ -491,7 +504,8 @@ impl<IO: fmt::Debug, C: fmt::Debug> fmt::Debug for TlsStream<IO, C> {
 }
 
 /// What [`TlsStream::into_parts`] returns: the transport, the connection,
-/// and everything the stream had buffered.
+/// and the bytes the stream had buffered. Adapter errors are not retained;
+/// see [`TlsStream::into_parts`].
 #[non_exhaustive]
 pub struct StreamParts<IO, C> {
     /// The transport.
@@ -637,6 +651,7 @@ where
             return this.poll_write_plain(cx, buf);
         }
         this.budgeted(cx, |this, cx| {
+            this.check_write_error()?;
             let _turn = ready!(this.query.poll(cx, Operation::Write))?;
             this.poll_write_plain(cx, buf)
         })
@@ -653,6 +668,7 @@ where
             return this.poll_write_slices(cx, bufs);
         }
         this.budgeted(cx, |this, cx| {
+            this.check_write_error()?;
             let _turn = ready!(this.query.poll(cx, Operation::Write))?;
             this.poll_write_slices(cx, bufs)
         })

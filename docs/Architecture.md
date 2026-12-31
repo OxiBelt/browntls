@@ -2841,11 +2841,23 @@ with the extended master secret, which the TLS 1.2 exporter requires
 anyway; since browntls never renegotiates, the RFC 9266 §4.2 renegotiation
 exclusion does not arise.
 
-`UnbufferedConnectionCommon` has the same three, through the same code
+`UnbufferedConnectionCommon`, `dtls::ConnectionCommon` and
+`quic::ConnectionCommon` have the same three, through the same code
 (`ConnectionCore::export_keying_material` and
-`ConnectionCore::export_early_keying_material`). An unbuffered client builds
-its ClientHello in `new`, so its early exporter is there as soon as the
-connection exists when that ClientHello offers 0-RTT.
+`ConnectionCore::export_early_keying_material`). An unbuffered, DTLS or QUIC
+client builds its ClientHello in `new`, so its early exporter is there as soon
+as the connection exists when that ClientHello offers 0-RTT.
+
+In DTLS 1.3 both exporters use the `dtls13` label prefix (RFC 9147 §5.9);
+QUIC keeps the TLS 1.3 one. A DTLS server accepts 0-RTT, and so has the early
+exporter, only without a cookie exchange: the HelloRetryRequest that carries a
+cookie rejects 0-RTT and withdraws the client's early exporter, as a DTLS 1.2
+HelloVerifyRequest does. DTLS 1.2 has no 0-RTT and no early exporter. A
+`quic::Driver` server has it, like the 0-RTT keys, only after the caller
+accepted the client's transport parameters; refusing the peer's parameters
+withdraws it on either side. With the `key-log` feature the tests compare the
+early exporter on both transports with a separate derivation from the logged
+`EARLY_EXPORTER_SECRET`.
 
 ### TLS 1.3 external PSKs
 

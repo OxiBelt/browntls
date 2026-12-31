@@ -186,6 +186,10 @@ impl Driver {
         }
         if !accept {
             q.clear_early_secret();
+            match &mut self.conn {
+                Connection::Client(c) => c.withdraw_early_exporter(),
+                Connection::Server(s) => s.withdraw_early_exporter(),
+            }
             self.failed = true;
             return Err(Error::general("QUIC transport parameters rejected"));
         }

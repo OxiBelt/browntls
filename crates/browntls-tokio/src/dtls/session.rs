@@ -204,6 +204,10 @@ impl UdpListener {
     }
 
     /// Constructs a listener with explicit endpoint settings and path mode.
+    ///
+    /// With a resolver (`Settings::with_config_resolver`) the driver serves
+    /// each client with the configuration it returns for the client's
+    /// ClientHello; see [`UdpServer::new_with_settings`].
     pub fn new_with_settings(
         config: Arc<ServerConfig>,
         socket: UdpSocket,

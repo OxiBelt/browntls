@@ -6661,6 +6661,19 @@ it had (`dtls/udp/recv_wait.rs`).
   `hello_retry_cookies`, and a client costs nothing but one
   HelloRetryRequest until it answers from the same address with a valid
   cookie.
+- Choosing configurations: `new_with_settings` with a resolver
+  (`Settings::with_config_resolver`, above) serves each client with the
+  configuration chosen from its ClientHello, a client that restarts on a
+  connected address included. The Tokio `UdpServer` and `UdpListener` do
+  the same. A client refused before its cookie verified its address gets no
+  answer, keeps nothing and causes no event; one refused after gets the
+  alert. The resolver runs within the server's operations and must not
+  block: a choice that takes time can refuse the first ClientHello and be
+  ready for its retransmission. In the client-facing mode of ECH split
+  mode, resolved configurations should hold the ECH keys of the default
+  one, which that mode compares with its own. Tests:
+  `crates/browntls-core/tests/cases/dtls_udp_config_resolver.rs` and
+  `crates/browntls-tokio/tests/dtls_config_resolver.rs`, over loopback.
 - Bounds: at most 256 handshakes run at once (`set_max_handshakes`), and a
   new one replaces the oldest; lowering the limit drops nothing until the
   next handshake starts. The limit counts addresses, so one host using many

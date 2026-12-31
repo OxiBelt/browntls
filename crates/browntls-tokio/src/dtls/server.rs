@@ -259,6 +259,13 @@ impl UdpServer {
     }
 
     /// Creates a server with explicit CID and return-routability settings.
+    ///
+    /// With a resolver (`Settings::with_config_resolver`) each client is
+    /// served with the configuration it returns for the client's
+    /// ClientHello, and `config` is the default one. The resolver runs
+    /// within the server's operations and must not block. A client it
+    /// refuses before its address is verified gets no answer and causes no
+    /// event.
     pub fn new_with_settings(
         config: Arc<ServerConfig>,
         socket: UdpSocket,

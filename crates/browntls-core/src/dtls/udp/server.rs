@@ -281,6 +281,13 @@ impl UdpServer {
     ///
     /// A new address cannot displace another client's active or originally
     /// admitted address. Applications continue to use the original handle.
+    ///
+    /// With a resolver
+    /// ([`Settings::with_config_resolver`](crate::dtls::Settings::with_config_resolver))
+    /// each client is served with the configuration it returns for the
+    /// client's ClientHello, and `config` is the default one. A client the
+    /// resolver refuses before its address is verified gets no answer and
+    /// causes no event.
     pub fn new_with_settings(
         config: Arc<crate::ServerConfig>,
         socket: UdpSocket,

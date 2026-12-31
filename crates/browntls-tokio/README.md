@@ -280,6 +280,13 @@ with a TLS configuration that also enables TLS 1.2 and has TLS 1.2 suites
 and groups. The certificates, suites and groups in the shared TLS
 configuration determine the handshake.
 
+To choose the server configuration from each ClientHello, by server name or
+ALPN offer for example, give `UdpServer::new_with_settings` or
+`UdpListener::new_with_settings` settings with a resolver
+(`Settings::with_config_resolver`). Every configuration it returns must
+share the `hello_retry_cookies` of the one given to the constructor. The
+resolver is a plain callback and must not block.
+
 Use the settings-based constructors with
 `Settings::with_return_routability_checks` for RFC 9853 path validation.
 Servers and listeners support basic and enhanced selection. A client can call

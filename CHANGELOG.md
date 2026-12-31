@@ -54,7 +54,9 @@ work the session had not finished.
 DTLS servers can choose their configuration from the ClientHello.
 `dtls::Settings::with_config_resolver` takes a `ResolvesServerConfig`,
 which picks a `ServerConfig` for each ClientHello or refuses the client.
-Without one, servers keep the configuration they were created with.
+Without one, servers keep the configuration they were created with. The
+blocking `UdpServer` and the Tokio `UdpServer` and `UdpListener` take it
+through `new_with_settings`.
 
 ## 0.2.1
 

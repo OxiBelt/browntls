@@ -801,15 +801,7 @@ impl ExpectServerHelloOrHelloRetryRequest {
 
         // RFC 8446 §4.2.10: early data is not possible after a
         // HelloRetryRequest.
-        if cx.data.early_data.is_enabled() {
-            cx.data.early_data.rejected();
-        }
-        cx.common.early_traffic = false;
-        if let Some(quic) = cx.common.quic.as_mut() {
-            quic.clear_early_secret();
-        }
-        tls13::discard_dtls_early_keys(cx.common);
-        cx.common.early_exporter = None;
+        tls13::withdraw_early_data(cx);
 
         // The retry must repeat the PSK offer (with a new binder) or drop it;
         // our session is still held in `input.resuming` for that.
@@ -852,6 +844,11 @@ impl State<ClientConnectionData> for ExpectServerHelloOrHelloRetryRequest {
                 self.next.input.resuming = None;
             }
             self.next.offered_psks.clear();
+            // So nothing reads early data under them any more. That it was
+            // offered stays known: an answer with DTLS 1.2 is refused
+            // (RFC 9846 §4.3.10).
+            tls13::discard_dtls_early_keys(cx.common);
+            cx.common.early_exporter = None;
             return Ok(self);
         }
         let after_hello_verify_request = self.hello_verify_requests > 0;

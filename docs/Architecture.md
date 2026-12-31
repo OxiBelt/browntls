@@ -722,8 +722,9 @@ work is in the handshake and in the WebPKI server verifier (§6.5, §8.1).
   return `TransparencyOfferRequired` when the verifier has a CT policy.
 - What a connection reports: `peer_transparency_info` (the extension body,
   unverified, also without a policy) and `peer_transparency_status`
-  (`TransparencyStatus` counts) on `ClientConnection` and
-  `UnbufferedClientConnection`. A custom verifier receives the body in
+  (`TransparencyStatus` counts) on `ClientConnection`,
+  `UnbufferedClientConnection`, `dtls::ClientConnection` and
+  `quic::ClientConnection`. A custom verifier receives the body in
   `CertificateEvidence::transparency_info` and reports a status through
   `ServerCertVerifier::verify_server_cert_with_context`.
 - Peer errors: a list that does not parse is `decode_error` in the codec (an
@@ -2828,10 +2829,10 @@ as the other (see [DTLS 1.3](#dtls-13-rfc-9147)).
 export_early_keying_material` is the separate early exporter that §7.5
 recommends, from `early_exporter_master_secret` (logged as
 `EARLY_EXPORTER_SECRET`; checked against RFC 8448 §4). A client has it from
-the moment it offers 0-RTT and loses it if the server rejects 0-RTT; a
-server has it once it accepts 0-RTT. After a fatal error neither side
-exports anything. Like 0-RTT data it is not forward
-secret and replays with the ClientHello.
+the moment it offers 0-RTT and loses it if the server rejects 0-RTT, also by
+selecting another PSK than the first; a server has it once it accepts 0-RTT.
+After a fatal error neither side exports anything. Like 0-RTT data it is not
+forward secret and replays with the ClientHello.
 
 `tls_exporter_channel_binding` is the RFC 9266 `tls-exporter` channel
 binding: 32 bytes under the label `EXPORTER-Channel-Binding` with an empty
@@ -2840,11 +2841,23 @@ with the extended master secret, which the TLS 1.2 exporter requires
 anyway; since browntls never renegotiates, the RFC 9266 §4.2 renegotiation
 exclusion does not arise.
 
-`UnbufferedConnectionCommon` has the same three, through the same code
+`UnbufferedConnectionCommon`, `dtls::ConnectionCommon` and
+`quic::ConnectionCommon` have the same three, through the same code
 (`ConnectionCore::export_keying_material` and
-`ConnectionCore::export_early_keying_material`). An unbuffered client builds
-its ClientHello in `new`, so its early exporter is there as soon as the
-connection exists when that ClientHello offers 0-RTT.
+`ConnectionCore::export_early_keying_material`). An unbuffered, DTLS or QUIC
+client builds its ClientHello in `new`, so its early exporter is there as soon
+as the connection exists when that ClientHello offers 0-RTT.
+
+In DTLS 1.3 both exporters use the `dtls13` label prefix (RFC 9147 §5.9);
+QUIC keeps the TLS 1.3 one. A DTLS server accepts 0-RTT, and so has the early
+exporter, only without a cookie exchange: the HelloRetryRequest that carries a
+cookie rejects 0-RTT and withdraws the client's early exporter, as a DTLS 1.2
+HelloVerifyRequest does. DTLS 1.2 has no 0-RTT and no early exporter. A
+`quic::Driver` server has it, like the 0-RTT keys, only after the caller
+accepted the client's transport parameters; refusing the peer's parameters
+withdraws it on either side. With the `key-log` feature the tests compare the
+early exporter on both transports with a separate derivation from the logged
+`EARLY_EXPORTER_SECRET`.
 
 ### TLS 1.3 external PSKs
 
@@ -4923,9 +4936,10 @@ be built with a struct literal; `CertifiedKey::new` remains.
   signature by the certificate key) and CertificateVerify is verified with
   its key through
   `ServerCertVerifier::verify_tls13_signature_with_delegated_key` (the
-  default implementation refuses). `ClientConnection::delegated_credential`
-  returns the credential used by a full handshake; it remains `None` on a
-  resumed connection.
+  default implementation refuses). `delegated_credential` on
+  `ClientConnection`, `UnbufferedClientConnection`, `dtls::ClientConnection`
+  and `quic::ClientConnection` returns the credential used by a full
+  handshake; it remains `None` on a resumed connection.
 - Client credentials (§4.1.2) mirror this with the roles exchanged. A
   server asks for them only while `ServerConfig::enable_delegated_credentials`
   is set: its CertificateRequests, in the handshake and after it
@@ -4945,7 +4959,8 @@ be built with a struct literal; `CertifiedKey::new` remains.
   default implementation refuses; `WebPkiClientVerifier` implements it). It
   checks the credential's expiry again when the client's Finished arrives.
   `client_delegated_credential` on `ServerConnection`,
-  `UnbufferedServerConnection` and the server's `KernelConnection` returns
+  `UnbufferedServerConnection`, `dtls::ServerConnection`,
+  `quic::ServerConnection` and the server's `KernelConnection` returns
   the credential of the client's current identity: that of the full
   handshake, replaced (or cleared) by each successful post-handshake
   authentication (a declined one leaves it, like `peer_certificates`);
@@ -6117,6 +6132,11 @@ record and handshake details describe DTLS 1.3.
   suite but TLS_AES_128_CCM_8_SHA256 (§4.5.3), which is never offered.
   Tickets are kept apart from TLS ones, so a DTLS connection never resumes
   a TLS session or the reverse; resumption with a ticket works as in TLS.
+- ALPN: a client offers its configuration's `alpn_protocols`, or the list
+  given to `dtls::ClientConnection::new_with_alpn` (and its variants with a
+  service identity and `Settings`) for that connection alone, as on TLS and
+  QUIC clients. The list replaces the configured one; an empty one offers no
+  ALPN.
 - Records: unified headers with encrypted record numbers (§4.2.3), a
   replay window of 128 records per epoch, and at most four keyed receiving
   epochs kept for reordered records. Records that do not authenticate, are
@@ -6285,7 +6305,9 @@ record and handshake details describe DTLS 1.3.
   address gets nothing. The blocking and Tokio UDP servers send what the
   acceptor returns. A DTLS 1.2 client answers up to four
   HelloVerifyRequests with the same ClientHello and the new cookie, none
-  of them in the transcript, and fails on a fifth; the acceptor checks
+  of them in the transcript, and fails on a fifth. The TLS 1.3 PSK offer and
+  0-RTT are not repeated, but a client that offered 0-RTT still refuses DTLS
+  1.2 (RFC 9846 §4.3.10), as TLS does; the acceptor checks
   HelloVerifyRequest cookies up to the same `message_seq` and continues
   the handshake under it.
 - Connection IDs: opt-in through `dtls::Settings::with_connection_ids` and

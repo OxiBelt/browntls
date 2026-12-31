@@ -1,5 +1,6 @@
 //! The DTLS client connection.
 
+use alloc::vec::Vec;
 use core::fmt;
 use core::ops::{Deref, DerefMut};
 
@@ -46,7 +47,30 @@ impl ClientConnection {
         name: ServerName<'static>,
         settings: Settings,
     ) -> Result<Self, Error> {
-        Self::start(config, name, None, settings)
+        let alpn = config.alpn_protocols.clone();
+        Self::new_with_alpn_and_settings(config, name, alpn, settings)
+    }
+
+    /// Like [`Self::new`] with ALPN protocols overriding the configuration's,
+    /// so that connections for different protocols can share one
+    /// configuration. An empty list offers no ALPN.
+    pub fn new_with_alpn(
+        config: Arc<crate::ClientConfig>,
+        name: ServerName<'static>,
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        Self::new_with_alpn_and_settings(config, name, alpn_protocols, Settings::default())
+    }
+
+    /// Starts a DTLS handshake with an ALPN override
+    /// ([`Self::new_with_alpn`]) and explicit settings.
+    pub fn new_with_alpn_and_settings(
+        config: Arc<crate::ClientConfig>,
+        name: ServerName<'static>,
+        alpn_protocols: Vec<Vec<u8>>,
+        settings: Settings,
+    ) -> Result<Self, Error> {
+        Self::start(config, name, None, alpn_protocols, settings)
     }
 
     /// Starts a DTLS handshake with an explicit service identity.
@@ -63,19 +87,47 @@ impl ClientConnection {
         identity: crate::ClientServerIdentity,
         settings: Settings,
     ) -> Result<Self, Error> {
+        let alpn = config.alpn_protocols.clone();
+        Self::new_with_identity_alpn_and_settings(config, identity, alpn, settings)
+    }
+
+    /// Starts a DTLS handshake with an explicit identity and ALPN override
+    /// ([`Self::new_with_alpn`]).
+    pub fn new_with_identity_and_alpn(
+        config: Arc<crate::ClientConfig>,
+        identity: crate::ClientServerIdentity,
+        alpn_protocols: Vec<Vec<u8>>,
+    ) -> Result<Self, Error> {
+        Self::new_with_identity_alpn_and_settings(
+            config,
+            identity,
+            alpn_protocols,
+            Settings::default(),
+        )
+    }
+
+    /// Starts a DTLS handshake with an explicit identity, ALPN override
+    /// ([`Self::new_with_alpn`]) and settings.
+    pub fn new_with_identity_alpn_and_settings(
+        config: Arc<crate::ClientConfig>,
+        identity: crate::ClientServerIdentity,
+        alpn_protocols: Vec<Vec<u8>>,
+        settings: Settings,
+    ) -> Result<Self, Error> {
         let (name, identity) = identity.into_parts();
-        Self::start(config, name, Some(identity), settings)
+        Self::start(config, name, Some(identity), alpn_protocols, settings)
     }
 
     fn start(
         config: Arc<crate::ClientConfig>,
         name: ServerName<'static>,
         identity: Option<crate::ServiceIdentity>,
+        alpn_protocols: Vec<Vec<u8>>,
         settings: Settings,
     ) -> Result<Self, Error> {
         let mut dtls = Dtls::new(Side::Client, settings);
         dtls.initialize_cids(config.crypto_provider().secure_random)?;
-        let core = ConnectionCore::for_dtls_client(config, name, identity, dtls)?;
+        let core = ConnectionCore::for_dtls_client(config, name, identity, alpn_protocols, dtls)?;
         let mut connection = Self {
             inner: ConnectionCommon::new(core),
         };
@@ -103,6 +155,32 @@ impl ClientConnection {
     /// server's retry configurations.
     pub fn ech_status(&self) -> crate::ech::EchStatus {
         self.inner.core.data.ech_status
+    }
+
+    /// The `extension_data` of the server's `transparency_info` extension
+    /// (RFC 9162 §6.5) from a full handshake: a `TransItemList`, or empty
+    /// or an empty list, which §6.5 allows. It is well formed but **not
+    /// verified**; see [`Self::peer_transparency_status`].
+    pub fn peer_transparency_info(&self) -> Option<&[u8]> {
+        self.inner.core.data.transparency.info.as_deref()
+    }
+
+    /// What the certificate verifier established about the server
+    /// certificate's Certificate Transparency 2.0 evidence, once the
+    /// certificate is verified; `None` when the verifier reports nothing,
+    /// and after resumption. See [`crate::transparency`].
+    pub fn peer_transparency_status(&self) -> Option<crate::transparency::TransparencyStatus> {
+        self.inner.core.data.transparency.status
+    }
+
+    /// The delegated credential (RFC 9345) the server authenticated with,
+    /// once its CertificateVerify has been verified with the credential's
+    /// key; `None` when the server signed with its certificate key, after
+    /// resumption, and always in DTLS 1.2.
+    pub fn delegated_credential(
+        &self,
+    ) -> Option<&crate::delegated_credential::DelegatedCredential> {
+        self.inner.core.data.delegated_credential.as_ref()
     }
 
     /// Whether the server acknowledged our `trusted_ca_keys` (RFC 6066 §6):

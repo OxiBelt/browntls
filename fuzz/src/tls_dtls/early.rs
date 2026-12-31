@@ -108,6 +108,9 @@ pub(super) fn run(data: &[u8]) {
     let hello = drain(&mut client, START);
     assert_eq!(hello.len(), 1, "the ClientHello fits one datagram");
     assert_eq!(client.max_early_data().is_some(), !stateless);
+    // The early exporter comes with the offer.
+    let early_exported = early_export(&client);
+    assert_eq!(early_exported.is_some(), !stateless);
     let mut early = Vec::new();
     let mut sent = Vec::new();
     for i in 0..count {
@@ -189,6 +192,11 @@ pub(super) fn run(data: &[u8]) {
     }
     assert_eq!(server.is_early_data_accepted(), expected);
     assert_eq!(client.is_early_data_accepted(), expected);
+    // Accepted early data leaves both sides with the exporter the client
+    // had at first; otherwise neither has one.
+    let kept = early_exported.filter(|_| expected);
+    assert_eq!(early_export(&client), kept);
+    assert_eq!(early_export(&server), kept);
     assert_eq!(server.skipped_cookie_exchange(), expected && mode != 0);
     assert!(server.is_address_validated());
     assert!(client.send_early_data(b"late", &mut Vec::new()).is_err());
@@ -200,6 +208,11 @@ pub(super) fn run(data: &[u8]) {
     let received = server.read_datagram(&mut out, net.now).expect("data");
     assert!(received.early_data().is_empty());
     assert_eq!(received.app_data().len(), 1);
+}
+
+fn early_export<D: browntls_core::SideData>(conn: &dtls::ConnectionCommon<D>) -> Option<[u8; 32]> {
+    conn.export_early_keying_material([0u8; 32], b"EXPORTER-dtls-early", Some(b"ctx"))
+        .ok()
 }
 
 /// The resuming ClientHello through an `Acceptor`: a connection at once

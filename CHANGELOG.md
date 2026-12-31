@@ -8,6 +8,27 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+DTLS and QUIC connections report results that only stream TLS connections
+did. `dtls::ClientConnection` and `quic::ClientConnection` gain
+`delegated_credential`, `peer_transparency_info`,
+`peer_transparency_status` and `early_data_alpn`, and
+`quic::ServerConnection` gains `client_delegated_credential`.
+
+`dtls::ClientConnection` takes ALPN protocols per connection, as TLS and
+QUIC clients do: `new_with_alpn`, `new_with_identity_and_alpn` and both
+with explicit `Settings`.
+
+DTLS and QUIC connections, on both sides, have the early exporter for 0-RTT
+data (`export_early_keying_material`, RFC 9846 section 7.5) and the
+`tls-exporter` channel binding (`tls_exporter_channel_binding`, RFC 9266).
+
+A client that offered 0-RTT with a ticket and also external PSKs now
+drops what belonged to its 0-RTT data when the server selects one of the
+latter: the early exporter, and the 0-RTT keys that
+`quic::ClientConnection` hands out. A DTLS 1.2 HelloVerifyRequest ends
+0-RTT too, and the ClientHello that answers it no longer carries
+`early_data` without a PSK.
+
 QUIC 1-RTT packet keys support RFC 10069 path IDs. Both providers,
 the Sans-I/O driver and Tokio expose multipath capability checks.
 New accessors distinguish fresh transport parameters from ticket data.

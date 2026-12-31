@@ -1,4 +1,5 @@
-//! Exercise the public Tokio identity entry points with the fuzz fixture.
+//! Exercise the public DTLS and Tokio identity entry points with the fuzz
+//! fixture.
 
 use std::sync::Arc;
 
@@ -64,6 +65,14 @@ fn public_adapter_identity_entry_points() {
         let address = peer.local_addr().expect("peer address");
         let socket = UdpSocket::bind("127.0.0.1:0").await.expect("socket");
         socket.connect(address).await.expect("connected socket");
+        assert!(
+            browntls_core::dtls::ClientConnection::new_with_identity_and_alpn(
+                config.clone(),
+                identity(),
+                alpn(),
+            )
+            .is_ok()
+        );
         assert!(dtls::UdpClient::new_with_identity(config.clone(), identity(), socket).is_ok());
         let socket = UdpSocket::bind("127.0.0.1:0").await.expect("socket");
         socket.connect(address).await.expect("connected socket");

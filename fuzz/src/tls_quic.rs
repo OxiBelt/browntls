@@ -807,6 +807,13 @@ fn check_handshake(
         unreachable!()
     };
     assert_eq!(s.server_name(), Some("localhost"));
+    // Neither side has a delegated credential, nor the server CT 2.0 items.
+    assert!(c.delegated_credential().is_none() && s.client_delegated_credential().is_none());
+    assert!(c.peer_transparency_info().is_none() && c.peer_transparency_status().is_none());
+    // The ticket is from the same configurations, so its protocol is this
+    // connection's.
+    let early_alpn = zero_rtt.as_ref().and_then(|_| c.alpn_protocol());
+    assert_eq!(c.early_data_alpn(), early_alpn);
     assert_eq!(c.is_early_data_accepted(), s.is_early_data_accepted());
     assert_eq!(
         server.conn.zero_rtt_keys().is_some(),
@@ -821,6 +828,13 @@ fn check_handshake(
     } else {
         assert!(s.zero_rtt_keys().is_none());
     }
+    // The early exporter goes with accepted 0-RTT on both sides.
+    let early = [&client.conn, &server.conn].map(|conn| {
+        conn.export_early_keying_material([0u8; 32], b"EXPORTER-quic", None)
+            .ok()
+    });
+    assert_eq!(early[0], early[1]);
+    assert_eq!(early[0].is_some(), s.is_early_data_accepted());
 }
 
 /// What every completed handshake agrees on: each side has the other's
@@ -854,6 +868,8 @@ fn check_agreement(
         .export_keying_material([0u8; 32], label, context)
         .unwrap();
     assert_eq!(a, b, "exporters differ");
+    let binding = client.conn.tls_exporter_channel_binding().unwrap();
+    assert_eq!(server.conn.tls_exporter_channel_binding(), Ok(binding));
     let packet = packet(input);
     for level in [HANDSHAKE, ONE_RTT] {
         let c = client.keys[level].as_ref().expect("client keys");

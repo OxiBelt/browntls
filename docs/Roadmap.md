@@ -351,7 +351,7 @@ These requirements from [Maintenance](Maintenance.md) are not yet met:
   one that wins the race against the real one can stall a handshake until it
   times out.
 - The facade crate `browntls` and the crates behind it are released on
-  crates.io from 0.1.0 (now `browntls = "0.2"`). Before 1.0.0 a minor release
+  crates.io from 0.1.0 (now `browntls = "0.3"`). Before 1.0.0 a minor release
   may change the API, and only the latest release gets fixes (the
   [support policy](../SECURITY.md#supported-versions)). The first release
   was uploaded with a one-time API token by the steps that the

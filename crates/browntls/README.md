@@ -24,7 +24,7 @@ modules:
 
 ```toml
 [dependencies]
-browntls = { version = "0.2", features = ["tokio", "ktls"] }
+browntls = { version = "0.3", features = ["tokio", "ktls"] }
 # The runtime stays the application's own dependency.
 tokio = { version = "1.53", features = ["rt-multi-thread", "macros", "net", "io-util"] }
 ```

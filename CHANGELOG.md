@@ -6,116 +6,144 @@ are versioned together. Each release has one `## X.Y.Z` section, whose text
 becomes the notes of its GitHub release; see the
 [release process](CONTRIBUTING.md#cratesio-releases).
 
-## Unreleased
+## 0.3.0
 
-Buffered and unbuffered Tokio streams preserve accepted plaintext counts
-when a later transport write fails, avoiding duplicate data on retry. The
-error is kept for the next nonempty write, flush, shutdown or kernel
-handoff. Empty writes leave it pending, and queued records remain available
-to a later flush.
+QUIC-TLS gains QUIC v2, multipath packet protection, a Sans-I/O driver and
+Tokio sessions. DTLS servers can choose their configuration from the
+ClientHello, and the DTLS UDP adapters can run live OCSP lookups. A
+connection handed to kernel TLS keeps its exporters and can still
+authenticate the client. The public API only gains items: code written for
+0.2 needs no change other than the new version requirement
+(`browntls = "0.3"`; `"0.2"` does not select this release). Some behavior
+changes are listed under "Changed" and "Fixed".
 
-`Stream::flush` and `StreamOwned::flush` retry flushing the underlying
-transport after a write drained the TLS output queue but the transport's
-flush would block. Flush errors remain visible until a retry succeeds.
+Added for QUIC (`browntls::quic`, and `browntls::tokio::quic` with the
+`tokio` feature):
 
-DTLS and QUIC connections report results that only stream TLS connections
-did. `dtls::ClientConnection` and `quic::ClientConnection` gain
-`delegated_credential`, `peer_transparency_info`,
-`peer_transparency_status` and `early_data_alpn`, and
-`quic::ServerConnection` gains `client_delegated_credential`.
+- QUIC v2 (RFC 9369) alongside the default v1. A caller can select a
+  compatible version before the first server CRYPTO flight. 0-RTT and the
+  choice of a ticket follow the starting version, new tickets the negotiated
+  one. The encoding of v1 tickets is unchanged. The caller validates the
+  RFC 9368 version information.
+- `quic::Driver`, a Sans-I/O driver that puts CRYPTO output, key changes and
+  transport-parameter decisions in order, and `read_hs_partial`, which
+  reports how much CRYPTO input a connection accepted.
+- Tokio sessions (`Session`, `Connector`, `Acceptor`, `PendingAcceptance`)
+  over a QUIC transport that implements `CryptoIo`. Clients start with a
+  server name, a service identity, their own ALPN list or a prepared DNS
+  service binding attempt. `Session::revocation_fetcher` (`ocsp` feature)
+  answers live OCSP queries, and `Session::into_parts` gives back the driver,
+  the carrier and the unfinished work.
+- Path-aware 1-RTT packet keys for Multipath QUIC (RFC 10069), with checks
+  for whether a provider, a configuration and the selected suite support
+  them, and access to fresh transport parameters as opposed to those
+  remembered with a ticket. Existing calls keep using path zero. The caller
+  negotiates and manages paths, packet numbers and usage limits.
+- Extended Key Update, experimental and off by default: it needs the
+  `quic-extended-key-update` feature and a setting on both sides, and
+  follows Internet-Drafts whose code points may change. See
+  [Architecture][quic-eku-0.3.0].
 
-`dtls::ClientConnection` takes ALPN protocols per connection, as TLS and
-QUIC clients do: `new_with_alpn`, `new_with_identity_and_alpn` and both
-with explicit `Settings`.
+browntls still has no QUIC transport: the caller supplies packets, streams
+and loss recovery. See the [QUIC examples][quic-0.3.0].
 
-DTLS and QUIC connections, on both sides, have the early exporter for 0-RTT
-data (`export_early_keying_material`, RFC 9846 section 7.5) and the
-`tls-exporter` channel binding (`tls_exporter_channel_binding`, RFC 9266).
+Added for DTLS (`browntls::dtls`, and `browntls::tokio::dtls` with the `dtls`
+feature):
 
-A client that offered 0-RTT with a ticket and also external PSKs now
-drops what belonged to its 0-RTT data when the server selects one of the
-latter: the early exporter, and the 0-RTT keys that
-`quic::ClientConnection` hands out. A DTLS 1.2 HelloVerifyRequest ends
-0-RTT too, and the ClientHello that answers it no longer carries
-`early_data` without a PSK.
+- `dtls::Settings::with_config_resolver` takes a `ResolvesServerConfig`,
+  which picks a `ServerConfig` for each ClientHello or refuses the client.
+  The blocking `UdpServer` and the Tokio `UdpServer` and `UdpListener` take
+  it through `new_with_settings`.
+- `dtls::Settings::with_resumption_data` chooses the application data stored
+  with each session by servers that make their connections themselves.
+  `UdpSession::received_resumption_data` returns it on a resumed Tokio
+  session.
+- Live OCSP lookups in the UDP adapters. Blocking:
+  `UdpClient::set_revocation_handler`, and `UdpServer::set_revocation_events`
+  with `ServerEvent::RevocationPending` and `resolve_peer_revocation`. Tokio,
+  with the `ocsp` feature: `set_revocation_fetcher` on `UdpClient`,
+  `UdpServer`, `UdpListener` and `DtlsDriver`. Without them a handshake that
+  needs a lookup still fails.
+- ALPN protocols per client connection: `dtls::ClientConnection` gains
+  `new_with_alpn` and `new_with_identity_and_alpn`, both also with explicit
+  `Settings`.
+- Tokio's `UdpListener` can set the handshake and ECH retry limits, their
+  timeouts and the connection ID routing key, before and while its driver
+  runs.
 
-QUIC 1-RTT packet keys support RFC 10069 path IDs. Both providers,
-the Sans-I/O driver and Tokio expose multipath capability checks.
-New accessors distinguish fresh transport parameters from ticket data.
-Existing calls retain path-zero behavior. The caller negotiates and
-manages paths, packet numbers and aggregate packet limits.
+Added for DTLS and QUIC connections, as stream TLS connections already had:
 
-QUIC-TLS supports v2 (RFC 9369) alongside the default v1. A caller can
-select a compatible version before the first server CRYPTO flight.
-Tickets and early data respect the starting version. New tickets use
-the negotiated version. The existing v1 ticket encoding is unchanged.
+- the early exporter for 0-RTT data (`export_early_keying_material`, RFC 9846
+  section 7.5) and the `tls-exporter` channel binding
+  (`tls_exporter_channel_binding`, RFC 9266), on both sides;
+- `delegated_credential`, `peer_transparency_info`,
+  `peer_transparency_status` and `early_data_alpn` on clients, and
+  `client_delegated_credential` on QUIC servers.
 
-The new Sans-I/O driver and Tokio sessions sequence CRYPTO output, key
-changes and transport-parameter decisions. The caller supplies the QUIC
-transport and validates RFC 9368 version information. See the
-[QUIC examples](crates/browntls/README.md#quic-v1-and-v2).
-A Tokio session over a custom driver takes a certificate status fetcher
-with `quic::Session::revocation_fetcher` (`ocsp` feature). The Tokio
-`quic::Connector` starts clients with a service identity, an ALPN
-override or a prepared DNS service binding attempt.
-`quic::Session::into_parts` gives back the driver, the carrier and the
-work the session had not finished.
+Added for kernel TLS (`browntls::kernel`, and `browntls::ktls` with the `ktls`
+feature):
 
-DTLS servers can choose their configuration from the ClientHello.
-`dtls::Settings::with_config_resolver` takes a `ResolvesServerConfig`,
-which picks a `ServerConfig` for each ClientHello or refuses the client.
-Without one, servers keep the configuration they were created with. The
-blocking `UdpServer` and the Tokio `UdpServer` and `UdpListener` take it
-through `new_with_settings`.
+- `KernelConnection` has the exporters, the channel binding, exported
+  authenticators (RFC 9261) and the handshake accessors of the userspace
+  connections, such as 0-RTT acceptance, ECH status and server name.
+- `KtlsStream` and `AsyncKtlsStream` gain `request_client_auth` (server
+  streams), `request_authenticator`, `authenticator`,
+  `validate_authenticator` and `take_heartbeat_response`.
 
-Tokio's DTLS `UdpListener` can set the event server's handshake and ECH
-retry limits, their timeouts and the connection ID routing key, before and
-while its driver runs.
+Changed:
 
-`dtls::Settings::with_resumption_data` chooses the application data a DTLS
-server stores with each session, for the blocking and Tokio servers that
-make their connections themselves. `UdpSession::received_resumption_data`
-returns it on a resumed Tokio session.
+- Servers no longer issue a session ticket that is too long for the client's
+  next ClientHello, which a client certificate chain or resumption data can
+  cause. Such a client could not connect again while it held the ticket, and
+  now makes a full handshake. The bound is 56 KiB over TLS, QUIC and DTLS, or
+  28 KiB when the client offers Encrypted Client Hello. Behind a
+  `dtls::Acceptor` or a UDP server that allows DTLS 1.3, it is 768 bytes, or
+  256 with Encrypted Client Hello. A DTLS 1.3 client with an MTU over 1200
+  bytes therefore stops resuming with a longer ticket, for example one that
+  holds a certificate chain. The server's session cache, whose tickets are 32
+  bytes long, still lets it resume.
+- `dtls::Acceptor` accepts a cookie only in the field of its own version. A
+  HelloRetryRequest cookie in the DTLS 1.2 field gets a new challenge when
+  the server allows DTLS 1.2. Clients that follow the RFCs are unaffected.
+- After the handover to kernel TLS, a client certificate that needs a
+  revocation lookup ends the connection at once instead of with the client's
+  next record.
+- The `browntls` tool writes control, line separator and bidirectional
+  formatting characters in its processing errors as visible escapes. Exit
+  statuses, checksum manifests and binary output are unchanged.
 
-Servers no longer issue a session ticket that is too long for the client's
-next ClientHello, which a client certificate chain or resumption data can
-cause: such a client could not connect again while it held the ticket, and
-now makes a full handshake. The bound is 56 KiB over TLS, QUIC and DTLS, or
-28 KiB when the client offers Encrypted Client Hello. Behind a
-`dtls::Acceptor` or a UDP server that allows DTLS 1.3, which answers a first
-ClientHello only whole in one datagram, it is 768 bytes, or 256 with
-Encrypted Client Hello. A DTLS 1.3 client with an MTU over 1200 bytes no
-longer resumes with a longer ticket either, for example one that holds a
-certificate chain; the server's session cache, whose tickets are 32 bytes
-long, still allows that.
+Fixed:
 
-The blocking DTLS adapters can run live OCSP lookups:
-`UdpClient::set_revocation_handler` answers a client's queries, and
-`UdpServer::set_revocation_events` reports a server's as
-`ServerEvent::RevocationPending`, for `UdpServer::resolve_peer_revocation`.
-Without them such a handshake still fails.
+- Buffered and unbuffered Tokio streams report plaintext they accepted when a
+  later transport write fails, so that a retry (`write_all` retries
+  `Interrupted` by itself) no longer sends it twice. The error is kept for
+  the next nonempty write, flush, shutdown or kernel handoff.
+- `Stream::flush` and `StreamOwned::flush` flush the transport again when its
+  earlier flush would have blocked, and report its errors until a retry
+  succeeds. They used to return success while output was still waiting in the
+  transport.
+- A client that offered 0-RTT with a ticket and also external PSKs drops the
+  early exporter and the QUIC 0-RTT keys when the server selects an external
+  PSK. A DTLS 1.2 HelloVerifyRequest ends 0-RTT too, and the ClientHello that
+  answers it no longer carries `early_data` without a PSK.
+- A DTLS connection whose MTU is lowered with `set_mtu` while one of its
+  datagrams waits for the socket no longer fails when the socket then refuses
+  that datagram as too big. It writes its handshake messages again at the new
+  size.
 
-With the `ocsp` feature, Tokio's DTLS `UdpClient`, `UdpServer`,
-`UdpListener` and `DtlsDriver` take a `RevocationFetcher` through
-`set_revocation_fetcher` and answer live OCSP queries with it. Without one
-such a handshake still fails.
+`browntls-crypto` and `browntls-pki` have no code changes; the six crates are
+versioned together. The default features, the minimum Rust version (1.101.0)
+and the minimum dependency versions are those of 0.2.1.
 
-A `KernelConnection` (kernel TLS) now has the exporters, the RFC 9266
-channel binding, exported authenticators (RFC 9261) and the handshake
-accessors of the userspace connections: 0-RTT acceptance and ALPN, ECH
-status, server name, resumption data, delegated credentials, transparency
-information, TLS-PWD user name, `trusted_ca_keys` acknowledgement, user
-mapping hint and authorization data. A pending revocation check during
-post-handshake authentication now ends such a connection at once instead
-of with the client's next record.
-`KtlsStream` and `AsyncKtlsStream` gain `request_client_auth` (server
-streams), the three exported authenticator methods and
-`take_heartbeat_response`.
+Status: browntls is in initial development and has not been independently
+reviewed or audited; do not rely on it to protect real traffic yet. Before
+1.0.0 a minor release may change the API, and only the latest release gets
+fixes ([support policy][support-policy-0.3.0]): support for 0.2.1 ends when
+0.3.0 is published.
 
-A DTLS connection whose MTU is lowered with `set_mtu` while a datagram of
-its own waits for the socket no longer fails when the socket then refuses
-that datagram as too big: it writes its handshake messages again at the
-new size.
+[quic-0.3.0]: https://github.com/OxiBelt/browntls/blob/0.3.0/crates/browntls/README.md#quic-v1-and-v2
+[quic-eku-0.3.0]: https://github.com/OxiBelt/browntls/blob/0.3.0/docs/Architecture.md#experimental-extended-key-update-for-quic
+[support-policy-0.3.0]: https://github.com/OxiBelt/browntls/blob/0.3.0/SECURITY.md#supported-versions
 
 ## 0.2.1
 

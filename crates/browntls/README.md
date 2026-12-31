@@ -218,7 +218,8 @@ for attempt in attempts.chain(&plan.authority) {
 
 Discovered attempts never resume a session or send 0-RTT. The attempt
 carries the resolution's configuration, and a Tokio connector's
-`connect_prepared` uses it instead of the connector's own. ECH
+`connect_prepared` (TLS, or `browntls::tokio::quic::Connector` for QUIC
+attempts) uses it instead of the connector's own. ECH
 configurations from DNS are used only with `Policy::ech`. See
 [Architecture](../../docs/Architecture.md#encrypted-client-hello-rfc-9849)
 for fallback, ECH and the keys a generic SVCB scheme can use.

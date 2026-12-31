@@ -2,9 +2,11 @@
 //!
 //! Start a [`Session`] with a [`Connector`] or [`Acceptor`]. To inspect
 //! the first ClientHello before choosing a server configuration, use
-//! [`PendingAcceptance`]. For custom client identities, ALPN overrides or
-//! server 0-RTT checks, wrap a fresh core [`Driver`] in [`Session::new`].
-//! With the `ocsp` feature, each of them takes a `revocation_fetcher`.
+//! [`PendingAcceptance`]. A [`Connector`] also takes a service identity, an
+//! ALPN override or a prepared DNS service binding attempt. For other
+//! setup, such as a fixed server's 0-RTT check, wrap a fresh core
+//! [`Driver`] in [`Session::new`]. With the `ocsp` feature, each of them
+//! takes a `revocation_fetcher`.
 //! Servers reject early data by default. Install a replay and compatibility
 //! check before constructing the driver or converting an accepted hello.
 //!
@@ -36,7 +38,7 @@ use crate::common::{PeerRevocation, RevocationSource, coop};
 use crate::revocation::RevocationFetcher;
 
 mod setup;
-pub use setup::{Acceptor, Connector, PendingAcceptance};
+pub use setup::{Acceptor, Connector, ConnectorWithAlpn, PendingAcceptance};
 
 /// An ordered CRYPTO stream per encryption level and the QUIC operations
 /// the TLS engine needs. A pending poll must register the latest waker and

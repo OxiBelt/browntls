@@ -889,7 +889,16 @@ await `Session::handshake`. For dynamic routing, await
 `PendingAcceptance::accept`, inspect the outer hello, choose configuration
 and use `into_session`. Validate the effective parameters even after
 inspecting an ECH outer hello. Server 0-RTT requires an explicit check.
-Use `Session::new` with a fresh core driver for custom setup. With the
+
+A `Connector` also starts clients with `connect_with_identity` (an RFC
+9525 service identity), `with_alpn` (ALPN protocols for one connection)
+and `connect_prepared` (a DNS service binding attempt whose transport is
+QUIC). A prepared attempt brings its own `ClientConfig`; the connector
+adds its revocation fetcher. All of them take the original version and
+the encoded transport parameters, as `connect` does.
+
+Use `Session::new` with a fresh core driver for other setup, such as a
+fixed server's 0-RTT check. With the
 `ocsp` feature, `Session::revocation_fetcher` gives such a session live
 certificate status lookups. Attach the fetcher before driving it.
 

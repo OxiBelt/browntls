@@ -8,6 +8,7 @@ use browntls_core::server::ServerConnectionData;
 use browntls_core::{Connection, ContentType, ProtocolVersion, SideData, SupportedCipherSuite};
 
 use super::sim::{Offloaded, is_key_update};
+use super::state::{self, Exchange};
 use super::{Flow, MAX_OPS};
 use crate::input::Input;
 use crate::tls_conn::setup::assert_prefix;
@@ -55,9 +56,14 @@ pub(super) enum Op {
     Pump,
     /// Pump, then check that all data arrived.
     Check,
+    /// `length, label, context flag, context` (see [`state::export`]).
+    Export,
+    /// `direction, context (short field), damage` (see
+    /// [`state::Exchange`]): an exported authenticator exchange.
+    Authenticate,
 }
 
-const OPS: usize = Op::Check as usize + 1;
+const OPS: usize = Op::Authenticate as usize + 1;
 
 const ALL_OPS: [Op; OPS] = [
     Op::PeerWrite,
@@ -76,11 +82,15 @@ const ALL_OPS: [Op; OPS] = [
     Op::Accessors,
     Op::Pump,
     Op::Check,
+    Op::Export,
+    Op::Authenticate,
 ];
 
 /// The calls only one side has.
 pub(super) trait KernelSide: SideData + Sized {
     fn extras(off: &mut Offloaded<Self>, flag: u8);
+
+    fn authenticate(off: &mut Offloaded<Self>, peer: &mut Connection, exchange: &Exchange<'_>);
 }
 
 impl KernelSide for ClientConnectionData {
@@ -89,12 +99,17 @@ impl KernelSide for ClientConnectionData {
         if !off.tls13() {
             assert_eq!(tickets, 0, "TLS 1.2 tickets counted as TLS 1.3 ones");
         }
+        state::client_accessors(&off.conn);
+    }
+
+    fn authenticate(off: &mut Offloaded<Self>, peer: &mut Connection, exchange: &Exchange<'_>) {
+        state::client_exchange(&mut off.conn, peer, exchange);
     }
 }
 
 impl KernelSide for ServerConnectionData {
     fn extras(off: &mut Offloaded<Self>, flag: u8) {
-        let _ = off.conn.post_handshake_auth_status();
+        state::server_accessors(&off.conn);
         // No server here asks for delegated credentials.
         assert!(off.conn.client_delegated_credential().is_none());
         if flag & 1 != 0 {
@@ -104,6 +119,10 @@ impl KernelSide for ServerConnectionData {
             }
             off.drain(Some(0), false, before_failed);
         }
+    }
+
+    fn authenticate(off: &mut Offloaded<Self>, peer: &mut Connection, exchange: &Exchange<'_>) {
+        state::server_exchange(&mut off.conn, peer, exchange);
     }
 }
 
@@ -249,7 +268,21 @@ impl<D: KernelSide> Post<D> {
             Op::Accessors => self.accessors(),
             Op::Pump => self.pump(),
             Op::Check => self.check(),
+            Op::Export => {
+                let healthy = self.healthy();
+                state::export(&self.off.conn, &self.peer, healthy, input);
+            }
+            Op::Authenticate => {
+                let exchange = Exchange::read(input, self.healthy());
+                D::authenticate(&mut self.off, &mut self.peer, &exchange);
+                assert!(!self.off.conn.has_output(), "authenticators made a record");
+            }
         }
+    }
+
+    /// Neither side has failed, so both still export.
+    fn healthy(&self) -> bool {
+        !self.off.failed && !self.peer_failed
     }
 
     fn handle(&mut self, input: &mut Input<'_>) {

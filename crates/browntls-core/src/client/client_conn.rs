@@ -35,6 +35,7 @@ pub use session::ClientSessionStore;
 
 mod construct;
 mod early_data;
+mod kernel;
 mod unbuffered;
 
 use early_data::EarlyData;

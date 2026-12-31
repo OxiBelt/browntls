@@ -150,6 +150,34 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(seed.0);
     }
 
+    // Exporters and exported authenticators, both versions, either side
+    // offloaded and either side asking, before and after a key update.
+    for (suite, flags) in [(0u8, 8u8), (0, 9), (3, 11), (4, 8), (4, 9), (7, 0)] {
+        let context = |n: u8| [&[1u8, n][..], &[0, 40, 1]].concat();
+        let ask = |direction: u8, n: u8| [&[direction][..], &context(n)].concat();
+        let seed = Seed::new(suite, flags, 0)
+            .handed()
+            .post(Op::Pump, &[])
+            .post(Op::Export, &[32, 3, b'E', b'X', b'P', 1, 2, b'c', b'x'])
+            .post(Op::Export, &[0, 1, b'E', 0])
+            .post(Op::Authenticate, &ask(0, 1))
+            .post(Op::Authenticate, &ask(1, 2))
+            .post(Op::Authenticate, &ask(1, 2))
+            .post(Op::Authenticate, &ask(2, 3))
+            .post(Op::Authenticate, &ask(3, 4))
+            .post(Op::Authenticate, &ask(4, 0))
+            .post(Op::Authenticate, &ask(6, 0))
+            .post(Op::Refresh, &[])
+            .post(Op::Send, &[0, 1, b'u'])
+            .post(Op::Pump, &[])
+            .post(Op::Export, &[48, 1, b'E', 0])
+            .post(Op::Authenticate, &ask(0, 5))
+            .post(Op::Authenticate, &ask(1, 6))
+            .post(Op::Accessors, &[])
+            .post(Op::Check, &[]);
+        seeds.push(seed.0);
+    }
+
     // The confidentiality limit, both versions, and beyond.
     for suite in [0u8, 3, 4, 10] {
         let seed = Seed::new(suite, 0, 0)

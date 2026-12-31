@@ -2862,6 +2862,10 @@ withdraws it on either side. With the `key-log` feature the tests compare the
 early exporter on both transports with a separate derivation from the logged
 `EARLY_EXPORTER_SECRET`.
 
+`KernelConnection` has the same three methods. The exporter secrets stay in
+userspace at the handover and no key update changes them, so both sides
+still export the same values.
+
 ### TLS 1.3 external PSKs
 
 External pre-shared keys (RFC 9846 §4.3.11) live in `browntls_core::psk`. An
@@ -3496,7 +3500,8 @@ the I/O adapters); only an error of the TLS 1.3 key refresh the request's
 record calls for comes after the request was queued, which then stays in
 flight. A kernel-offloaded connection answers requests and has no send
 API; the response to a request in flight at the handover is matched there
-and taken with `KernelConnection::take_heartbeat_response`.
+and taken with `KernelConnection::take_heartbeat_response`, or the method of
+that name on `KtlsStream` and `AsyncKtlsStream`.
 
 Bounds: a buffered TLS connection stops reading while its queued control
 records exceed the send buffer limit (64 KiB), an unbuffered connection
@@ -4481,6 +4486,22 @@ refusal, where `kernel_handoff_blocker` reports another reason first; it also
 refuses a partly received handshake message, which the kernel handover instead
 carries over and completes from the kernel's records.
 
+What needs the handshake but not the record keys stays available on the
+`KernelConnection`: the [exporters](#exporters), the RFC 9266 channel
+binding, [exported authenticators](#exported-authenticators-rfc-9261) with
+the contexts used before the handover still refused, and what the handshake
+negotiated (0-RTT acceptance, ECH status, server name, resumption data,
+delegated credentials, transparency information, TLS-PWD user name,
+`trusted_ca_keys` acknowledgement, user mapping hint and authorization
+data).
+A server calls `request_client_auth` there (on the
+[streams of `browntls-ktls`](#linux-kernel-tls-browntls-ktls), the method of
+that name). When the client verifier
+answers that request's certificate with a pending revocation check, the
+connection fails at once with `internal_error`: no method resolves the check
+after the handover. A server that has to wait for revocation evidence
+authenticates the client before it.
+
 The library's limits stay in force. The driver reports the application data
 records the kernel sent (`records_sent`); at the suite's confidentiality limit
 (RFC 9846 §5.5) a TLS 1.3 connection queues a key refresh and a TLS 1.2
@@ -4497,7 +4518,9 @@ that protects records with the extracted secrets as Linux does
 (`crates/browntls-core/tests/cases/kernel.rs`): data in both directions,
 KeyUpdate from either side, tickets after the handover, post-handshake
 authentication, closure, the blockers, the limits and malformed records, for
-every suite with a kernel form on both providers.
+every suite with a kernel form on both providers. They also compare the
+exporters with the peer's across the handover and exchange exported
+authenticators in both directions.
 
 ### Key logging
 
@@ -4672,6 +4695,17 @@ descriptor, and reports `WouldBlock` only for what it documents (a read when
 the kernel has no record or the backlog is over its bound, a write or flush
 when the socket has no room).
 `KtlsStream` is that engine with a socket.
+
+Both streams lend the `KernelConnection` read only: a caller that took its
+outputs or reported records to it would part it from the socket. What needs
+it mutably is a method of the stream (`src/post_handshake.rs`, one macro for
+both). `request_client_auth` on server streams sends the CertificateRequest
+as `refresh_traffic_keys` sends a KeyUpdate, waiting in the backlog when the
+socket is full; a refusal is `InvalidData` and changes nothing. The reads
+process the client's answer. `request_authenticator`, `authenticator` and
+`validate_authenticator` (RFC 9261) and `take_heartbeat_response` do no I/O;
+the first three fail once the engine has recorded a failure, which may be
+one of the socket that the `KernelConnection` does not know.
 
 The engine also keeps a ledger (`src/ledger.rs`) of what the kernel was given
 to send, because the kernel does not say when it has sent it. On a
@@ -5018,7 +5052,8 @@ be built with a struct literal; `CertifiedKey::new` remains.
 `browntls_core::exported_authenticator` adds `request_authenticator`,
 `authenticator` and `validate_authenticator` to `ClientConnection` and
 `ServerConnection` (with `std`) and to `UnbufferedClientConnection` and
-`UnbufferedServerConnection` (also without `std`) and to the DTLS
+`UnbufferedServerConnection` (also without `std`), to the
+`KernelConnection` either becomes (also without `std`) and to the DTLS
 `dtls::ClientConnection` and `dtls::ServerConnection` (RFC 9261 §1 covers
 DTLS 1.2 and later; the DTLS 1.3 exporter differs from TLS 1.3's only in
 its HKDF label prefix, and DTLS 1.2 handshakes always negotiate the

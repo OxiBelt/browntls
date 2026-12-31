@@ -109,6 +109,39 @@ pile up. A `KtlsStream` read then returns `WouldBlock` although the socket
 stays readable: wait for it to be writable before reading again. An
 `AsyncKtlsStream` read waits for that itself.
 
+## After the handover
+
+`kernel_connection()` lends the connection's state: what the handshake
+negotiated, whether 0-RTT data was accepted, the exporters and the
+`tls-exporter` channel binding. What changes the connection is a method of
+the stream, the same on `KtlsStream` and `AsyncKtlsStream`:
+
+- `request_client_auth()` on a server stream asks the client for a
+  certificate (TLS 1.3 post-handshake authentication). The reads of the
+  stream process the answer and return for application data only, so look
+  at `kernel_connection().post_handshake_auth_status()` after a read:
+
+  ```rust
+  tls.request_client_auth()?;
+  tls.write_all(b"certificate, please\n")?;
+  let n = tls.read(&mut buf)?;
+  let status = tls.kernel_connection().post_handshake_auth_status();
+  if status != Some(PostHandshakeAuthStatus::Authenticated) {
+      // what was read is not from an authenticated client
+  }
+  ```
+
+  A client certificate verifier that asks for a revocation query (live
+  OCSP or CRL evidence) ends the connection here: such a server
+  authenticates its clients before the handover.
+- `request_authenticator`, `authenticator` and `validate_authenticator`
+  are the exported authenticators of RFC 9261. They do no I/O: the
+  application protocol carries the messages. They fail once the stream has
+  failed, also when only the socket did (a stream cut short), which the
+  state behind `kernel_connection()` does not show.
+- `take_heartbeat_response()` gives the response to a heartbeat request
+  (RFC 6520) that was in flight at the handover.
+
 ## Encrypted Client Hello
 
 `ech::prepare_client` and `ech::prepare_server` install ECH from parsed
@@ -325,9 +358,11 @@ processor time clock; see the invariants at its top.
 
 `cargo test -p browntls-ktls --all-features` runs the handover tests over
 loopback TCP, for `KtlsStream` (`tests/offload.rs`, `tests/zero_copy.rs`,
-`tests/sendfile.rs`, and for unbuffered connections `tests/unbuffered.rs`)
+`tests/sendfile.rs`, `tests/post_handshake.rs`, and for unbuffered
+connections `tests/unbuffered.rs`)
 and for `AsyncKtlsStream` (`tests/tokio_offload.rs`,
-`tests/tokio_zero_copy.rs`, `tests/tokio_fairness.rs`, and for unbuffered
+`tests/tokio_zero_copy.rs`, `tests/tokio_fairness.rs`,
+`tests/tokio_post_handshake.rs`, and for unbuffered
 streams `tests/tokio_unbuffered.rs`, feature `tokio`),
 and the placement of connections by the routing (`tests/routing.rs`,
 `tests/tokio_routing.rs`); unit tests in `src/backpressure_tests.rs` and

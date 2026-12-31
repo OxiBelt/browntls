@@ -973,3 +973,4 @@ fn writes_into_a_full_send_buffer_queue_no_records() {
 }
 
 include!("api/vectored_writes.rs");
+include!("api/stream_flush.rs");

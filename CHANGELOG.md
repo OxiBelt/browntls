@@ -8,6 +8,10 @@ becomes the notes of its GitHub release; see the
 
 ## Unreleased
 
+`Stream::flush` and `StreamOwned::flush` retry flushing the underlying
+transport after a write drained the TLS output queue but the transport's
+flush would block. Flush errors remain visible until a retry succeeds.
+
 DTLS and QUIC connections report results that only stream TLS connections
 did. `dtls::ClientConnection` and `quic::ClientConnection` gain
 `delegated_credential`, `peer_transparency_info`,
@@ -89,6 +93,18 @@ With the `ocsp` feature, Tokio's DTLS `UdpClient`, `UdpServer`,
 `UdpListener` and `DtlsDriver` take a `RevocationFetcher` through
 `set_revocation_fetcher` and answer live OCSP queries with it. Without one
 such a handshake still fails.
+
+A `KernelConnection` (kernel TLS) now has the exporters, the RFC 9266
+channel binding, exported authenticators (RFC 9261) and the handshake
+accessors of the userspace connections: 0-RTT acceptance and ALPN, ECH
+status, server name, resumption data, delegated credentials, transparency
+information, TLS-PWD user name, `trusted_ca_keys` acknowledgement, user
+mapping hint and authorization data. A pending revocation check during
+post-handshake authentication now ends such a connection at once instead
+of with the client's next record.
+`KtlsStream` and `AsyncKtlsStream` gain `request_client_auth` (server
+streams), the three exported authenticator methods and
+`take_heartbeat_response`.
 
 A DTLS connection whose MTU is lowered with `set_mtu` while a datagram of
 its own waits for the socket no longer fails when the socket then refuses

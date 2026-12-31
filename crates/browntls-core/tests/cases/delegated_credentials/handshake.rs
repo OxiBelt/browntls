@@ -49,6 +49,24 @@ fn handshake_with_delegated_credential() {
     }
 }
 
+/// The credential is still reported once the connection is in the kernel.
+#[test]
+fn a_kernel_connection_keeps_the_delegated_credential() {
+    init_logging();
+    let chain = delegation_server_chain(KeyType::EcdsaP256);
+    let (dc, key) = issue(&chain, SignatureScheme::ED25519, shifted(24 * 3600));
+    let ck = certified_key(&chain)
+        .with_delegated_credential(dc.clone(), key, &provider())
+        .unwrap();
+    let mut client_config = dc_client(&chain);
+    client_config.enable_secret_extraction = true;
+    let (mut client, mut server) = connect(client_config, server_with(ck));
+    do_handshake(&mut client, &mut server).unwrap();
+    take_tickets(&mut client, &mut server);
+    let (_, client) = client.dangerous_into_kernel_connection().unwrap();
+    assert_eq!(client.delegated_credential(), Some(&dc));
+}
+
 #[test]
 fn not_used_unless_both_sides_opt_in() {
     let chain = delegation_server_chain(KeyType::EcdsaP256);

@@ -29,7 +29,9 @@
 //! [`dtls::ClientConnection`](crate::dtls::ClientConnection) and
 //! [`dtls::ServerConnection`](crate::dtls::ServerConnection) (DTLS 1.3, and
 //! DTLS 1.2, whose handshakes always use the extended master secret; RFC 9261
-//! §1 covers both). All of
+//! §1 covers both), and a connection handed to the kernel
+//! ([`KernelConnection`](crate::kernel::KernelConnection)), which keeps the
+//! requests and contexts from before the handover. All of
 //! them run the same code on the connection's state machine, so the checks
 //! below hold for each; an unbuffered or DTLS connection is used between calls
 //! that process records, since the messages never touch its records. QUIC

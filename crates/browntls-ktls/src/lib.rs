@@ -101,6 +101,8 @@ mod meter;
 #[cfg(target_os = "linux")]
 mod outputs;
 #[cfg(target_os = "linux")]
+mod post_handshake;
+#[cfg(target_os = "linux")]
 mod quiet_close;
 #[cfg(all(
     test,

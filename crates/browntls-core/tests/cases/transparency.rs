@@ -483,6 +483,7 @@ fn verifier_api_requires_explicit_context() {
 include!("transparency/resumption.rs");
 include!("transparency/wire.rs");
 include!("transparency/unbuffered.rs");
+include!("transparency/kernel.rs");
 include!("transparency/intermediate.rs");
 include!("transparency/forged.rs");
 include!("transparency/revocation.rs");

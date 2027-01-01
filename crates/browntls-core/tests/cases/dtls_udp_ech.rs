@@ -152,6 +152,15 @@ fn client_reads(client: &mut dtls::ClientConnection, socket: &UdpSocket) -> Vec<
     buf
 }
 
+/// Reads the server's HelloRetryRequest into a client that restarted on the
+/// address of a connected one. The old association can send its tickets
+/// again before it, on a machine slow enough for its retransmission timer:
+/// nobody acknowledges them. They are protected records, which the new
+/// client drops.
+fn restarted_reads_retry(client: &mut dtls::ClientConnection, socket: &UdpSocket) {
+    while client_reads(client, socket)[0] != 22 {}
+}
+
 /// Completes the handshake of a client whose second ClientHello the
 /// server has processed, and returns the address the server reported.
 fn finish_connected(
@@ -365,7 +374,7 @@ fn an_unverified_ech_restart_does_not_hold_a_connected_address() {
     let mut restarted = new();
     first_hello(&mut server, &mut restarted, &socket);
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
-    client_reads(&mut restarted, &socket);
+    restarted_reads_retry(&mut restarted, &socket);
     first_hello(&mut server, &mut new(), &socket);
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 3));
     drain();
@@ -450,7 +459,7 @@ fn a_restarts_later_hello_fragments_reach_only_its_own_handshake() {
     drain();
     let mut restarted = new();
     first_hello(&mut server, &mut restarted, &socket);
-    client_reads(&mut restarted, &socket);
+    restarted_reads_retry(&mut restarted, &socket);
     assert_eq!((server.handshakes(), server.ech_retries()), (0, 2));
 
     // A forged later fragment of the second ClientHello, with a length of
@@ -529,7 +538,7 @@ fn an_attackers_matching_partial_hello_does_not_take_a_restarts_fragments() {
     drain();
     let mut restarted = new();
     first_hello(&mut server, &mut restarted, &socket);
-    client_reads(&mut restarted, &socket);
+    restarted_reads_retry(&mut restarted, &socket);
     let mut hellos = Vec::new();
     let mut out = Vec::new();
     while restarted.write_datagram(&mut out, Duration::ZERO).unwrap() {

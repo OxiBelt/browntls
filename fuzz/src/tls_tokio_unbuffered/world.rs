@@ -621,7 +621,10 @@ impl World {
         if let Poll::Ready(Err(err)) = &poll {
             self.failed(side, Call::Flush, err);
         }
-        if early {
+        // Nor was anything shut when it only reported the transport error
+        // of a write it had accepted: `close_notify` is not queued yet.
+        let refused = shutdown && matches!(poll, Poll::Ready(Err(_))) && self.writeable(side);
+        if early || refused {
             self.notes[side].shut = was_shut;
         }
         self.audit(side);

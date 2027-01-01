@@ -227,6 +227,17 @@ impl World {
             && !self.notes.iter().any(|notes| notes.errored)
     }
 
+    /// An unbuffered stream's write side is not shut, by its `Debug`.
+    pub(super) fn writeable(&self, side: usize) -> bool {
+        let debug = match &self.sides[side] {
+            Side::Ready(Stream::Client(stream)) => format!("{stream:?}"),
+            Side::Ready(Stream::Server(stream)) => format!("{stream:?}"),
+            _ => return false,
+        };
+        let (_, state) = debug.rsplit_once(", state: ").expect("a state in Debug");
+        !state.starts_with("WriteShutdown") && !state.starts_with("FullyShutdown")
+    }
+
     /// Records an error a stream returned.
     pub(super) fn failed(&mut self, side: usize, call: Call, err: &io::Error) {
         let unbuffered = matches!(&self.sides[side], Side::Ready(stream) if stream.unbuffered());

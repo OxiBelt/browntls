@@ -505,6 +505,33 @@ fn broken_streams() -> Vec<Vec<u8>> {
     seeds
 }
 
+/// A write accepted on a transport that fails: the first shutdown reports
+/// the error and leaves the stream open, so that the write after it meets
+/// the transport's error again. The second shutdown queues `close_notify`;
+/// only then are writes refused.
+fn broken_shutdowns() -> Vec<Vec<u8>> {
+    let mut seeds = Vec::new();
+    for versions in [1u8, 2] {
+        for side in [CLIENT, SERVER] {
+            for kind in [0, 1, 2] {
+                let mut s = header([versions, 0, 0, 0, 0], [0, 0], SMOOTH);
+                op(&mut s, Op::Pump, 0);
+                op(&mut s, Op::Break, side);
+                s.push(kind);
+                write(&mut s, side, false, b"accepted");
+                op(&mut s, Op::Shutdown, side);
+                write(&mut s, side, false, b"still open");
+                op(&mut s, Op::KeyUpdate, side | 2);
+                op(&mut s, Op::Shutdown, side);
+                write(&mut s, side, true, b"shut");
+                op(&mut s, Op::KeyUpdate, side | 2);
+                seeds.push(s);
+            }
+        }
+    }
+    seeds
+}
+
 /// Seeds: every creation mode with a full exchange, bulk data, streams
 /// taken apart, 0-RTT data a server accepts, answers that wait for the
 /// transport, forged records, refusals, and damaged, cut and failing
@@ -587,6 +614,7 @@ pub fn seeds() -> Vec<Vec<u8>> {
     seeds.extend(refusals());
     seeds.extend(broken_handshakes());
     seeds.extend(broken_streams());
+    seeds.extend(broken_shutdowns());
     seeds.extend(handoffs());
     seeds
 }
@@ -796,6 +824,19 @@ mod tests {
         assert_eq!(world.received[SERVER], b"forge");
         assert!(world.notes[SERVER].tls_failed && world.sent[SERVER].is_empty());
         assert!(world.stats.sticky >= 2);
+    }
+
+    #[test]
+    fn seeds_shut_down_after_an_accepted_write_failed() {
+        for (i, seed) in broken_shutdowns().iter().enumerate() {
+            let side = i / 3 % 2;
+            let world = played(seed);
+            assert_eq!(world.stats.handshakes, 2, "seed {i}");
+            assert_eq!(world.sent[side], b"accepted", "seed {i}");
+            assert!(world.notes[side].errored, "seed {i}");
+            assert!(world.notes[side].shut, "seed {i}");
+            assert!(!world.writeable(side), "seed {i}");
+        }
     }
 
     #[test]

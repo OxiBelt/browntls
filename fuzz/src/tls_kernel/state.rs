@@ -17,7 +17,8 @@ use crate::input::Input;
 use crate::tls_conn::setup::{Pki, server_name};
 
 /// `length, label, context flag, context` (short fields): both sides
-/// export, and give the same bytes. `healthy`: neither side has failed.
+/// export, and give the same bytes. `healthy`: neither side has failed or
+/// is still in its handshake.
 pub(super) fn export<D: SideData>(
     conn: &KernelConnection<D>,
     peer: &Connection,

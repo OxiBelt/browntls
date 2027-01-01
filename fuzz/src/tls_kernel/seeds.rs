@@ -131,6 +131,29 @@ pub fn seeds() -> Vec<Vec<u8>> {
         seeds.push(seed.0);
     }
 
+    // Exporters and authenticators while the peer still waits for the
+    // offloaded side's Finished, then after it arrived: a TLS 1.3 client, a
+    // TLS 1.2 server.
+    for (suite, flags) in [(0u8, 2u8), (4, 3)] {
+        let export = [32u8, 3, b'E', b'X', b'P', 0];
+        let ask = [0u8, 1, 1, 0, 40, 1];
+        let mut seed = Seed::new(suite, flags, 0);
+        if flags & 1 != 0 {
+            seed = seed.pre(PreOp::PeerToSubject, &[2, 0, 0]);
+        }
+        let seed = seed
+            .pre(PreOp::SubjectToPeer, &[1])
+            .pre(PreOp::PeerToSubject, &[2, 0, 0])
+            .pre(PreOp::Handover, &[])
+            .post(Op::Export, &export)
+            .post(Op::Authenticate, &ask)
+            .post(Op::Pump, &[])
+            .post(Op::Export, &export)
+            .post(Op::Authenticate, &ask)
+            .post(Op::Check, &[]);
+        seeds.push(seed.0);
+    }
+
     // The peer's record size limit and small fragments.
     for (suite, flags, fragment) in [(0u8, 0x20u8, 0u8), (4, 0x11, 0), (7, 0x30, 30), (12, 1, 40)] {
         let seed = Seed::new(suite, flags, fragment).handed().conversation();

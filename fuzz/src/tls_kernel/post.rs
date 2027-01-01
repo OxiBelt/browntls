@@ -280,9 +280,11 @@ impl<D: KernelSide> Post<D> {
         }
     }
 
-    /// Neither side has failed, so both still export.
+    /// Neither side has failed and the peer's handshake is complete, so both
+    /// export. The offloaded side may be handed over as soon as its own
+    /// handshake is complete, while its last flight is still on its way.
     fn healthy(&self) -> bool {
-        !self.off.failed && !self.peer_failed
+        !self.off.failed && !self.peer_failed && !self.peer.is_handshaking()
     }
 
     fn handle(&mut self, input: &mut Input<'_>) {

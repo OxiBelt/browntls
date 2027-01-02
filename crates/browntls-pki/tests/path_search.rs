@@ -130,6 +130,8 @@ fn hinted_paths_preserve_input_identity_and_error_order() {
     // A parse failure counts on the fallback pass, even if it was first
     // encountered while looking for a key identifier match.
     assert_eq!(check(&inputs[..2], None), Err(Error::TrailingData));
+    // A mismatched key identifier must not exclude the sole issuer.
+    assert_eq!(check(&inputs[2..3], None), Ok(()));
 
     let seen = std::cell::RefCell::new(Vec::new());
     let reject_hints = |path: &browntls_pki::VerifiedPath<'_>| {

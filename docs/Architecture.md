@@ -495,6 +495,23 @@ Everything returned borrows from the input, and work is linear in input
 lengths that the parser already bounds (64 KiB per certificate element, 4 GiB
 for a signed structure's `tbs`).
 
+Each path build parses intermediate candidates lazily in input order.
+A sole candidate needs no ordering pass or cache. Once all inputs are on
+the path, only a trust anchor can extend it. A direct trust-anchor match
+also needs no cache allocation.
+
+With multiple candidates the search keeps one result per visited input
+position across issuer searches, key identifier passes and backtracking.
+Repeated DER at different positions remains distinct. A result holds an
+error or an index into a separate vector of parsed certificates that
+borrow the input bytes. The cache therefore grows with the visited prefix
+and the number of successful parses.
+
+If either vector cannot grow, the search keeps the cached prefix and
+parses the remaining positions on each visit. The cache lasts for one
+build and stores no trust decisions. Path depth and the budgets for build
+calls, signature checks and name constraint comparisons are unchanged.
+
 ### Certificate policies (RFC 5280 §6.1, RFC 9618)
 
 Path validation runs the policy processing of RFC 5280 §6.1 on every

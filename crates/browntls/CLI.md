@@ -114,11 +114,39 @@ SHA-1 default is refused, as by the library (`RsaKeyAlgorithm`); OpenSSL's
 `genpkey -algorithm rsa-pss -pkeyopt rsa_pss_keygen_md:sha384` writes such
 a key.
 
-A private key, or random bytes, written to a file get a new file readable
-by its owner only (mode 0600 on Unix). No output, public or secret,
-overwrites an existing file unless `--force` is given; a secret output's
-old file is then removed first, so the new key does not inherit wider
-permissions. Key material read or written is wiped from
+A private key, ECH key, or random bytes written to a file get a new file
+with mode 0600 on Unix, subject to umask. Windows uses inherited directory
+permissions; use a private output directory. No output, public or secret,
+overwrites an existing file unless `--force` is given.
+
+Forced secret output first writes and synchronizes a temporary file in the
+destination directory, then replaces the named entry with that complete
+file. The new file does not inherit the old file's mode. Preparation errors
+leave the old contents, permissions and link entry intact. Ordinary errors
+remove the temporary file; a cleanup error reports its path for removal.
+Unlinking is not secure erasure. A forced replacement changes the named
+symlink or hard-link entry, leaving other linked targets untouched. If the
+filesystem cannot replace an entry atomically, the command fails without a
+delete-and-copy fallback. Directory symlinks or junctions on Windows may
+not support this operation.
+
+On Unix, the parent directory must also be readable: it is opened before
+preparation and synchronized after replacement. If that final synchronization
+fails, exit status 2 explicitly reports `replacement installed; durability
+uncertain`; the complete new file remains installed, with no rollback.
+Windows synchronizes the file before replacement but does not synchronize
+the directory. These operations do not guarantee survival of power loss on
+every filesystem or storage device. Use a directory you control throughout
+the command; concurrent replacement of parent directories is not protected.
+Concurrent forced writers can replace each other's complete outputs.
+
+Key and ECH public outputs are written only after the secret output succeeds.
+There is no transaction across those files: a later public-output error can
+leave a new secret installed, and a directory-sync error skips the public
+output even though the secret was installed. Non-forced output and standard
+streams retain their existing direct-write behavior.
+
+Key material read or written is wiped from
 the tool's buffers when it is dropped (best effort, as everywhere in
 `browntls-crypto`): key files and certificate files (which may also hold
 a key) are read into wiped buffers that grow without leaving copies

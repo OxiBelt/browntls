@@ -9,6 +9,8 @@ use browntls_crypto::zeroize::Zeroizing;
 
 use crate::error::{Context, Error, Result};
 
+mod secret_output;
+
 /// The largest key, certificate or similar object read whole into memory.
 /// Larger inputs are refused rather than buffered.
 pub(crate) const MAX_OBJECT_LEN: u64 = 16 << 20;
@@ -150,19 +152,15 @@ impl Output {
         file.write_all(data).context(path.display())
     }
 
-    /// Writes secret data. A new file is readable by its owner only (mode
-    /// 0600 on Unix); an existing file is replaced only with `--force`, and
-    /// then removed first so that it does not keep wider permissions.
+    /// Writes secret data, creating files with mode 0600 on Unix (subject
+    /// to umask). Forced output prepares and synchronizes a new file before
+    /// replacing the named entry; it never inherits the old file's mode.
     pub(crate) fn write_secret(&self, data: &[u8]) -> Result<()> {
         let Some(path) = &self.path else {
             return write_stdout_secret(data);
         };
         if self.force {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => return Err(Error::from(e).context(path.display())),
-            }
+            return secret_output::replace(path, data);
         }
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);

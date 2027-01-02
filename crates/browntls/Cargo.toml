@@ -156,6 +156,11 @@ path = "tests/cli/key.rs"
 required-features = ["cli"]
 
 [[test]]
+name = "cli_output"
+path = "tests/cli/output.rs"
+required-features = ["cli"]
+
+[[test]]
 name = "cli_diagnostics"
 path = "tests/cli/diagnostics.rs"
 required-features = ["cli"]

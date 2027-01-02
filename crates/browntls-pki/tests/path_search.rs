@@ -92,6 +92,68 @@ fn verify_path_callback_steers_the_search() {
 }
 
 #[test]
+fn hinted_paths_preserve_input_identity_and_error_order() {
+    let alg = &rcgen::PKCS_ED25519;
+    let root = CertifiedIssuer::self_signed(ca_params("root"), key_for(alg)).unwrap();
+    let key = key_for(alg);
+    let hinted = CertifiedIssuer::signed_by(ca_params("issuer"), clone_key(&key), &root).unwrap();
+    let mut other = ca_params("issuer");
+    other.key_identifier_method = rcgen::KeyIdMethod::PreSpecified(vec![42; 20]);
+    let fallback = CertifiedIssuer::signed_by(other, key, &root).unwrap();
+    let mut params = ee_params(&["example.com"]);
+    params.use_authority_key_identifier_extension = true;
+    let leaf = params.signed_by(&key_for(alg), &hinted).unwrap();
+    let leaf_der = leaf.der().to_vec().into();
+    let roots = [root.der().to_vec().into()];
+    let anchors = anchors(&roots);
+    let mut trailing = hinted.der().to_vec();
+    trailing.push(0);
+    let inputs: [CertificateDer<'_>; 5] = [
+        vec![0].into(),
+        trailing.into(),
+        fallback.der().to_vec().into(),
+        hinted.der().to_vec().into(),
+        hinted.der().to_vec().into(),
+    ];
+    let check = |candidates: &[CertificateDer<'_>], callback| {
+        verify(
+            &leaf_der,
+            candidates,
+            &anchors,
+            ALGS,
+            NOW,
+            KeyUsage::server_auth(),
+            None,
+            callback,
+        )
+    };
+    // A parse failure counts on the fallback pass, even if it was first
+    // encountered while looking for a key identifier match.
+    assert_eq!(check(&inputs[..2], None), Err(Error::TrailingData));
+
+    let seen = std::cell::RefCell::new(Vec::new());
+    let reject_hints = |path: &browntls_pki::VerifiedPath<'_>| {
+        let issuer = path.intermediate_certificates().next().unwrap();
+        let index = inputs.iter().position(|c| std::ptr::eq(c, issuer)).unwrap();
+        seen.borrow_mut().push(index);
+        if index == 2 {
+            Ok(())
+        } else {
+            Err(Error::UnknownIssuer)
+        }
+    };
+    assert_eq!(check(&inputs, Some(&reject_hints)), Ok(()));
+    assert_eq!(*seen.borrow(), [3, 4, 2]);
+
+    // MalformedExtensions and TrailingData tie. The hinted callback's
+    // rejection must precede the parse error from the fallback pass.
+    assert_eq!(
+        check(&inputs, Some(&|_| Err(Error::MalformedExtensions))),
+        Err(Error::MalformedExtensions)
+    );
+}
+
+#[test]
 fn depth_limit() {
     assert_eq!(
         Chain::simple(&rcgen::PKCS_ECDSA_P256_SHA256, 6).verify_at(NOW),

@@ -70,10 +70,10 @@ fn verified_path_reports_intermediates_and_anchor() {
             None,
         )
         .unwrap();
-    assert_eq!(path.intermediate_certificates().count(), 2);
+    assert_eq!(path.anchor(), &anchors[0]);
     assert_eq!(
-        path.intermediate_certificates().next(),
-        Some(&intermediates[0])
+        path.intermediate_certificates().collect::<Vec<_>>(),
+        intermediates.iter().collect::<Vec<_>>()
     );
 }
 

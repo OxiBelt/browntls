@@ -119,6 +119,87 @@ impl Fail {
 
 type Attempt<T> = Result<T, Fail>;
 
+/// Each scan starts at zero, so first visits form a contiguous prefix of
+/// the input. Keep errors in that prefix without paying for a full Cert
+/// per malformed input. Successful parses borrow the caller's DER.
+#[derive(Default)]
+struct Candidates<'p> {
+    entries: Vec<Result<usize, Error>>,
+    certs: Vec<Cert<'p>>,
+    stopped: bool,
+    #[cfg(test)]
+    parses: Vec<usize>,
+    #[cfg(test)]
+    fail_reserve: Option<Reservation>,
+}
+
+#[cfg(test)]
+#[derive(PartialEq)]
+enum Reservation {
+    Entry(usize),
+    Cert(usize),
+}
+
+impl<'p> Candidates<'p> {
+    fn parse(&mut self, _index: usize, der: &'p CertificateDer<'p>) -> Result<Cert<'p>, Error> {
+        #[cfg(test)]
+        self.parses.push(_index);
+        Cert::from_der(der.as_ref())
+    }
+
+    fn get(&mut self, index: usize, der: &'p CertificateDer<'p>) -> Result<Cert<'p>, Error> {
+        if let Some(entry) = self.entries.get(index) {
+            // Slots are recorded only after insertion and never removed.
+            return entry
+                .as_ref()
+                .map(|&slot| self.certs[slot])
+                .map_err(Clone::clone);
+        }
+
+        let parsed = self.parse(index, der);
+        if !self.stopped {
+            debug_assert_eq!(index, self.entries.len());
+            // If the cache cannot grow, keep its prefix and continue the
+            // original search without retrying allocations for the tail.
+            self.stopped = !self.remember(&parsed);
+        }
+        parsed
+    }
+
+    fn remember(&mut self, parsed: &Result<Cert<'p>, Error>) -> bool {
+        #[cfg(test)]
+        if self.fail_reserve == Some(Reservation::Entry(self.entries.len())) {
+            self.fail_reserve = None;
+            return false;
+        }
+        if self.entries.try_reserve(1).is_err() {
+            return false;
+        }
+        let entry = match parsed {
+            Err(e) => Err(e.clone()),
+            Ok(cert) => {
+                #[cfg(test)]
+                if self.fail_reserve == Some(Reservation::Cert(self.certs.len())) {
+                    self.fail_reserve = None;
+                    return false;
+                }
+                // Start with one slot for the large parsed view, then
+                // grow geometrically as the search visits more inputs.
+                let slot = self.certs.len();
+                if slot == self.certs.capacity()
+                    && self.certs.try_reserve_exact(slot.max(1)).is_err()
+                {
+                    return false;
+                }
+                self.certs.push(*cert);
+                Ok(slot)
+            }
+        };
+        self.entries.push(entry);
+        true
+    }
+}
+
 /// Inputs to one path build.
 pub(crate) struct ChainOptions<'a, 'p> {
     pub(crate) algs: &'a [&'a dyn SignatureVerificationAlgorithm],
@@ -195,7 +276,8 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
             intermediates: Vec::new(),
         };
         let mut budget = Budget::default();
-        match self.build_from(&mut path, 0, &mut budget) {
+        let mut candidates = Candidates::default();
+        match self.build_from(&mut path, 0, &mut budget, &mut candidates) {
             Ok((anchor, policies)) => Ok(VerifiedPath::new(
                 end_entity,
                 path.intermediate_ders(self.intermediates),
@@ -213,6 +295,7 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
         path: &mut PartialPath<'p>,
         sub_ca_count: usize,
         budget: &mut Budget,
+        candidates: &mut Candidates<'p>,
     ) -> Attempt<(&'p TrustAnchor<'p>, PathPolicies)> {
         let role = path.role();
         check_issuer_independent(path.head(), self.time, role, sub_ca_count, &self.usage)?;
@@ -231,6 +314,12 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
             }
         }
 
+        // Loop prevention excludes every certificate already on the path.
+        // Once all inputs are in use, only the anchors above can extend it.
+        if path.intermediates.len() == self.intermediates.len() {
+            return Err(Fail::Reject(error));
+        }
+
         // Candidates whose subject key identifier matches the head's
         // authority key identifier are tried first; the hint only orders the
         // search, it never excludes a candidate.
@@ -238,13 +327,22 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
             .head()
             .authority_key_id
             .and_then(|aki| aki.key_identifier);
-        let passes: &[Option<bool>] = match hint {
-            Some(_) => &[Some(true), Some(false)],
-            None => &[None],
+        // A sole candidate needs no ordering pass and cannot be revisited
+        // after it is pushed. Parse it directly without populating the cache.
+        let single = self.intermediates.len() == 1;
+        let passes: &[Option<bool>] = if hint.is_some() && !single {
+            &[Some(true), Some(false)]
+        } else {
+            &[None]
         };
         for &hinted_pass in passes {
             for (index, der) in self.intermediates.iter().enumerate() {
-                let cert = match Cert::from_der(der.as_ref()) {
+                let parsed = if single {
+                    candidates.parse(index, der)
+                } else {
+                    candidates.get(index, der)
+                };
+                let cert = match parsed {
                     Ok(cert) => cert,
                     Err(e) => {
                         if hinted_pass != Some(true) {
@@ -272,7 +370,7 @@ impl<'a, 'p> ChainOptions<'a, 'p> {
                     Role::Issuer => sub_ca_count + 1,
                 };
                 path.intermediates.push((index, cert));
-                match self.build_from(path, next_sub_ca_count, budget) {
+                match self.build_from(path, next_sub_ca_count, budget, candidates) {
                     Ok(found) => return Ok(found),
                     Err(Fail::Fatal(e)) => return Err(Fail::Fatal(e)),
                     Err(Fail::Reject(e)) => {
@@ -450,6 +548,9 @@ fn check_eku(cert: &Cert<'_>, usage: &KeyUsage) -> Result<(), Error> {
     }
     Err(Error::RequiredEkuNotFound)
 }
+
+#[cfg(test)]
+mod candidate_tests;
 
 #[cfg(test)]
 mod tests {
